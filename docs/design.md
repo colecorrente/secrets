@@ -1,0 +1,1442 @@
+# Design
+
+How `secrets` works, end to end, and why it is built the way it is. This is
+the reference for finding a behaviour in the code and predicting what happens
+for a given request.
+
+It complements two other documents and does not repeat them:
+
+- [`README.md`](../README.md): install, setup, usage, configuration and the
+  user-facing limits.
+- [`docs/security.md`](security.md): the threat model, the non-goals and the
+  numbered invariants (S\*, C\*, X\*, P\*, I\*) with their proofs. This
+  document refers to invariants by ID where a design choice exists to uphold
+  one.
+
+Code is cited as `src/path/file.ts` plus a symbol name. Line numbers are
+deliberately not used.
+
+## Contents
+
+1. [Overview](#1-overview)
+2. [Architecture](#2-architecture)
+3. [Process lifecycle](#3-process-lifecycle)
+4. [`run`, step by step](#4-run-step-by-step)
+5. [Output masking](#5-output-masking)
+6. [Secret intake](#6-secret-intake)
+7. [The provider abstraction](#7-the-provider-abstraction)
+8. [Cross-cutting concerns](#8-cross-cutting-concerns)
+9. [Testing and verification](#9-testing-and-verification)
+10. [Build and release](#10-build-and-release)
+11. [Decisions and trade-offs](#11-decisions-and-trade-offs)
+
+Terms used throughout:
+
+| Term | Meaning |
+|---|---|
+| Provider | The password manager behind the `SecretProvider` port. Only 1Password (through the `op` CLI) ships. |
+| Frozen request | The validated, deeply frozen `run` request (`FrozenRunRequest`) whose prompt the user sees and which is then executed unchanged. |
+| Guard | The decorator (`src/guard/Exclusive.ts`) that puts every provider call and every run under one per-user lock, with a descendant sweep before and after. |
+| Sweep | Killing and reaping every descendant of the server (`clearDescendants`, Linux only). |
+| Hold-back | The bytes of command output the masker keeps back because a match that starts in them may still complete. |
+| Intake session | One pending request for the user to type a secret: a single-use token, a page key, a name, field names and an expiry. |
+| Port | A narrow service interface one module declares and another fills in (`SecretSink`, `IntakePage`, `IntakeListener`). |
+| Canary | A unique, high-entropy test secret; tests fail if any encoding of one appears in anything the server emits. |
+
+## 1. Overview
+
+`secrets` is one binary, compiled with Bun from TypeScript built on Effect
+4.2. Its only command, `secrets mcp`, is an MCP server over stdio with four
+tools:
+
+| Tool | Visible to | What it does |
+|---|---|---|
+| `secrets_list` | model | Names, field names, a sensitivity hint per field and last-change times of the items in one vault. Never values. |
+| `run` | model | Runs one exact argv with chosen secrets as environment variables, after the user approves that exact request. Output comes back masked. |
+| `secret_request` | model | Asks the user to type a new secret into a form (in the chat, or on a `127.0.0.1` page). The value goes from the form to the password manager. |
+| `secret_submit` | MCP App only | How the in-chat form sends the values. Requires the session's one-time token. |
+
+There is no tool that returns a value (S7). The agent can *use* a secret by
+naming it in a `run` request, and can *create* one by asking the user to type
+it, but nothing it can call reads one back.
+
+### Who is trusted, and where plaintext exists
+
+```mermaid
+flowchart TB
+  subgraph untrusted["Untrusted"]
+    model["Model / agent"]
+    web["Other web pages"]
+  end
+  subgraph host["Partly trusted: MCP host"]
+    client["MCP client<br/>transcript, logs"]
+    app["In-chat form<br/>(MCP App)"]
+  end
+  user(["User"])
+  subgraph trusted["Trusted"]
+    server["secrets mcp<br/>(hardened)"]
+    page["127.0.0.1 form<br/>(browser tab)"]
+    op["op CLI"]
+    vault[("1Password")]
+  end
+  child["Approved command<br/>(same OS user)"]
+
+  model -- "tool calls" --> client
+  client <-- "stdio" --> server
+  client -- "prompts" --> user
+  user -- "types" --> app
+  user -- "types" --> page
+  app -. "value via host" .-> client
+  page -. "value" .-> server
+  server -. "value on stdin" .-> op
+  op -. "value on stdout" .-> server
+  op --- vault
+  server -. "value in env" .-> child
+  child -- "masked output" --> server
+  web -- "refused (I3)" --x page
+```
+
+Dotted arrows carry plaintext values. Solid arrows carry none.
+
+Plaintext secret values exist only in these places:
+
+- the vault and the `op` process (while it runs);
+- the `secrets` process, held as `Redacted` (S6);
+- the environment and memory of one approved command while it runs (X2);
+- the form's inputs, in the user's browser tab or the host's App iframe, and,
+  for the in-chat form, the host's relay of the `secret_submit` call
+  (security.md lists the host as out of scope);
+- the localhost connection on `127.0.0.1` for the page form.
+
+They never exist in: any byte the server writes to stdout or stderr (S1), any
+tool result or error (S7), any subprocess's argv (S6), any file the server
+writes (S6), the approval prompt (C3), or the model's context. The approved
+command's *output* is masked before it leaves the process (S2), which is a
+safety net for accidents and not a boundary: see
+[What this does not protect](security.md#what-this-does-not-protect-state-these-plainly-in-user-docs).
+
+## 2. Architecture
+
+### Modules and the dependency rule
+
+The source is split into top-level modules under `src/`. Which module may
+import which is enforced by a test, `src/layering.test.ts` (`ALLOWED`): every
+relative import in a non-test file is read with a regular expression and
+checked against the table. The imports the code actually has today:
+
+```mermaid
+flowchart TD
+  bin["bin.ts"] --> cli
+  cli --> mcp
+  cli --> guard
+  cli --> intake
+  cli --> approval
+  cli --> provider
+  cli --> runner
+  cli --> ui
+  cli --> process
+  mcp --> approval
+  mcp --> intake
+  mcp --> provider
+  mcp --> runner
+  mcp --> ui
+  guard --> provider
+  guard --> runner
+  runner --> masking
+  provider --> domain
+  masking --> domain
+  intake --> domain
+  approval --> domain
+  ui --> domain
+  process["process *"]
+  domain["domain *"]
+```
+
+`*`: imports nothing of ours. Every module except `process` also imports
+`domain`; only the edges from the lowest row are drawn. `version.ts` may be imported by anyone. The rule in
+`ALLOWED` is slightly wider than what is used: it lets `mcp` import `guard`
+and `masking`, which it does not (only `cli/layers.ts` imports `guard`).
+`cli` imports `provider` for the pure list of 1Password variables
+(`provider/onepassword/env.ts`) that hardening and configuration need. The
+same test checks two closures that matter for security rather than
+structure:
+
+- Everything `src/cli/startup.ts` loads imports only `node:` and `bun:`
+  builtins, so no Effect code runs before hardening (X6).
+- The browser bundles (`ui/local/main.ts`, `ui/mcp/main.ts`) take from
+  `domain/` only `guards.ts`, `limits.ts`, `patterns.ts` and `unicode.ts`, so
+  server policy tables (the X4 denylist) do not ship to the page.
+
+| Module | Owns | Public entry points |
+|---|---|---|
+| `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, numeric limits, tagged errors, secret metadata, Unicode checks. Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`isDeniedEnvVarName`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `limits.ts`, `errors.ts`, `unicode.ts` |
+| `provider` | The password-manager port and its implementations. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutFields`), `onepassword/OnePassword.ts` (`layer`), `InMemory.ts` (tests only, P4) |
+| `masking` | Streaming redaction of values in command output, and the output cap. | `Masker.ts` (`make`, `Masker`, `MaskStream`), `cap.ts` (`OutputCap`) |
+| `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
+| `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation. | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
+| `intake` | Intake sessions, their validation, and the localhost HTTP server. Knows nothing about the provider or the UI, only its ports. | `IntakeSessions.ts`, `IntakeServer.ts`, `http.ts` (`makeHandler`), `ports.ts` (`SecretSink`, `IntakePage`), `IntakeListener.ts` |
+| `ui` | The intake form (one Effect UI component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
+| `guard` | Mutual exclusion of provider calls and runs across all servers of one user, with the descendant sweep. A decorator over `SecretProvider` and `Runner`. | `Exclusive.ts` (`layer`, `makeGuard`) |
+| `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts` |
+| `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `native.ts` |
+| `cli` | The boot sequence, configuration, layer wiring and the command line. The only place that knows the provider is 1Password and the platform is Bun. | `startup.ts`, `config.ts`, `layers.ts` (`serverLayer`), `main.ts` |
+
+### How the layers are composed
+
+`src/cli/layers.ts` (`serverLayer`) is the one place services are chosen.
+Every other module takes its dependencies as Effect services or plain
+configuration.
+
+```mermaid
+flowchart BT
+  bun["BunServices<br/>(spawner, file system)"]
+  op["OnePassword.layer<br/>(vault)"]
+  runner["Runner.layer"]
+  guard["Exclusive.layer<br/>userLock + clearDescendants"]
+  sink["sinkLayer<br/>SecretSink to guarded put"]
+  pageL["pageLayer<br/>IntakePage to renderLocalPage"]
+  listen["intakeListenerBun<br/>Bun HTTP on 127.0.0.1:0"]
+  sessions["IntakeSessions.layer"]
+  iserver["IntakeServer.layer"]
+  approval["Approval.layer<br/>(timeout)"]
+  mcp["McpServerLive.layerStdio<br/>4 tools + 1 resource"]
+  stdio["layerProtocolStdio<br/>(private fd for stdout)"]
+
+  bun --> op
+  bun --> runner
+  op --> guard
+  runner --> guard
+  guard --> sink
+  sink --> sessions
+  sessions --> iserver
+  pageL --> iserver
+  listen --> iserver
+  guard --> mcp
+  iserver --> mcp
+  sessions --> mcp
+  approval --> mcp
+  stdio --> mcp
+```
+
+The point of the wiring is that **one guarded provider** serves the tools and
+intake's sink alike, so storing a typed secret takes the same lock as every
+`op` call and run (X6). The guard is a decorator: the guarded `SecretProvider`
+and `Runner` keep the exact interfaces and error types of the undecorated
+ones, and the guard's refusals subclass errors callers already handle
+(`ProviderGuardRefused extends ProviderUnavailable`, `RunGuardRefused extends
+SpawnFailed`).
+
+### Key design ideas
+
+- **Use, not read.** The agent names secrets; the server resolves them into a
+  child's environment. No tool returns a value, there is no reveal tool, and
+  listing is metadata only (S7, S8).
+- **Approval is the boundary, and the prompt cannot be forged.** Every `run`
+  asks the user through MCP form elicitation, every time (C1, C5). The prompt
+  is rendered by the server from validated values, escapes everything outside
+  printable ASCII, and is refused rather than truncated (C3). What was shown is
+  what runs: the same frozen object (C4). See [4.2](#42-the-approval-prompt).
+- **Fail closed.** Every "maybe" is a "no": an unknown reply shape, a timeout,
+  a missing client capability, a failed sweep, a hardening step that did not
+  take, an unknown 1Password field type (treated as sensitive), two items with
+  one name (P5). Refusals carry fixed text.
+- **Values as `Redacted`.** A value is wrapped in Effect's `Redacted` from the
+  moment it is parsed (an `op` reply, a form submission) until the point of
+  use: the spawner unwrapping the child's environment, the JSON template
+  written to `op`'s stdin, a masker pattern build. Printing, logging or
+  serializing a `Redacted` shows a placeholder, not the value (S6).
+- **Metadata only before approval.** Existence checks and listings use
+  `op item list`, which returns no field values. The only value-returning
+  call, `op item get --reveal`, happens after approval and only for the
+  references in the approved request (S8, C2).
+- **Ports keep intake independent.** `src/intake` does not import the
+  provider or the UI. It declares `SecretSink` (store a secret),
+  `IntakePage` (render the page) and `IntakeListener` (bind a loopback HTTP
+  server); `cli/layers.ts` fills them in. Tests fill them with fakes and a
+  Node listener.
+- **One form, two hosts.** The same Effect UI component (`src/ui/IntakeForm.ts`)
+  runs in the MCP App iframe and on the localhost page. Only the submit/cancel
+  layer differs. See [6.7](#67-one-form-two-hosts).
+- **Process hardening, because children are the same user.** An approved
+  command runs as the user and may have been written by the agent. Without
+  hardening it could read the server's original environment block (holding
+  the 1Password token), its memory, or its stdio. The server scrubs the
+  token from its environment block, makes itself non-dumpable, becomes a
+  child subreaper, and never lets a provider call overlap a run (X6). See
+  [3](#3-process-lifecycle) and [4.3](#43-the-exclusive-guard).
+
+## 3. Process lifecycle
+
+### 3.1 Startup
+
+`src/bin.ts` imports `src/cli/startup.ts` first and `src/cli/main.ts` second.
+`startup.ts` loads only `src/process/*` and the pure list of 1Password
+variables (`src/provider/onepassword/env.ts`), so the boot sequence runs before
+any Effect code exists in the process.
+
+```mermaid
+flowchart TD
+  start(["secrets ..."]) --> s0{"Bun runtime<br/>variable set?"}
+  s0 -- "yes" --> x78a["exit 78"]
+  s0 -- "no" --> s1["fatal-error and<br/>signal handlers"]
+  s1 --> mcpq{"mcp?"}
+  mcpq -- "yes" --> wiz{"--wizard or<br/>--completions?"}
+  wiz -- "yes" --> x64["exit 64"]
+  wiz -- "no" --> guardout["take stdout<br/>for MCP"]
+  guardout --> harden
+  mcpq -- "no" --> harden["harden: scrub OP_*,<br/>non-dumpable, subreaper"]
+  harden --> refuse{"mustRefuse?"}
+  refuse -- "yes" --> x78b["exit 78"]
+  refuse -- "no" --> mcpq2{"mcp?"}
+  mcpq2 -- "yes" --> lock{"per-user lock<br/>opened?"}
+  lock -- "no" --> x78c["exit 78"]
+  lock -- "yes" --> main
+  mcpq2 -- "no" --> main["main.ts"]
+  main --> pass{"config valid?"}
+  pass -- "no" --> x78d["exit 78"]
+  pass -- "yes" --> serve(["serve MCP"])
+```
+
+Step by step (`src/cli/startup.ts`):
+
+0. **Refuse Bun runtime variables** (`process/runtimeEnv.ts`,
+   `refusedRuntimeVariables`; X8). `BUN_OPTIONS`, `BUN_INSPECT*`,
+   `BUN_JSC_*`, `BUN_RUNTIME_TRANSPILER_CACHE_PATH` and `NODE_PATH` can open a
+   debugger, preload code or redirect module resolution. The debugger is
+   already listening by the time any of our code runs, so the only safe answer
+   is to exit at once (code 78). An empty value is allowed, so a user can
+   clear an inherited one in the client's configuration.
+1. **Fatal-error handlers.** An uncaught exception or unhandled rejection is
+   reported on stderr as fixed text with at most the error's class name
+   (`safeName`), never its message, which could quote a value. Catchable
+   signals whose default action would kill the process (`SHUTDOWN_SIGNALS`:
+   `SIGQUIT`, `SIGUSR1`, `SIGUSR2`, `SIGALRM`, ...) are turned into an orderly
+   shutdown so finalizers run and a running command's process group is
+   killed.
+2. **stdout for MCP.** For `secrets mcp`, the interactive flags that would use
+   stdin/stdout are refused (exit 64), then `guardStdout`
+   (`process/stdoutGuard.ts`) takes stdout over. See [3.2](#32-the-stdout-guard).
+3. **Hardening** (`process/harden.ts`, `hardenProcess`; X6). Runs for every
+   command, not only `mcp`.
+   - *Linux:* every `OP_*` value is overwritten with zeros in place in the
+     original environment block (located through fields 50 and 51 of
+     `/proc/self/stat`) and the result verified by re-reading
+     `/proc/self/environ`. `process.env` is the runtime's own copy and keeps
+     the values, so `op` still gets its credentials. Then
+     `prctl(PR_SET_DUMPABLE, 0)` (the kernel refuses same-user access to
+     `/proc/<pid>/{environ,mem,fd,...}` and ptrace) and
+     `prctl(PR_SET_CHILD_SUBREAPER, 1)` (orphaned descendants are re-parented
+     to the server, so the sweep can find them).
+   - *macOS:* the live `environ` array (`_NSGetEnviron`) is scrubbed the same
+     way and verified through `sysctl(KERN_PROCARGS2)`, which is what other
+     processes see; `ptrace(PT_DENY_ATTACH)` is best effort. There is no
+     subreaper. None of the macOS paths has run in tests.
+   - `mustRefuse` stops the server (exit 78) when credentials are present and
+     the block was not scrubbed, or, on Linux, when the process could not be
+     made non-dumpable or a subreaper. A missing protection that exposes
+     nothing is only a warning on stderr.
+4. **Per-user lock** (`process/userLock.ts`, `initUserLock`; X6). For `mcp`
+   only. The anchor is a *directory* (not a file in it, which a same-user
+   process could delete or replace): `$XDG_RUNTIME_DIR` or `/run/user/<uid>`
+   when it is a real 0700 directory owned by the user, else a 0700 directory
+   created under the home directory taken from the user database (not
+   `$HOME`, so servers started with different environments agree):
+   `~/.local/state/secrets` (Linux) or `~/Library/Application Support/secrets`
+   (macOS). It is opened `O_DIRECTORY | O_NOFOLLOW`, close-on-exec, and
+   re-checked with `fstat`. No suitable directory: exit 78.
+
+Then `src/cli/main.ts` runs: it parses the command line (`effect/cli`), reads
+the configuration (`cli/config.ts`), builds the layer graph and launches it.
+If the stdout guard is not in place it refuses (`StdoutNotGuarded`, exit 78).
+An invalid `SECRETS_PASS_ENV` refuses with `InvalidPassEnv` (exit 78). An
+invalid `SECRETS_VAULT` name fails the 1Password layer's construction
+(`VAULT_NAME_PATTERN` in `OnePassword.ts`).
+
+Why hardening comes before everything else: once Effect, the MCP transport
+or any dependency has run, a bug or a planted module could already have
+copied the environment or written to stdout. Keeping the boot closure free of
+packages (checked by the layering test) means the only code that has run
+before the token is scrubbed is ours and Node/Bun builtins.
+
+### 3.2 The stdout guard
+
+In MCP stdio mode, file descriptor 1 carries JSON-RPC frames and nothing else
+(S1). A stray write from any source (a `console` call, a dependency, native
+code) would corrupt the stream, and text an attacker influences could forge a
+frame. The fix is structural (`process/stdoutGuard.ts`):
+
+- Under Bun on Linux, fd 1 is duplicated to a private close-on-exec
+  descriptor (`fcntl(F_DUPFD_CLOEXEC)`), then fd 2 is `dup2`ed onto fd 1. On
+  macOS the private descriptor is opened through `/dev/fd/1` and
+  close-on-exec is set with `ioctl(FIOCLEX)` and checked. Every other writer,
+  by any route, now lands on stderr.
+- `process.stdout.write` is pointed at stderr as well.
+- Where the descriptor swap is impossible (Node in tests), `process.stdout.write`
+  and `console` are redirected instead.
+
+The MCP transport writes through the private descriptor only, via
+`protocolOutput()` and `layerProtocolStdio` in `cli/main.ts`. Children never
+get it: the runner gives them pipes, and the descriptor is close-on-exec.
+
+### 3.3 Configuration
+
+The binary takes configuration only from its environment and arguments (P6);
+it is compiled so that it does not read `.env`, `bunfig.toml`, `tsconfig.json`
+or `package.json` from its working directory (see [10](#10-build-and-release)).
+`cli/config.ts` reads `AppConfig` once and resolves it into `ServerSettings`:
+
+| Variable | Default | Resolution |
+|---|---|---|
+| `SECRETS_VAULT` | `Agents` | The only vault (P1). Checked against `VAULT_NAME_PATTERN` before it goes into `op`'s argv. |
+| `SECRETS_APPROVAL_TIMEOUT_SECONDS` | 600 | Clamped to 1..3600. |
+| `SECRETS_INTAKE_TTL_SECONDS` | 600 | Clamped to 1..1800. |
+| `SECRETS_INTAKE_WAIT_SECONDS` | 45 | Clamped to 0..50. |
+| `SECRETS_PASS_ENV` | empty | Parsed by `parsePassEnv`; any invalid name, any `OP_*` name, or more than 32 names refuses to start. |
+
+Durations are clamped rather than refused because each only changes how long
+something waits, and the bounds keep it inside what the invariants state.
+`SECRETS_PASS_ENV` is refused instead, because a silently dropped name would
+change what commands receive without the user noticing. There is deliberately
+no setting that selects the provider (P4).
+
+### 3.4 Shutdown and signals
+
+The server runs `Layer.launch(server)` raced against `shutdownRequested`
+(`cli/main.ts`). Any of these closes the server's scope, which runs every
+finalizer:
+
+| Trigger | Handled by | Exit code |
+|---|---|---|
+| stdin closes (the client went away) | `McpServer.layerStdio` with `onStdinEnd: "interrupt"` | (server ends) |
+| `SIGINT`, `SIGTERM` | `BunRuntime.runMain` | per `runMain` (130 per the comment in `main.ts`) |
+| `SIGHUP` | `shutdownRequested` in `main.ts` | 129 |
+| Other catchable terminating signals | `startup.ts` handler, then the `onFatal` hook | 128 + signal number |
+| Uncaught exception or unhandled rejection | `startup.ts` (`fatal`) | 70 |
+
+Finalizers: a running command's process group is killed (the runner's scope)
+and the guard's post-run sweep runs (it is uninterruptible); pending intake
+sessions end as `cancelled`; the localhost listener closes. `startup.ts`
+forces an exit 10 seconds after a fatal shutdown starts in case a finalizer
+hangs. `SIGKILL` cannot be handled: children then survive, as security.md
+states.
+
+## 4. `run`, step by step
+
+The handler is `makeRunHandler` in `src/mcp/run.ts`. Each step either hands
+its output to the next or ends the call with fixed text ending in "Nothing
+was run." Nothing executes before step 6.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant A as Agent
+  participant H as run tool
+  participant U as User
+  participant G as Guard
+  participant P as op
+  participant R as Runner
+  participant C as Command
+
+  A->>H: run(command, env, cwd)
+  H->>H: freeze, render prompt
+  Note over H: C3, C4
+  H->>H: stat cwd
+  H->>G: list
+  G->>P: op item list
+  P-->>G: metadata only
+  G-->>H: names
+  H->>U: approval form
+  Note over U: C1: approve true
+  U-->>H: accept
+  loop each reference
+    H->>G: resolve(ref)
+    G->>P: op item get --reveal
+    P-->>G: value
+    G-->>H: Redacted value
+  end
+  H->>G: run(request, values)
+  Note over G: lock, sweep
+  G->>R: run
+  R->>R: mask plan, env
+  R->>C: spawn, no shell
+  C-->>R: output chunks
+  R->>R: mask, then cap
+  C-->>R: exit or timeout
+  R->>C: kill group
+  R-->>G: result
+  Note over G: sweep, unlock
+  G-->>H: result
+  H-->>A: masked output, notes
+```
+
+1. **Freeze** (`freezeRunRequest`, `src/approval/request.ts`). Checks, in
+   order: `command` (non-empty array of at most 64 strings, each without NUL
+   or unpaired surrogate (S9), at most 4096 code units, non-empty
+   executable); `env` (a plain object of at most 32 bindings; each name passes
+   X4 syntax, the denylist and the provider's reserved names, unique ignoring
+   case; each reference is `NAME` or `NAME.field`, P2); `cwd` (absolute, at
+   most 1024, default the server's working directory); `timeoutSeconds`
+   (whole seconds 1..1800, default 120). It then computes which
+   `SECRETS_PASS_ENV` names are set and not shadowed by a binding, renders the
+   prompt from the checked values, refuses a prompt longer than
+   `MAX_PROMPT_CHARS` (8000), and returns one `Object.freeze`d object holding
+   the values and the prompt text (C4). Errors are `InvalidRunInput` with a
+   fixed reason; the input is never quoted.
+2. **Working directory.** `fs.stat` before the prompt, so the user is never
+   asked to approve a run that cannot start. The runner checks again at spawn
+   time (`checkCwdAtSpawn`), because the directory can disappear while the
+   prompt is open.
+3. **Existence.** One metadata-only `provider.list` (S8, C2); every
+   referenced secret name must be listed. Skipped when the request binds no
+   secret.
+4. **Approval** (`Approval.ask`, C1, C5). See [4.2](#42-the-approval-prompt).
+5. **Resolve.** Each distinct reference is resolved once, through the guard,
+   only now (C2). A value that is not a string, or that contains NUL or an
+   unpaired surrogate, ends the call (S9).
+6. **Execute.** `Runner.run` through the guard. See [4.4](#44-the-runner).
+7. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
+   masked `stdout`/`stderr`, the bindings with whether each was masked, and
+   `notes` (`runNotes`) in a fixed order.
+
+The lock is taken separately for the listing, for each resolve, and for the
+run; it is never held while the prompt is open. Between resolving and running,
+the values exist only in the hardened server process. Cancelling the MCP call
+(`notifications/cancelled`) interrupts the handler: before step 6 nothing has
+run; during it, the runner's scope kills the process group.
+
+### 4.1 Ways a request ends without running
+
+```mermaid
+flowchart TD
+  req(["run request"]) --> f{"valid?"}
+  f -- "no" --> e1["InvalidRunInput"]
+  f -- "yes" --> d{"cwd ok?"}
+  d -- "no" --> e2["cwd error"]
+  d -- "yes" --> l{"secrets listed?"}
+  l -- "no" --> e3["not found,<br/>provider error, busy"]
+  l -- "yes" --> a{"approved?"}
+  a -- "no" --> e5["not approved:<br/>reason"]
+  a -- "yes" --> r{"values ok?"}
+  r -- "no" --> e6["not found, ambiguous,<br/>NUL or surrogate"]
+  r -- "yes" --> g{"lock and sweep?"}
+  g -- "no" --> e7["busy or stuck"]
+  g -- "yes" --> m{"maskable?"}
+  m -- "no" --> e8["UnmaskableSecret"]
+  m -- "yes" --> sp{"spawned?"}
+  sp -- "no" --> e9["spawn error"]
+  sp -- "yes" --> ran(["command runs"])
+```
+
+| Check | Fails when |
+|---|---|
+| valid? | `freezeRunRequest` refuses a field, or the prompt would exceed 8000 characters. |
+| cwd ok? | The working directory does not exist or is not a directory. |
+| secrets listed? | A referenced secret is not in the listing, or the listing failed (provider unavailable, lock busy, sweep stuck). |
+| approved? | The client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
+| values ok? | Resolving fails (not found, field not found, ambiguous, unavailable) or a value contains NUL or an unpaired surrogate. |
+| lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
+| maskable? | A sensitive value is under 8 code points, a value is too large, or it collides with the mask token. |
+| spawned? | Command not found, permission denied, the cwd vanished, or another spawn failure. |
+
+Every one of these ends with a `SecretsToolError` whose message is fixed text
+plus validated names. A command that exits non-zero or dies by a signal is a
+*result*, not an error.
+
+### 4.2 The approval prompt
+
+The prompt is built by `renderPrompt` in `src/approval/prompt.ts` (C3). The
+[README](../README.md#approving-a-command) shows a full example. Its
+construction is what makes it hard to forge from inside a request:
+
+- **Fixed frame, agent text inside a code fence.** The explanatory sentences
+  are fixed text. The command, working directory, bindings and timeout sit
+  inside a Markdown code fence, so a client that renders Markdown shows them
+  literally.
+- **Every agent-influenced line starts with a marker** (` ▸ `, U+25B8) that
+  escaped agent text can never contain, and the header states the argument
+  count (`COMMAND (4 arguments)`). A line that tries to pose as another
+  argument, through a client's soft wrapping for example, has no marker and
+  breaks the numbering.
+- **Quoting** (`quoteForPrompt`). Each argument and the working directory is
+  shown in double quotes. Everything outside printable ASCII becomes a visible
+  escape: `\n`, `\t`, `\"`, `\\`, and `\u{HEX}` for controls, ESC, DEL, bidi
+  overrides, zero-width and non-ASCII look-alikes. The backtick is escaped too,
+  so agent text can never open or close a fence. A run of three or more spaces
+  becomes `\s{N}`, so padding cannot push the tail of an argument out of view.
+- **Long arguments are named.** Each argument longer than 100 characters as
+  shown (`LONG_ARGUMENT_CHARS`) is listed with its length above the command.
+- **Nothing is truncated.** A prompt over 8000 characters is refused before
+  anyone is asked.
+- **Names are shown as they are** because they were validated first: env names
+  (`[A-Za-z_][A-Za-z0-9_]*`) and references (`[A-Za-z0-9_.-]`).
+- **The environment is stated** (X7): "a minimal environment" with the
+  default variables listed (`MINIMAL_ENV_TEXT`), and any `SECRETS_PASS_ENV`
+  names that will pass through, with the warning that they are not masked.
+- **No value, ever.** Only names and references.
+
+The reply is decided by `decide` in `src/approval/Approval.ts`. The form has
+one boolean, `approve`, with `default: false`, so a client that auto-accepts
+with defaults cannot approve. Only `action: "accept"` with content exactly
+`{ approve: true }` approves. Everything else maps to a fixed
+`NotApprovedReason`: `unsupported` (the client declared no form elicitation:
+nothing is sent), `declined`, `cancelled`, `not-confirmed` (`approve: false`),
+`invalid-reply`, `timed-out`, `failed`. The round trip (`src/approval/elicit.ts`)
+uses the raw reverse client rather than `McpServer.elicit`, which would turn a
+content mismatch into a `SchemaError` that quotes the reply (I8). The same
+`Approval` service, with a different checkbox label (`OVERWRITE_APPROVAL`),
+asks before an intake form may replace an existing secret (I6).
+
+### 4.3 The exclusive guard
+
+The non-dumpable flag protects the server, but it is reset on `exec`, so
+children (both `op` and approved commands) are readable by any other process
+of the same user. While `op` runs, its environment holds the provider token
+and its memory the values it returns; while a command runs, its environment
+holds that run's secrets. If two of these overlapped, one approved command
+could read the other's. `makeGuard` in `src/guard/Exclusive.ts` prevents that:
+
+1. Take an in-process semaphore (orders fibers of this server), then poll the
+   per-user `flock` every 50 ms (orders all `secrets mcp` servers of the user,
+   across chats and agents). Both waits together are bounded by
+   `USER_LOCK_WAIT_SECONDS` (60); then the call fails with `BUSY_TEXT`.
+2. **Sweep before** (`clearDescendants`, `src/process/reaper.ts`, Linux): kill
+   and reap every descendant of the server. Because the server is a child
+   subreaper, anything that escaped an earlier run with `setsid` or a double
+   fork has been re-parented to it. The sweep only ever signals *direct*
+   children (whose PIDs cannot be reused until reaped), peels the tree top
+   down, treats a process with `SIGKILL` pending as gone, and gives up after 3
+   seconds. If it fails, the call fails with `STUCK_TEXT` and the guard is
+   *tainted*.
+3. Run the operation.
+4. **Sweep after**, uninterruptibly, also when the operation failed or was
+   interrupted. If it fails, the guard stays tainted: the per-user lock is
+   kept (other servers report "busy" rather than run `op` next to a leftover),
+   and this server refuses every operation until a later sweep succeeds.
+
+The `flock` is released by the kernel when the holder dies, however it dies.
+A hostile same-user process can hold it forever; that denies service and
+nothing else. On macOS the sweep is a no-op; only the process group is
+killed.
+
+### 4.4 The runner
+
+`Runner.run` (`src/runner/Runner.ts`) re-validates everything it is given,
+because the branded types are only a compile-time promise:
+
+1. `validateRequest`: argv strings without NUL/lone surrogates, absolute cwd,
+   timeout and output cap within the runner's own ceilings (1 day, 64 MiB),
+   which sit far above the agent-facing limits.
+2. `validateInjections`: X4 name, not provider-reserved (X3), unique, value a
+   `Redacted` string without NUL or lone surrogate (S9).
+3. `planMasking` (`src/runner/policy.ts`, S5): a sensitive value shorter than
+   8 code points refuses the run; a non-sensitive one that short is injected
+   unmasked and reported in `unmasked`; everything else goes into one
+   `Masker` (which refuses values over 16 KiB, 32 KiB in total, or colliding
+   with the mask token).
+4. `checkCwdAtSpawn`.
+5. `buildChildEnv` (`src/runner/env.ts`, X3, X7): a null-prototype object
+   holding the `DEFAULT_PASS_ENV` variables that are set in the server's
+   environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
+   `LANGUAGE`, the `LC_*` categories by exact name, `TZ`, `TERM`, `TMPDIR`),
+   plus the parsed `SECRETS_PASS_ENV` names, minus every provider-reserved
+   name (`OP_*`), plus the injections, which win. Values stay `Redacted` until
+   the platform spawner unwraps them.
+6. Spawn (`childCommand`): `shell: false` (X1), `extendEnv: false`,
+   `detached: true` (the child leads its own process group), stdin ignored
+   (`/dev/null`), stdout and stderr piped (X2).
+7. Two fibers pump stdout and stderr into one `OutputCollector` each (mask,
+   then cap; see [5](#5-output-masking)).
+8. Wait for the exit, then at most `drainGrace` (500 ms) for the pipes to
+   close; or, on timeout, kill the group (`SIGTERM`, then `SIGKILL` after
+   `killGrace`, 2 s) and mark `timedOut`. Closing the scope kills whatever is
+   left of the group, so a background process that kept the pipes open dies
+   with the run (X5).
+
+Spawn errors are mapped to fixed-text errors (`mapSpawnError`), because the
+platform's own messages quote the command line.
+
+## 5. Output masking
+
+Masking (`src/masking`) replaces every occurrence of every known form of each
+injected value in a command's output with `[secret:LABEL]`, where the label
+is the reference (`NAME` or `NAME.field`). It is a safety net against
+accidental prints, not a defence against a command that wants to leak: the
+list of what it misses is in
+[security.md](security.md#what-this-does-not-protect-state-these-plainly-in-user-docs).
+
+### 5.1 Which forms are searched
+
+The list lives in one function, `rawPatterns` in `src/masking/patterns.ts`.
+How each form is written is in `src/masking/encodings.ts`. For a value `v`,
+and again for `v` with surrounding ASCII whitespace trimmed (when that is
+still at least 8 code points):
+
+| Form | Searched in |
+|---|---|
+| raw UTF-8 | output as is, percent-decoded view, JSON-unescaped view |
+| `v` with every non-empty subset of its own literal `%XX` sequences decoded (at most 4 such sequences) | percent-decoded view |
+| JSON string escaping as `JSON.stringify` writes it | output as is |
+| base64 and base64url at byte offsets 0, 1 and 2, with and without a trailing newline: the full groups, the characters whose bits come only from the value, and the final group with padding | output as is |
+| base64 of the value at the start of the data, wrapped at 76 and 64 columns | output as is |
+| hex, lower and upper; hex wrapped at 60 columns | output as is |
+| percent-encoding: URI-unreserved kept (upper and lower hex), every byte escaped (upper and lower), form-urlencoded | output as is |
+| each line of a multi-line value, when 16 bytes or longer after trimming | output as is, JSON view |
+| every 16-byte window at every byte offset, for values of 24 bytes or more | output as is, JSON view |
+
+The JSON-unescaped view decodes any mix of `\uXXXX` and short escapes, so it
+catches JSON printed by Go, Python or PHP, not only JavaScript. The
+percent-decoded view decodes `%XX` in either case, so it catches a print that
+escapes any subset of bytes. Patterns shorter than 8 bytes are never used
+(`MIN_PATTERN_BYTES`).
+
+### 5.2 How one chunk passes through
+
+```mermaid
+flowchart TD
+  chunk["chunk from pipe"] --> byte["next byte"]
+  byte --> ring["store in ring"]
+  ring --> widen["extend a region<br/>that cut a character"]
+  widen --> main["main<br/>automaton"]
+  widen --> pv["percent view<br/>automaton"]
+  widen --> jv["JSON view<br/>automaton"]
+  main --> match{"match<br/>ends here?"}
+  pv --> match
+  jv --> match
+  match -- "yes" --> region["add region: widen to<br/>characters, merge"]
+  match -- "no" --> fin
+  region --> fin["finalize bytes now<br/>out of reach"]
+  fin --> emit["emit Text and<br/>Token segments"]
+  emit --> more{"more bytes<br/>in chunk?"}
+  more -- "yes" --> byte
+  more -- "no" --> cap["OutputCap: add<br/>whole segments"]
+  cap --> done["end of stream: UTF-8<br/>check, else re-mask, re-cap"]
+```
+
+The pieces, in `src/masking/Masker.ts` and its helpers:
+
+- **Automata.** `build` splits every pattern of every secret into three
+  byte-level Aho-Corasick automata (`src/masking/automaton.ts`): one for the
+  output as is, one for the percent-decoded view, one for the JSON-unescaped
+  view. Matching is linear in the input whatever the patterns are, and each
+  state reports the longest pattern ending there and its labels (several
+  secrets may share a value).
+- **Decoded views** (`src/masking/views.ts`). Each view decodes the byte
+  stream and remembers, for every decoded byte, the span of input bytes it
+  came from, so a match in a view becomes a region over the escapes that
+  produced it.
+- **Hold-back.** A byte is final once no later match can start at or before
+  it. `reach` is 3 (UTF-8 widening) plus the largest of: the longest main
+  pattern, `3 × longest percent pattern + 3`, and `6 × longest JSON pattern +
+  36`. The stream keeps the last `reach` bytes in a ring and releases
+  position `q` when position `q + reach` has arrived (`finalizeUpTo`). The
+  decision for each byte depends only on the bytes seen, never on chunk
+  boundaries, so any chunking gives the same output as masking the whole
+  stream at once (S3).
+- **Regions and tokens.** Overlapping or adjacent matches of any form or
+  secret merge into one region; the region becomes one token per distinct
+  label in it, left to right, so no byte of any match survives.
+- **Whole characters.** A region that would start or end inside a UTF-8
+  character (a byte window can) is widened by up to 3 bytes on each side to
+  whole characters, so masking valid UTF-8 keeps it valid (S2).
+- **Token safety** (`src/masking/tokens.ts`, `trimForTokens`). The output is
+  unmatched input plus tokens, so a pattern must never be completable by the
+  bytes of a neighbouring token. Pattern edges that equal a token's head or
+  tail are stripped; a pattern that would contain or lie inside a token is a
+  collision. A collision in a required form refuses the run
+  (`SecretCollidesWithMaskToken`); in an extra form it is dropped.
+- **Mask, then cap** (S4). The cap (`OutputCap`, `src/masking/cap.ts`, 16 KiB
+  per stream) only ever sees finished segments. A token that does not fit is
+  dropped whole; text is cut at a character boundary. After the cap is hit,
+  further output is drained and discarded unmasked (it is never emitted).
+- **Invalid UTF-8.** A tool result needs a string. If the capped bytes are not
+  valid UTF-8, `OutputCollector.end` (`src/runner/output.ts`) decodes them
+  lossily and then masks and caps the text *again*, because a U+FFFD could
+  complete a value that itself contains U+FFFD.
+
+### 5.3 Limits and refusals
+
+`refuseUnmaskable` runs before any pattern is built: a label must match
+`LABEL_PATTERN`; a value must be at least 8 code points
+(`MIN_MASKABLE_LENGTH`); at most 16 KiB per value and 32 KiB for all values of
+one run (`MAX_MASKABLE_VALUE_BYTES`, `MAX_MASKABLE_TOTAL_BYTES`). The size
+limits exist because building the matcher costs roughly 15 ms per KiB of value,
+synchronously, on the server's only thread (comment on `SecretTooLargeToMask`).
+The runner maps each refusal to `UnmaskableSecret`, which names the secret.
+
+What masking cannot catch is listed in security.md; in short, any
+transformation not in the table above (base32, reversal, compression, stacked
+encodings, hex with separators), and any copy shorter than 16 bytes.
+Non-sensitive values shorter than 8 characters, and `SECRETS_PASS_ENV`
+values, are not masked at all.
+
+## 6. Secret intake
+
+`secret_request` lets the agent ask the user for a secret it needs, without
+the value ever passing through the model. The user types it into one of two
+forms, chosen from the client's declared capabilities (`channelFor` in
+`src/mcp/intake/capabilities.ts`):
+
+- **`app`** when the client declares the MCP Apps extension
+  (`io.modelcontextprotocol/ui`) with the MIME type
+  `text/html;profile=mcp-app`: a form rendered inside the chat.
+- **`url`** otherwise, when the client declares URL-mode elicitation: a link
+  to a page served by `secrets` on `127.0.0.1`.
+- **`none`**: no session is created and no provider call is made; the tool
+  returns fixed instructions for adding the item in 1Password by hand.
+
+Form-mode elicitation is never used to collect a value (I8); it is used only
+for the yes/no overwrite approval.
+
+### 6.1 The `secret_request` handler
+
+`makeRequestHandler` in `src/mcp/intake/request.ts`, in order:
+
+1. `parseRequestArgs` (`src/mcp/intake/args.ts`): `name`, `fields` (default
+   `["value"]`, at most 16, distinct) and a non-empty `reason` (at most 1000).
+   Any other key, including any attempt to set sensitivity, is refused: the
+   user decides that in the form (S5). The arguments are parsed by hand,
+   never Schema-decoded, so no error can quote them.
+2. `chooseChannel`.
+3. The pending cap: at most 8 sessions (`MAX_PENDING_INTAKES`, I1).
+4. `checkOverwrite` (I6): a metadata-only `provider.exists`. If the secret
+   exists, a metadata-only `provider.list` names the item's other known fields
+   (`removedFields`), and the user is asked through the form-mode approval
+   whether the form may replace the item (`renderOverwritePrompt`). Any answer
+   but an explicit yes ends the call with the secret untouched.
+5. `createSession` (`IntakeSessions.create`), with `overwrite` only if
+   approved.
+6. Present the session: `presentApp` or `presentUrl` (below).
+
+### 6.2 MCP App channel
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant M as Model
+  participant H as MCP host
+  participant F as App iframe (form)
+  participant S as secrets mcp
+  participant P as 1Password (op)
+
+  M->>H: secret_request(name, fields)
+  H->>S: secret_request
+  S->>S: create session
+  S-->>H: pending + _meta token
+  Note over H: I5: _meta kept<br/>from the model
+  H-->>M: pending (no token)
+  H->>S: resources/read
+  S-->>H: App HTML
+  H->>F: render iframe
+  F->>H: ui/initialize
+  H-->>F: result (origin pinned)
+  H->>F: tool-result with _meta
+  F->>F: mount form
+  Note over F: user types
+  F->>H: secret_submit(token, fields)
+  H->>S: secret_submit
+  S->>S: validate (S5, S9)
+  S->>P: op item create (stdin)
+  P-->>S: ok
+  S-->>H: stored
+  H-->>F: stored
+  F->>H: ui/message: name, outcome
+  H-->>M: user stored NAME
+```
+
+- `presentApp` returns immediately with `status: "pending"`. The session,
+  token included, travels only in the result's `_meta["secrets/intake"]`
+  (`secretRequestResultMeta`), never in `content` or `structuredContent`,
+  which core MCP lets clients show to the model (I5). The MCP Apps
+  specification says hosts keep `_meta` out of model context; it does not
+  require it, which is why security.md lists the host as out of scope.
+- `secret_submit` is declared with `_meta.ui.visibility: ["app"]`, so hosts
+  hide it from the model. It also requires the token, since a host might not
+  enforce visibility. Its arguments are parsed by hand (`parseSubmitArgs`);
+  every malformed shape gets one fixed answer, and unknown, used, expired and
+  cancelled tokens are indistinguishable (I5).
+- The App never makes requests of its own; everything goes through the host
+  by `postMessage`. Its document carries a `<meta>` CSP that allows exactly
+  its one script and one style by hash and `connect-src 'none'`
+  (`scripts/build-ui.ts`). The resource declares no `ui.csp`, so the host
+  applies its most restrictive default (`intakeAppResourceMeta`).
+- The bridge (`src/ui/mcp/bridge.ts`) is a small hand-written implementation
+  of the MCP Apps `postMessage` protocol. It accepts messages only from
+  `window.parent`; after the `ui/initialize` handshake it pins the host's
+  origin and accepts and addresses messages only to it; it accepts nothing
+  but responses before the handshake; it never logs. See
+  [11](#11-decisions-and-trade-offs) for why it is not the SDK.
+- Only the first `tool-result` counts; a later one cannot swap the session.
+- When the form reaches `stored` or `cancelled`, it tells the conversation
+  through `ui/update-model-context` and `ui/message` with fixed wording: the
+  secret's name and the outcome, nothing else.
+
+### 6.3 Localhost channel
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant M as Model
+  participant C as MCP client
+  participant S as secrets mcp
+  participant B as Browser tab
+  participant P as 1Password (op)
+
+  M->>C: secret_request
+  C->>S: secret_request
+  S->>S: session, listener
+  S->>C: URL elicitation
+  Note over C: URL shown to<br/>the user only
+  C->>B: user opens link
+  C-->>S: accept
+  B->>S: GET /s/TOKEN
+  S-->>B: page + page key
+  Note over B: user types
+  B->>S: POST hello (c1)
+  S-->>B: ready + proof
+  B->>B: verify proof
+  B->>S: POST submit (c2, fields)
+  S->>P: op item create (stdin)
+  P-->>S: ok
+  S-->>B: stored + proof
+  S-->>C: stored (within wait)
+  S->>C: elicitation complete
+  C-->>M: stored
+```
+
+- `presentUrl` gets the URL from `IntakeServer.urlFor`, which starts the
+  listener if needed. The URL contains the token, so it is `Redacted` and
+  goes only into the URL-mode elicitation, which the client shows to the
+  user.
+- The elicitation waits until the session's expiry. A decline, cancel,
+  timeout, failure or an interrupted tool call cancels the session.
+- After an accept, the call waits for the outcome for at most
+  `SECRETS_INTAKE_WAIT_SECONDS` (default 45, at most 50, below common 60-second
+  tool-call timeouts), then returns `pending`. The session lives on either
+  way, and a background fiber sends `notifications/elicitation/complete` when
+  it ends.
+
+### 6.4 The session state machine
+
+`src/intake/IntakeSessions.ts`. A session is created pending and ends in
+exactly one outcome.
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: create
+  pending --> pending: invalid or unavailable
+  pending --> stored: store ok
+  pending --> exists: already exists
+  pending --> cancelled: cancel or shutdown
+  pending --> expired: TTL elapsed
+  stored --> [*]
+  exists --> [*]
+  cancelled --> [*]
+  expired --> [*]
+```
+
+`cancelled` covers the user's Cancel in either form, a URL elicitation that
+is declined, cancelled, times out or fails, a `secret_request` call
+interrupted while its URL prompt is open, and the server shutting down.
+
+- **Identity.** The token is 32 bytes from the platform CSPRNG
+  (`SecureRandom.layerWebCrypto`), unpadded base64url (43 characters).
+  Sessions are indexed by SHA-256 of the token, so a lookup hashes the
+  candidate first and compares digests with `timingSafeEqual`; candidates over
+  256 characters hash a fixed dummy (`src/intake/token.ts`).
+- **Single use.** The first successful store ends the session.
+- **Retry without retention.** A submit that fails validation, or whose store
+  is `unavailable` (a locked password manager, say), leaves the session
+  pending so the user can correct or retry. The value is not kept; the page
+  sends it again.
+- **Serialized submits.** Each session has its own one-permit semaphore;
+  `submit` re-checks `pending` and the expiry under it, so two concurrent
+  submits can never both store. Expiry and cancellation take the same lock, so
+  they wait for an in-flight store. `submit` and `cancel` are uninterruptible:
+  a store that started is always recorded, even if the HTTP client goes away.
+- **Indistinguishable endings.** An ended session is removed from the index
+  at once, so an unknown, expired, used or cancelled token takes the same path
+  (a hash-indexed miss) and gets the same answer (I5).
+- **Validation** (`src/intake/validate.ts`, `validateSubmission`). The
+  submitted keys must equal the session's fields; each entry is exactly
+  `{ value: string, sensitive: boolean }`; a value is non-empty, at most 16384
+  code units, without NUL or unpaired surrogate (S9), and at least 8 code
+  points when the user marked it sensitive (S5). Problems are fixed codes per
+  field name (`required`, `too_long`, `invalid_characters`, `too_short`,
+  `unexpected`); a key that is not even a valid field name is never echoed.
+- **Store.** The sink is `sinkLayer` in `cli/layers.ts`: the guarded
+  `SecretProvider.put`, so the store takes the per-user lock only once the
+  user has submitted, never while they type. `SecretAlreadyExists` becomes
+  `exists`; every other failure becomes `unavailable`, whose cause is never
+  logged.
+
+**Listener lifetime** (`src/intake/IntakeServer.ts`, I7). The localhost
+server starts on the first `urlFor` and stays bound until the latest expiry
+of every URL it has handed out, answering `gone` for ended sessions; then it
+stops. It deliberately does not stop when the last session ends: a page left
+open would otherwise talk to whatever process binds the freed port next. A
+later request starts it again on a new ephemeral port. After binding, the
+reported address is checked to be `127.0.0.1` with a real port, or the server
+closes and fails.
+
+### 6.5 The localhost HTTP handler
+
+`makeHandler` in `src/intake/http.ts` is one handler with no router. Every
+request goes through the same checks in a fixed order:
+
+```mermaid
+flowchart TD
+  req(["request"]) --> h{"Host exactly<br/>127.0.0.1:PORT?"}
+  h -- "no" --> r403a["403"]
+  h -- "yes" --> p{"one of<br/>our 3 paths?"}
+  p -- "no" --> r404["404"]
+  p -- "yes" --> m{"method?"}
+  m -- "other" --> r405["405"]
+  m -- "GET" --> nav{"top-level<br/>navigation?"}
+  nav -- "no" --> r403b["403"]
+  nav -- "yes" --> page["page, or<br/>gone page"]
+  m -- "POST" --> post{"same origin,<br/>JSON, size ok?"}
+  post -- "no" --> r4xx["403, 415,<br/>400 or 413"]
+  post -- "yes" --> body{"body<br/>well formed?"}
+  body -- "no" --> r400["400"]
+  body -- "yes" --> sess{"session<br/>pending?"}
+  sess -- "no" --> gone["404 gone"]
+  sess -- "yes" --> act["answer<br/>with proof"]
+```
+
+Why the order matters: each step refuses on less information than the next,
+and session state is consulted last. A request not addressed to us (DNS
+rebinding uses another Host name; `localhost` is refused too), not on one of
+our paths, or not from our own origin is refused before its token is looked
+up. Such a request therefore learns nothing about any session, and a real,
+ended or unknown token are told apart only after every header check has
+passed (I3, I5).
+
+Details worth knowing:
+
+- Step 1 inspects what the platform adapter normalizes away: on Node, the raw
+  request-target and duplicate `Host`/`Origin`/`Content-Type`/`Content-Length`
+  headers; on Bun, the absolute `Request.url`. Any other request source is
+  refused.
+- Step 2 accepts exactly `/s/<token>`, `/s/<token>/hello` and
+  `/s/<token>/cancel`: no query string, no trailing slash, token characters
+  `[A-Za-z0-9_-]` only. Step 3 allows `GET` and `POST` on the page path and
+  only `POST` on the other two; everything else is a 405 with `Allow`.
+- A `GET` does not consume the token. `Sec-Fetch-Site: cross-site` is allowed
+  on `GET`, because the user follows the link from a chat client.
+- A `POST` needs `Origin` exactly `http://127.0.0.1:PORT` (missing and `null`
+  are refused) and `Content-Type: application/json`, so a cross-site HTML form
+  cannot send one without a CORS preflight, and `OPTIONS` is a 405.
+- Every response, including errors, carries `Cache-Control: no-store`,
+  `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, same-origin COOP and CORP, and a CSP with a fresh
+  per-response nonce, `connect-src 'self'`, `form-action 'none'` and
+  `frame-ancestors 'none'` (I4). No CORS headers, ever.
+- Platform bounds back the handler up (`LISTEN` in
+  `src/intake/IntakeListener.ts`): 30-second idle timeout, 16 KiB of headers,
+  a 2 MiB body backstop.
+- Nothing in this handler logs, and no response contains a submitted value,
+  the token or the page key.
+
+### 6.6 The page authenticates the server
+
+The localhost page must not send values to anything but the live server, even
+after `secrets` has exited and another process has taken its old port (I10).
+The protocol is in `src/intake/proof.ts` (server) and `src/ui/proof.ts` with
+`src/ui/local/protocol.ts` (page):
+
+- Each session has a 256-bit **page key**. The server embeds it only in the
+  page it serves, in a JSON data block that the page script reads once and
+  removes, then imports as a non-extractable, verify-only WebCrypto HMAC key.
+  It never appears in a URL, a log or a tool result.
+- Every reply that reports an outcome carries
+  `proof = base64url(HMAC-SHA-256(key, "secrets-intake/v1" LF purpose LF challenge LF result))`,
+  where the purpose is `hello`, `submit` or `cancel`, the challenge is 32
+  fresh random bytes the page chose for that request, and the result is
+  `ready`, `stored`, `exists`, `unavailable`, `cancelled` or `invalid:` with
+  the sorted `field=problem` pairs.
+- **Submit**: the page first posts `/hello` with a fresh challenge. Unless a
+  200 `{status: "ready", proof}` verifies, it sends nothing: a network error
+  or a wrong proof is `NotRunning`; a `gone` reply is `Gone`. Only then does
+  it unwrap the values (`toWireFields` is passed as a thunk) and post the
+  submit with a second fresh challenge. A reply whose status, body and proof
+  do not all agree is `Unconfirmed`: the values may have arrived, and the page
+  says it could not confirm the store, never that nothing was stored.
+- `gone` replies carry no proof, because proving them would require telling
+  unknown tokens apart from ended ones (I5).
+
+Binding purpose, challenge and result into the message means a proof for one
+request is useless for another, so a listener that echoes or replays can
+neither collect values nor make the page claim an outcome.
+
+### 6.7 One form, two hosts
+
+The form is one Effect UI component, `IntakeForm` (`src/ui/IntakeForm.ts`,
+with its definition, checks and view in `src/ui/form/`). Both documents mount
+it with `mountIntake` (`src/ui/browser/mount.ts`). What differs between the
+two hosts is only:
+
+| | Localhost page | MCP App |
+|---|---|---|
+| Entry | `src/ui/local/main.ts` | `src/ui/mcp/main.ts` |
+| Where the props come from | JSON data block written by `renderLocalPage` | `_meta["secrets/intake"]` of the relayed tool result |
+| `hostLayer` submit | `submitWithProof` over `fetch` to its own URL | `tools/call secret_submit` through the bridge |
+| `hostLayer` cancel | `cancelWithProof` (`POST /cancel`) | `secret_submit` with `cancel: true` |
+| Server authentication | HMAC proofs (I10) | none (no HTTP; the host relays) |
+| CSP | response header with per-response nonce | `<meta>` with script and style hashes |
+
+Shared behaviour (I9, S5): every typed value is `Redacted` in the Model, in
+messages and in Command arguments, and is unwrapped only to fill its own
+`<input>` and in the host's submit. Values are dropped after any final
+outcome and on `pagehide`, but kept on `visibilitychange` so the user can
+switch to their password manager to copy a value. Every field starts as
+"Secret" (masked, at least 8 characters); the user can untick it for a
+username. Agent-written text (name, field names, reason) is rendered only as
+text, with control and bidi characters replaced by U+FFFD (`src/ui/form/text.ts`).
+For an overwrite, the form repeats that the whole item is replaced and lists
+the fields known to be removed.
+
+**The build step.** `scripts/build-ui.ts` bundles the two entries with
+`Bun.build` (browser target, `production` conditions, IIFE, minified),
+inlines the stylesheet, and writes `src/ui/generated/assets.ts`
+(git-ignored) with three strings: `STYLES`, `LOCAL_SCRIPT` and
+`MCP_APP_HTML`. The server imports them through `src/ui/index.ts`, so the
+compiled binary embeds both documents and reads no file at runtime. The build
+refuses bundles that could close their inline element early, that mention
+`eval`, storage, cookies, history state or `window.name` writes, or (for the
+App) that make requests of their own. It also records a hash over every input
+file and the Bun version (`scripts/ui-source-hash.ts`); the unit suite
+(`src/ui/assets.test.ts`) and the release build fail on stale output. Every
+package script that needs the documents runs `build:ui` first.
+
+## 7. The provider abstraction
+
+### 7.1 The interface
+
+`SecretProviderService` in `src/provider/SecretProvider.ts`:
+
+| Member | Contract |
+|---|---|
+| `list` | Metadata only, sorted by name: names, fields with a sensitivity hint (may be empty), last change. Makes no call that returns a value (S8). |
+| `exists(name)` | Metadata only (S8). |
+| `resolve(ref)` | The value of one field, `Redacted`, and whether it is sensitive. The only value-returning operation; called only after approval (C2). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`. |
+| `put(name, fields, { overwrite })` | Store; values reach the backend over stdin, never argv (S6). Without `overwrite`, an existing name fails with `SecretAlreadyExists` (I6). |
+| `childEnvDenylist` | The provider's own environment variable names or `PREFIX_*` patterns; stripped from every child and refused as injection targets or pass-through names (X3). |
+
+Every provider re-validates its inputs at the boundary (`checkName`,
+`checkRef`, `checkPutFields`), because a branded type can be forged with a
+cast (P2, P3). Errors carry fixed text and validated names only.
+
+The contract every provider must meet is executable: `test/support/provider-contract.ts`
+is one suite run against the in-memory provider, 1Password through a fake
+`op`, and (opt-in, `SECRETS_LIVE_OP=1`) the real `op`. For a CLI-backed
+provider it also proves from the recorded argv that `list` and `exists` make
+only metadata calls (S8), that no canary ever appears in argv (S6), and that
+hostile input is rejected before any call (P2, P3).
+
+### 7.2 How 1Password maps onto it
+
+`src/provider/onepassword/OnePassword.ts` and the pure mapping in
+`src/provider/onepassword/mapping.ts`:
+
+- **A secret is an item** titled `NAME` in the one configured vault. Items
+  whose title is not a valid secret name are invisible. Two items with the same
+  title make the name unusable: `resolve` and `put` fail with
+  `SecretAmbiguous` (P5); `list` shows the first and logs a warning.
+- **A field is a field label.** `NAME.field` looks up the field labelled
+  exactly `field`. `NAME` means the field `value`; on an API Credential or
+  Password item without a `value` field it falls back to the category's
+  primary secret (`credential`, `password`; `labelsToTry`).
+- **Sensitivity** comes from the field type: `STRING`, `EMAIL`, `URL`,
+  `PHONE`, `DATE`, `MONTH_YEAR`, `MENU`, `ADDRESS` and `REFERENCE` are not
+  sensitive; every other type, including unknown ones, is (fail closed).
+- **Listing hints without reading.** `op item list` returns no fields, so
+  `put` writes one tag per field, `secrets/field/<name>/<concealed|text>`,
+  and listing reads those tags. Items made by hand have no tags; their hints
+  come from the category (Login and Database: `username`, `password`; API
+  Credential and Password: `value`). Hints can be wrong; `resolve` is
+  authoritative.
+- **Creating.** `categoryForShape` picks the category: `username` (text) plus
+  `password` (concealed) is a Login; a single concealed `value` is an API
+  Credential using its built-in `credential` field; anything else is a Secure
+  Note with custom fields. The item is sent as a JSON template on stdin to
+  `op item create -`, with the tags in `--tags`.
+- **Overwriting** (I6) edits the existing item in place
+  (`op item edit <id>` with the template on stdin), so 1Password keeps the
+  previous version in its history. The template replaces the item's fields,
+  so fields the form did not ask for are removed; non-hint tags are kept.
+
+Which `op` calls are made:
+
+| Operation | `op` invocations | Returns values? |
+|---|---|---|
+| `list`, `exists` | `op item list --vault V --format json` | no |
+| `resolve` | the listing, then `op item get --vault V --format json --reveal --fields label=F -- ID` (once per label tried) | yes |
+| `put` (new) | the listing, then `op item create --vault V --tags=... -- -` | stdout may echo values: drained unread |
+| `put` (overwrite) | the listing, then `op item edit --vault V --tags=... -- ID` | stdout drained unread |
+
+How argv is built so that values and agent strings cannot misbehave in it:
+there is exactly one place that builds `op item` argv (`itemCommand`). It
+always appends `--vault <configured vault>` (P1). Positional arguments are only
+item IDs taken from `op`'s own output and checked against `OP_ITEM_ID_PATTERN`
+(26 lowercase alphanumerics), or `-`, and always follow `--` (P3).
+Agent-derived strings appear only as flag values, and only after validation
+(field names in `label=F`). Values go only to stdin, inside a `Redacted`
+template (S6).
+
+`src/provider/onepassword/OpCli.ts` runs `op`:
+
+- It inherits the server's environment (it needs its own credentials) plus
+  `OP_CACHE=false`, so `op` does not start its background cache daemon, which
+  would outlive the call; the guard's sweep kills anything that does survive.
+- stdout is capped at 32 MiB and stderr at 64 KiB while streaming; exceeding
+  either kills `op`.
+- stderr is only classified into a fixed category (`classifyStderr`:
+  not signed in, vault not found, item not found, field not found, failed)
+  and then dropped, because it can contain values.
+- Each call has a 30-second timeout (`OP_CALL_TIMEOUT_MS`). `op` leads its own
+  process group; on timeout or interruption the group gets `SIGTERM`, then
+  `SIGKILL` after 1 second.
+- JSON output is decoded with Schemas whose errors are never surfaced
+  (`decodeJson` maps any failure to "unexpected output from the 1Password
+  CLI"), because a `SchemaError` can quote its input.
+
+### 7.3 Adding another password manager
+
+What a new provider needs, judging from the seams in the code:
+
+1. A module under `src/provider/<name>/` implementing `SecretProviderService`
+   with metadata-only `list`/`exists`, a value-returning `resolve`, and a
+   `put` that never puts values in argv; plus a list of its own environment
+   variables, pure and Effect-free, for `childEnvDenylist`.
+2. Passing the shared provider contract suite against a fake of its CLI that
+   records argv.
+3. Wiring in `src/cli/layers.ts` (the provider layer) and `src/cli/config.ts`
+   (its vault/scope setting and its reserved names for `SECRETS_PASS_ENV`).
+4. Process hardening: `cli/startup.ts` currently passes 1Password's
+   `isOnePasswordVariable` and `isOnePasswordCredential` to `hardenProcess`;
+   another provider's credential variables would need to be scrubbed too.
+5. User-facing text that names 1Password: the overwrite prompt's history
+   sentence (`OVERWRITE_REPLACES_TEXT`), the no-channel guidance
+   (`messages.noChannel`), the guard's refusal texts and the README.
+
+Since there is deliberately no setting that selects the provider (P4), adding
+a second one also means deciding how a user chooses it.
+
+## 8. Cross-cutting concerns
+
+### 8.1 Errors
+
+- **Tagged errors with fixed text.** Errors are `Schema.TaggedError` classes
+  whose `message` getter assembles fixed text plus, at most, validated names
+  (`src/domain/errors.ts`, `src/runner/errors.ts`, `src/intake/errors.ts`,
+  `InvalidRunInput`). Fields are never called `name` (it would shadow
+  `Error.name`). No error carries a value, a raw provider buffer or agent free
+  text (S6).
+- **Tool errors** are assembled in one place (`src/mcp/errors.ts`):
+  `SecretsToolError` for the Toolkit tools, with the suffix `. Nothing was
+  run.` or `. Nothing was stored.` where it holds, so the agent never has to
+  guess whether to retry. The intake tools return `CallToolResult`s with
+  `isError` and fixed texts (`src/mcp/intake/messages.ts`).
+- **Schema errors are never surfaced.** An Effect `SchemaError` message can
+  quote the input it failed on, and inputs here are secret values, agent text
+  or provider output. So: the intake tools parse raw arguments by hand; the
+  approval round trip avoids `McpServer.elicit`; `op` output decoding maps any
+  failure to one fixed message; `parseJsonBytes` swallows `SyntaxError` (V8
+  quotes the input in it); the UI's `decodeSession` returns `None` without a
+  reason.
+- **Defects.** Handlers that could fail unexpectedly catch the whole cause
+  and return fixed text without logging the cause (`secret_request`,
+  `secret_submit`, the HTTP handler's bare 500, `Approval.ask`). Process-level
+  defects are reported by `startup.ts` with the error's class name only.
+
+### 8.2 Logging
+
+Effect's logger writes to stderr (`References.LogToStderr`, `consolePretty`
+without colours, set in `cli/main.ts`); stdout is the protocol's. Log lines
+carry fixed text and non-secret identifiers: the vault at startup, a not-approved
+reason, intake session numbers (a process-local counter, not the token) and
+their outcomes. The HTTP handler and the browser code never log. The e2e
+harness scans every byte of stderr for canaries on every test (S1).
+
+### 8.3 Limits and defaults
+
+From `src/domain/limits.ts` unless another file is named:
+
+| Limit | Value | Invariant |
+|---|---|---|
+| Shortest sensitive value | 8 code points | S5 |
+| Largest maskable value / all values of one run | 16 KiB / 32 KiB (UTF-8) | S5 |
+| Fields per intake session | 16 | I1 |
+| Removed fields listed for an overwrite | 64 | I6 |
+| `reason` length | 1000 code units | I9 |
+| Submitted value length | 16384 code units | I2 |
+| Localhost request body / headers | 1 MiB / 16 KiB | I3 |
+| Intake session lifetime | 600 s (1..1800) | I1 |
+| Pending intake sessions per process | 8 | I1 |
+| URL-mode wait before `pending` | 45 s (0..50) | none |
+| Approval timeout | 600 s (1..3600) | C1 |
+| `run` timeout | 120 s (1..1800) | X5 |
+| `run` output per stream, after masking | 16 KiB | X5, S4 |
+| `SECRETS_PASS_ENV` names | 32 | X7 |
+| Wait for the per-user lock | 60 s | X6 |
+| Runner sanity ceilings | 1 day, 64 MiB | X5 |
+| Arguments / argument length / cwd length / env bindings (`approval/request.ts`) | 64 / 4096 / 1024 / 32 | C3, X4 |
+| Approval prompt length (`approval/prompt.ts`) | 8000 characters | C3 |
+| Kill grace / drain grace (`runner/Runner.ts`) | 2 s / 500 ms | X5 |
+| Descendant sweep timeout (`process/reaper.ts`) | 3 s | X5, X6 |
+| `op` call timeout / stdout / stderr (`provider/onepassword`) | 30 s / 32 MiB / 64 KiB | S6 |
+| Intake token / page key / CSP nonce (`intake/token.ts`) | 256 / 256 / 128 bits | I1, I10, I4 |
+| App submit timeout (`ui/mcp/main.ts`) | 5 minutes | none |
+
+### 8.4 Node for tests, Bun for the binary
+
+The shipped binary runs on Bun; Vitest runs on Node. Code whose behaviour
+differs by runtime is kept behind seams:
+
+- `src/process/native.ts` loads `bun:ffi` lazily and returns `undefined` under
+  Node, so hardening, the stdout guard and the lock fail closed there (the
+  stdout guard falls back to patching streams). Anything that must be shown on
+  Bun (the source server, the runner's Bun checks, real `flock` and subreaper
+  probes) is spawned as a separate Bun process from the tests
+  (`test/support/bun.ts`).
+- `IntakeListener` is a port: Bun's HTTP server in `cli/layers.ts`
+  (`intakeListenerBun`), a Node listener in `test/support/intake/node-listener.ts`.
+  The HTTP handler inspects both platforms' raw request facts.
+- Modules whose platform code differs run their behavioural suites on both
+  (security.md, "How the tests enforce this").
+
+## 9. Testing and verification
+
+`bun run verify` runs, in order: a frozen-lockfile install; `check` (UI
+build, `tsc`, `oxlint`, `oxfmt`); the unit suite; the e2e suite against the
+source entrypoint; the e2e suite against the compiled binary; the release
+tooling tests; the red-team suites, the process ones also against the binary.
+
+| Layer | Where | What it shows |
+|---|---|---|
+| Unit and property | `src/**/*.test.ts` (next to the code), with `fast-check` | Each module's rules: masking against an independent leak scanner as oracle and for every chunking (S2, S3), prompt quoting round trips (C3), session lifecycles under `TestClock` (I1, I7), the dependency rule (`src/layering.test.ts`). |
+| Provider contract | `test/support/provider-contract.ts` | One suite for every provider (see [7.1](#71-the-interface)). |
+| End to end | `test/e2e/` with `test/support/e2e/harness.ts` | The real `secrets mcp` (source, or the binary with `SECRETS_BIN`) driven by the official `@modelcontextprotocol/sdk` client over stdio, with a fake `op` first on `PATH`. After every test: no canary in any known encoding on stdout or stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, every scripted elicitation answer was used, and every form-mode elicitation asked only for `approve` (I8). Fixtures that leak on purpose prove the checks can fail. |
+| Real browser | `test/e2e/intake.browser.test.ts`, `test/support/ui/` | Headless Chromium (playwright-core) against the real pages, with runtime guards that fail on storage, cookies, history state, `window.name`, `eval` or any foreign request (I9), and an echoing listener on the freed port (I10). |
+| Red team | `test/redteam/{core,intake,mcp,process}` | Tests written by reviewers who did not write the code: each finding's reproduction plus attacks the code withstood. |
+| Release | `test/release/`, `scripts/release-smoke.sh` | The install script and release tools; each built binary ignores `.env` and `bunfig.toml` (P6) and speaks MCP. |
+
+**From an invariant to its test.** Test titles start with the invariant IDs
+they cover (`it("S7: secrets_list returns names, ...")`), so
+`grep -rn "S7" src test` finds the proof. security.md's Proof column says
+which layer must show it.
+
+**What is not proven yet** (details in
+[Known gaps in the proof](security.md#known-gaps-in-the-proof)): nothing has
+run against a real `op` or 1Password account; no real MCP client, MCP Apps
+host or URL-elicitation client has been used, so how hosts render the prompt
+and treat `_meta` is unverified; all tests ran on Linux, so the macOS
+hardening and stdout-guard paths have never executed; neither CI workflow has
+run.
+
+## 10. Build and release
+
+```mermaid
+flowchart TD
+  tag(["tag vX.Y.Z"]) --> verify["verify: bun run verify<br/>(Linux and macOS)"]
+  subgraph build["build (Linux)"]
+    ui["build-ui.ts"] --> compile["compile 4 targets<br/>pinned Bun runtimes"]
+    compile --> strip["strip stale darwin<br/>signatures"]
+  end
+  subgraph sign["sign (macOS)"]
+    cs["codesign ad hoc,<br/>hardened runtime"] --> sums["write SHA256SUMS"]
+  end
+  verify --> ui
+  strip --> cs
+  sums --> smoke["smoke test<br/>each platform"]
+  smoke --> attest["provenance<br/>attestation"]
+  attest --> draft(["draft release"])
+  draft --> install["install.sh:<br/>checksum, --version"]
+```
+
+- **Local build.** `bun run build` runs `build:ui` and then
+  `bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-tsconfig --no-compile-autoload-package-json src/bin.ts --outfile dist/secrets`.
+  Without those flags a compiled Bun executable loads `.env` and `bunfig.toml`
+  from its working directory at startup: a `.env` could switch the vault and
+  a `bunfig.toml` `preload` would run code inside the server before hardening
+  (P6).
+- **Release build** (`scripts/release-build.ts`). Reads the version from
+  `src/version.ts` and requires `package.json` and the tag to agree; rebuilds
+  the UI and checks its source hash before and after compiling; requires the
+  running Bun to be the pinned build (fatal with `--tag`); compiles four
+  targets (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`) with the
+  same flags as `bun run build` (checked against `package.json`), each
+  against a Bun runtime downloaded from the official release and verified
+  against `scripts/bun-runtimes.sha256` (`scripts/bun-runtimes.ts`), never one
+  the compiler downloads itself. On Linux a stale darwin signature (the Bun
+  runtime's own, which does not cover our code) is stripped
+  (`scripts/macho.ts`) and an `UNSIGNED` file is written instead of
+  `SHA256SUMS`. The binary for the build machine's own platform must report
+  the version.
+- **Signing** (`scripts/release-sign.ts`, macOS). Each darwin binary is signed
+  ad hoc with the hardened runtime and `scripts/entitlements.plist`, verified
+  with `codesign --verify --strict` and by `scripts/macho.ts`; only then is
+  `SHA256SUMS` written over the final files. The binaries are not notarized.
+- **Release workflow** (`.github/workflows/release.yml`): `verify` (the CI
+  workflow) → `build` (Linux, also checks the build changed no tracked file)
+  → `sign` (macOS) → `smoke` (each binary on its own platform:
+  `scripts/release-smoke.sh` checks `--version`, an MCP handshake and
+  `tools/list` with only JSON-RPC on stdout, and that `.env` and `bunfig.toml`
+  in the working directory are ignored) → `attest` (GitHub build provenance)
+  → a **draft** release that a maintainer publishes.
+- **Install** (`scripts/install.sh`). Picks the asset for the machine,
+  downloads it and `SHA256SUMS`, refuses on a mismatch or when no checksum
+  tool exists, runs the binary with `--version`, and moves it to
+  `~/.local/bin/secrets` without sudo, replacing only an earlier `secrets`
+  binary. The script body is one function called on the last line, so a
+  truncated download runs nothing.
+
+Supply-chain measures: exact dependency versions and a 14-day minimum
+release age for packages (`bunfig.toml`, with a dated, per-version exception
+list for Effect 4.2.0, its platform packages, `ws` and `undici`, which a
+red-team test turns into a failure after it expires); GitHub Actions pinned by commit SHA; Bun
+installed in CI from a pinned, hash-verified download
+(`scripts/ci-install-bun.sh`) rather than `oven-sh/setup-bun`; least-privilege
+job permissions; untrusted values (the tag name) passed through `env`, never
+interpolated into `run:`; the generated UI documents tied to their sources by
+hash. Bun's checksum file itself is not GPG-verified (security.md).
+
+## 11. Decisions and trade-offs
+
+| Decision | Rejected alternative | Why |
+|---|---|---|
+| No reveal tool; `run` is the only way to use a value. | A tool that returns a value "for the agent to use". | The model is assumed prompt-injected; anything it can read it can leak. Using without reading is the whole point (S7). |
+| Every `run` prompts; no approval caching (C5). | "Always allow this command" or a time-boxed grant. | A cached grant approves future requests the user has not seen. Cost: one prompt per run. |
+| The prompt is refused when too long, never truncated (C3). | Showing the first N characters. | A truncated prompt approves text the user did not see. |
+| A denylist for env names, next to the prompt (X4). | An allowlist. | Legitimate names are arbitrary (`GITHUB_TOKEN`, `STRIPE_KEY`, `DATABASE_URL`). The denylist is a safety net; the prompt, which names every variable, is the control. |
+| Minimal child environment (X7). | Inheriting the server's environment. | MCP hosts often start servers with the user's whole shell environment (cloud keys, `SSH_AUTH_SOCK`); the prompt would not show those. Extra names are the user's explicit `SECRETS_PASS_ENV`. |
+| Overwrite replaces the whole item, edited in place (I6). | Merging the typed fields into the item. | `secret_request` stays metadata-only (S8), and metadata cannot list every field of a hand-made item, so a merge could not know what it keeps. A full template on stdin is one `op item edit`; the prompt and the form say that other fields are removed, and 1Password's history keeps the old version. |
+| Hand-written MCP Apps bridge (`src/ui/mcp/bridge.ts`). | `@modelcontextprotocol/ext-apps`. | Its transport logs every message with `console.debug`, which would put a `tools/call` carrying the values into the host's devtools console; it also pulls in the MCP SDK and a schema library. The form needs six methods. |
+| Intake tools registered with raw `McpServer.addTool`. | The Effect `Toolkit` used for `secrets_list` and `run`. | Toolkit arguments are Schema-decoded (a `SchemaError` can quote values), and Toolkit results cannot carry `_meta` (I5). |
+| A layering test (`src/layering.test.ts`). | A lint rule or path aliases. | It also checks two security closures (nothing but builtins before hardening; no server policy in the browser bundles), which a generic import rule cannot express. |
+| Refuse to start when hardening, the lock or `SECRETS_PASS_ENV` is not right. | Warn and continue. | Without hardening or the lock, approved commands could read the provider token; a silently dropped `SECRETS_PASS_ENV` name would change what commands get without the user noticing. Only protections whose absence exposes nothing (macOS `PT_DENY_ATTACH`) are warnings. |
+| One per-user lock across all servers (X6). | Per-server locking. | Children are not covered by the non-dumpable flag, so a command approved in one chat could otherwise read the `op` token of another chat's server. Cost: commands from different sessions take turns (60-second bound). |
+| Localhost listener kept until the latest URL expiry (I7). | Stopping when the last session ends. | A page left open would talk to whatever bound the freed port next. The HMAC proof (I10) is the second line. |
+| The user, not the agent, decides sensitivity (S5). | A `sensitive` argument on `secret_request`. | A non-sensitive value may be shorter than 8 characters, and a value that short is never masked; letting the agent choose would let it downgrade a password. The form starts every field as secret. |
+
+### Known limitations and future work
+
+- **Other password managers.** Only 1Password exists; see
+  [7.3](#73-adding-another-password-manager) for what a second provider
+  involves.
+- **`secrets console`.** Planned, not started: `src/cli/main.ts` has only the
+  `mcp` subcommand.
+- **Sandboxing the approved command.** The minimal environment is not a
+  sandbox (X7): the command runs as the user and can read the user's files,
+  start daemons outside the server's tree, or kill the server with `SIGKILL`.
+  security.md lists what survives that.
+- **Approval caching** is deliberately absent in v1 (C5).
+- **macOS** hardening is best effort and untested; there is no subreaper, so
+  only the process group is killed.
+- **Unverified against reality**: no real `op`, no real MCP client, no real
+  MCP Apps host (see [9](#9-testing-and-verification)).
+- **What the design does not protect** at all, by intent: an agent with its own
+  unsandboxed shell, what an approved command does with its secrets, transformed
+  leaks through output, look-alike intake pages, persuasion, a malicious host
+  and same-user malware. The full list is in
+  [security.md](security.md#what-this-does-not-protect-state-these-plainly-in-user-docs).
