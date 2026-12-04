@@ -1,7 +1,8 @@
 /**
  * The `run` handler in-process, with fakes for approval and the runner:
  * the order of operations (C2) and that what is shown is what runs (C4).
- * The real thing over MCP stdio is covered in test/e2e/run.test.ts.
+ * The real thing over MCP stdio is covered in test/e2e/run-approval.test.ts,
+ * run-prompt.test.ts and run-execution.test.ts.
  */
 import { NodeServices } from "@effect/platform-node"
 import { describe, expect, it } from "@effect/vitest"

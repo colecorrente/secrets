@@ -7,8 +7,10 @@
  * provider, masking, intake, approval, ui   <- domain only
  * runner            <- domain, masking
  * guard             <- domain, provider, runner
- * mcp               <- every module above (mcp -> ui only for the App contract)
- * cli               <- everything, including process
+ * mcp               <- domain, provider, intake, approval, ui, runner, version
+ *                      (ui only for the App contract; masking reaches mcp
+ *                      through runner, and cli wires in the guard)
+ * cli               <- every module but masking, including process
  * process           <- nothing of ours (OS-level code; only cli imports it)
  * version.ts        <- anyone; bin.ts imports cli only
  * ```
@@ -17,7 +19,7 @@
  * security, not only for structure:
  *
  * - `cli/startup.ts` runs before anything else is loaded (see "Process
- *   hardening" in AGENTS.md): everything it reaches imports no package but
+ *   lifecycle" in docs/design.md): everything it reaches imports no package but
  *   `node:` and `bun:` builtins, so no Effect code runs before hardening.
  * - The browser bundles (`ui/local/main.ts`, `ui/mcp/main.ts`) take from
  *   `domain/` only `guards`, `limits`, `patterns` and `unicode`, so server
@@ -43,11 +45,10 @@ const ALLOWED: Readonly<Record<string, ReadonlyArray<string>>> = {
   ui: ["domain"],
   runner: ["domain", "masking"],
   guard: ["domain", "provider", "runner"],
-  mcp: ["domain", "provider", "masking", "intake", "approval", "ui", "runner", "guard", "version"],
+  mcp: ["domain", "provider", "intake", "approval", "ui", "runner", "version"],
   cli: [
     "domain",
     "provider",
-    "masking",
     "intake",
     "approval",
     "ui",

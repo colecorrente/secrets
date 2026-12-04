@@ -4,12 +4,12 @@
  *
  *   bun scripts/build-ui.ts
  *
- * `bun run build`, `check`, `test` and `test:e2e` run it first, so the
- * compiled binary embeds the current documents (it imports the module; there
- * is no file read at runtime). The module also records every file the
- * bundler read, the Bun version and a hash over all of it (see
- * `ui-source-hash.ts`), which `src/ui/assets.test.ts` checks, so stale output
- * fails the unit suite.
+ * `bun run build`, `check` and every `test*` script that runs against the
+ * source run it first, so the compiled binary embeds the current documents
+ * (it imports the module; there is no file read at runtime). The module also
+ * records every file the bundler read, the Bun version and a hash over all of
+ * it (see `ui-source-hash.ts`), which `src/ui/assets.bun.test.ts` checks, so
+ * stale output fails the integration project.
  *
  * Safety checks here are string matching over the minified bundles: a cheap
  * first line that catches the obvious spellings (including string literals
@@ -28,7 +28,8 @@ import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 import { APP_ELEMENT_ID } from "../src/ui/ids.ts"
-import { repoRoot, uiSourceHash } from "./ui-source-hash.ts"
+import { repoRoot } from "./repo-root.ts"
+import { uiSourceHash } from "./ui-source-hash.ts"
 
 const out = join(repoRoot, "src/ui/generated")
 

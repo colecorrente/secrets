@@ -10,7 +10,7 @@
  * either is a credential or changes what `op` does with one.
  *
  * Pure and free of Effect: `cli/startup.ts` imports this module before
- * anything else is loaded (see "Process hardening" in AGENTS.md).
+ * anything else is loaded (see "Process lifecycle" in docs/design.md).
  */
 import { type EnvNamePattern, matchesEnvNamePattern } from "../../domain/env.ts"
 

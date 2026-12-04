@@ -24,7 +24,7 @@
  *    pinned, verified runtime for that platform (`--compile-executable-path`,
  *    scripts/bun-runtimes.ts), never one the compiler downloads itself.
  * 4. Every target is compiled with the same flags as `bun run build`
- *    (COMPILE_FLAGS below; `package.json` is checked to match). Standalone
+ *    (COMPILE_FLAGS in scripts/release-targets.ts, which both use). Standalone
  *    Bun executables otherwise load `.env` and `bunfig.toml` from the
  *    working directory at startup: a `.env` could change SECRETS_VAULT and
  *    a `bunfig.toml` `preload` runs code inside the server before hardening.
@@ -37,58 +37,21 @@
  *    targets, must report the version.
  */
 import { spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { hostBunIsPinned, verifiedRuntime } from "./bun-runtimes.ts"
 import { codeSignature, stripCodeSignature } from "./macho.ts"
-import { repoRoot, uiSourceHash } from "./ui-source-hash.ts"
-
-export const TARGETS = [
-  { name: "linux-x64", bun: "bun-linux-x64" },
-  { name: "linux-arm64", bun: "bun-linux-arm64" },
-  { name: "darwin-arm64", bun: "bun-darwin-arm64" },
-  { name: "darwin-x64", bun: "bun-darwin-x64" },
-] as const
-
-export const COMPILE_FLAGS = [
-  "--compile",
-  "--no-compile-autoload-dotenv",
-  "--no-compile-autoload-bunfig",
-  "--no-compile-autoload-tsconfig",
-  "--no-compile-autoload-package-json",
-] as const
-
-export const DARWIN_FILES = TARGETS.filter((t) => t.name.startsWith("darwin-")).map(
-  (t) => `secrets-${t.name}`,
-)
-
-export const outDir = join(repoRoot, "dist", "release")
-
-/**
- * Write SHA256SUMS for every target in `dir`, refusing (throws) unless every
- * darwin binary carries a signature that covers the whole file with
- * matching page hashes, and none is still the Bun runtime's (`bun`).
- */
-export const writeSums = (dir: string): string => {
-  for (const file of DARWIN_FILES) {
-    const sig = codeSignature(readFileSync(join(dir, file)))
-    if (!sig.signed || !sig.valid || sig.ident === "bun") {
-      throw new Error(`${file} is not validly signed; refusing to write SHA256SUMS`)
-    }
-  }
-  const lines = TARGETS.map((t) => `secrets-${t.name}`)
-    .sort()
-    .map((file) => {
-      const digest = createHash("sha256")
-        .update(readFileSync(join(dir, file)))
-        .digest("hex")
-      return `${digest}  ${file}\n`
-    })
-  writeFileSync(join(dir, "SHA256SUMS"), lines.join(""))
-  rmSync(join(dir, "UNSIGNED"), { force: true })
-  return lines.join("")
-}
+import { signDarwin } from "./release-sign.ts"
+import {
+  COMPILE_FLAGS,
+  DARWIN_FILES,
+  hostTarget,
+  outDir,
+  TARGETS,
+  writeSums,
+} from "./release-targets.ts"
+import { repoRoot } from "./repo-root.ts"
+import { uiSourceHash } from "./ui-source-hash.ts"
 
 const fail = (message: string): never => {
   console.error(`release-build: ${message}`)
@@ -111,17 +74,12 @@ const readVersion = (): string => {
   if (m?.[1] === undefined) return fail('src/version.ts has no VERSION = "x.y.z"')
   const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")) as {
     version?: string
-    scripts?: Record<string, string>
   }
   if (pkg.version !== m[1]) fail(`package.json version ${pkg.version} != src/version.ts ${m[1]}`)
-  const build = pkg.scripts?.build ?? ""
-  for (const flag of COMPILE_FLAGS) {
-    if (!build.split(/\s+/).includes(flag)) fail(`package.json "build" lacks ${flag}`)
-  }
   return m[1]
 }
 
-/** The same freshness check as src/ui/assets.test.ts, without Vitest. */
+/** The same freshness check as src/ui/assets.bun.test.ts, without Vitest. */
 const checkUiFresh = async (when: string): Promise<void> => {
   const path = join(repoRoot, "src/ui/generated/assets.ts")
   const mod = (await import(`${path}?t=${Date.now()}`)) as {
@@ -134,12 +92,6 @@ const checkUiFresh = async (when: string): Promise<void> => {
   if (mod.SOURCE_HASH !== uiSourceHash(mod.BUNDLED_FILES, Bun.version)) {
     fail(`UI assets are stale ${when}: the sources changed since build-ui ran`)
   }
-}
-
-const hostTarget = (): string | undefined => {
-  const os = process.platform === "linux" || process.platform === "darwin" ? process.platform : ""
-  const arch = process.arch === "x64" || process.arch === "arm64" ? process.arch : ""
-  return os && arch ? `${os}-${arch}` : undefined
 }
 
 const main = async () => {
@@ -189,7 +141,6 @@ const main = async () => {
   // darwin signatures (step 5).
   let unsigned: Array<string> = []
   if (process.platform === "darwin") {
-    const { signDarwin } = await import("./release-sign.ts")
     signDarwin(outDir)
   } else {
     for (const file of DARWIN_FILES) {

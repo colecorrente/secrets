@@ -23,7 +23,7 @@
  *    from the user database (not `$HOME`, so servers started with different
  *    environments agree): `~/.local/state/secrets` (Linux) or
  *    `~/Library/Application Support/secrets` (macOS). A process of the user
- *    can rename that one away (see AGENTS.md, "Process hardening").
+ *    can rename that one away (see docs/design.md, "Process lifecycle").
  *
  * The descriptor is opened read-only with O_DIRECTORY | O_NOFOLLOW,
  * close-on-exec (checked), and checked again with `fstat` (owner, mode,

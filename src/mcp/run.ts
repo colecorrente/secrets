@@ -91,7 +91,7 @@ export type RunOutput = typeof RunOutput.Type
 
 /**
  * The variable list in this description is hand-written prose for the
- * agent; `run.test.ts` ties it to `DEFAULT_PASS_ENV`. (The prompt's own text,
+ * agent; `./run.test.ts` ties it to `DEFAULT_PASS_ENV`. (The prompt's own text,
  * `MINIMAL_ENV_TEXT`, is worded for the user and is not reused here.)
  */
 export const Run = Tool.make("run", {

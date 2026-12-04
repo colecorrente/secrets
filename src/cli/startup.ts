@@ -104,7 +104,7 @@ process.on("unhandledRejection", (error) => fatal("unhandled rejection", error))
  * ignores them), SIGILL/SIGTRAP/SIGABRT/SIGBUS/SIGFPE/SIGSEGV/SIGSYS/SIGPWR
  * (Bun's own crash and thread-suspension handlers), real-time signals (no
  * JavaScript handler exists for them), SIGKILL and SIGSTOP (cannot be
- * caught). See "Process hardening" in AGENTS.md.
+ * caught). See "Process lifecycle" in docs/design.md.
  */
 const SHUTDOWN_SIGNALS: ReadonlyArray<NodeJS.Signals> =
   process.platform === "linux"

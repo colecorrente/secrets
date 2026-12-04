@@ -1,6 +1,7 @@
 /**
  * C1/C5/I8: the approval service against a fake MCP session. The e2e suite
- * (test/e2e/run.test.ts) covers the same outcomes over a real transport.
+ * (test/e2e/run-approval.test.ts) covers the same outcomes over a real
+ * transport.
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Fiber, Layer, Logger, References } from "effect"

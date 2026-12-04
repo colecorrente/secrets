@@ -221,8 +221,8 @@ const installedVersion = () => execFileSync(dest(), ["--version"], { encoding: "
 
 describe("install.sh", () => {
   it("install: is POSIX sh: parses under every available shell with -n", () => {
-    for (const [, shell] of SHELLS) {
-      execFileSync(shell[0]!, [...shell.slice(1), "-n", SCRIPT])
+    for (const [name, shell] of SHELLS) {
+      expect(() => execFileSync(shell[0]!, [...shell.slice(1), "-n", SCRIPT]), name).not.toThrow()
     }
   })
 

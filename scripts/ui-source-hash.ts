@@ -1,7 +1,7 @@
 /**
  * A hash of everything the intake UI bundles are built from. The build writes
  * it, with the list of files the bundler actually read, into
- * `src/ui/generated/assets.ts`; `src/ui/assets.test.ts` recomputes it and
+ * `src/ui/generated/assets.ts`; `src/ui/assets.bun.test.ts` recomputes it and
  * fails when the generated documents are stale. Runs under Bun (build) and
  * Node (Vitest): `node:` imports only.
  *
@@ -17,11 +17,16 @@
 import { createHash } from "node:crypto"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join, relative } from "node:path"
-
-export const repoRoot = join(import.meta.dirname, "..")
+import { repoRoot } from "./repo-root.ts"
 
 const INPUT_DIRS = ["src/ui", "src/domain"]
-const INPUT_FILES = ["scripts/build-ui.ts", "scripts/ui-source-hash.ts", "package.json", "bun.lock"]
+const INPUT_FILES = [
+  "scripts/build-ui.ts",
+  "scripts/ui-source-hash.ts",
+  "scripts/repo-root.ts",
+  "package.json",
+  "bun.lock",
+]
 
 const isInput = (path: string) =>
   !path.includes(`${join("src", "ui", "generated")}`) &&

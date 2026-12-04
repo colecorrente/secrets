@@ -4,12 +4,14 @@
  * block, then `hello` with a fresh challenge and verify the proof before
  * sending anything, then submit or cancel and verify that reply's proof.
  *
- * The proof check is written out here (HMAC-SHA-256 over
- * "secrets-intake/v1" LF purpose LF challenge LF result), independent of the
- * server's `src/intake/proof.ts`.
+ * The proof check is the independent oracle in `test/support/intake/proof.ts`
+ * (HMAC-SHA-256 over "secrets-intake/v1" LF purpose LF challenge LF result),
+ * not the server's `src/intake/proof.ts`.
  */
-import { createHmac, randomBytes } from "node:crypto"
 import { request as httpRequest } from "node:http"
+import { challenge, expectedProof, type ProofPurpose } from "../intake/proof.ts"
+
+export { challenge, expectedProof }
 
 /**
  * One HTTP request with exactly these headers (`fetch` adds its own
@@ -72,18 +74,6 @@ export const loadPage = async (url: string): Promise<LoadedPage> => {
   return { url, origin: new URL(url).origin, status: response.status, pageKey, session, html }
 }
 
-export const challenge = (): string => randomBytes(32).toString("base64url")
-
-export const expectedProof = (
-  pageKey: string,
-  purpose: "hello" | "submit" | "cancel",
-  challengeText: string,
-  result: string,
-): string =>
-  createHmac("sha256", Buffer.from(pageKey, "base64url"))
-    .update(["secrets-intake/v1", purpose, challengeText, result].join("\n"), "utf8")
-    .digest("base64url")
-
 export interface PostReply {
   readonly status: number
   readonly body: Record<string, unknown>
@@ -95,7 +85,7 @@ export interface PostReply {
 const post = async (
   page: LoadedPage,
   suffix: "" | "/hello" | "/cancel",
-  purpose: "hello" | "submit" | "cancel",
+  purpose: ProofPurpose,
   body: Record<string, unknown>,
 ): Promise<PostReply> => {
   const c = challenge()

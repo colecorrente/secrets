@@ -12,11 +12,11 @@
  * on every use. The zip is read with a minimal extractor (stored or deflated
  * entries, no zip64), so the build needs no `unzip`.
  */
-import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateRawSync } from "node:zlib"
-import { repoRoot } from "./ui-source-hash.ts"
+import { hostTarget, sha256 } from "./release-targets.ts"
+import { repoRoot } from "./repo-root.ts"
 
 export const PINS_FILE = join(repoRoot, "scripts", "bun-runtimes.sha256")
 
@@ -46,8 +46,6 @@ export const assetFor = (bunTarget: string): string => {
   if (m === null) throw new Error(`no pinned runtime for ${bunTarget}`)
   return `bun-${m[1]}-${m[2] === "arm64" ? "aarch64" : "x64"}`
 }
-
-export const sha256 = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex")
 
 /** Extract one entry from a zip (stored or deflate; no zip64, no encryption). */
 export const unzipEntry = (zip: Uint8Array, name: string): Uint8Array => {
@@ -124,9 +122,8 @@ export const verifiedRuntime = async (bunTarget: string, pins = readPins()): Pro
  * (it bundles our code, so it is part of what we ship).
  */
 export const hostBunIsPinned = (pins = readPins()): boolean => {
-  if (Bun.version !== pins.version) return false
-  const os = process.platform === "darwin" ? "darwin" : process.platform === "linux" ? "linux" : ""
-  const arch = process.arch === "arm64" ? "aarch64" : process.arch === "x64" ? "x64" : ""
-  const want = pins.sums.get(`bun-${os}-${arch}/bun`)
+  const host = hostTarget()
+  if (Bun.version !== pins.version || host === undefined) return false
+  const want = pins.sums.get(`${assetFor(`bun-${host}`)}/bun`)
   return want !== undefined && sha256(readFileSync(process.execPath)) === want
 }

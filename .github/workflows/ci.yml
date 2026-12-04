@@ -1,7 +1,7 @@
 # Runs the full `bun run verify` on Linux and macOS.
 #
 # The macOS job is the first real run of the macOS process-hardening and
-# stdout-guard code paths (docs/security.md, "Known gaps in the proof").
+# stdout guard code paths (docs/security.md, "Known gaps in the proof").
 # It may fail; that is information, so it is deliberately not
 # continue-on-error.
 #

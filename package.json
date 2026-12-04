@@ -7,18 +7,21 @@
     "secrets": "dist/secrets"
   },
   "scripts": {
-    "build:ui": "bun scripts/build-ui.ts",
     "check": "bun run build:ui && tsc -p . && oxlint --deny-warnings && oxfmt --check",
     "format": "oxfmt && oxlint --fix",
-    "test": "bun run build:ui && vitest run --project unit",
-    "test:e2e": "bun run build:ui && vitest run --project e2e",
-    "build": "bun run build:ui && bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-tsconfig --no-compile-autoload-package-json src/bin.ts --outfile dist/secrets",
+    "build:ui": "bun scripts/build-ui.ts",
+    "build": "bun scripts/build.ts",
     "build:release": "bun scripts/release-build.ts",
-    "test:release": "vitest run --config test/release/vitest.config.ts",
+    "test": "bun run build:ui && vitest run --project unit",
+    "test:integration": "bun run build:ui && vitest run --project integration",
+    "test:e2e": "bun run build:ui && vitest run --project e2e",
+    "test:redteam": "bun run build:ui && vitest run --project 'redteam-*'",
+    "test:release": "vitest run --project release",
+    "test:all": "bun run build:ui && vitest run",
     "test:e2e:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e",
-    "verify": "bun install --frozen-lockfile && bun run check && bun run test && bun run test:e2e && bun run test:e2e:bin && bun run test:release && bun run test:redteam && bun run test:redteam:bin",
-    "test:redteam": "bun run build:ui && (vitest run --config test/redteam/core/vitest.config.ts; core=$?; vitest run --config test/redteam/intake/vitest.config.ts; intake=$?; vitest run --config test/redteam/mcp/vitest.config.ts; mcp=$?; vitest run --config test/redteam/process/vitest.config.ts; proc=$?; [ $core -eq 0 ] && [ $intake -eq 0 ] && [ $mcp -eq 0 ] && [ $proc -eq 0 ])",
-    "test:redteam:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --config test/redteam/process/vitest.config.ts"
+    "test:redteam:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project redteam-mcp --project redteam-process",
+    "test:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e --project redteam-mcp --project redteam-process",
+    "verify": "bun install --frozen-lockfile && bun run check && bun run build && vitest run && SECRETS_BIN=dist/secrets vitest run --project e2e --project redteam-mcp --project redteam-process"
   },
   "dependencies": {
     "effect": "4.2.0",

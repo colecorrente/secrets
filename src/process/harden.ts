@@ -1,6 +1,6 @@
 /**
  * Process hardening, applied once at startup before any request is served
- * (X6). See "Process hardening" in AGENTS.md.
+ * (X6). See "Process lifecycle" in docs/design.md.
  *
  * OS-level only: which variables belong to the password manager is the
  * caller's knowledge (`cli/startup.ts` passes the provider's list as

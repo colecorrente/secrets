@@ -315,7 +315,7 @@ describe(`X5: stopped servers and terminating signals (${serverMode()})`, () => 
   /*
    * A command that SIGSTOPs its server outlives its timeout while the server
    * is stopped: no process of the same user can enforce the timeout (see
-   * AGENTS.md, "Process hardening", and docs/security.md X5 and "What this
+   * docs/design.md, "Process lifecycle", and docs/security.md X5 and "What this
    * does not protect"). A command that can SIGSTOP its server can SIGSTOP or
    * SIGKILL any watchdog too (`kill(-1, SIGSTOP)` stops every process of the
    * user but itself at once), and can SIGKILL the server outright. What is

@@ -1,4 +1,53 @@
-import { defineConfig } from "vitest/config"
+import { configDefaults, defineConfig } from "vitest/config"
+
+/**
+ * Every test suite is one Vitest project. Run one with
+ * `vitest run --project <name>` (the `bun run test*` scripts in package.json
+ * build the intake UI first), one file with `vitest run <path>`, and all of
+ * them with `vitest run`.
+ *
+ * Projects that start the real server (e2e, redteam-mcp, redteam-process)
+ * drive the source entrypoint by default and the compiled binary when
+ * `SECRETS_BIN` names it (`bun run test:bin`).
+ */
+
+/**
+ * Tests next to the code that are not unit tests; the file name says which
+ * kind. Everything else under src/ is in-process and fast ("unit").
+ */
+const INTEGRATION = [
+  // Real headless Chromium against the intake page and the MCP App.
+  "src/**/*.browser.test.ts",
+  // Black-box HTTP against Node- and Bun-hosted intake servers.
+  "src/**/*.blackbox.test.ts",
+  // Spawn Bun: the Bun runner, the real flock(2) lock and subreaper sweep,
+  // and the UI asset freshness check (asks Bun for its version).
+  "src/**/*.bun.test.ts",
+  // The live-provider wiring (against the fake `op`; real `op` only with SECRETS_LIVE_OP=1).
+  "src/**/*.live.test.ts",
+]
+
+/**
+ * Files whose outcome does not depend on SECRETS_BIN (they never start the
+ * server under test, or start a fixture instead). With SECRETS_BIN set they
+ * would only rerun identically, so the binary pass leaves them out.
+ */
+const MODE_INDEPENDENT = [
+  "test/e2e/harness-elicitation.test.ts",
+  "test/e2e/harness-negative.test.ts",
+  "test/e2e/process-probe-control.test.ts",
+  "test/e2e/startup-fatal-errors.test.ts",
+  "test/redteam/process/install.redteam.test.ts",
+]
+
+const binaryMode = (process.env.SECRETS_BIN ?? "") !== ""
+
+const excluding = (globs: ReadonlyArray<string>) => [...configDefaults.exclude, ...globs]
+
+/** Closes each test's servers and fails it on any leak in what they wrote (test/support/e2e/setup.ts). */
+const E2E_SETUP = ["test/support/e2e/setup.ts"]
+
+const RED_TEAM_TIMEOUTS = { testTimeout: 60_000, hookTimeout: 60_000 }
 
 export default defineConfig({
   test: {
@@ -7,15 +56,73 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["src/**/*.test.ts", "test/support/**/*.test.ts"],
+          exclude: excluding(INTEGRATION),
+        },
+      },
+      {
+        test: {
+          name: "integration",
+          include: INTEGRATION,
         },
       },
       {
         test: {
           name: "e2e",
           include: ["test/e2e/**/*.test.ts"],
-          setupFiles: ["test/support/e2e/setup.ts"],
+          exclude: excluding(binaryMode ? MODE_INDEPENDENT : []),
+          setupFiles: E2E_SETUP,
           testTimeout: 30_000,
           hookTimeout: 30_000,
+        },
+      },
+      {
+        // Masking, runner, provider and domain.
+        test: {
+          name: "redteam-core",
+          include: ["test/redteam/core/**/*.test.ts"],
+          ...RED_TEAM_TIMEOUTS,
+        },
+      },
+      {
+        // Intake, UI, CLI and the UI build.
+        test: {
+          name: "redteam-intake",
+          include: ["test/redteam/intake/**/*.test.ts"],
+          ...RED_TEAM_TIMEOUTS,
+        },
+      },
+      {
+        // src/approval and src/mcp through the real server (the hostile agent's view).
+        test: {
+          name: "redteam-mcp",
+          include: ["test/redteam/mcp/**/*.test.ts"],
+          setupFiles: E2E_SETUP,
+          ...RED_TEAM_TIMEOUTS,
+        },
+      },
+      {
+        // Process hardening, the provider/run lock, the stdout guard,
+        // shutdown, configuration, the install script and the release build.
+        test: {
+          name: "redteam-process",
+          include: ["test/redteam/process/**/*.test.ts"],
+          exclude: excluding(binaryMode ? MODE_INDEPENDENT : []),
+          setupFiles: E2E_SETUP,
+          ...RED_TEAM_TIMEOUTS,
+          // Several tests scan every process's /proc entries for canaries:
+          // one file at a time, and only after every other project has
+          // finished (a later group), so no other test's server or child
+          // shows up in a scan.
+          fileParallelism: false,
+          sequence: { groupOrder: 1 },
+        },
+      },
+      {
+        // The release tooling: scripts/install.sh, pinned runtimes, signing.
+        test: {
+          name: "release",
+          include: ["test/release/**/*.test.ts"],
+          testTimeout: 30_000,
         },
       },
     ],

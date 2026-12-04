@@ -29,12 +29,32 @@
     // Every `.sort()` here sorts a freshly built array.
     "unicorn/no-array-sort": "off",
 
-    // These misread `it.effect`/`it.prop` (from @effect/vitest), helper-based
-    // assertions and Vitest's `expect(value, message)`.
-    "vitest/no-standalone-expect": "off",
-    "vitest/expect-expect": "off",
+    // @effect/vitest's `it.effect`/`it.live`/`it.prop` are test blocks, and
+    // assertions also come as helpers (`expectCaught`, `assertNoLeaks`,
+    // fast-check's `fc.assert`) or as Playwright waits (`locator.waitFor()`).
+    "vitest/no-standalone-expect": [
+      "error",
+      {
+        "additionalTestBlockFunctions": [
+          "it.effect",
+          "it.effect.each",
+          "it.effect.skip",
+          "it.live",
+          "it.live.runIf",
+          "it.prop"
+        ]
+      }
+    ],
+    "vitest/expect-expect": [
+      "error",
+      { "assertFunctionNames": ["expect", "expect*", "assert*", "fc.assert", "**.waitFor"] }
+    ],
+    // `expect(value, message)` is Vitest's form; a third argument (or a
+    // forgotten `await` on `.rejects`/`.resolves`) is an error.
+    "vitest/valid-expect": ["error", { "maxArgs": 2 }],
+    // Tests branch on the platform or on a discriminated union before asserting.
     "vitest/no-conditional-expect": "off",
-    "vitest/valid-expect": "off",
+    // A bare `toThrow()` is the point where any throw is the property tested.
     "vitest/require-to-throw-message": "off"
   },
   "overrides": [
@@ -50,6 +70,29 @@
       "files": ["**/*.test.ts", "test/**"],
       "rules": {
         "typescript/no-non-null-assertion": "off"
+      }
+    },
+    {
+      // Leak scans in afterEach/afterAll (and the provider contract's
+      // `beforeSweep` hook) assert on everything the tests' servers wrote;
+      // the negative control asserts in beforeAll that its child run failed.
+      "files": [
+        "src/intake/localhost.blackbox.test.ts",
+        "src/provider/onepassword/OnePassword.live.test.ts",
+        "test/e2e/harness-negative.test.ts",
+        "test/redteam/intake/http.redteam.test.ts",
+        "test/redteam/intake/ui.browser.redteam.test.ts"
+      ],
+      "rules": {
+        "vitest/no-standalone-expect": "off"
+      }
+    },
+    {
+      // Negative-control specs: the e2e setup file's automatic check is the
+      // assertion (test/e2e/harness-negative.test.ts asserts it fired).
+      "files": ["test/e2e/fixtures/**"],
+      "rules": {
+        "vitest/expect-expect": "off"
       }
     }
   ]

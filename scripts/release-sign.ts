@@ -12,8 +12,9 @@
  * 2. `codesign --force --sign - --identifier secrets --options runtime
  *    --entitlements scripts/entitlements.plist`: an ad-hoc signature with the
  *    hardened runtime, so a same-user debugger cannot take the task port and
- *    DYLD_* variables are ignored (see entitlements.plist for what is
- *    granted: the JIT only).
+ *    DYLD_* variables are ignored. scripts/entitlements.plist grants only
+ *    what JavaScriptCore's JIT needs: `allow-jit` and
+ *    `allow-unsigned-executable-memory`.
  * 3. `codesign --verify --strict`, and our own check (scripts/macho.ts) that
  *    the signature covers the whole file with matching page hashes.
  * Then SHA256SUMS is written over the final files (never before signing).
@@ -22,8 +23,8 @@ import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { codeSignature } from "./macho.ts"
-import { DARWIN_FILES, outDir, writeSums } from "./release-build.ts"
-import { repoRoot } from "./ui-source-hash.ts"
+import { DARWIN_FILES, outDir, writeSums } from "./release-targets.ts"
+import { repoRoot } from "./repo-root.ts"
 
 const ENTITLEMENTS = join(repoRoot, "scripts", "entitlements.plist")
 
