@@ -119,6 +119,9 @@ describe("Runner: request validation", () => {
         [[], {}],
         [[""], {}],
         [["echo", "a\u0000b"], {}],
+        [["echo", "a\uD800b"], {}],
+        [["echo", "a\uDC00"], {}],
+        [["echo"], { cwd: "/tmp/\uDFFF" }],
         [["echo", 5 as unknown as string], {}],
         [["echo"], { timeoutSeconds: 0 }],
         [["echo"], { timeoutSeconds: Number.NaN }],
@@ -141,6 +144,35 @@ describe("Runner: request validation", () => {
       const nul = yield* run(["echo"], [inject("A_Y", `${v}\u0000`)])
       expect(nul.error).toMatchObject({ _tag: "InvalidRunRequest" })
       expect(JSON.stringify(nul)).not.toContain(v)
+    }),
+  )
+
+  it.live("S9: a value with an unpaired surrogate is refused at run, without echoing it", () =>
+    Effect.gen(function* () {
+      const v = makeCanary()
+      for (const bad of [`${v}\uD800`, `\uDC00${v}`, `${v}\uDBFFx`]) {
+        const o = yield* run(["echo"], [inject("A_S", bad)])
+        expect(o.error).toMatchObject({ _tag: "InvalidRunRequest" })
+        expect(String((o.error as { message: string }).message)).toContain("surrogate")
+        expect(JSON.stringify(o)).not.toContain(v)
+      }
+      // A proper pair is fine.
+      const ok = yield* run(["echo"], [inject("A_S", `${v}\u{1F511}`)])
+      expect(ok.error).toBeUndefined()
+    }),
+  )
+
+  it.live("X4: `__proto__` is refused at run even with a forged brand", () =>
+    Effect.gen(function* () {
+      const forged: Injection = {
+        env: "__proto__" as EnvVarName,
+        label: "P",
+        value: Redacted.make(makeCanary()),
+        sensitive: true,
+      }
+      const o = yield* run(["echo"], [forged])
+      expect(o.error).toMatchObject({ _tag: "InvalidRunRequest" })
+      expect(String((o.error as { message: string }).message)).toContain("(X4)")
     }),
   )
 
@@ -168,8 +200,20 @@ describe("Runner: env and policy units", () => {
     )
     expect(Object.keys(env).sort()).toEqual(["MY_KEY", "OTHER", "PATH"])
     expect(env.MY_KEY).toBe(value)
+    expect(Object.getPrototypeOf(env)).toBeNull()
     expect(matchesEnvNamePattern(["OP_*"], "OP_X")).toBe(true)
     expect(matchesEnvNamePattern(["OP_X"], "OP_XY")).toBe(false)
+  })
+
+  it("X2: buildChildEnv keeps names special to JavaScript objects as own entries", () => {
+    const value = Redacted.make(makeCanary())
+    const env = buildChildEnv(
+      { PATH: "/bin" },
+      [],
+      ["__proto__", "constructor", "toString"].map((n) => ({ env: n as EnvVarName, value })),
+    )
+    expect(Object.keys(env).sort()).toEqual(["PATH", "__proto__", "constructor", "toString"])
+    expect(Object.getOwnPropertyDescriptor(env, "__proto__")?.value).toBe(value)
   })
 
   it("S5: planMasking refuses sensitive short values and lists non-sensitive short ones", () => {

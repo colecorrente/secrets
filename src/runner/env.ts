@@ -1,6 +1,10 @@
 /**
  * X3: the child's environment is the parent's minus the provider's denylist,
  * plus the injections. Nothing else is added or kept.
+ *
+ * The result has no prototype, so every name is an own entry. (The platform
+ * spawner copies it into a plain object, so `__proto__` would still be lost
+ * there: X4 refuses that name before it gets this far.)
  */
 import type { Redacted } from "effect"
 import { matchesEnvNamePattern } from "../domain/env.ts"
@@ -18,7 +22,9 @@ export const buildChildEnv = (
   denylist: ReadonlyArray<string>,
   injections: ReadonlyArray<EnvInjection>,
 ): Record<string, string | Redacted.Redacted<string>> => {
-  const env: Record<string, string | Redacted.Redacted<string>> = {}
+  // A null-prototype object: a name such as `__proto__` is an ordinary own
+  // key here, never the prototype setter (X4 refuses it anyway).
+  const env: Record<string, string | Redacted.Redacted<string>> = Object.create(null)
   for (const [name, value] of Object.entries(parent)) {
     if (value === undefined) continue
     if (matchesEnvNamePattern(denylist, name)) continue

@@ -21,12 +21,24 @@ export const MIN_PATTERN_BYTES = 8
 export const LINE_MIN_BYTES = 16
 
 /**
- * Values at least this many bytes long also have every char-aligned window of
- * `WINDOW_BYTES` bytes masked, so a long partial copy (a truncated print, a
- * reflowed PEM line) is caught too.
+ * Values at least this many bytes long also have every window of
+ * `WINDOW_BYTES` bytes masked, at every byte offset (not only at character
+ * boundaries), so a long partial copy (a truncated print such as
+ * `head -c 16`, a reflowed PEM line) is caught too. A window may start or end
+ * inside a multi-byte character; the masker then widens the masked region to
+ * whole characters (see `Masker.ts`), so masked valid UTF-8 stays valid.
  */
 export const WINDOW_MIN_VALUE_BYTES = 24
 export const WINDOW_BYTES = 16
+
+/**
+ * S2 percent view: a value that itself contains `%XX` sequences is also
+ * searched with every combination of those sequences decoded, so a print that
+ * escapes some other byte and leaves the value's own `%XX` literal (which the
+ * percent-decoded view of the output decodes) is found. Only for values with
+ * at most this many `%XX` sequences (2^n variants).
+ */
+export const MAX_PERCENT_LITERALS = 4
 
 /** Line widths at which common tools wrap base64 (`base64`: 76, `openssl base64`/PEM: 64). */
 export const BASE64_WRAP_WIDTHS: ReadonlyArray<number> = [76, 64]
@@ -48,9 +60,19 @@ export interface Pattern {
   readonly form: string
   readonly cls: FormClass
   readonly bytes: Uint8Array
-  /** Also searched in the percent-decoded view of the output. */
-  readonly percentView: boolean
+  /** Searched in the output as is. */
+  readonly main: boolean
+  /** Searched in the percent-decoded view of the output. */
+  readonly percent: boolean
+  /** Searched in the JSON-unescaped view of the output. */
+  readonly json: boolean
 }
+
+type Views = Pick<Pattern, "main" | "percent" | "json">
+const MAIN_ONLY: Views = { main: true, percent: false, json: false }
+const TEXT: Views = { main: true, percent: true, json: true }
+const MAIN_AND_JSON: Views = { main: true, percent: false, json: true }
+const PERCENT_ONLY: Views = { main: false, percent: true, json: false }
 
 const encoder = new TextEncoder()
 const utf8 = (s: string): Uint8Array => encoder.encode(s)
@@ -198,13 +220,42 @@ const percentEncode = (
   return s
 }
 
-/** Byte offsets of UTF-8 character starts in `data` (plus `data.length`). */
-const charBoundaries = (data: Uint8Array): ReadonlyArray<number> => {
-  const out: Array<number> = []
-  for (let i = 0; i < data.length; i++) {
-    if (((data[i] as number) & 0xc0) !== 0x80) out.push(i)
+const isHex = (b: number) =>
+  (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+const hexVal = (b: number) => (b <= 0x39 ? b - 0x30 : (b | 0x20) - 0x61 + 10)
+
+/**
+ * The value with every non-empty subset of its own literal `%XX` sequences
+ * decoded (what the percent-decoded view of the output shows when a print
+ * leaves those sequences unescaped). Empty when there are none or more than
+ * `MAX_PERCENT_LITERALS`. Sequences cannot overlap (`X` is never `%`).
+ */
+export const percentLiteralVariants = (data: Uint8Array): ReadonlyArray<Uint8Array> => {
+  const at: Array<number> = []
+  for (let i = 0; i + 2 < data.length; i++) {
+    if (data[i] === 0x25 && isHex(data[i + 1] as number) && isHex(data[i + 2] as number)) {
+      at.push(i)
+      i += 2
+    }
   }
-  out.push(data.length)
+  if (at.length === 0 || at.length > MAX_PERCENT_LITERALS) return []
+  const out: Array<Uint8Array> = []
+  for (let mask = 1; mask < 1 << at.length; mask++) {
+    const bytes: Array<number> = []
+    let next = 0
+    for (let k = 0; k < at.length; k++) {
+      const i = at[k] as number
+      for (let j = next; j < i; j++) bytes.push(data[j] as number)
+      if (mask & (1 << k)) {
+        bytes.push((hexVal(data[i + 1] as number) << 4) | hexVal(data[i + 2] as number))
+      } else {
+        bytes.push(0x25, data[i + 1] as number, data[i + 2] as number)
+      }
+      next = i + 3
+    }
+    for (let j = next; j < data.length; j++) bytes.push(data[j] as number)
+    out.push(Uint8Array.from(bytes))
+  }
   return out
 }
 
@@ -225,8 +276,8 @@ const trimAscii = (s: string): string => {
  */
 export const rawPatterns = (value: string): ReadonlyArray<Pattern> => {
   const out: Array<Pattern> = []
-  const add = (form: string, cls: FormClass, bytes: Uint8Array, percentView = false) => {
-    out.push({ form, cls, bytes, percentView })
+  const add = (form: string, cls: FormClass, bytes: Uint8Array, views: Views = MAIN_ONLY) => {
+    out.push({ form, cls, bytes, ...views })
   }
 
   const trimmed = trimAscii(value)
@@ -238,7 +289,10 @@ export const rawPatterns = (value: string): ReadonlyArray<Pattern> => {
 
   for (const { text, cls, tag } of variants) {
     const data = utf8(text)
-    add(`${tag}raw`, cls, data, true)
+    add(`${tag}raw`, cls, data, TEXT)
+    for (const v of percentLiteralVariants(data)) {
+      add(`${tag}percent-literal`, "extra", v, PERCENT_ONLY)
+    }
 
     const json = JSON.stringify(text).slice(1, -1)
     if (json !== text) add(`${tag}json-escaped`, cls, utf8(json))
@@ -282,18 +336,13 @@ export const rawPatterns = (value: string): ReadonlyArray<Pattern> => {
     for (const line of value.split("\n")) {
       const t = trimAscii(line)
       const bytes = utf8(t)
-      if (bytes.length >= LINE_MIN_BYTES) add("line", "extra", bytes)
+      if (bytes.length >= LINE_MIN_BYTES) add("line", "extra", bytes, MAIN_AND_JSON)
     }
   }
 
   if (data.length >= WINDOW_MIN_VALUE_BYTES) {
-    const bounds = charBoundaries(data)
-    let j = 0
-    for (let i = 0; i < bounds.length - 1; i++) {
-      const start = bounds[i] as number
-      while (j < bounds.length && (bounds[j] as number) - start < WINDOW_BYTES) j++
-      if (j >= bounds.length) break
-      add("window", "extra", data.subarray(start, bounds[j] as number))
+    for (let i = 0; i + WINDOW_BYTES <= data.length; i++) {
+      add("window", "extra", data.subarray(i, i + WINDOW_BYTES), MAIN_AND_JSON)
     }
   }
 
@@ -349,6 +398,8 @@ const tokenPrefixSuffixLength = (p: Uint8Array, tokens: ReadonlyArray<Uint8Array
   return best
 }
 
+const hasBracket = (p: Uint8Array): boolean => p.includes(0x5b) || p.includes(0x5d)
+
 export type TrimResult =
   | { readonly _tag: "Ok"; readonly bytes: Uint8Array }
   | { readonly _tag: "Collision" }
@@ -365,15 +416,23 @@ export type TrimResult =
  * and (4), and a core shorter than `MIN_PATTERN_BYTES`, are collisions: the
  * pattern cannot be masked soundly.
  *
- * Only forms that can contain `[` or `]` (raw, JSON-escaped, lines, windows)
- * ever change here; base64, hex and percent forms cannot overlap a token's
- * edges.
+ * Only forms that can contain `[` or `]` (raw, JSON-escaped, lines, windows,
+ * percent-literal variants) ever change here; base64, hex and percent forms
+ * cannot overlap a token's edges.
  */
 export const trimForTokens = (
   pattern: Uint8Array,
   tokens: ReadonlyArray<Uint8Array>,
 ): TrimResult => {
   let p = pattern
+  // Every suffix of a token ends with `]` and every prefix starts with `[`, so
+  // a pattern without brackets has no edge to strip (the common case: base64,
+  // hex, percent forms and most values).
+  if (!hasBracket(p)) {
+    if (p.length < MIN_PATTERN_BYTES) return { _tag: "Collision" }
+    for (const t of tokens) if (indexOf(t, p) !== -1) return { _tag: "Collision" }
+    return { _tag: "Ok", bytes: p }
+  }
   for (;;) {
     const head = tokenSuffixPrefixLength(p, tokens)
     if (head > 0) {
@@ -388,8 +447,10 @@ export const trimForTokens = (
     break
   }
   if (p.length < MIN_PATTERN_BYTES) return { _tag: "Collision" }
+  const bracket = hasBracket(p)
   for (const t of tokens) {
-    if (indexOf(p, t) !== -1 || indexOf(t, p) !== -1) return { _tag: "Collision" }
+    // A pattern without `[` cannot contain a whole token.
+    if ((bracket && indexOf(p, t) !== -1) || indexOf(t, p) !== -1) return { _tag: "Collision" }
   }
   return { _tag: "Ok", bytes: p }
 }

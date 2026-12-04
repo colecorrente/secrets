@@ -16,7 +16,10 @@ import type { MaskedSegment } from "./Masker.ts"
 export const utf8SafeCut = (bytes: Uint8Array, n: number): number => {
   if (n >= bytes.length) return bytes.length
   if (n <= 0) return 0
-  for (let i = n; i > 0 && i > n - 4; i--) {
+  // bytes[n] is the first byte left out. If it is a continuation byte, step
+  // back to the lead byte of its character (at most 3 steps, index 0
+  // included) and cut before it.
+  for (let i = n; i >= 0 && i > n - 4; i--) {
     if (((bytes[i] as number) & 0xc0) !== 0x80) return i
   }
   return n

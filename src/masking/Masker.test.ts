@@ -6,6 +6,8 @@ import { OutputCap, utf8SafeCut } from "./cap.ts"
 import {
   concatSegments,
   isTooShortToMask,
+  MAX_MASKABLE_TOTAL_BYTES,
+  MAX_MASKABLE_VALUE_BYTES,
   type Masker,
   type MaskerError,
   MIN_MASKABLE_LENGTH,
@@ -140,6 +142,124 @@ describe("Masker: S2 forms", () => {
   })
 })
 
+describe("Masker: S2 JSON-unescaped view", () => {
+  /** JSON string body with every code unit matching `pick` written as \\uXXXX (lower hex). */
+  const uEscape = (value: string, pick: (c: number) => boolean, upper = false) =>
+    [...value]
+      .flatMap((ch) => (ch.length === 2 ? [ch[0] as string, ch[1] as string] : [ch]))
+      .map((u) => {
+        const c = u.charCodeAt(0)
+        if (!pick(c)) return JSON.stringify(u).slice(1, -1)
+        const h = c.toString(16).padStart(4, "0")
+        return `\\u${upper ? h.toUpperCase() : h}`
+      })
+      .join("")
+
+  it("S2: Go's encoding/json (<, >, & and U+2028 as \\u escapes) is masked", () => {
+    const value = registerCanary(`pw<3&say>hi\u2028${makeCanary()}`)
+    const m = build(["K", value])
+    const goJson = `{"p":"${uEscape(value, (c) => c === 0x3c || c === 0x3e || c === 0x26 || c === 0x2028)}"}`
+    expect(maskText(m, goJson)).toBe('{"p":"[secret:K]"}')
+  })
+
+  it("S2: Python json.dumps (every non-ASCII code unit escaped, astral as a surrogate pair) is masked", () => {
+    const value = registerCanary(`p\u00e4ss-\u{1F511}-\u5bc6-${makeCanary()}`)
+    const m = build(["K", value])
+    for (const upper of [false, true]) {
+      const py = `{"p": "${uEscape(value, (c) => c > 0x7e, upper)}"}`
+      expect(maskText(m, py)).toBe('{"p": "[secret:K]"}')
+    }
+  })
+
+  it("S2: PHP json_encode (\\/ for /) of a base64-looking or URL value is masked", () => {
+    for (const value of [
+      registerCanary(`https://u:${makeCanary()}@x.io/q/r`),
+      registerCanary(`ab/cd+ef/gh${makeCanary()}/==`),
+    ]) {
+      const m = build(["K", value])
+      const php = `{"k":"${JSON.stringify(value).slice(1, -1).replaceAll("/", "\\/")}"}`
+      expect(maskText(m, php)).toBe('{"k":"[secret:K]"}')
+    }
+  })
+
+  it("S2: every character escaped, and a long partial copy escaped, are masked", () => {
+    const value = makeCanary()
+    const m = build(["K", value])
+    expect(maskText(m, `"${uEscape(value, () => true)}"`)).toBe('"[secret:K]"')
+    expect(maskText(m, `"${uEscape(value.slice(0, 18), () => true)}"`)).toBe('"[secret:K]"')
+  })
+
+  it("S3: the JSON view gives the same result for every chunking, escapes split anywhere", () => {
+    const value = registerCanary(`k\u00e9y/\u{1F511}<${makeCanary()}>`)
+    const m = build(["K", value])
+    const input = bytes(
+      `a "${uEscape(value, (c) => c > 0x7e || c === 0x3c)}" b ${JSON.stringify(value).replaceAll("/", "\\/")} \\uD83D\\u0041 \\u12 \\x \\`,
+    )
+    const whole = m.mask(input)
+    noLeak(whole, value)
+    for (let size = 1; size <= 13; size++) {
+      expect(Buffer.from(chunked(m, input, size)).equals(Buffer.from(whole))).toBe(true)
+    }
+  })
+
+  it("S2: malformed and lone-surrogate escapes pass through unchanged", () => {
+    const m = build(["K", makeCanary()])
+    const text = [String.raw`\uD800 \uDC00x \uD83D\uZZZZ \u00 \q \ end`, "\\"].join("")
+    expect(maskText(m, text)).toBe(text)
+  })
+})
+
+describe("Masker: S2 percent-encoding of a value containing %XX", () => {
+  it("S2: a value's own %XX left literal while other bytes are escaped is masked", () => {
+    const value = registerCanary("ab%41cd%2Fef-ghij")
+    const m = build(["K", value])
+    for (const printed of [
+      "%61b%41cd%2Fef-ghij", // only `a` escaped
+      "%61b%2541cd%2Fef-ghij", // `a` and the first `%` escaped
+      "ab%41cd%252Fef%2Dghij", // second `%` and `-` escaped
+      encodeURIComponent(value),
+      value,
+    ]) {
+      expect(maskText(m, `x=${printed};`), printed).toBe("x=[secret:K];")
+    }
+  })
+
+  it("S2: the variants are bounded: a value with more than 4 %XX sequences is still masked raw and fully escaped", () => {
+    const value = registerCanary("%41%42%43%44%45-abcdefgh")
+    const m = build(["K", value])
+    expect(maskText(m, value)).toBe("[secret:K]")
+    expect(maskText(m, encodeURIComponent(value))).toBe("[secret:K]")
+  })
+})
+
+describe("Masker: S2 byte windows", () => {
+  const value = registerCanary(
+    "\u5bc6\u78bc\u5bc6\u78bc\u9470\u5319\u9470\u5319\u79d8\u5bc6\u79d8\u5bc6",
+  )
+
+  it("S2: `head -c 16` of a non-ASCII value (cut inside a character) is masked", () => {
+    const m = build(["K", value])
+    const printed = Buffer.from(value).subarray(0, 16)
+    const out = m.mask(Buffer.concat([Buffer.from("x "), printed, Buffer.from("\n")]))
+    expect(dec.decode(out)).toBe("x [secret:K]\n")
+  })
+
+  it("S2: a region cut inside a character is widened to whole characters, so valid UTF-8 stays valid", () => {
+    const m = build(["K", value])
+    // The value's first 7 characters followed by a different character that
+    // shares its lead byte (U+5B00 vs U+5BC6): the match ends after that
+    // lead byte, the masked region takes the whole character.
+    const out = m.mask(bytes(`<${[...value].slice(0, 7).join("")}\u5b00\u00e9>`))
+    expect(new TextDecoder("utf-8", { fatal: true }).decode(out)).toBe("<[secret:K]\u00e9>")
+    // A copy that starts inside a character: the byte windows match from a
+    // continuation byte, and the region is widened back to the lead byte.
+    const tail = Buffer.from(value).subarray(1) // starts with two continuation bytes
+    const out2 = m.mask(Buffer.concat([Buffer.from("\u{4e00}"), tail]))
+    expect(() => new TextDecoder("utf-8", { fatal: true }).decode(out2)).not.toThrow()
+    noLeak(out2, value)
+  })
+})
+
 describe("Masker: hard inputs", () => {
   it("S2: several secrets, each replaced by its own label", () => {
     const a = makeCanary()
@@ -197,7 +317,7 @@ describe("Masker: hard inputs", () => {
   })
 
   it("S2: non-ASCII values, in every form", () => {
-    const v = "pässwörd-ünïcödé-🔑-密码"
+    const v = "p\u{E4}ssw\u{F6}rd-\u{FC}n\u{EF}c\u{F6}d\u{E9}-\u{1F511}-\u{5BC6}\u{7801}"
     const m = build(["K", v])
     const forms = [
       v,
@@ -291,9 +411,49 @@ describe("Masker: hard inputs", () => {
   })
 })
 
+describe("Masker: size bound", () => {
+  it("S5: a value over 16 KiB, or over 32 KiB in all, is refused quickly with a typed error", () => {
+    const big = registerCanary(`${makeCanary()}${"x".repeat(MAX_MASKABLE_VALUE_BYTES)}`)
+    const t = performance.now()
+    expect(refusal(["K", big])).toMatchObject({ _tag: "SecretTooLargeToMask", label: "K" })
+    expect(performance.now() - t).toBeLessThan(100)
+    // Bytes, not characters: 3-byte characters count three times.
+    const wide = "\u5bc6".repeat(Math.floor(MAX_MASKABLE_VALUE_BYTES / 3) + 1)
+    expect(refusal(["W", wide])._tag).toBe("SecretTooLargeToMask")
+    const half = (seed: string) => `${seed}${"y".repeat(MAX_MASKABLE_VALUE_BYTES - seed.length)}`
+    expect(
+      refusal(["A", half(makeCanary())], ["B", half(makeCanary())], ["C", half(makeCanary())])._tag,
+    ).toBe("SecretTooLargeToMask")
+    expect(MAX_MASKABLE_TOTAL_BYTES).toBe(2 * MAX_MASKABLE_VALUE_BYTES)
+  })
+
+  it("S2: the largest accepted values build in bounded time and still mask", () => {
+    // Pseudo-random filler, different per value (so no 16-byte window is shared).
+    const value = (seed: string, mul: number) =>
+      registerCanary(
+        `${seed}${Array.from(
+          { length: MAX_MASKABLE_VALUE_BYTES - seed.length },
+          (_, i) => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123456789+/"[((i * mul) ^ (i >> 3)) % 44],
+        ).join("")}`,
+      )
+    const a = value(makeCanary(), 7919)
+    const b = value(makeCanary(), 104729)
+    const t = performance.now()
+    const m = build(["A", a], ["B", b])
+    expect(performance.now() - t).toBeLessThan(3000)
+    expect(maskText(m, `${b} ${a.slice(100, 140)}`)).toBe("[secret:B] [secret:A]")
+  })
+})
+
 describe("Masker: S5 short values", () => {
   it("S5: values shorter than 8 characters are refused with a typed error, never skipped", () => {
-    for (const v of ["", "a", "1234567", "ééééééé", "🔑🔑🔑🔑🔑🔑🔑"]) {
+    for (const v of [
+      "",
+      "a",
+      "1234567",
+      "\u{E9}\u{E9}\u{E9}\u{E9}\u{E9}\u{E9}\u{E9}",
+      "\u{1F511}\u{1F511}\u{1F511}\u{1F511}\u{1F511}\u{1F511}\u{1F511}",
+    ]) {
       const e = refusal(["SHORT", v])
       expect(e._tag).toBe("SecretTooShortToMask")
       expect(e.message).toBe("The value of SHORT is shorter than 8 characters and cannot be masked")
@@ -301,7 +461,11 @@ describe("Masker: S5 short values", () => {
     }
     expect(MIN_MASKABLE_LENGTH).toBe(8)
     expect(isTooShortToMask(Redacted.make("12345678"))).toBe(false)
-    expect(isTooShortToMask(Redacted.make("🔑🔑🔑🔑🔑🔑🔑🔑"))).toBe(false)
+    expect(
+      isTooShortToMask(
+        Redacted.make("\u{1F511}\u{1F511}\u{1F511}\u{1F511}\u{1F511}\u{1F511}\u{1F511}\u{1F511}"),
+      ),
+    ).toBe(false)
   })
 
   it("S5: the refusal does not depend on other secrets in the set", () => {
@@ -362,7 +526,7 @@ describe("Masker: S4 cap after masking", () => {
   })
 
   it("S4: a cap never splits a multi-byte character", () => {
-    const text = bytes("aé🔑b")
+    const text = bytes("a\u{E9}\u{1F511}b")
     for (let n = 0; n <= text.length; n++) {
       const cut = utf8SafeCut(text, n)
       expect(cut).toBeLessThanOrEqual(n)
@@ -372,8 +536,17 @@ describe("Masker: S4 cap after masking", () => {
     }
     const cap = new OutputCap(4)
     cap.add([{ _tag: "Text", bytes: text }])
-    expect(dec.decode(cap.bytes())).toBe("aé")
+    expect(dec.decode(cap.bytes())).toBe("a\u{E9}")
     expect(cap.truncated).toBe(true)
+  })
+
+  it("S4: a cap inside a character at the very start of a segment emits nothing of it", () => {
+    for (const ch of ["\u{E9}", "\u5bc6", "\u{1F511}"]) {
+      const text = bytes(`${ch}abc`)
+      const width = bytes(ch).length
+      for (let n = 1; n < width; n++) expect(utf8SafeCut(text, n), `${ch} at ${n}`).toBe(0)
+      expect(utf8SafeCut(text, width)).toBe(width)
+    }
   })
 })
 

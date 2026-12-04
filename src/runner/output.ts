@@ -4,8 +4,9 @@
  * Output is bytes; a JSON tool result needs a string. Valid UTF-8 is returned
  * as is. Invalid UTF-8 is decoded lossily (each invalid sequence becomes
  * U+FFFD) and the text is then masked and capped again: the replacement
- * character could otherwise complete a value that contains U+FFFD. Patterns
- * are char-aligned, so masking valid UTF-8 keeps it valid.
+ * character could otherwise complete a value that contains U+FFFD. A masked
+ * region that would cut a character is widened to whole characters (see
+ * `Masker.ts`), so masking valid UTF-8 keeps it valid.
  */
 import { OutputCap } from "../masking/cap.ts"
 import type { Masker, MaskStream } from "../masking/Masker.ts"

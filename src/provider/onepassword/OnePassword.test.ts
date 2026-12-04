@@ -589,7 +589,12 @@ describe("OnePassword provider: failures", () => {
 
   it("X3: declares op credentials for the child env denylist", () => {
     expect(OnePassword.OP_CHILD_ENV_DENYLIST).toEqual(
-      expect.arrayContaining(["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_*", "OP_CONNECT_*"]),
+      expect.arrayContaining([
+        "OP_SERVICE_ACCOUNT_TOKEN",
+        "OP_SESSION",
+        "OP_SESSION_*",
+        "OP_CONNECT_*",
+      ]),
     )
   })
 })

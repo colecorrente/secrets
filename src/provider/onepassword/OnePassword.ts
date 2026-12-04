@@ -66,6 +66,7 @@ export interface OnePasswordConfig {
  */
 export const OP_CHILD_ENV_DENYLIST: ReadonlyArray<string> = [
   "OP_SERVICE_ACCOUNT_TOKEN",
+  "OP_SESSION",
   "OP_SESSION_*",
   "OP_CONNECT_*",
   "OP_ACCOUNT",

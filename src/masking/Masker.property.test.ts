@@ -31,7 +31,7 @@ const streamed = (m: Masker, input: Uint8Array, cuts: ReadonlyArray<number>): Ui
 /** Characters chosen to provoke collisions with the token, encodings and escapes. */
 const nastyChar = fc.oneof(
   fc.constantFrom(...'[]:secret%+/=-_ \n\r\t"\\aAbB01'),
-  fc.constantFrom("é", "ü", "🔑", "密", "\u0000", "\u007f", " "),
+  fc.constantFrom("\u{E9}", "\u{FC}", "\u{1F511}", "\u{5BC6}", "\u0000", "\u007f", "\u{2028}"),
   fc.string({ minLength: 1, maxLength: 1 }),
 )
 
@@ -111,7 +111,7 @@ const ENCODINGS: ReadonlyArray<readonly [string, Encoding]> = [
 function safeEncodeURIComponent(v: string): string {
   const wellFormed = v.replace(
     /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g,
-    "�",
+    "\u{FFFD}",
   )
   return encodeURIComponent(wellFormed)
 }

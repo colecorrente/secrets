@@ -146,7 +146,7 @@ export const scenarios: Record<string, Scenario> = {
       "&& echo pwned",
       // biome-ignore lint/suspicious/noTemplateCurlyInString: must reach the child literally
       "${PATH}",
-      "ünïcode 🔑",
+      "\u{FC}n\u{EF}code \u{1F511}",
     ]
     return observeRun(
       req([ctx.node, "-e", "process.stdout.write(JSON.stringify(process.argv.slice(1)))", ...args]),

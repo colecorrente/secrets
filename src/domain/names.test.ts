@@ -2,8 +2,11 @@ import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
 import fc from "fast-check"
 import {
+  ENV_CREDENTIAL_SUFFIXES,
   ENV_DENYLIST,
   ENV_DENYLIST_PREFIXES,
+  ENV_DENYLIST_SUFFIXES,
+  ENV_TOOL_PREFIXES,
   FIELD_NAME_PATTERN,
   parseEnvVarName,
   parseFieldName,
@@ -41,10 +44,10 @@ const HOSTILE = [
   'a"b',
   "1abc",
   "_abc",
-  "АPI_KEY", // Cyrillic A
-  "API_KEY​", // zero-width space
-  "ＡPI_KEY", // fullwidth A
-  "api‐key", // unicode hyphen
+  "\u{410}PI_KEY", // Cyrillic A
+  "API_KEY\u{200B}", // zero-width space
+  "\u{FF21}PI_KEY", // fullwidth A
+  "api\u{2010}key", // unicode hyphen
   "A".repeat(65),
 ]
 
@@ -213,7 +216,7 @@ describe("EnvVarName", () => {
     if (Result.isFailure(r)) expect(r.failure.reason).toContain("denylist")
   })
 
-  it.each(["", "1ABC", "A-B", "A B", "A=B", "A\nB", "A\u0000", "АPI", "A".repeat(129)])(
+  it.each(["", "1ABC", "A-B", "A B", "A=B", "A\nB", "A\u0000", "\u{410}PI", "A".repeat(129)])(
     "X4: rejects malformed %j",
     (n) => {
       expect(Result.isFailure(parseEnvVarName(n))).toBe(true)
@@ -241,6 +244,176 @@ describe("EnvVarName", () => {
         fc.stringMatching(/^[A-Za-z0-9_]{0,20}$/),
         (prefix, rest) => {
           expect(Result.isFailure(parseEnvVarName(prefix + rest))).toBe(true)
+        },
+      ),
+    )
+  })
+
+  // Names people really use for credentials: X4 must never refuse these.
+  const MUST_ALLOW = [
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITLAB_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "STRIPE_KEY",
+    "STRIPE_SECRET_KEY",
+    "NPM_TOKEN",
+    "NODE_AUTH_TOKEN",
+    "DATABASE_URL",
+    "REDIS_URL",
+    "MONGODB_URI",
+    "DB_HOST",
+    "DB_PASSWORD",
+    "PGPASSWORD",
+    "PGHOST",
+    "MYSQL_PWD",
+    "DOCKER_PASSWORD",
+    "DOCKER_USERNAME",
+    "CARGO_REGISTRY_TOKEN",
+    "CARGO_REGISTRIES_CRATES_IO_TOKEN",
+    "YARN_NPM_AUTH_TOKEN",
+    "BUN_CONFIG_TOKEN",
+    "DENO_AUTH_TOKENS",
+    "UV_PUBLISH_TOKEN",
+    "UV_INDEX_PRIVATE_PASSWORD",
+    "MAVEN_PASSWORD",
+    "GRADLE_PUBLISH_KEY",
+    "COMPOSER_AUTH",
+    "GEM_HOST_API_KEY",
+    "SSH_PRIVATE_KEY",
+    "PYPI_TOKEN",
+    "TWINE_PASSWORD",
+    "POETRY_PYPI_TOKEN_PYPI",
+    "HF_TOKEN",
+    "SLACK_WEBHOOK_URL",
+    "SENTRY_DSN",
+    "TWILIO_AUTH_TOKEN",
+    "AZURE_CLIENT_SECRET",
+    "VAULT_TOKEN",
+    "TF_VAR_db_password",
+    "TF_TOKEN_app_terraform_io",
+    "ORG_GRADLE_PROJECT_signingKey",
+    "BUNDLE_GEMS__CONTRIBSYS__COM",
+    "JWT_SECRET",
+    "SECRET_KEY_BASE",
+    "CLOUDFLARE_API_TOKEN",
+    "NUGET_API_KEY",
+    "constructor",
+    "prototype",
+  ]
+
+  // Names whose value becomes a path, a file or directory name, an endpoint,
+  // loader/interpreter input or an option string: X4 must refuse these.
+  const MUST_REFUSE = [
+    "__proto__",
+    "__PROTO__",
+    "NODE_V8_COVERAGE",
+    "SSLKEYLOGFILE",
+    "NODE_REDIRECT_WARNINGS",
+    "NODE_REPL_HISTORY",
+    "NODE_CHANNEL_FD",
+    "HISTFILE",
+    "PSQL_HISTORY",
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "PIP_LOG",
+    "UV_INDEX_URL",
+    "UV_CACHE_DIR",
+    "NPM_CONFIG_REGISTRY",
+    "npm_config_userconfig",
+    "NPM_CONFIG_SCRIPT_SHELL",
+    "YARN_NPM_REGISTRY_SERVER",
+    "BUN_CONFIG_REGISTRY",
+    "GOPROXY",
+    "GOFLAGS",
+    "GOPATH",
+    "GOSUMDB",
+    "GOTOOLCHAIN",
+    "GOAUTH",
+    "CGO_LDFLAGS",
+    "DOCKER_HOST",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "GLIBC_TUNABLES",
+    "DOTNET_STARTUP_HOOKS",
+    "DOTNET_ROOT",
+    "CORECLR_PROFILER_PATH",
+    "ASPNETCORE_HOSTINGSTARTUPASSEMBLIES",
+    "VIMINIT",
+    "EXINIT",
+    "MYVIMRC",
+    "INPUTRC",
+    "CARGO_HOME",
+    "CARGO_TARGET_DIR",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "RUSTC_WRAPPER",
+    "RUSTFLAGS",
+    "RUSTUP_DIST_SERVER",
+    "JAVA_HOME",
+    "JAVA_OPTS",
+    "MAVEN_OPTS",
+    "GRADLE_OPTS",
+    "GRADLE_USER_HOME",
+    "MAKEFLAGS",
+    "MAKEFILES",
+    "KUBECONFIG",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CA_BUNDLE",
+    "GNUPGHOME",
+    "OPENSSL_CONF",
+    "KRB5CCNAME",
+    "XDG_RUNTIME_DIR",
+    "SSH_AUTH_SOCK",
+    "GIT_ASKPASS",
+    "GIT_EDITOR",
+    "BASH_XTRACEFD",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "SOCKS_SERVER",
+    "LESSKEY",
+    "ELECTRON_RUN_AS_NODE",
+    "POSTGRES_PASSWORD_FILE",
+    "PS1",
+    "TMP",
+    "PWD",
+    "DISPLAY",
+    "LOCALDOMAIN",
+  ]
+
+  it.each(MUST_ALLOW)("X4: allows the credential name %s", (n) => {
+    expect(ok(parseEnvVarName(n))).toBe(n)
+  })
+
+  it.each(MUST_REFUSE)("X4: refuses %s", (n) => {
+    expect(Result.isFailure(parseEnvVarName(n))).toBe(true)
+  })
+
+  it("X4 (property): any name with a denylisted suffix is refused, whatever its prefix", () => {
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,20}$/),
+        fc.constantFrom(...ENV_DENYLIST_SUFFIXES),
+        (head, suffix) => {
+          expect(Result.isFailure(parseEnvVarName(head + suffix))).toBe(true)
+        },
+      ),
+    )
+  })
+
+  it("X4 (property): a tool-namespace name is refused unless it ends with a credential suffix", () => {
+    fc.assert(
+      fc.property(
+        fc.constantFrom(...ENV_TOOL_PREFIXES),
+        fc.stringMatching(/^[A-Z0-9_]{0,20}$/),
+        (prefix, rest) => {
+          const n = prefix + rest
+          const credential = ENV_CREDENTIAL_SUFFIXES.some((s) => n.endsWith(s))
+          if (!credential) expect(Result.isFailure(parseEnvVarName(n))).toBe(true)
         },
       ),
     )

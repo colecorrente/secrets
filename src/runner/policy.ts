@@ -5,8 +5,9 @@
  *   refused (`UnmaskableSecret`, reason `too-short`).
  * - A non-sensitive value shorter than 8 characters (a username, say) is
  *   injected without masking; its label is reported in `unmasked`.
- * - Every other value is masked. A value that collides with the mask token
- *   refuses the run, sensitive or not.
+ * - Every other value is masked. A value that collides with the mask token,
+ *   or that is too large to mask (16 KiB per value, 32 KiB in all), refuses
+ *   the run, sensitive or not.
  */
 import { type Redacted, Result } from "effect"
 import {
@@ -55,6 +56,8 @@ export const planMasking = (
         return Result.fail(
           new UnmaskableSecret({ label: e.label, reason: "collides-with-mask-token" }),
         )
+      case "SecretTooLargeToMask":
+        return Result.fail(new UnmaskableSecret({ label: e.label, reason: "too-large" }))
       case "SecretTooShortToMask":
         // Unreachable: short values were filtered above. Fail closed anyway.
         return Result.fail(new UnmaskableSecret({ label: e.label, reason: "too-short" }))

@@ -51,7 +51,7 @@ describe("S2 gaps: JSON-escaped is only JavaScript's JSON.stringify", () => {
   })
 
   it("S2: Python json.dumps (ensure_ascii=True) escaping of a non-ASCII value is masked", () => {
-    const value = registerCanary("pässwörd-über-geheim")
+    const value = registerCanary("p\u{E4}ssw\u{F6}rd-\u{FC}ber-geheim")
     const m = masker(["PW", value])
     // `print(json.dumps({"pw": os.environ["PW"]}))`
     const pyJson = `{"pw": "${[...value]
@@ -87,7 +87,9 @@ describe("S2 gaps: 16-byte windows are char-aligned, S2 says every 16-byte windo
   it("S2: `head -c 16` of a 24+ byte non-ASCII value leaves no 16-byte window of it", () => {
     // 3-byte characters: no 16-byte window starts and ends on character
     // boundaries, so the masker's windows are all 18 bytes long.
-    const value = registerCanary("密碼密碼鑰匙鑰匙秘密秘密口令口令")
+    const value = registerCanary(
+      "\u{5BC6}\u{78BC}\u{5BC6}\u{78BC}\u{9470}\u{5319}\u{9470}\u{5319}\u{79D8}\u{5BC6}\u{79D8}\u{5BC6}\u{53E3}\u{4EE4}\u{53E3}\u{4EE4}",
+    )
     const m = masker(["CJK", value])
     const printed = Buffer.from(value).subarray(0, 16) // what `printf %s "$CJK" | head -c 16` emits
     const out = m.mask(Buffer.concat([Buffer.from("x "), printed, Buffer.from("\n")]))
@@ -149,7 +151,9 @@ describe("S2 withstood: token games and overlapping secrets", () => {
   })
 
   it("S3: chunk boundaries inside percent escapes and inside multi-byte characters change nothing", () => {
-    const value = registerCanary("ключ-доступа-🔑-0123456789")
+    const value = registerCanary(
+      "\u{43A}\u{43B}\u{44E}\u{447}-\u{434}\u{43E}\u{441}\u{442}\u{443}\u{43F}\u{430}-\u{1F511}-0123456789",
+    )
     const m = masker(["K", value])
     const input = enc.encode(
       `a${encodeURIComponent(value)}b${value}c${Buffer.from(value).toString("base64")}d`,
@@ -169,7 +173,7 @@ describe("S2 withstood: token games and overlapping secrets", () => {
 
 describe("S2/S4 withstood: invalid UTF-8 and the cap", () => {
   it("S2: invalid bytes that become U+FFFD and complete a value containing U+FFFD are re-masked", () => {
-    const value = registerCanary("abc�defghijklmnop")
+    const value = registerCanary("abc\u{FFFD}defghijklmnop")
     const m = masker(["K", value])
     const c = new OutputCollector(m, 1 << 16)
     c.push(
@@ -200,7 +204,7 @@ describe("S2/S4 withstood: invalid UTF-8 and the cap", () => {
   it("S4: a cap landing anywhere in output full of tokens and multi-byte text never splits a token or a character (utf8SafeCut off-by-one at index 0)", () => {
     const value = makeCanary()
     const m = masker(["K", value])
-    const input = enc.encode(`é${value}🔑${value}x`.repeat(20))
+    const input = enc.encode(`\u{E9}${value}\u{1F511}${value}x`.repeat(20))
     const full = dec.decode(m.mask(input))
     for (let cap = 0; cap <= 80; cap++) {
       const c = new OutputCap(cap)

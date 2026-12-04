@@ -36,12 +36,32 @@ export const FieldName = Schema.String.check(
 export type FieldName = typeof FieldName.Type
 
 /**
- * X4: names that change how a program or its loader/interpreter behaves, or
- * where it sends traffic. Binding a secret to one of these could turn a value
- * into code execution or exfiltration, so they are refused outright.
- * Compared case-insensitively (Windows env names are case-insensitive).
+ * X4: names that change how a program or its loader/interpreter behaves,
+ * where it reads or writes files, or where it sends traffic. Binding a secret
+ * to one of these could turn the value into a file or directory name on disk,
+ * a host name or URL on the network, or loader/interpreter input, all outside
+ * the masker's reach, so they are refused outright.
+ *
+ * A denylist can never be complete; it is a safety net next to the approval
+ * prompt, which shows every name. An allowlist is not workable: legitimate
+ * names are arbitrary (`GITHUB_TOKEN`, `STRIPE_KEY`, `DATABASE_URL`).
+ *
+ * Rules, all compared on the upper-cased name (Windows env names are
+ * case-insensitive), in this order:
+ * 1. `ENV_DENYLIST`: exact names. Refused.
+ * 2. `ENV_DENYLIST_PREFIXES`: loader/interpreter families. Refused.
+ * 3. `ENV_DENYLIST_SUFFIXES`: names whose value is, by convention, a path, a
+ *    file, a directory, an option/flag string, a hook, an init/rc script, a
+ *    proxy or registry endpoint, a history file or a program to run. Refused.
+ * 4. `ENV_TOOL_PREFIXES`: tool configuration namespaces (npm, pip, docker,
+ *    cargo, ...) where almost every name is an option, refused unless the name
+ *    ends with one of `ENV_CREDENTIAL_SUFFIXES` (`DOCKER_PASSWORD`,
+ *    `CARGO_REGISTRY_TOKEN`, `YARN_NPM_AUTH_TOKEN` stay usable).
  */
 export const ENV_DENYLIST: ReadonlySet<string> = new Set([
+  // JavaScript object magic: the env is built as an object (buildChildEnv
+  // uses a null-prototype object, but the platform spawner does not).
+  "__PROTO__",
   // shell and process basics
   "PATH",
   "IFS",
@@ -107,9 +127,63 @@ export const ENV_DENYLIST: ReadonlySet<string> = new Set([
   "ALL_PROXY",
   "NO_PROXY",
   "FTP_PROXY",
+  // more shell state
+  "PS0",
+  "PS1",
+  "PS2",
+  "PS3",
+  "PWD",
+  "OLDPWD",
+  "TMP",
+  "TEMP",
+  "TERMINFO",
+  "MANOPT",
+  "LOCALDOMAIN",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "XAUTHORITY",
+  "KUBECONFIG",
+  "WINEPREFIX",
+  "WINELOADER",
+  "WINESERVER",
+  "WINEDLLOVERRIDES",
+  // node: files and directories written or read, IPC
+  "NODE_V8_COVERAGE",
+  "NODE_REDIRECT_WARNINGS",
+  "NODE_ICU_DATA",
+  "NODE_COMPILE_CACHE",
+  "NODE_CHANNEL_FD",
+  "NODE_CHANNEL_SERIALIZATION_MODE",
+  "NODE_UNIQUE_ID",
+  "NODE_TEST_CONTEXT",
+  "NODE_DEBUG",
+  "NODE_DEBUG_NATIVE",
+  // go (no `GO` prefix: it would catch `GOOGLE_API_KEY`)
+  "GOROOT",
+  "GOENV",
+  "GOCACHE",
+  "GOMODCACHE",
+  "GOBIN",
+  "GOWORK",
+  "GOSUMDB",
+  "GONOSUMDB",
+  "GONOSUMCHECK",
+  "GOPRIVATE",
+  "GOINSECURE",
+  "GOVCS",
+  "GOTOOLCHAIN",
+  "GOAUTH",
+  "GODEBUG",
+  "GOEXPERIMENT",
+  // R
+  "R_LIBS",
+  "R_LIBS_USER",
+  "R_LIBS_SITE",
+  "R_ENVIRON",
+  "R_ENVIRON_USER",
 ])
 
-/** X4: whole families refused by prefix (compared case-insensitively). */
+/** X4: loader/interpreter families refused by prefix, with no exception. */
 export const ENV_DENYLIST_PREFIXES: ReadonlyArray<string> = [
   "LD_",
   "DYLD_",
@@ -118,11 +192,109 @@ export const ENV_DENYLIST_PREFIXES: ReadonlyArray<string> = [
   "RUBY",
   "GIT_",
   "MALLOC_",
+  "GLIBC_",
+  "BASH_",
+  "LUA_",
+  "ERL_",
+  "JAVA",
+  "_JAVA_",
+  "JDK_",
+  "RUST",
+  "CGO_",
+  "DOTNET_",
+  "COMPLUS_",
+  "CORECLR_",
+  "ASPNETCORE_",
+  "OPENSSL_",
+  "KRB5",
+  "XDG_",
+  "DBUS_",
+  "SOCKS",
+  "LESS",
+  "ELECTRON_",
+]
+
+/**
+ * X4: names refused by suffix: the value is, by convention, a path, file or
+ * directory, an option string, a hook, an init/rc script, a proxy or
+ * registry endpoint, a history file, or a program to run.
+ */
+export const ENV_DENYLIST_SUFFIXES: ReadonlyArray<string> = [
+  "PATH",
+  "DIR",
+  "DIRS",
+  "HOME",
+  "FILE",
+  "FILES",
+  "CONFIG",
+  "CONF",
+  "RC",
+  "INIT",
+  "STARTUP",
+  "HISTORY",
+  "OPTIONS",
+  "OPTS",
+  "FLAGS",
+  "ARGS",
+  "HOOK",
+  "HOOKS",
+  "PROXY",
+  "REGISTRY",
+  "INDEX_URL",
+  "BUNDLE",
+  "LIBRARY",
+  "LIBS",
+  "MODULES",
+  "SOCK",
+  "EDITOR",
+  "PAGER",
+  "ASKPASS",
+  "SHELL",
+]
+
+/**
+ * X4: tool configuration namespaces. Nearly every name in them is an option
+ * (a registry URL, a cache directory, a log file), so they are refused unless
+ * the name ends with one of `ENV_CREDENTIAL_SUFFIXES`.
+ */
+export const ENV_TOOL_PREFIXES: ReadonlyArray<string> = [
+  "NPM_CONFIG_",
+  "YARN_",
+  "BUN_",
+  "DENO_",
+  "PIP_",
+  "UV_",
+  "DOCKER_",
+  "CARGO_",
+  "MAVEN_",
+  "GRADLE_",
+  "COMPOSER_",
+  "GEM_",
+  "SSH_",
+]
+
+/** X4: suffixes that keep a name in a tool namespace usable (credentials). */
+export const ENV_CREDENTIAL_SUFFIXES: ReadonlyArray<string> = [
+  "_TOKEN",
+  "_TOKENS",
+  "_PASSWORD",
+  "_PASSWD",
+  "_SECRET",
+  "_KEY",
+  "_AUTH",
+  "_USER",
+  "_USERNAME",
 ]
 
 export const isDeniedEnvVarName = (name: string): boolean => {
   const upper = name.toUpperCase()
-  return ENV_DENYLIST.has(upper) || ENV_DENYLIST_PREFIXES.some((prefix) => upper.startsWith(prefix))
+  if (ENV_DENYLIST.has(upper)) return true
+  if (ENV_DENYLIST_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true
+  if (ENV_DENYLIST_SUFFIXES.some((suffix) => upper.endsWith(suffix))) return true
+  return (
+    ENV_TOOL_PREFIXES.some((prefix) => upper.startsWith(prefix)) &&
+    !ENV_CREDENTIAL_SUFFIXES.some((suffix) => upper.endsWith(suffix))
+  )
 }
 
 export const EnvVarName = Schema.String.check(

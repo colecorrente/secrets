@@ -19,8 +19,9 @@
  * masking without cutting a token in half (see `cap.ts`).
  *
  * S5: values shorter than `MIN_MASKABLE_LENGTH` characters are refused with
- * `SecretTooShortToMask`; the caller decides what that means (see
- * `runner/policy.ts`).
+ * `SecretTooShortToMask`, values larger than `MAX_MASKABLE_VALUE_BYTES` (or
+ * more than `MAX_MASKABLE_TOTAL_BYTES` in all) with `SecretTooLargeToMask`;
+ * the caller decides what that means (see `runner/policy.ts`).
  *
  * The plaintext and its patterns live only in closures here. Nothing is
  * logged; errors carry the label only.
@@ -76,7 +77,35 @@ export class SecretCollidesWithMaskToken extends Schema.TaggedError<SecretCollid
   }
 }
 
-export type MaskerError = InvalidMaskLabel | SecretTooShortToMask | SecretCollidesWithMaskToken
+/**
+ * The value (or all values together) is too large to mask: building the
+ * matcher is linear in the value's size but not cheap, and it runs on the
+ * server's only thread.
+ */
+export class SecretTooLargeToMask extends Schema.TaggedError<SecretTooLargeToMask>()(
+  "SecretTooLargeToMask",
+  { label: Schema.String },
+) {
+  override get message(): string {
+    return `The value of ${this.label} is larger than the masker accepts (${MAX_MASKABLE_VALUE_BYTES} bytes per value, ${MAX_MASKABLE_TOTAL_BYTES} bytes in all)`
+  }
+}
+
+export type MaskerError =
+  | InvalidMaskLabel
+  | SecretTooShortToMask
+  | SecretTooLargeToMask
+  | SecretCollidesWithMaskToken
+
+/**
+ * Largest value (UTF-8 bytes) a masker accepts. A PEM RSA-4096 key is ~3.3
+ * KiB. Building the matcher costs roughly 15 ms per KiB of value (every form,
+ * every window), synchronously, so these bounds keep one build well under a
+ * second.
+ */
+export const MAX_MASKABLE_VALUE_BYTES = 16 * 1024
+/** Largest sum of value sizes one masker accepts. */
+export const MAX_MASKABLE_TOTAL_BYTES = 32 * 1024
 
 export type MaskedSegment =
   | { readonly _tag: "Text"; readonly bytes: Uint8Array }
@@ -123,37 +152,47 @@ export const concatSegments = (segments: ReadonlyArray<MaskedSegment>): Uint8Arr
   return out
 }
 
-const keyOf = (bytes: Uint8Array): string => {
-  let s = ""
-  for (let i = 0; i < bytes.length; i += 4096) {
-    s += String.fromCharCode(...bytes.subarray(i, i + 4096))
+/** UTF-8 length of a string without encoding it (a lone surrogate counts 3, as TextEncoder writes U+FFFD). */
+const utf8Length = (s: string): number => {
+  let n = 0
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c < 0x80) n += 1
+    else if (c < 0x800) n += 2
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      const d = s.charCodeAt(i + 1)
+      if (d >= 0xdc00 && d <= 0xdfff) {
+        n += 4
+        i++
+      } else n += 3
+    } else n += 3
   }
-  return s
+  return n
 }
 
 interface Built {
   readonly main: Automaton
   readonly percent: Automaton
+  readonly json: Automaton
   readonly reach: number
 }
+
+/**
+ * A matched region may start or end inside a UTF-8 character of the output
+ * (byte windows, or a match whose neighbour shares a lead byte). It is widened
+ * by at most this many bytes on each side to whole characters.
+ */
+const UTF8_WIDEN = 3
 
 const build = (
   secrets: ReadonlyArray<MaskSecret>,
   labels: ReadonlyArray<string>,
 ): Result.Result<Built, MaskerError> => {
   const tokens = [...new Set(labels)].map(tokenBytes)
-  const main = new Map<string, { bytes: Uint8Array; labels: Array<number> }>()
-  const percent = new Map<string, { bytes: Uint8Array; labels: Array<number> }>()
-  const add = (
-    into: Map<string, { bytes: Uint8Array; labels: Array<number> }>,
-    bytes: Uint8Array,
-    label: number,
-  ) => {
-    const k = keyOf(bytes)
-    const e = into.get(k)
-    if (e === undefined) into.set(k, { bytes, labels: [label] })
-    else if (!e.labels.includes(label)) e.labels.push(label)
-  }
+  // Duplicates are fine: the automaton merges identical patterns' labels.
+  const main: Array<AutomatonPattern> = []
+  const percent: Array<AutomatonPattern> = []
+  const json: Array<AutomatonPattern> = []
 
   for (const secret of secrets) {
     // Secrets that share a label share a token.
@@ -168,25 +207,40 @@ const build = (
       // The untrimmed pattern is searched as well: it only adds matches (for
       // example the `]` of a value that starts with one), it just cannot
       // promise that a token never completes it in the output.
-      for (const bytes of trimmed._tag === "Ok" ? [trimmed.bytes, p.bytes] : [p.bytes]) {
-        add(main, bytes, i)
-        if (p.percentView) add(percent, bytes, i)
+      const forms =
+        trimmed._tag === "Ok" && trimmed.bytes.length < p.bytes.length
+          ? [trimmed.bytes, p.bytes]
+          : [p.bytes]
+      for (const bytes of forms) {
+        const entry: AutomatonPattern = { bytes, labels: [i] }
+        if (p.main) main.push(entry)
+        if (p.percent) percent.push(entry)
+        if (p.json) json.push(entry)
       }
     }
   }
 
-  const toList = (m: Map<string, { bytes: Uint8Array; labels: Array<number> }>) =>
-    [...m.values()].map((e): AutomatonPattern => ({ bytes: e.bytes, labels: e.labels }))
-  const mainA = buildAutomaton(toList(main))
-  const percentA = buildAutomaton(toList(percent))
-  // A percent-view match covers at most 3 input bytes per decoded byte, and a
-  // literal `%` is decoded up to 2 bytes late.
-  const reach = Math.max(
-    1,
-    mainA.maxLength,
-    percentA.maxLength > 0 ? 3 * percentA.maxLength + 3 : 0,
-  )
-  return Result.succeed({ main: mainA, percent: percentA, reach })
+  const mainA = buildAutomaton(main)
+  const percentA = buildAutomaton(percent)
+  const jsonA = buildAutomaton(json)
+  // How far back a match found now can start (every match is then widened by
+  // up to UTF8_WIDEN bytes to a character boundary):
+  // - main: its length.
+  // - percent view: at most 3 input bytes per decoded byte, and a decoded
+  //   byte is reported up to 2 bytes late.
+  // - JSON view: at most 6 input bytes per decoded byte (`\u0041`), plus up
+  //   to 12 for an escape cut at either end of the match (a surrogate pair
+  //   gives 4 bytes from 12), and a decoded byte is reported up to 12 bytes
+  //   late (a high surrogate waiting for its low half).
+  const reach =
+    UTF8_WIDEN +
+    Math.max(
+      1,
+      mainA.maxLength,
+      percentA.maxLength > 0 ? 3 * percentA.maxLength + 3 : 0,
+      jsonA.maxLength > 0 ? 6 * jsonA.maxLength + 24 + 12 : 0,
+    )
+  return Result.succeed({ main: mainA, percent: percentA, json: jsonA, reach })
 }
 
 /**
@@ -198,12 +252,18 @@ export const make = (secrets: ReadonlyArray<MaskSecret>): Result.Result<Masker, 
   for (const label of labels) {
     if (!isValidMaskLabel(label)) return Result.fail(new InvalidMaskLabel({}))
   }
+  let total = 0
   for (const s of secrets) {
     if (isTooShortToMask(s.value)) return Result.fail(new SecretTooShortToMask({ label: s.label }))
+    const size = utf8Length(Redacted.value(s.value))
+    total += size
+    if (size > MAX_MASKABLE_VALUE_BYTES || total > MAX_MASKABLE_TOTAL_BYTES) {
+      return Result.fail(new SecretTooLargeToMask({ label: s.label }))
+    }
   }
   const built = build(secrets, labels)
   if (Result.isFailure(built)) return Result.fail(built.failure)
-  const { main, percent, reach } = built.success
+  const { main, percent, json, reach } = built.success
   const labelTokens = labels.map(tokenBytes)
   const tokenCache = new Map<string, Uint8Array>()
   const tokenOf = (ids: ReadonlyArray<number>): Uint8Array => {
@@ -216,7 +276,7 @@ export const make = (secrets: ReadonlyArray<MaskSecret>): Result.Result<Masker, 
     return t
   }
 
-  const stream = (): MaskStream => makeStream(main, percent, reach, tokenOf)
+  const stream = (): MaskStream => makeStream(main, percent, json, reach, tokenOf)
   const maskSegments = (input: Uint8Array): ReadonlyArray<MaskedSegment> => {
     const s = stream()
     return [...s.push(input), ...s.end()]
@@ -249,9 +309,50 @@ const mergeLabels = (
   return out
 }
 
+/**
+ * A decoded view of the output (percent-decoded, JSON-unescaped): decoded
+ * bytes are fed to its automaton together with the input span they came
+ * from, and a match becomes a region over those input bytes.
+ */
+const makeView = (
+  automaton: Automaton,
+  onMatch: (start: number, end: number, labels: ReadonlyArray<number>) => void,
+) => {
+  const max = Math.max(1, automaton.maxLength)
+  const starts = new Float64Array(max)
+  let count = 0
+  let state = 0
+  return (byte: number, srcStart: number, srcEnd: number) => {
+    state = automaton.step(state, byte)
+    starts[count % max] = srcStart
+    count++
+    const len = automaton.matchLength(state)
+    if (len > 0)
+      onMatch(starts[(count - len) % max] as number, srcEnd, automaton.matchLabels(state))
+  }
+}
+
+const BACKSLASH = 0x5c
+const LOWER_U = 0x75
+/** JSON's one-character escapes: `\"` `\\` `\/` `\b` `\f` `\n` `\r` `\t`. */
+const JSON_SIMPLE_ESCAPES: ReadonlyMap<number, number> = new Map([
+  [0x22, 0x22],
+  [0x5c, 0x5c],
+  [0x2f, 0x2f],
+  [0x62, 0x08],
+  [0x66, 0x0c],
+  [0x6e, 0x0a],
+  [0x72, 0x0d],
+  [0x74, 0x09],
+])
+
+const isCont = (b: number) => (b & 0xc0) === 0x80
+const isLead = (b: number) => (b & 0xc0) === 0xc0
+
 const makeStream = (
   main: Automaton,
   percent: Automaton,
+  json: Automaton,
   reach: number,
   tokenOf: (ids: ReadonlyArray<number>) => Uint8Array,
 ): MaskStream => {
@@ -261,14 +362,6 @@ const makeStream = (
   /** Positions below this have been emitted or dropped. */
   let finalized = 0
   let mainState = 0
-  let pctState = 0
-  // Percent decoder: 0 = plain, 1 = after `%`, 2 = after `%` and one hex digit.
-  let decMode = 0
-  let decStart = 0
-  let decHex = 0
-  const pctMax = Math.max(1, percent.maxLength)
-  const decStarts = new Float64Array(pctMax)
-  let decCount = 0
   const regions: Array<Region> = []
   let head = 0
   let ended = false
@@ -276,6 +369,8 @@ const makeStream = (
   let out: Array<MaskedSegment> = []
   let text = new Uint8Array(256)
   let textLen = 0
+
+  const byteAt = (i: number) => ring[i % reach] as number
 
   const flushText = () => {
     if (textLen > 0) {
@@ -292,7 +387,23 @@ const makeStream = (
     text[textLen++] = b
   }
 
-  const addMatch = (start: number, end: number, labels: ReadonlyArray<number>) => {
+  /** Whether the byte at `e` (already seen) continues a character a region ending at `e` cut. */
+  const continuesCut = (e: number) => {
+    if (e >= pos || !isCont(byteAt(e))) return false
+    let run = 0
+    while (run < UTF8_WIDEN && e - run - 1 >= 0 && isCont(byteAt(e - run - 1))) run++
+    return run < UTF8_WIDEN
+  }
+
+  const addMatch = (matchStart: number, matchEnd: number, labels: ReadonlyArray<number>) => {
+    // Widen to whole UTF-8 characters: back over continuation bytes to their
+    // lead byte, forward over the continuation bytes of a cut character.
+    let start = matchStart
+    for (let k = 0; k < UTF8_WIDEN && start > 0 && isCont(byteAt(start)); k++) start--
+    if (start < matchStart && !isLead(byteAt(start))) start++
+    let end = matchEnd
+    while (continuesCut(end)) end++
+
     let i = regions.length - 1
     const after: Array<Region> = []
     while (i >= head && (regions[i] as Region).start >= end) {
@@ -326,18 +437,20 @@ const makeStream = (
     for (let k = after.length - 1; k >= 0; k--) regions.push(after[k] as Region)
   }
 
-  const decoded = (byte: number, srcStart: number, srcEnd: number) => {
-    pctState = percent.step(pctState, byte)
-    decStarts[decCount % pctMax] = srcStart
-    decCount++
-    const len = percent.matchLength(pctState)
-    if (len > 0) {
-      const first = decStarts[(decCount - len) % pctMax] as number
-      addMatch(first, srcEnd, percent.matchLabels(pctState))
-    }
+  /** A new byte at `p` that continues a character cut by the last region's end. */
+  const widenLast = (p: number) => {
+    const last = regions.length > head ? (regions[regions.length - 1] as Region) : undefined
+    if (last !== undefined && last.end === p && continuesCut(p)) last.end = p + 1
   }
 
-  const decode = (b: number, p: number) => {
+  // --- percent-decoded view ---------------------------------------------------
+  const pctDecoded = makeView(percent, addMatch)
+  // 0 = plain, 1 = after `%`, 2 = after `%` and one hex digit.
+  let decMode = 0
+  let decStart = 0
+  let decHex = 0
+
+  const pctFeed = (b: number, p: number) => {
     if (decMode === 1) {
       if (isHexDigit(b)) {
         decMode = 2
@@ -345,22 +458,139 @@ const makeStream = (
         return
       }
       decMode = 0
-      decoded(PERCENT, decStart, decStart + 1)
+      pctDecoded(PERCENT, decStart, decStart + 1)
     } else if (decMode === 2) {
       decMode = 0
       if (isHexDigit(b)) {
-        decoded((hexValue(decHex) << 4) | hexValue(b), decStart, p + 1)
+        pctDecoded((hexValue(decHex) << 4) | hexValue(b), decStart, p + 1)
         return
       }
-      decoded(PERCENT, decStart, decStart + 1)
-      decoded(decHex, decStart + 1, decStart + 2)
+      pctDecoded(PERCENT, decStart, decStart + 1)
+      pctDecoded(decHex, decStart + 1, decStart + 2)
     }
     if (b === PERCENT) {
       decMode = 1
       decStart = p
       return
     }
-    decoded(b, p, p + 1)
+    pctDecoded(b, p, p + 1)
+  }
+
+  const pctEnd = () => {
+    if (decMode === 1) pctDecoded(PERCENT, decStart, decStart + 1)
+    else if (decMode === 2) {
+      pctDecoded(PERCENT, decStart, decStart + 1)
+      pctDecoded(decHex, decStart + 1, decStart + 2)
+    }
+    decMode = 0
+  }
+
+  // --- JSON-unescaped view ----------------------------------------------------
+  // Decodes `\uXXXX` (surrogate pairs combined, a lone surrogate as U+FFFD)
+  // and the one-character escapes to UTF-8; every other byte is itself. An
+  // escape that turns out to be malformed is passed through literally.
+  const jsonDecoded = makeView(json, addMatch)
+  /** Raw bytes of an escape in progress, starting at input position `jStart`. */
+  const jPend: Array<number> = []
+  let jStart = 0
+
+  const hex4 = (at: number) => {
+    let v = 0
+    for (let k = at; k < at + 4; k++) v = (v << 4) | hexValue(jPend[k] as number)
+    return v
+  }
+
+  const jsonCodePoint = (cp: number, s: number, e: number) => {
+    if (cp < 0x80) jsonDecoded(cp, s, e)
+    else if (cp < 0x800) {
+      jsonDecoded(0xc0 | (cp >> 6), s, e)
+      jsonDecoded(0x80 | (cp & 63), s, e)
+    } else if (cp < 0x10000) {
+      jsonDecoded(0xe0 | (cp >> 12), s, e)
+      jsonDecoded(0x80 | ((cp >> 6) & 63), s, e)
+      jsonDecoded(0x80 | (cp & 63), s, e)
+    } else {
+      jsonDecoded(0xf0 | (cp >> 18), s, e)
+      jsonDecoded(0x80 | ((cp >> 12) & 63), s, e)
+      jsonDecoded(0x80 | ((cp >> 6) & 63), s, e)
+      jsonDecoded(0x80 | (cp & 63), s, e)
+    }
+  }
+
+  /**
+   * Give up on the pending escape's first part: a lone high surrogate escape
+   * (6 bytes) becomes U+FFFD, anything shorter emits its first byte literally.
+   * The bytes after it are fed again.
+   */
+  const jsonUnwind = () => {
+    const bytes = jPend.splice(0)
+    const s = jStart
+    let used: number
+    if (bytes.length >= 6) {
+      jsonCodePoint(0xfffd, s, s + 6)
+      used = 6
+    } else {
+      jsonDecoded(bytes[0] as number, s, s + 1)
+      used = 1
+    }
+    for (let k = used; k < bytes.length; k++) jsonFeed(bytes[k] as number, s + k)
+  }
+
+  const jsonFeed = (b: number, p: number): void => {
+    const n = jPend.length
+    if (n === 0) {
+      if (b === BACKSLASH) {
+        jPend.push(b)
+        jStart = p
+      } else jsonDecoded(b, p, p + 1)
+      return
+    }
+    if (n === 1) {
+      const simple = JSON_SIMPLE_ESCAPES.get(b)
+      if (simple !== undefined) {
+        jPend.length = 0
+        jsonDecoded(simple, jStart, p + 1)
+        return
+      }
+      if (b === LOWER_U) {
+        jPend.push(b)
+        return
+      }
+    } else if (n < 6) {
+      if (isHexDigit(b)) {
+        jPend.push(b)
+        if (jPend.length === 6) {
+          const cu = hex4(2)
+          if (cu >= 0xd800 && cu <= 0xdbff) return // wait for the low half
+          jPend.length = 0
+          jsonCodePoint(cu >= 0xdc00 && cu <= 0xdfff ? 0xfffd : cu, jStart, p + 1)
+        }
+        return
+      }
+    } else {
+      // A high surrogate escape is pending; this should be `\uDC00`-`\uDFFF`.
+      const k = n - 6
+      const fits = k === 0 ? b === BACKSLASH : k === 1 ? b === LOWER_U : isHexDigit(b)
+      if (fits) {
+        jPend.push(b)
+        if (jPend.length < 12) return
+        const lo = hex4(8)
+        if (lo >= 0xdc00 && lo <= 0xdfff) {
+          const hi = hex4(2)
+          jPend.length = 0
+          jsonCodePoint(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00), jStart, p + 1)
+          return
+        }
+        jsonUnwind()
+        return
+      }
+    }
+    jsonUnwind()
+    jsonFeed(b, p)
+  }
+
+  const jsonEnd = () => {
+    while (jPend.length > 0) jsonUnwind()
   }
 
   const finalizeUpTo = (limit: number) => {
@@ -404,10 +634,12 @@ const makeStream = (
       const p = pos
       ring[p % reach] = b
       pos = p + 1
+      widenLast(p)
       mainState = main.step(mainState, b)
       const len = main.matchLength(mainState)
       if (len > 0) addMatch(pos - len, pos, main.matchLabels(mainState))
-      decode(b, p)
+      pctFeed(b, p)
+      jsonFeed(b, p)
       finalizeUpTo(pos + 1 - reach)
     }
     return takeOut()
@@ -416,12 +648,8 @@ const makeStream = (
   const end = (): ReadonlyArray<MaskedSegment> => {
     if (ended) throw new Error("MaskStream used after end()")
     ended = true
-    if (decMode === 1) decoded(PERCENT, decStart, decStart + 1)
-    else if (decMode === 2) {
-      decoded(PERCENT, decStart, decStart + 1)
-      decoded(decHex, decStart + 1, decStart + 2)
-    }
-    decMode = 0
+    pctEnd()
+    jsonEnd()
     finalizeUpTo(pos)
     return takeOut()
   }

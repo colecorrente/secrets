@@ -32,6 +32,7 @@ import {
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { type EnvVarName, parseEnvVarName } from "../domain/names.ts"
+import { hasLoneSurrogate } from "../domain/unicode.ts"
 import { buildChildEnv, matchesEnvNamePattern } from "./env.ts"
 import {
   CommandNotFound,
@@ -128,7 +129,9 @@ const validateRequest = (request: RunRequest): Result.Result<ValidRequest, Inval
   if (!Array.isArray(command) || command.length === 0) return fail("empty-command")
   const argv: Array<string> = []
   for (const arg of command as ReadonlyArray<unknown>) {
-    if (typeof arg !== "string" || arg.includes("\u0000")) return fail("invalid-argument")
+    if (typeof arg !== "string" || arg.includes("\u0000") || hasLoneSurrogate(arg)) {
+      return fail("invalid-argument")
+    }
     argv.push(arg)
   }
   const [file, ...args] = argv
@@ -136,7 +139,7 @@ const validateRequest = (request: RunRequest): Result.Result<ValidRequest, Inval
   const cwd: unknown = request.cwd
   if (
     cwd !== undefined &&
-    (typeof cwd !== "string" || cwd.includes("\u0000") || !isAbsolute(cwd))
+    (typeof cwd !== "string" || cwd.includes("\u0000") || hasLoneSurrogate(cwd) || !isAbsolute(cwd))
   ) {
     return fail("invalid-cwd")
   }
@@ -171,7 +174,12 @@ const validateInjections = (
     if (seen.has(injection.env)) return fail("duplicate-env-name")
     seen.add(injection.env)
     if (!Redacted.isRedacted(injection.value)) return fail("invalid-argument")
-    if (Redacted.value(injection.value).includes("\u0000")) return fail("nul-in-value")
+    const value: unknown = Redacted.value(injection.value)
+    if (typeof value !== "string") return fail("invalid-argument")
+    // S9: a NUL truncates the variable; a lone surrogate becomes U+FFFD. Either
+    // way the child would see something the masker is not looking for.
+    if (value.includes("\u0000")) return fail("nul-in-value")
+    if (hasLoneSurrogate(value)) return fail("lone-surrogate-in-value")
     out.push({ ...injection })
   }
   return Result.succeed(out)

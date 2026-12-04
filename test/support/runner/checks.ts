@@ -165,6 +165,6 @@ export const checks: Record<string, (o: Observation, ctx: ScenarioContext) => vo
     const r = resultOf(o)
     noLeaks(o, ctx)
     expect(r.invalidUtf8).toBe(true)
-    expect(r.stdout).toBe("a��[secret:UTF_SECRET]�")
+    expect(r.stdout).toBe("a\u{FFFD}\u{FFFD}[secret:UTF_SECRET]\u{FFFD}")
   },
 }

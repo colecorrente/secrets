@@ -4,11 +4,14 @@
  * (whose message can quote the command line).
  */
 import { Schema } from "effect"
+import { MAX_MASKABLE_TOTAL_BYTES, MAX_MASKABLE_VALUE_BYTES } from "../masking/Masker.ts"
 
 const INVALID_REQUEST_REASONS = {
   "empty-command": "The command must be a non-empty list of arguments",
-  "invalid-argument": "Every argument must be a string without NUL characters",
-  "invalid-cwd": "The working directory must be an absolute path without NUL characters",
+  "invalid-argument":
+    "Every argument must be a string without NUL characters or unpaired UTF-16 surrogates",
+  "invalid-cwd":
+    "The working directory must be an absolute path without NUL characters or unpaired UTF-16 surrogates",
   "invalid-timeout": "The timeout must be a positive number of seconds (at most one day)",
   "invalid-max-output": "The output cap must be a positive whole number of bytes",
   "invalid-env-name": "An injected environment variable name is not allowed (X4)",
@@ -16,6 +19,8 @@ const INVALID_REQUEST_REASONS = {
   "duplicate-env-name": "The same environment variable is injected twice",
   "invalid-label": "A secret label must match ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
   "nul-in-value": "A secret value contains a NUL character and cannot be passed in the environment",
+  "lone-surrogate-in-value":
+    "A secret value contains an unpaired UTF-16 surrogate and cannot be passed in the environment",
 } as const
 
 export type InvalidRunRequestReason = keyof typeof INVALID_REQUEST_REASONS
@@ -38,16 +43,22 @@ export class InvalidRunRequest extends Schema.TaggedError<InvalidRunRequest>()(
 
 /**
  * S5: the run is refused because a value cannot be masked: a sensitive value
- * shorter than 8 characters, or a value that collides with the mask token.
+ * shorter than 8 characters, a value too large to mask, or a value that
+ * collides with the mask token.
  */
 export class UnmaskableSecret extends Schema.TaggedError<UnmaskableSecret>()("UnmaskableSecret", {
   label: Schema.String,
-  reason: Schema.Literals(["too-short", "collides-with-mask-token"]),
+  reason: Schema.Literals(["too-short", "too-large", "collides-with-mask-token"]),
 }) {
   override get message(): string {
-    return this.reason === "too-short"
-      ? `${this.label} is a sensitive value shorter than 8 characters; it cannot be masked, so the command was not run`
-      : `${this.label} cannot be masked safely (its value collides with the mask token), so the command was not run`
+    switch (this.reason) {
+      case "too-short":
+        return `${this.label} is a sensitive value shorter than 8 characters; it cannot be masked, so the command was not run`
+      case "too-large":
+        return `${this.label} is too large to mask (at most ${MAX_MASKABLE_VALUE_BYTES / 1024} KiB per value and ${MAX_MASKABLE_TOTAL_BYTES / 1024} KiB for all values of one run), so the command was not run`
+      default:
+        return `${this.label} cannot be masked safely (its value collides with the mask token), so the command was not run`
+    }
   }
 }
 

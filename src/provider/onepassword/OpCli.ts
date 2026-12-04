@@ -6,6 +6,8 @@
  *   to stdin. Stdin is otherwise closed.
  * - stdout is returned to the caller for parsing. stderr is only classified
  *   into a fixed category and then dropped: it can contain values (S6).
+ * - stdout and stderr are capped while they stream (32 MiB / 64 KiB): going
+ *   over either kills `op` and fails with `output-too-large`.
  * - The child inherits this process's environment, since `op` needs its own
  *   session/service-account variables.
  */
@@ -51,25 +53,28 @@ export interface OpCliConfig {
 
 const MAX_STDOUT = 32 * 1024 * 1024
 const MAX_STDERR = 64 * 1024
+const KILL_GRACE = "1 second"
 
 class TooLarge {
   readonly _tag = "TooLarge"
 }
 
+/**
+ * Collect a stream up to `cap` bytes. The cap is checked on every chunk: the
+ * first chunk that would go over it fails with `TooLarge`, which ends the
+ * run's scope and so kills `op` (nothing more is read or kept).
+ */
 const collect = (stream: Stream.Stream<Uint8Array, unknown>, cap: number) =>
-  stream.pipe(
-    Stream.runFold(
-      () => ({ chunks: [] as Array<Uint8Array>, size: 0 }),
-      (acc, chunk: Uint8Array) => {
-        acc.chunks.push(chunk)
-        acc.size += chunk.byteLength
-        return acc
-      },
-    ),
-    Effect.flatMap((acc) =>
-      acc.size > cap ? Effect.fail(new TooLarge()) : Effect.succeed(Buffer.concat(acc.chunks)),
-    ),
-  )
+  Effect.suspend(() => {
+    const chunks: Array<Uint8Array> = []
+    let size = 0
+    return Stream.runForEach(stream, (chunk: Uint8Array) => {
+      size += chunk.byteLength
+      if (size > cap) return Effect.fail(new TooLarge())
+      chunks.push(chunk)
+      return Effect.void
+    }).pipe(Effect.map(() => Buffer.concat(chunks)))
+  })
 
 /**
  * Classify `op` stderr into a fixed category. The text itself is discarded.
@@ -102,6 +107,10 @@ export const makeOpCli = (config: OpCliConfig) =>
                   : Stream.make(new TextEncoder().encode(Redacted.value(input))),
               stdout: "pipe",
               stderr: "pipe",
+              // On scope release (cap exceeded, timeout, interruption) `op` gets
+              // SIGTERM, then SIGKILL: release never waits on a stuck child.
+              killSignal: "SIGTERM",
+              forceKillAfter: KILL_GRACE,
             }),
           )
           .pipe(

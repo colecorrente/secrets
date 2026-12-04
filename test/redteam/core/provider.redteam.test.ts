@@ -140,7 +140,7 @@ describe("P1/P3/P5/S6/S8 withstood: hostile `op` output", () => {
             summary("--reveal", ID),
             summary("GITHUB", ID2, "Private"),
             summary("GITHUB ", ID),
-            summary("GΙTHUB", ID), // Greek capital iota
+            summary("G\u{399}THUB", ID), // Greek capital iota
           ]),
         })
         const r = yield* Effect.result(withProvider(op.path, (p) => p.resolve(ref("GITHUB"))))
