@@ -55,7 +55,7 @@ export class Transcript {
         problems.push(`stdout line ${i + 1} is not JSON (${line.length} bytes)`)
         return
       }
-      if (!JSONRPCMessageSchema.safeParse(parsed).success) {
+      if (!JSONRPCMessageSchema.safeParse(parsed).success && !isNullIdError(parsed)) {
         problems.push(`stdout line ${i + 1} is not a JSON-RPC message`)
       }
     })
@@ -69,6 +69,23 @@ export class Transcript {
       .filter((l) => l !== "")
       .map((l) => JSON.parse(l) as JSONRPCMessage)
   }
+}
+
+/**
+ * JSON-RPC 2.0 (section 5) answers a request it could not parse with an error
+ * whose `id` is `null`. The MCP SDK's schema has no such message, but it is a
+ * valid JSON-RPC frame, not noise (e2e tests that send broken frames get it).
+ */
+const isNullIdError = (u: unknown): boolean => {
+  if (typeof u !== "object" || u === null) return false
+  const m = u as { jsonrpc?: unknown; id?: unknown; error?: { code?: unknown; message?: unknown } }
+  return (
+    m.jsonrpc === "2.0" &&
+    m.id === null &&
+    Object.keys(m).length === 3 &&
+    typeof m.error?.code === "number" &&
+    typeof m.error.message === "string"
+  )
 }
 
 export interface SpawnSpec {
@@ -152,6 +169,18 @@ export class RecordingStdioTransport implements Transport {
       this.replacements.delete(message.id)
     }
     const data = `${JSON.stringify(outgoing)}\n`
+    this.transcript.record("stdin", Buffer.from(data))
+    return new Promise((resolve) => {
+      if (this.child?.stdin?.write(data)) resolve()
+      else this.child?.stdin?.once("drain", resolve)
+    })
+  }
+
+  /**
+   * Write raw bytes to the server's stdin, bypassing the SDK (a broken or
+   * hostile host: malformed frames, wrong shapes). Recorded as stdin.
+   */
+  writeRaw(data: string): Promise<void> {
     this.transcript.record("stdin", Buffer.from(data))
     return new Promise((resolve) => {
       if (this.child?.stdin?.write(data)) resolve()

@@ -11,15 +11,46 @@ describe(`secrets mcp (${serverMode()})`, () => {
     expect(server.client.getInstructions()).toMatch(/never shown/)
     expect(server.client.getInstructions()).toMatch(/approves every run/)
     expect(server.client.getInstructions()).toContain("[secret:NAME]")
+    expect(server.client.getInstructions()).toMatch(/call secret_request/)
+    expect(server.client.getInstructions()).toMatch(/Never ask the user to paste a secret/)
   })
 
-  it("S7: tools/list shows secrets_list and run, and nothing unexpected (no reveal tool)", async () => {
+  it("S7/I5: tools/list shows exactly the four tools (no reveal tool); secret_submit is app-only", async () => {
     const server = await startServer()
     const { tools } = await server.client.listTools()
-    expect(tools.map((t) => t.name).sort()).toEqual(["run", "secrets_list"])
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "run",
+      "secret_request",
+      "secret_submit",
+      "secrets_list",
+    ])
     const list = tools.find((t) => t.name === "secrets_list")
     expect(list?.annotations?.readOnlyHint).toBe(true)
     expect(list?.inputSchema.properties ?? {}).toEqual({})
+    const request = tools.find((t) => t.name === "secret_request")
+    expect(request?._meta).toEqual({
+      ui: { resourceUri: "ui://secrets/intake", visibility: ["model", "app"] },
+    })
+    // S5: the agent names fields; it cannot say whether they are sensitive.
+    expect(Object.keys(request?.inputSchema.properties ?? {}).sort()).toEqual([
+      "fields",
+      "name",
+      "reason",
+    ])
+    expect(request?.inputSchema.required).toEqual(["name", "reason"])
+    const submit = tools.find((t) => t.name === "secret_submit")
+    expect(submit?._meta).toEqual({
+      ui: { resourceUri: "ui://secrets/intake", visibility: ["app"] },
+    })
+  })
+
+  it("I9: resources/list has exactly the intake App, with the MCP App MIME type", async () => {
+    const server = await startServer()
+    const { resources } = await server.client.listResources()
+    expect(resources.map((r) => [r.uri, r.mimeType])).toEqual([
+      ["ui://secrets/intake", "text/html;profile=mcp-app"],
+    ])
+    expect(resources[0]?._meta).toEqual({ ui: { prefersBorder: true } })
   })
 
   /** A hand-made 1Password Login: field hints come from its category (S8). */

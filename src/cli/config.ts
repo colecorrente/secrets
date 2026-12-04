@@ -17,7 +17,27 @@ export const AppConfig = Config.all({
   approvalTimeoutSeconds: Config.Int("SECRETS_APPROVAL_TIMEOUT_SECONDS").pipe(
     Config.withDefault(600),
   ),
+  /**
+   * How long a `secret_request` form stays valid (I1). Whole seconds, clamped
+   * to 1..1800 (`IntakeSessions` refuses anything else). Shorter only means
+   * the user has less time; it exists for tests.
+   */
+  intakeTtlSeconds: Config.Int("SECRETS_INTAKE_TTL_SECONDS").pipe(Config.withDefault(600)),
+  /**
+   * URL mode: how long `secret_request` waits for the user to finish the form
+   * before it returns `pending`. Whole seconds, clamped to 0..50 so the tool
+   * call ends before common client tool-call timeouts (60 s).
+   */
+  intakeWaitSeconds: Config.Int("SECRETS_INTAKE_WAIT_SECONDS").pipe(Config.withDefault(45)),
 })
+
+export const MIN_INTAKE_TTL_SECONDS = 1
+export const MAX_INTAKE_TTL_SECONDS = 1800
+export const MIN_INTAKE_WAIT_SECONDS = 0
+export const MAX_INTAKE_WAIT_SECONDS = 50
+
+export const clamp = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value))
 
 export const MIN_APPROVAL_TIMEOUT_SECONDS = 1
 export const MAX_APPROVAL_TIMEOUT_SECONDS = 3600

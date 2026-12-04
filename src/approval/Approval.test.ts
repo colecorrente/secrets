@@ -6,7 +6,14 @@ import { describe, expect, it } from "@effect/vitest"
 import { Effect, Fiber, Layer, Logger, References } from "effect"
 import { McpSchema } from "effect/ai"
 import { TestClock } from "effect/testing"
-import { type ApprovalDecision, approvalSchema, decide, make } from "./Approval.ts"
+import {
+  type ApprovalDecision,
+  approvalSchema,
+  approvalSchemaFor,
+  decide,
+  make,
+  OVERWRITE_APPROVAL,
+} from "./Approval.ts"
 
 type Elicit = McpSchema.McpReverseClient["elicit"]
 
@@ -150,4 +157,28 @@ describe("Approval", () => {
     expect(approvalSchema.properties.approve.default).toBe(false)
     expect(decide({ action: "accept", content: { approve: true } })).toEqual({ approved: true })
   })
+
+  it.effect(
+    "I6/I8: the overwrite kind changes only the label; same boolean, same default, same rules",
+    () =>
+      Effect.gen(function* () {
+        const sent: Array<unknown> = []
+        const elicit: Elicit = (request) => {
+          sent.push(request)
+          return Effect.succeed({ action: "accept", content: { approve: false } } as never)
+        }
+        const decision = yield* make({ timeout: "1 minute" })
+          .ask("Replace it?", OVERWRITE_APPROVAL)
+          .pipe(Effect.provideService(McpSchema.McpServerClient, session(elicit)))
+        expect(decision).toEqual(no("not-confirmed"))
+        const schema = (sent[0] as { requestedSchema: unknown }).requestedSchema
+        expect(schema).toEqual(approvalSchemaFor(OVERWRITE_APPROVAL))
+        const overwrite = approvalSchemaFor(OVERWRITE_APPROVAL)
+        expect(Object.keys(overwrite.properties)).toEqual(["approve"])
+        expect(overwrite.properties.approve.type).toBe("boolean")
+        expect(overwrite.properties.approve.default).toBe(false)
+        expect(overwrite.required).toEqual(["approve"])
+        expect(overwrite.properties.approve.title).not.toBe(approvalSchema.properties.approve.title)
+      }),
+  )
 })

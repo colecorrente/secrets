@@ -1,0 +1,862 @@
+/**
+ * Secret intake end to end: `secret_request`, `secret_submit` and the MCP App
+ * resource on the real `secrets mcp` over stdio, with the official SDK client
+ * acting as an MCP Apps host or as a URL-elicitation client, the fake `op`
+ * as 1Password and, in URL mode, the real localhost server started by the
+ * real binary.
+ *
+ * After every test the harness scans every byte the server wrote for every
+ * canary, and checks that every form-mode elicitation asked only for the
+ * boolean `approve` (I8).
+ */
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import { describe, expect, it } from "vitest"
+import { makeCanary } from "../support/canary.ts"
+import {
+  canaryItem,
+  type E2EServer,
+  type ElicitationAnswer,
+  resultText,
+  serverMode,
+  startServer,
+  waitFor,
+} from "../support/e2e/harness.ts"
+import * as Page from "../support/e2e/intake-page.ts"
+import { isMetadataOnlyOpCall, type LogRecord } from "../support/fake-op/index.ts"
+import { assertNoLeaks, scanForLeaks } from "../support/leak-scanner.ts"
+
+const NODE = process.execPath
+const META_KEY = "secrets/intake"
+const APPROVE: ElicitationAnswer = { action: "accept", content: { approve: true } }
+
+interface AppSession {
+  readonly token: string
+  readonly name: string
+  readonly fields: ReadonlyArray<string>
+  readonly reason: string
+  readonly expiresAt: number
+  readonly overwrite: boolean
+}
+
+const ok = (r: CallToolResult) => {
+  expect(r.isError ?? false, resultText(r)).toBe(false)
+  return r
+}
+
+const status = (r: CallToolResult): unknown =>
+  (r.structuredContent as { status?: unknown } | undefined)?.status
+
+const appSession = (r: CallToolResult): AppSession => {
+  const session = (r._meta as Record<string, unknown> | undefined)?.[META_KEY]
+  expect(session, "the result's _meta carries the session").toBeDefined()
+  return session as AppSession
+}
+
+const request = (
+  server: E2EServer,
+  args: Record<string, unknown>,
+  options?: Parameters<E2EServer["callTool"]>[2],
+) => server.callTool("secret_request", args, options)
+
+const submit = (server: E2EServer, args: Record<string, unknown>) =>
+  server.callTool("secret_submit", args)
+
+const writes = (server: E2EServer): ReadonlyArray<LogRecord> =>
+  server
+    .opLog()
+    .filter((r) => r.argv[0] === "item" && (r.argv[1] === "create" || r.argv[1] === "edit"))
+
+const itemOf = (server: E2EServer, title: string, vault = "Agents") =>
+  server.fakeOp
+    .state()
+    .vaults.find((v) => v.name === vault)
+    ?.items.find((i) => i.title === title)
+
+/** Field label -> { type, matches } without ever printing a value. */
+const fieldsOf = (server: E2EServer, title: string, expected: Record<string, string>) => {
+  const item = itemOf(server, title)
+  expect(item, `item ${title}`).toBeDefined()
+  const out: Record<string, { type: string; matches: boolean }> = {}
+  for (const f of item?.fields ?? []) {
+    const label = f.label
+    if (label === undefined || !(label in expected)) continue
+    out[label] = { type: f.type, matches: f.value === expected[label] }
+  }
+  return out
+}
+
+interface FrameLike {
+  readonly method?: string
+  readonly params?: Record<string, unknown>
+  readonly result?: Record<string, unknown>
+}
+
+/**
+ * I5: every place the token appears in what the server emitted, except the
+ * allowed one (`_meta["secrets/intake"]` of a tool result, or the `url` of a
+ * URL-mode elicitation). Also counts raw occurrences on stdout against the
+ * allowed ones, and scans all of stderr.
+ */
+const tokenElsewhere = (server: E2EServer, token: string): ReadonlyArray<string> => {
+  const problems: Array<string> = []
+  const stdout = server.transcript.stdout()
+  let allowed = 0
+  for (const line of stdout.split("\n")) {
+    if (line === "") continue
+    const frame = JSON.parse(line) as FrameLike
+    const meta = frame.result?._meta as Record<string, unknown> | undefined
+    const session = meta?.[META_KEY] as { token?: unknown } | undefined
+    if (session?.token === token) {
+      allowed++
+      const { [META_KEY]: _, ...restMeta } = meta as Record<string, unknown>
+      const stripped = { ...frame, result: { ...frame.result, _meta: restMeta } }
+      if (scanForLeaks(JSON.stringify(stripped), [token]).length > 0) {
+        problems.push("token in a tool result outside _meta")
+      }
+      continue
+    }
+    if (frame.method === "elicitation/create" && frame.params?.mode === "url") {
+      const url = frame.params.url
+      if (typeof url === "string" && url.endsWith(`/s/${token}`)) {
+        allowed++
+        const stripped = { ...frame, params: { ...frame.params, url: "" } }
+        if (scanForLeaks(JSON.stringify(stripped), [token]).length > 0) {
+          problems.push("token in an elicitation outside its url")
+        }
+        continue
+      }
+    }
+    if (scanForLeaks(line, [token]).length > 0)
+      problems.push(`token in a frame: ${frame.method ?? "result"}`)
+  }
+  if (stdout.split(token).length - 1 !== allowed)
+    problems.push("token appears more often than allowed")
+  if (scanForLeaks(server.transcript.bytes("stderr"), [token]).length > 0) {
+    problems.push("token on stderr")
+  }
+  return problems
+}
+
+const js = (code: string): Array<string> => [NODE, "-e", code]
+
+describe(`secret intake (${serverMode()})`, () => {
+  // -------------------------------------------------------------------------
+  // MCP App mode
+  // -------------------------------------------------------------------------
+
+  it("I2/I5/S5/S6/S7: App mode, full flow: token only in _meta, values to op over stdin, then run masks them", async () => {
+    const server = await startServer({
+      apps: true,
+      logLevel: "all",
+      elicitation: { answers: [APPROVE] },
+    })
+    const username = makeCanary("appuser")
+    const password = makeCanary("apppass")
+
+    const requested = ok(
+      await request(server, {
+        name: "NEW_LOGIN",
+        fields: ["username", "password"],
+        reason: "Deploy the staging database.",
+      }),
+    )
+    expect(status(requested)).toBe("pending")
+    const session = appSession(requested)
+    expect(session.token).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(session).toMatchObject({
+      name: "NEW_LOGIN",
+      fields: ["username", "password"],
+      reason: "Deploy the staging database.",
+      overwrite: false,
+    })
+    // I5: the token is nowhere the model may read.
+    expect(JSON.stringify(requested.content)).not.toContain(session.token)
+    expect(JSON.stringify(requested.structuredContent)).not.toContain(session.token)
+    expect(resultText(requested)).toContain("NEW_LOGIN")
+    expect(resultText(requested)).toMatch(/form .* is now shown to the user/)
+    // Nothing is written before the user submits.
+    expect(writes(server)).toEqual([])
+
+    // The App resource, as a host reads it.
+    const resource = await server.client.readResource({ uri: "ui://secrets/intake" })
+    expect(resource.contents).toHaveLength(1)
+    const content = resource.contents[0] as { mimeType?: string; text?: string; _meta?: unknown }
+    expect(content.mimeType).toBe("text/html;profile=mcp-app")
+    expect(content.text?.startsWith("<!doctype html>")).toBe(true)
+    expect(content._meta).toEqual({ ui: { prefersBorder: true } })
+
+    // The App submits through the host: the user unticked "Secret" for the username.
+    const submitted = ok(
+      await submit(server, {
+        token: session.token,
+        fields: {
+          username: { value: username, sensitive: false },
+          password: { value: password, sensitive: true },
+        },
+      }),
+    )
+    expect(submitted.structuredContent).toEqual({ status: "stored" })
+    assertNoLeaks("secret_submit result", JSON.stringify(submitted))
+
+    // The fake op saw one create, in the configured vault, values on stdin only.
+    const [create, ...more] = writes(server)
+    expect(more).toEqual([])
+    expect(create?.argv.slice(0, 2)).toEqual(["item", "create"])
+    expect(create?.argv[create.argv.indexOf("--vault") + 1]).toBe("Agents")
+    expect(create?.stdin).toContain(username)
+    expect(create?.stdin).toContain(password)
+    expect(create?.argv.join(" ")).not.toContain(username)
+    expect(fieldsOf(server, "NEW_LOGIN", { username, password })).toEqual({
+      username: { type: "STRING", matches: true },
+      password: { type: "CONCEALED", matches: true },
+    })
+
+    // The same token is single-use.
+    const again = ok(
+      await submit(server, {
+        token: session.token,
+        fields: {
+          username: { value: username, sensitive: false },
+          password: { value: password, sensitive: true },
+        },
+      }),
+    )
+    expect(again.structuredContent).toEqual({ error: "gone" })
+    expect(writes(server)).toHaveLength(1)
+
+    // Listed with the user's sensitivity choices, never values.
+    const listed = ok(await server.callTool("secrets_list"))
+    expect(listed.structuredContent).toMatchObject({
+      secrets: [
+        {
+          name: "NEW_LOGIN",
+          fields: [
+            { name: "password", sensitive: true },
+            { name: "username", sensitive: false },
+          ],
+        },
+      ],
+    })
+
+    // Usable right away; the output is masked.
+    const ran = ok(
+      await server.callTool("run", {
+        command: js("console.log(process.env.U + ' ' + process.env.P)"),
+        env: { U: "NEW_LOGIN.username", P: "NEW_LOGIN.password" },
+      }),
+    )
+    expect((ran.structuredContent as { stdout: string }).stdout).toBe(
+      "[secret:NEW_LOGIN.username] [secret:NEW_LOGIN.password]\n",
+    )
+
+    await server.close()
+    expect(tokenElsewhere(server, session.token)).toEqual([])
+  })
+
+  it("I1: App mode, Cancel through secret_submit ends the session; nothing is written", async () => {
+    const server = await startServer({ apps: true })
+    const session = appSession(ok(await request(server, { name: "TO_CANCEL", reason: "test" })))
+    const cancelled = ok(await submit(server, { token: session.token, cancel: true }))
+    expect(cancelled.structuredContent).toEqual({ status: "cancelled" })
+    const late = ok(
+      await submit(server, {
+        token: session.token,
+        fields: { value: { value: makeCanary("late"), sensitive: true } },
+      }),
+    )
+    expect(late.structuredContent).toEqual({ error: "gone" })
+    expect(writes(server)).toEqual([])
+    expect(itemOf(server, "TO_CANCEL")).toBeUndefined()
+  })
+
+  it("I5: unknown, expired, used and cancelled tokens are indistinguishable through secret_submit; the token never reaches a log", async () => {
+    const server = await startServer({
+      apps: true,
+      logLevel: "all",
+      env: { SECRETS_INTAKE_TTL_SECONDS: "3" },
+    })
+    const fieldsFor = (label: string) => ({ value: { value: makeCanary(label), sensitive: true } })
+    const used = appSession(ok(await request(server, { name: "USED", reason: "t" })))
+    const cancelled = appSession(ok(await request(server, { name: "CANCELLED", reason: "t" })))
+    const expiring = appSession(ok(await request(server, { name: "EXPIRING", reason: "t" })))
+    expect(
+      ok(await submit(server, { token: used.token, fields: fieldsFor("used1") })).structuredContent,
+    ).toEqual({ status: "stored" })
+    expect(
+      ok(await submit(server, { token: cancelled.token, cancel: true })).structuredContent,
+    ).toEqual({ status: "cancelled" })
+
+    const strip = (r: CallToolResult) => ({
+      content: r.content,
+      structuredContent: r.structuredContent,
+      isError: r.isError ?? false,
+      _meta: r._meta,
+    })
+    const unknownToken = Page.challenge() // 43 base64url characters, like a real token
+    const submits = [
+      await submit(server, { token: used.token, fields: fieldsFor("used2") }),
+      await submit(server, { token: cancelled.token, fields: fieldsFor("cancelled") }),
+      await submit(server, { token: unknownToken, fields: fieldsFor("unknown") }),
+      await submit(server, { token: "short", fields: fieldsFor("short") }),
+    ]
+    const cancels = [
+      await submit(server, { token: used.token, cancel: true }),
+      await submit(server, { token: cancelled.token, cancel: true }),
+      await submit(server, { token: unknownToken, cancel: true }),
+    ]
+    await new Promise((r) => setTimeout(r, 3500))
+    submits.push(await submit(server, { token: expiring.token, fields: fieldsFor("expired") }))
+    cancels.push(await submit(server, { token: expiring.token, cancel: true }))
+
+    for (const r of submits) expect(strip(r)).toEqual(strip(submits[0] as CallToolResult))
+    for (const r of cancels) expect(strip(r)).toEqual(strip(submits[0] as CallToolResult))
+    expect((submits[0] as CallToolResult).structuredContent).toEqual({ error: "gone" })
+    expect(writes(server)).toHaveLength(1)
+
+    await server.close()
+    for (const s of [used, cancelled, expiring]) expect(tokenElsewhere(server, s.token)).toEqual([])
+    // --log-level all did log the intake lifecycle (the check above is not vacuous).
+    expect(server.transcript.stderr()).toMatch(/intake: session \d+ ended \(stored\)/)
+  })
+
+  it("S1/I2: secret_submit with malformed shapes holding canaries, at --log-level all, leaks nothing and stores nothing", async () => {
+    const server = await startServer({ apps: true, logLevel: "all" })
+    const session = appSession(
+      ok(await request(server, { name: "MALFORMED", fields: ["value"], reason: "t" })),
+    )
+    const c = (label: string) => makeCanary(label)
+    let deep: unknown = c("deep")
+    for (let i = 0; i < 64; i++) deep = { a: [deep] }
+    const shapes: ReadonlyArray<Record<string, unknown>> = [
+      { token: c("astoken"), fields: { value: { value: c("v1"), sensitive: true } } },
+      { token: { nested: c("tokenobj") }, fields: { value: { value: c("v2"), sensitive: true } } },
+      { token: session.token, fields: c("fieldsstring") },
+      { token: session.token, fields: [c("fieldsarray")] },
+      { token: session.token, fields: { value: c("entrystring") } },
+      { token: session.token, fields: { value: { value: c("v3"), sensitive: "yes" } } },
+      { token: session.token, fields: { value: { value: [c("v4")], sensitive: true } } },
+      {
+        token: session.token,
+        fields: { value: { value: c("v5"), sensitive: true, extra: c("x") } },
+      },
+      {
+        token: session.token,
+        fields: { value: { value: c("v6"), sensitive: true } },
+        extra: c("e"),
+      },
+      { token: session.token, fields: { value: { value: deep, sensitive: true } } },
+      { token: session.token, fields: { [c("keyname")]: { value: c("v7"), sensitive: true } } },
+      { token: session.token, fields: { value: { value: `${c("nul")}\u0000`, sensitive: true } } },
+      { token: session.token, fields: { value: { value: `${c("lone")}\uD800`, sensitive: true } } },
+      { token: session.token, cancel: c("cancelvalue") },
+      {
+        token: session.token,
+        cancel: true,
+        fields: { value: { value: c("v8"), sensitive: true } },
+      },
+      { fields: { value: { value: c("v9"), sensitive: true } } },
+    ]
+    for (const shape of shapes) {
+      const r = await submit(server, shape)
+      expect(r.isError ?? false, resultText(r)).toBe(false)
+      const body = r.structuredContent as { error?: string; fields?: Record<string, string> }
+      expect(["invalid", "gone"]).toContain(body.error)
+      assertNoLeaks("secret_submit result", JSON.stringify(r))
+    }
+
+    // Below the SDK: arguments that are not an object, and a frame that is not JSON.
+    const before = server.transcript.stdout().length
+    await server.transport.writeRaw(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: "raw-1",
+        method: "tools/call",
+        params: { name: "secret_submit", arguments: c("rawargs") },
+      })}\n`,
+    )
+    await server.transport.writeRaw(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: "raw-2",
+        method: "tools/call",
+        params: { name: "secret_submit", arguments: { token: [c("rawtoken")], fields: 1 } },
+      })}\n`,
+    )
+    await server.transport.writeRaw(
+      `{"jsonrpc":"2.0","id":"raw-3","method":"tools/call","params":{"name":"secret_submit","arguments":{"token":"x","fields":{"value":{"value":"${c("broken")}"\n`,
+    )
+    expect(
+      await waitFor(() => {
+        const out = server.transcript.stdout().slice(before)
+        return out.includes('"raw-1"') && out.includes('"raw-2"')
+      }),
+    ).toBe(true)
+    // Effect answers the non-object arguments with a generic InvalidParams and
+    // the broken line with a JSON-RPC parse error (id null); neither quotes input.
+    const answered = server.transcript.stdout().slice(before)
+    expect(answered).toContain(
+      '"id":"raw-1","error":{"code":-32602,"message":"Invalid method parameters"}',
+    )
+    expect(answered).toContain('"id":null,"error":{"code":-32700,"message":"Parse error"}')
+    // The session survived all of it and still works.
+    const value = c("good")
+    const stored = ok(
+      await submit(server, { token: session.token, fields: { value: { value, sensitive: true } } }),
+    )
+    expect(stored.structuredContent).toEqual({ status: "stored" })
+    expect(writes(server)).toHaveLength(1)
+    expect(fieldsOf(server, "MALFORMED", { credential: value })).toEqual({
+      credential: { type: "CONCEALED", matches: true },
+    })
+  })
+
+  it("I8: no client capability for a form: fixed guidance, no session, no op call at all", async () => {
+    for (const elicitation of [{ supported: false }, { modes: ["form"] as const }]) {
+      const server = await startServer({ elicitation })
+      const r = await request(server, {
+        name: "MANUAL_LOGIN",
+        fields: ["username", "password"],
+        reason: "t",
+      })
+      expect(r.isError).toBe(true)
+      const text = resultText(r)
+      expect(text).toContain('in the vault "Agents"')
+      expect(text).toContain("titled exactly MANUAL_LOGIN")
+      expect(text).toContain('"username", "password"')
+      expect(text).toContain("Nothing was stored")
+      expect(server.opLog()).toEqual([])
+      expect(server.elicitations).toEqual([])
+    }
+  })
+
+  it("I1: at most 8 requests pending; cancelling one makes room", async () => {
+    const server = await startServer({ apps: true })
+    const sessions: Array<AppSession> = []
+    for (let i = 0; i < 8; i++) {
+      sessions.push(appSession(ok(await request(server, { name: `PENDING_${i}`, reason: "t" }))))
+    }
+    const refused = await request(server, { name: "PENDING_8", reason: "t" })
+    expect(refused.isError).toBe(true)
+    expect(resultText(refused)).toMatch(/Too many secret requests.*at most 8/)
+    expect(refused._meta?.[META_KEY]).toBeUndefined()
+    ok(await submit(server, { token: (sessions[0] as AppSession).token, cancel: true }))
+    ok(await request(server, { name: "PENDING_8", reason: "t" }))
+  })
+
+  it("P2: hostile secret_request arguments are refused before any op call, without quoting them", async () => {
+    const server = await startServer({ apps: true })
+    const canary = makeCanary("hostilearg")
+    for (const args of [
+      { name: `X${canary}`, reason: "t" },
+      { name: "OK", fields: [canary], reason: "t" },
+      { name: "OK", fields: ["value", "value"], reason: "t" },
+      { name: "OK", fields: [], reason: "t" },
+      { name: "OK", reason: "" },
+      { name: "OK", reason: "x".repeat(1001) },
+      { name: "OK", reason: "t", sensitive: false },
+      { name: "OK", reason: "t", [canary]: 1 },
+    ]) {
+      const r = await request(server, args)
+      expect(r.isError, JSON.stringify(Object.keys(args))).toBe(true)
+      expect(resultText(r)).toMatch(/Nothing was stored\.$/)
+      assertNoLeaks("secret_request error", JSON.stringify(r))
+    }
+    expect(server.opLog()).toEqual([])
+  })
+
+  // -------------------------------------------------------------------------
+  // URL mode (the real localhost server, started by the real binary)
+  // -------------------------------------------------------------------------
+
+  /** A scripted user who accepts the URL elicitation; exposes the URL and its id. */
+  const urlUser = () => {
+    let resolve: (v: { url: string; elicitationId: string; message: string }) => void = () => {}
+    const seen = new Promise<{ url: string; elicitationId: string; message: string }>((r) => {
+      resolve = r
+    })
+    const answer: ElicitationAnswer = (params) => {
+      const p = params as { url?: string; elicitationId?: string; message?: string; mode?: string }
+      expect(p.mode).toBe("url")
+      resolve({ url: p.url ?? "", elicitationId: p.elicitationId ?? "", message: p.message ?? "" })
+      return { action: "accept" }
+    }
+    return { answer, seen }
+  }
+
+  it("I2/I5/I10: URL mode, full flow over HTTP as the page does it: hello proof, submit, authenticated reply, then run", async () => {
+    const user = urlUser()
+    const server = await startServer({
+      logLevel: "all",
+      elicitation: { modes: ["form", "url"], answers: [user.answer, APPROVE] },
+    })
+    const value = makeCanary("urlvalue")
+    const pending = request(server, { name: "URL_TOKEN", reason: "Call the staging API." })
+    const { url, elicitationId, message } = await user.seen
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/s\/[A-Za-z0-9_-]{43}$/)
+    expect(message).toContain("URL_TOKEN")
+    expect(message).not.toContain(url)
+    expect(elicitationId).not.toContain(url.slice(-43))
+
+    const page = await Page.loadPage(url)
+    expect(page.status).toBe(200)
+    expect(page.session).toMatchObject({ name: "URL_TOKEN", fields: ["value"], overwrite: false })
+    const hi = await Page.hello(page)
+    expect(hi.status).toBe(200)
+    expect(hi.body.status).toBe("ready")
+    expect(hi.proves("ready")).toBe(true)
+    const sent = await Page.submit(page, { value: { value, sensitive: true } })
+    expect(sent.status).toBe(200)
+    expect(sent.body.status).toBe("stored")
+    expect(sent.proves("stored")).toBe(true)
+    assertNoLeaks("intake reply", sent.raw)
+
+    const result = ok(await pending)
+    expect(status(result)).toBe("stored")
+    expect(resultText(result)).toContain('Use it in run as "URL_TOKEN"')
+    expect(result._meta?.[META_KEY]).toBeUndefined()
+    expect(await waitFor(() => server.elicitationCompletes().includes(elicitationId))).toBe(true)
+
+    // The used link is dead, and indistinguishable from any unknown one (I5).
+    const after = await Page.loadPage(url)
+    const unknown = await Page.loadPage(url.replace(/[A-Za-z0-9_-]{43}$/, Page.challenge()))
+    expect(after.status).toBe(404)
+    expect(after.html.replace(/nonce-[^']+|nonce="[^"]+"/g, "")).toBe(
+      unknown.html.replace(/nonce-[^']+|nonce="[^"]+"/g, ""),
+    )
+
+    const [create] = writes(server)
+    expect(create?.argv.slice(0, 2)).toEqual(["item", "create"])
+    expect(fieldsOf(server, "URL_TOKEN", { credential: value })).toEqual({
+      credential: { type: "CONCEALED", matches: true },
+    })
+    const ran = ok(
+      await server.callTool("run", {
+        command: js("console.log(process.env.T)"),
+        env: { T: "URL_TOKEN" },
+      }),
+    )
+    expect((ran.structuredContent as { stdout: string }).stdout).toBe("[secret:URL_TOKEN]\n")
+
+    await server.close()
+    expect(tokenElsewhere(server, url.slice(-43))).toEqual([])
+  })
+
+  it("I1: URL mode, the user declines or cancels the link: the session ends, nothing is written", async () => {
+    for (const action of ["decline", "cancel"] as const) {
+      let url = ""
+      const server = await startServer({
+        elicitation: {
+          modes: ["url"],
+          answers: [
+            (params) => {
+              url = (params as { url: string }).url
+              return { action }
+            },
+          ],
+        },
+      })
+      const r = ok(await request(server, { name: "NOPE", reason: "t" }))
+      expect(status(r)).toBe(action === "decline" ? "declined" : "cancelled")
+      expect((await Page.loadPage(url)).status).toBe(404)
+      expect(writes(server)).toEqual([])
+    }
+  })
+
+  it("I1: URL mode, a slow user: the call returns pending, the page still works, completion is notified later", async () => {
+    const user = urlUser()
+    const server = await startServer({
+      env: { SECRETS_INTAKE_WAIT_SECONDS: "0" },
+      elicitation: { modes: ["url"], answers: [user.answer] },
+    })
+    const r = ok(await request(server, { name: "SLOW", fields: ["api_key"], reason: "t" }))
+    expect(status(r)).toBe("pending")
+    expect(resultText(r)).toMatch(/has not finished yet/)
+    const { url, elicitationId } = await user.seen
+    expect(server.elicitationCompletes()).toEqual([])
+    const page = await Page.loadPage(url)
+    expect((await Page.hello(page)).proves("ready")).toBe(true)
+    const sent = await Page.submit(page, {
+      api_key: { value: makeCanary("slow"), sensitive: true },
+    })
+    expect(sent.proves("stored")).toBe(true)
+    expect(await waitFor(() => server.elicitationCompletes().includes(elicitationId))).toBe(true)
+    const listed = ok(await server.callTool("secrets_list"))
+    expect(JSON.stringify(listed.structuredContent)).toContain('"SLOW"')
+  })
+
+  it("I1/I7: URL mode expiry: the call reports expired, the link is dead, completion is notified", async () => {
+    const user = urlUser()
+    const server = await startServer({
+      env: { SECRETS_INTAKE_TTL_SECONDS: "2" },
+      elicitation: { modes: ["url"], answers: [user.answer] },
+    })
+    const r = ok(await request(server, { name: "EXPIRES", reason: "t" }))
+    expect(status(r)).toBe("expired")
+    const { url, elicitationId } = await user.seen
+    expect(await waitFor(() => server.elicitationCompletes().includes(elicitationId))).toBe(true)
+    // I7: the server answered until the latest expiry it handed out, then stopped.
+    const after = await Page.loadPage(url).then(
+      (page) => page.status,
+      () => "refused",
+    )
+    expect([404, "refused"]).toContain(after)
+    expect(writes(server)).toEqual([])
+  })
+
+  it.each([
+    ["stdin closed", "close"],
+    ["SIGTERM", "SIGTERM"],
+  ] as const)(
+    "I1/I7/X5: server shutdown (%s) with a session pending and the page open: the listener goes away, nothing is stored",
+    async (_label, how) => {
+      const user = urlUser()
+      const server = await startServer({
+        env: { SECRETS_INTAKE_WAIT_SECONDS: "0" },
+        elicitation: { modes: ["url"], answers: [user.answer] },
+      })
+      ok(await request(server, { name: "LEFT_OPEN", reason: "t" }))
+      const { url } = await user.seen
+      const page = await Page.loadPage(url)
+      expect((await Page.hello(page)).proves("ready")).toBe(true)
+      if (how === "close") await server.close()
+      else process.kill(server.transport.pid as number, "SIGTERM")
+      expect(await waitFor(() => server.transport.exitStatus !== undefined, 10_000)).toBe(true)
+      expect(server.transport.exitStatus?.code).toBe(how === "close" ? 0 : 130)
+      // The page's next request finds nothing listening (it would show "not running").
+      await expect(
+        Page.submit(page, { value: { value: makeCanary("afterexit"), sensitive: true } }),
+      ).rejects.toThrow()
+      expect(writes(server)).toEqual([])
+    },
+  )
+
+  // -------------------------------------------------------------------------
+  // I6: existing secrets
+  // -------------------------------------------------------------------------
+
+  const existing = () => canaryItem("EXISTING")
+
+  /** The overwrite prompt, parsed: its fenced block and checkbox label. */
+  const expectOverwritePrompt = (server: E2EServer) => {
+    const [first] = server.elicitations
+    const params = first?.params as unknown as {
+      message: string
+      requestedSchema: { properties: { approve: { title: string } } }
+    }
+    const lines = params.message.split("\n")
+    expect(lines[0]).toBe("Replace an existing secret?")
+    const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
+    expect(fence).toHaveLength(2)
+    expect(lines.slice((fence[0] as number) + 1, fence[1])).toEqual([
+      "SECRET",
+      " \u25B8 EXISTING",
+      "VAULT",
+      ' \u25B8 "Agents"',
+      "FIELDS THE FORM WILL ASK FOR (1)",
+      " \u25B8 value",
+    ])
+    expect(/^[\x20-\x7E\n\u25B8]*$/.test(params.message)).toBe(true)
+    expect(params.requestedSchema.properties.approve.title).toBe("Replace this secret")
+  }
+
+  it.each([
+    ["decline", { action: "decline" }, "declined"],
+    ["cancel", { action: "cancel" }, "cancelled"],
+    ["accept with approve: false", { action: "accept", content: { approve: false } }, "declined"],
+    ["a JSON-RPC error", { action: "error" }, "exists"],
+    [
+      "a malformed reply",
+      { action: "raw", result: { action: "accept", content: { approve: "yes" } } },
+      "exists",
+    ],
+  ] as const)(
+    "I6: existing secret, the user answers the overwrite prompt with %s: untouched, no form",
+    async (_label, answer, expected) => {
+      const seed = existing()
+      const server = await startServer({
+        apps: true,
+        seed: { vaults: { Agents: [seed.item] } },
+        elicitation: { answers: [answer as ElicitationAnswer] },
+      })
+      const r = ok(await request(server, { name: "EXISTING", reason: "Rotate it." }))
+      expect(status(r)).toBe(expected)
+      expect(resultText(r)).toMatch(/already exists and was not changed/)
+      expect(r._meta?.[META_KEY]).toBeUndefined()
+      expectOverwritePrompt(server)
+      expect(writes(server)).toEqual([])
+      for (const rec of server.opLog()) expect(isMetadataOnlyOpCall(rec.argv)).toBe(true)
+      expect(
+        fieldsOf(server, "EXISTING", seed.values as Record<string, string>).value?.matches,
+      ).toBe(true)
+    },
+  )
+
+  it("I6: existing secret, no answer before the approval timeout: expired, untouched", async () => {
+    const seed = existing()
+    const server = await startServer({
+      apps: true,
+      seed: { vaults: { Agents: [seed.item] } },
+      env: { SECRETS_APPROVAL_TIMEOUT_SECONDS: "1" },
+      elicitation: {
+        answers: [
+          (_params, { signal }) =>
+            new Promise((resolve) =>
+              signal.addEventListener("abort", () => resolve({ action: "cancel" })),
+            ),
+        ],
+      },
+    })
+    const r = ok(await request(server, { name: "EXISTING", reason: "t" }))
+    expect(status(r)).toBe("expired")
+    expect(writes(server)).toEqual([])
+  })
+
+  it("I6: existing secret and a client without form elicitation: a clear 'already exists' error", async () => {
+    const seed = existing()
+    const server = await startServer({
+      apps: true,
+      seed: { vaults: { Agents: [seed.item] } },
+      elicitation: { supported: false },
+    })
+    const r = await request(server, { name: "EXISTING", reason: "t" })
+    expect(r.isError).toBe(true)
+    expect(resultText(r)).toMatch(/EXISTING already exists\. This MCP client cannot ask/)
+    expect(r._meta?.[META_KEY]).toBeUndefined()
+    expect(writes(server)).toEqual([])
+  })
+
+  it("I6: existing secret, the user approves: the form edits the item in place", async () => {
+    const seed = existing()
+    const server = await startServer({
+      apps: true,
+      seed: { vaults: { Agents: [seed.item] } },
+      elicitation: { answers: [APPROVE] },
+    })
+    const id = itemOf(server, "EXISTING")?.id
+    const r = ok(await request(server, { name: "EXISTING", reason: "Rotate it." }))
+    expectOverwritePrompt(server)
+    const session = appSession(r)
+    expect(session.overwrite).toBe(true)
+    const value = makeCanary("rotated")
+    expect(
+      ok(
+        await submit(server, {
+          token: session.token,
+          fields: { value: { value, sensitive: true } },
+        }),
+      ).structuredContent,
+    ).toEqual({ status: "stored" })
+    const [edit, ...more] = writes(server)
+    expect(more).toEqual([])
+    expect(edit?.argv.slice(0, 2)).toEqual(["item", "edit"])
+    expect(edit?.argv.at(-1)).toBe(id)
+    expect(itemOf(server, "EXISTING")?.id).toBe(id)
+    // The seed is an API Credential: `value` is stored in its built-in `credential` field.
+    expect(fieldsOf(server, "EXISTING", { credential: value })).toEqual({
+      credential: { type: "CONCEALED", matches: true },
+    })
+  })
+
+  it("I6/I8: URL mode, existing secret: the yes/no prompt comes first, then the link", async () => {
+    const seed = existing()
+    const user = urlUser()
+    const server = await startServer({
+      seed: { vaults: { Agents: [seed.item] } },
+      elicitation: { modes: ["form", "url"], answers: [APPROVE, user.answer] },
+    })
+    const pending = request(server, { name: "EXISTING", reason: "t" })
+    const { url } = await user.seen
+    const page = await Page.loadPage(url)
+    expect(page.session?.overwrite).toBe(true)
+    expect((await Page.hello(page)).proves("ready")).toBe(true)
+    expect(
+      (
+        await Page.submit(page, { value: { value: makeCanary("urlrotated"), sensitive: true } })
+      ).proves("stored"),
+    ).toBe(true)
+    expect(status(ok(await pending))).toBe("stored")
+    expect(server.elicitations.map((e) => (e.params as { mode?: string }).mode ?? "form")).toEqual([
+      "form",
+      "url",
+    ])
+    expect(writes(server).map((r) => r.argv[1])).toEqual(["edit"])
+  })
+
+  // -------------------------------------------------------------------------
+  // Concurrency
+  // -------------------------------------------------------------------------
+
+  it("X6: secret_request while a run is executing waits for the run's lock; then works", async () => {
+    const { item } = canaryItem("RUN_KEY")
+    const server = await startServer({
+      apps: true,
+      seed: { vaults: { Agents: [item] } },
+      elicitation: { answers: [APPROVE] },
+    })
+    const start = `${server.dir}/start`
+    const end = `${server.dir}/end`
+    const running = server.callTool("run", {
+      command: js(
+        `const fs = require("fs"); fs.writeFileSync(${JSON.stringify(start)}, "1"); ` +
+          `setTimeout(() => { fs.writeFileSync(${JSON.stringify(end)}, "1") }, 1500)`,
+      ),
+      env: { K: "RUN_KEY" },
+    })
+    const { existsSync } = await import("node:fs")
+    expect(await waitFor(() => existsSync(start), 10_000)).toBe(true)
+    const r = ok(await request(server, { name: "DURING_RUN", reason: "t" }))
+    // The metadata check took the same lock: it ran only after the command ended.
+    expect(existsSync(end)).toBe(true)
+    ok(await running)
+    const session = appSession(r)
+    expect(
+      ok(
+        await submit(server, {
+          token: session.token,
+          fields: { value: { value: makeCanary("duringrun"), sensitive: true } },
+        }),
+      ).structuredContent,
+    ).toEqual({ status: "stored" })
+  })
+
+  it("I1/I6: two requests for the same name: one stores, the other ends as exists", async () => {
+    const server = await startServer({ apps: true })
+    const [a, b] = await Promise.all([
+      request(server, { name: "TWICE", reason: "t" }),
+      request(server, { name: "TWICE", reason: "t" }),
+    ])
+    const ta = appSession(ok(a as CallToolResult)).token
+    const tb = appSession(ok(b as CallToolResult)).token
+    const results = await Promise.all(
+      [ta, tb].map((token) =>
+        submit(server, {
+          token,
+          fields: { value: { value: makeCanary("twice"), sensitive: true } },
+        }),
+      ),
+    )
+    const bodies = results.map((r) => JSON.stringify(r.structuredContent)).sort()
+    expect(bodies).toEqual(['{"error":"exists"}', '{"status":"stored"}'])
+    expect(writes(server).filter((r) => r.argv[1] === "create")).toHaveLength(1)
+  })
+
+  it("I1: secret_submit racing a cancel: exactly one wins, and what is stored matches", async () => {
+    const server = await startServer({ apps: true })
+    for (let i = 0; i < 5; i++) {
+      const session = appSession(ok(await request(server, { name: `RACE_${i}`, reason: "t" })))
+      const [stored, cancelled] = await Promise.all([
+        submit(server, {
+          token: session.token,
+          fields: { value: { value: makeCanary("race"), sensitive: true } },
+        }),
+        submit(server, { token: session.token, cancel: true }),
+      ])
+      const s1 = JSON.stringify(stored.structuredContent)
+      const s2 = JSON.stringify(cancelled.structuredContent)
+      const wins = [s1 === '{"status":"stored"}', s2 === '{"status":"cancelled"}']
+      expect(wins.filter(Boolean)).toHaveLength(1)
+      expect(wins[0] ? s2 : s1).toBe('{"error":"gone"}')
+      expect(itemOf(server, `RACE_${i}`) !== undefined).toBe(wins[0])
+    }
+  })
+})

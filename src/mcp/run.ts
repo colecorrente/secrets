@@ -28,7 +28,7 @@ import {
   type EnvBinding,
   type FrozenRunRequest,
   freezeRunRequest,
-  hasLoneSurrogate,
+  hasUnsafeText,
   MAX_ARGS,
   MAX_ENV,
   MAX_TIMEOUT_SECONDS,
@@ -171,7 +171,7 @@ export const makeRunHandler = (config: RunToolConfig = {}) =>
           if (typeof value !== "string" || typeof field.sensitive !== "boolean") {
             return yield* toolError(`Secret ${b.label} could not be read. Nothing was run.`)
           }
-          if (value.includes("\u0000") || hasLoneSurrogate(value)) {
+          if (hasUnsafeText(value)) {
             return yield* toolError(
               `Secret ${b.label} cannot be passed in an environment variable: its value contains a ` +
                 "NUL character or an unpaired UTF-16 surrogate. Nothing was run.",

@@ -84,9 +84,11 @@ test/
   (unit tests sit next to the code as *.test.ts)
 ```
 
-Status: `secrets_list` and `run` work end to end against 1Password (via
-`op`). `secret_request` / `secret_submit` are not wired yet: `intake/` and
-`ui/` exist but nothing in `mcp/` uses them, and nothing calls `put`.
+Status: all four tools work end to end against 1Password (via `op`):
+`secrets_list`, `run`, and secret intake (`secret_request` /
+`secret_submit` with the MCP App or the localhost page; see "Secret intake
+over MCP"). Nothing has been tried with a real MCP host or a real 1Password
+account yet (see `docs/security.md`, "Known gaps").
 
 Modules depend on service interfaces, not on each other's implementations, so
 each can be tested with a layer swapped in.
@@ -212,8 +214,8 @@ Check these with the live run (`SECRETS_LIVE_OP=1`, below):
 | ---------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------- |
 | `secrets_list`   | none                                                                     | names, fields `{name, sensitive}` (hint), timestamps          |
 | `run`            | `command: string[]`, `env: { ENV_NAME: ref }`, `cwd?`, `timeoutSeconds?` | `exitCode`, `signal`, masked `stdout`/`stderr`, `timedOut`, `truncated`, `invalidUtf8`, `secrets` (`{env, secret, masked}`), `notes` |
-| `secret_request` | `name`, `fields`, `reason`                                               | `name`, field names, `stored` or `declined`                   |
-| `secret_submit`  | app-only; session token + values                                         | acknowledgement only                                          |
+| `secret_request` | `name`, `fields?` (names, default `["value"]`), `reason`                 | `status` (`stored`, `pending`, `declined`, `cancelled`, `expired`, `exists`), `name`, `fields`, `expiresAt?`; App mode: session + token in `_meta` only |
+| `secret_submit`  | app-only; `{token, fields: {f: {value, sensitive}}}` or `{token, cancel: true}` | `{status}` or `{error, fields?}` (no value, no token)   |
 
 `run` order of operations: validate and freeze the request (the prompt is
 rendered from the frozen values), check the cwd and that the refs exist (one
@@ -222,7 +224,8 @@ cap and return. See "Approval and run" below.
 
 `secret_request` uses the in-chat MCP App form when the client supports MCP
 Apps, and falls back to URL-mode elicitation pointing at the localhost page.
-Both render the same form component and differ only in how they submit.
+Both render the same form component and differ only in how they submit. A
+client with neither gets fixed guidance to add the item by hand.
 
 ## Testing
 
@@ -367,11 +370,31 @@ Runs:
   `server.fakeOp.setFailMode(mode, "item get")` fails only resolves;
   `isProcessAlive(pid)` (a zombie counts as dead) and `waitFor(pred, ms)`.
 - `env: { SECRETS_APPROVAL_TIMEOUT_SECONDS: "1" }` shortens the approval
-  timeout for timeout tests.
+  timeout for timeout tests; `SECRETS_INTAKE_TTL_SECONDS` (1-1800) the intake
+  session lifetime; `SECRETS_INTAKE_WAIT_SECONDS: "0"` makes URL mode return
+  `pending` at once.
+- `apps: true` declares the MCP Apps extension
+  (`capabilities.extensions["io.modelcontextprotocol/ui"] = { mimeTypes:
+  ["text/html;profile=mcp-app"] }`): the client then acts as an MCP Apps host
+  (read `ui://secrets/intake` with `client.readResource`, read the session
+  from a result's `_meta["secrets/intake"]`, call `secret_submit`). For URL
+  mode declare `elicitation.modes: ["url"]` (plus `"form"` for overwrite
+  prompts); a function answer receives `params.url`.
+  `server.elicitationCompletes()` lists the `notifications/elicitation/complete`
+  ids the server sent. `logLevel: "all"` passes `--log-level all`.
+  `server.transport.writeRaw(text)` writes raw bytes to the server's stdin
+  (malformed frames).
+- `test/support/e2e/intake-page.ts` drives the localhost page over plain
+  HTTP exactly as the page does (`loadPage` reads the page key from the data
+  block; `hello`, `submit`, `cancel` each send a fresh challenge;
+  `reply.proves(result)` checks the HMAC independently of `src/intake`).
 - `test/support/e2e/setup.ts` (a Vitest setup file) runs after **every** e2e
   test: closes its servers and fails the test on any canary in stdout, stderr
-  or `op` argv, any non-JSON-RPC byte on stdout, or unscripted/unused
-  elicitations.
+  or `op` argv, any non-JSON-RPC byte on stdout (a JSON-RPC 2.0 parse-error
+  reply with `id: null` counts as JSON-RPC), unscripted/unused
+  elicitations, or (for the real server, not fixtures) any form-mode
+  elicitation whose schema is not exactly the one required boolean
+  `approve` with `default: false` (I8, `formSchemaProblem`).
 - Negative controls: `test/e2e/harness-negative.test.ts` runs
   `test/e2e/fixtures/leaky.fixture.ts` in a child Vitest and asserts the
   automatic check failed each leaky server (raw, base64, base64 at offset 2
@@ -430,6 +453,15 @@ on anything else.
 - Protocols: `[McpProtocol.v2025_11_25, v2025_06_18, v2025_03_26]` (the SDK
   client's latest is 2025-11-25). Do not add `v2026_07_28`: it is sessionless,
   so handlers lose `McpServerClient` and `McpServer.elicit` is unavailable.
+- `McpServer.addTool({ tool: new McpSchema.Tool({...}), annotations, handle })`
+  registers a tool with a hand-written JSON input schema and full control of
+  the `CallToolResult` (including `_meta`); `handle` gets the raw
+  `arguments` record. Inside it `McpServerClient` is available through
+  `Effect.serviceOption` on stateful transports. `addResource` does the same
+  for resources (`McpServer.resource` cannot set `_meta`).
+  `McpServer.notifyElicitationComplete({ clientId, elicitationId })` sends
+  `notifications/elicitation/complete`. `ClientCapabilities` keeps
+  `extensions` (keys must look like `vendor/name`).
 - Request-level services in tools: declare `dependencies: [McpSchema.McpServerClient]`
   on `Tool.make`; the stdio transport supplies it per call. A tool's
   parameter decode failure becomes a JSON-RPC `InvalidParams` error whose
@@ -483,15 +515,19 @@ on anything else.
   chars (larger requests are refused, never truncated). Refused outright: NUL
   and unpaired surrogates in argv/cwd (what runs would differ from what is
   shown), X4/X3 names, `__proto__`, env names equal ignoring case, invalid refs.
-- `prompt.ts`: `renderPrompt`, `quoteForPrompt`. Every agent string is shown
+- `prompt.ts`: `renderPrompt`, `renderOverwritePrompt` (I6: the secret's
+  name, the vault and the field names, on marked lines in one fence; no agent
+  free text), `quoteForPrompt`. Every agent string is shown
   double-quoted with everything outside printable ASCII escaped (`\"`, `\\`,
   `\n`, `\r`, `\t`, `\u{HEX}`), backtick included, inside a code fence, one
   line per argument behind a ` ▸ [i] ` marker (U+25B8, which escaped text
   can never contain; a line faked by soft wrapping lacks it). Agent text can never contain a
   newline, a backtick or a non-ASCII character, so it cannot fake lines,
   close the fence, or carry bidi/zero-width/look-alike/ANSI tricks.
-- `Approval.ts`: `Approval.ask(prompt)` → `{approved: true}` or
-  `{approved: false, reason}`; never fails. Form schema: one required boolean
+- `Approval.ts`: `Approval.ask(prompt, kind?)` → `{approved: true}` or
+  `{approved: false, reason}`; never fails. `kind` (`RUN_APPROVAL`, the
+  default, or `OVERWRITE_APPROVAL`) changes only the checkbox's title and
+  description. Form schema (`approvalSchemaFor(kind)`): one required boolean
   `approve`, `default: false`; only `accept` with content exactly
   `{approve: true}` approves. Not approved: `unsupported` (no form
   elicitation declared: nothing is sent; or the server says unsupported),
@@ -525,7 +561,7 @@ tools silently turn `\uXXXX` escapes into literals (check with
 
 ## Intake
 
-`src/intake/` (owned files only; nothing else imports it yet):
+`src/intake/` (used by `src/mcp/intake.ts`; see "Secret intake over MCP"):
 
 - `IntakeSessions` (`IntakeSessions.ts`):
   - `create({ name, fields: FieldName[], reason, overwrite?, ttl? })` ->
@@ -546,7 +582,10 @@ tools silently turn `\uXXXX` escapes into literals (check with
   bodies), `validateSubmission(names, submitted)`. Problems: `required`
   (missing, empty or not exactly `{value: string, sensitive: boolean}`),
   `too_long`, `invalid_characters` (S9: NUL or unpaired surrogate),
-  `too_short` (S5, against the user's choice), `unexpected`.
+  `too_short` (S5, against the user's choice), `unexpected`. The S9 check
+  (`hasUnsafeText`: NUL or an unpaired surrogate) lives in
+  `src/domain/unicode.ts` and is shared by the form (`IntakeForm.ts`), this
+  validator and `run`.
 - `proof.ts` (I10): `prove(pageKey, purpose, challenge, result)` =
   base64url HMAC-SHA-256 over `"secrets-intake/v1" LF purpose LF challenge LF
   result`. Purposes `hello` (result `ready`), `submit` (`stored`, `exists`,
@@ -613,6 +652,76 @@ proofs):
 - `ManagedRuntime`/`Layer.provide` of `References.*` only affects layer
   construction; to make a logger reference apply to the runtime use
   `Layer.provideMerge`.
+
+## Secret intake over MCP
+
+`src/mcp/intake.ts` registers `secret_request`, `secret_submit` and the App
+resource directly with `McpServer.addTool`/`addResource` (not a `Toolkit`):
+the Toolkit path cannot put `_meta` on a result, and it would decode
+`secret_submit`'s arguments with a Schema whose `SchemaError` could quote a
+value. Both handlers take the raw `arguments` record and parse it by hand.
+`src/mcp/intakePorts.ts` adapts the ports: `SecretSink` -> the exclusive
+provider's `put` (lock taken only for the store itself, never while the user
+types), `IntakePage` -> `renderLocalPage`. `src/cli/main.ts` builds one
+exclusive provider for both the tools and the sink, and provides
+`IntakeServer.layer` + `IntakeSessions.layer` with `layerBun`; their
+finalizers end pending sessions (`cancelled`) and close the listener on every
+shutdown path (stdin close, SIGINT/SIGTERM, SIGHUP, fatal error).
+
+`secret_request` order (each step fixed text, never quoting input):
+
+1. Parse `name`, `fields` (default `["value"]`, at most 16, unique), `reason`
+   (1-1000 chars). Unknown keys (e.g. `sensitive`) are refused: the user
+   decides sensitivity in the form (S5).
+2. Channel from the client's capabilities (`channelFor`): `app` when
+   `extensions["io.modelcontextprotocol/ui"].mimeTypes` includes
+   `text/html;profile=mcp-app`; else `url` when `elicitation.url` is
+   declared; else an error with fixed guidance (vault, item title = name,
+   field labels) and no provider call, no session.
+3. Pending cap (`MAX_PENDING` = 8).
+4. `exists` (metadata only). If it exists: `Approval.ask(renderOverwritePrompt,
+   OVERWRITE_APPROVAL)`. Not approved -> a non-error result, nothing created:
+   `declined` (declined, `approve: false`), `cancelled`, `expired` (approval
+   timeout), `exists` (invalid reply, failure); a client without form
+   elicitation -> error "already exists ... cannot ask". Approved -> the
+   session has `overwrite: true` and the store edits the item in place.
+5. `IntakeSessions.create` (TTL `SECRETS_INTAKE_TTL_SECONDS`, default 600).
+6. `app`: return at once, `status: "pending"`, token only in
+   `_meta["secrets/intake"]` (`secretRequestResultMeta`). `url`: URL-mode
+   elicitation (`ElicitRequestURLParams`, `elicitationId`
+   `secrets-intake-<id>-<random>`, never derived from the token) via the raw
+   reverse client. Decline/cancel/failure/timeout of the elicitation, or the
+   tool call being cancelled while it is open, cancels the session. After an
+   accept, a fiber in the layer scope sends
+   `notifications/elicitation/complete` when the session ends, and the call
+   waits up to `SECRETS_INTAKE_WAIT_SECONDS` (default 45, clamped 0-50, under
+   common 60 s client timeouts) for the outcome, else returns `pending`.
+
+What the model is told (`messages` in `intake.ts`): pending (App: "a form is
+now shown to the user in this chat"; URL: "the user opened a local form and
+has not finished"), stored (with how to reference it in `run`), declined,
+cancelled, expired, exists; every text says nothing was stored where that
+holds and that it must never ask for a value in chat.
+
+`secret_submit` (`handleSubmit`): exactly `{token, cancel: true}` or
+`{token, fields}`; anything else is `{error: "invalid", fields: {}}`;
+`fields` goes through `parseSubmittedFields`. Unknown/expired/used/cancelled
+tokens all give the same `{error: "gone"}` result. Unexpected causes become a
+result without `structuredContent` (the App shows "not confirmed"); nothing
+is logged. Effect's own RPC layer answers non-object `arguments` with a
+generic `-32602 Invalid method parameters` and an unparseable line with
+`-32700 Parse error` (`id: null`); neither quotes nor logs the input at
+`--log-level all` (e2e-tested).
+
+Tests: `test/e2e/intake.test.ts` (App and URL flows, I5 token placement and
+indistinguishability, I6 every overwrite outcome, I1 cap/cancel/expiry/
+shutdown, S1/I2 malformed shapes at `--log-level all`, concurrency with `run`,
+same-name and submit-vs-cancel races, no-capability guidance),
+`test/e2e/intake.browser.test.ts` (real Chromium on the URL from the real
+server), `src/mcp/intake.test.ts` (capability detection, argument parsing).
+Negative controls done by hand: token appended to `content`, `secret_submit`
+arguments logged, an extra field in the approval schema; each made e2e tests
+fail.
 
 ## UI
 

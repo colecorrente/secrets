@@ -107,3 +107,42 @@ export const renderPrompt = (input: PromptInput): string => {
   ]
   return lines.join("\n")
 }
+
+export interface OverwritePromptInput {
+  /** Validated (P2): `[A-Za-z][A-Za-z0-9_-]*`. */
+  readonly name: string
+  /** Validated field names (P2): `[a-z][a-z0-9_]*`. */
+  readonly fields: ReadonlyArray<string>
+  /** The configured vault (the user's own setting, quoted anyway). */
+  readonly vault: string
+}
+
+/**
+ * I6: the prompt that asks whether `secret_request` may replace an existing
+ * secret. Same construction as `renderPrompt`: fixed text, then a code fence
+ * whose every line starts with the U+25B8 marker. The name and field names
+ * are validated identifiers, so they cannot carry a newline, a backtick or
+ * markup. The agent's free-text reason is deliberately not shown here (the
+ * form shows it, as inert text); this prompt says only what will change.
+ */
+export const renderOverwritePrompt = (input: OverwritePromptInput): string =>
+  [
+    "Replace an existing secret?",
+    "",
+    "The agent asked you to type a new value for a secret that already exists in your " +
+      "password manager.",
+    "",
+    "```",
+    "SECRET",
+    `${MARK}${input.name}`,
+    "VAULT",
+    `${MARK}${quoteForPrompt(input.vault)}`,
+    `FIELDS THE FORM WILL ASK FOR (${input.fields.length})`,
+    ...input.fields.map((f) => `${MARK}${f}`),
+    "```",
+    "",
+    "If you approve, a form opens next. Nothing changes unless you then type the values and " +
+      "submit it; submitting replaces the secret's fields with what you type (1Password keeps " +
+      "the old version in the item's history).",
+    `To allow this, tick "${APPROVE_FIELD}" and accept. Decline or cancel to keep the secret as it is.`,
+  ].join("\n")

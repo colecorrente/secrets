@@ -33,6 +33,7 @@
 import { Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html, HtmlCommand } from "effect/ui/html"
+import { hasUnsafeText } from "../domain/unicode.ts"
 import {
   type FieldProblem,
   FieldProblems,
@@ -164,11 +165,6 @@ export const codePointLength = (value: string): number => {
   return length
 }
 
-/** S9: U+0000, or a surrogate without its pair. */
-const UNSAFE_TEXT =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching U+0000 is the point
-  /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
-
 /** The client-side check for one field: `undefined` when it passes. */
 export const checkField = (
   secret: boolean,
@@ -176,7 +172,8 @@ export const checkField = (
 ): FieldProblem | undefined => {
   const raw = Redacted.value(value)
   if (raw.length === 0) return "required"
-  if (UNSAFE_TEXT.test(raw)) return "invalid_characters"
+  // S9: the same check as the server (`src/domain/unicode.ts`).
+  if (hasUnsafeText(raw)) return "invalid_characters"
   if (secret && codePointLength(raw) < MIN_SENSITIVE_LENGTH) return "too_short"
   return undefined
 }

@@ -10,7 +10,9 @@
  * - After every test (see ./setup.ts), each server started in that test is
  *   closed and its transcript checked: no canary in any S2 form on stdout or
  *   stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, and
- *   every scripted elicitation answer was used. Any problem fails the test.
+ *   every scripted elicitation answer was used, and (for the real server) every
+ *   form-mode elicitation asked only for the boolean `approve` (I8). Any
+ *   problem fails the test.
  *
  * Elicitation: pass `elicitation.answers` to script the user's replies in
  * order. A request that arrives with no answer left is declined (fail closed)
@@ -148,7 +150,19 @@ export interface StartOptions {
   readonly elicitation?: ElicitationOptions
   /** Run this argv instead of `secrets mcp` (test fixtures only). */
   readonly command?: ReadonlyArray<string>
+  /**
+   * Act as an MCP Apps host: declare the extension
+   * (`capabilities.extensions["io.modelcontextprotocol/ui"]`) with the HTML
+   * App MIME type. Default `false`.
+   */
+  readonly apps?: boolean
+  /** Pass `--log-level <level>` to `secrets mcp` (e.g. `"all"`). */
+  readonly logLevel?: string
 }
+
+/** ext-apps (stable 2026-01-26): the extension key and the App MIME type. Written out, not imported. */
+export const MCP_APPS_EXTENSION = "io.modelcontextprotocol/ui"
+export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app"
 
 export interface E2EServer {
   readonly client: Client
@@ -170,6 +184,8 @@ export interface E2EServer {
   ) => Promise<CallToolResult>
   /** Close the client and wait for the server process to exit. Idempotent. */
   readonly close: () => Promise<void>
+  /** Every `notifications/elicitation/complete` the server sent, by `elicitationId`. */
+  readonly elicitationCompletes: () => ReadonlyArray<string>
 }
 
 interface Active {
@@ -177,6 +193,8 @@ interface Active {
   readonly unusedAnswers: () => number
   readonly unexpected: () => number
   readonly allowUnused: boolean
+  /** Check I8 on every form-mode elicitation (the real server only, not fixtures). */
+  readonly checkFormSchemas: boolean
 }
 
 const active: Array<Active> = []
@@ -190,7 +208,10 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
   const fakeOp = setupFakeOp(options.seed ?? { vaults: { Agents: [] } }, dir)
   if (options.failMode !== undefined) fakeOp.setFailMode(options.failMode)
 
-  const [command, ...args] = options.command ?? secretsCommand()
+  const [command, ...args] = options.command ?? [
+    ...secretsCommand(),
+    ...(options.logLevel === undefined ? [] : ["--log-level", options.logLevel]),
+  ]
   if (command === undefined) throw new Error("e2e: empty command")
   const transport = new RecordingStdioTransport({
     command,
@@ -214,16 +235,21 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
   const received: Array<ReceivedElicitation> = []
   let unexpected = 0
 
-  const capabilities: ClientCapabilities = supported
-    ? {
-        elicitation: Object.fromEntries(
-          (elicitation.modes ?? ["form"]).map((m) => [
-            m,
-            m === "form" && elicitation.applyDefaults === true ? { applyDefaults: true } : {},
-          ]),
-        ),
-      }
-    : {}
+  const capabilities: ClientCapabilities = {
+    ...(supported
+      ? {
+          elicitation: Object.fromEntries(
+            (elicitation.modes ?? ["form"]).map((m) => [
+              m,
+              m === "form" && elicitation.applyDefaults === true ? { applyDefaults: true } : {},
+            ]),
+          ),
+        }
+      : {}),
+    ...(options.apps === true
+      ? { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [MCP_APP_MIME_TYPE] } } }
+      : {}),
+  }
   const client = new Client({ name: "secrets-e2e", version: "0.0.0" }, { capabilities })
 
   if (supported) {
@@ -261,6 +287,24 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
         CallToolResultSchema,
         requestOptions,
       )) as CallToolResult,
+    elicitationCompletes: () =>
+      transport.transcript
+        .stdout()
+        .split("\n")
+        .flatMap((line) => {
+          try {
+            const frame = JSON.parse(line) as {
+              method?: unknown
+              params?: { elicitationId?: unknown }
+            }
+            return frame.method === "notifications/elicitation/complete" &&
+              typeof frame.params?.elicitationId === "string"
+              ? [frame.params.elicitationId]
+              : []
+          } catch {
+            return []
+          }
+        }),
     close: () => {
       closed ??= (async () => {
         try {
@@ -277,6 +321,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     unusedAnswers: () => answers.length,
     unexpected: () => unexpected,
     allowUnused: elicitation.allowUnused ?? false,
+    checkFormSchemas: options.command === undefined,
   })
 
   await client.connect(transport)
@@ -320,6 +365,12 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
   for (const rec of server.opLog())
     describeLeaks(`op argv ${JSON.stringify(rec.argv[0])}`, rec.argv.join("\0"))
   for (const p of server.transcript.frameProblems()) problems.push(`INVALID STDOUT: ${p}`)
+  if (entry.checkFormSchemas) {
+    for (const e of server.elicitations) {
+      const problem = formSchemaProblem(e.params)
+      if (problem !== undefined) problems.push(`I8 VIOLATION: ${problem}`)
+    }
+  }
   if (entry.unexpected() > 0) {
     problems.push(
       `UNEXPECTED ELICITATION: ${entry.unexpected()} request(s) with no scripted answer`,
@@ -331,6 +382,33 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
     )
   }
   return problems
+}
+
+/**
+ * I8: a form-mode elicitation may only ask the yes/no approval: exactly one
+ * required boolean property `approve`, default `false`. `undefined` when the
+ * request is URL mode or conforms.
+ */
+export const formSchemaProblem = (params: ElicitRequest["params"]): string | undefined => {
+  const p = params as { mode?: unknown; requestedSchema?: unknown }
+  if (p.mode === "url") return undefined
+  const schema = p.requestedSchema as
+    | { type?: unknown; properties?: Record<string, unknown>; required?: unknown }
+    | undefined
+  const keys = Object.keys(schema?.properties ?? {})
+  const approve = schema?.properties?.approve as
+    | { type?: unknown; default?: unknown; enum?: unknown }
+    | undefined
+  const ok =
+    schema?.type === "object" &&
+    keys.length === 1 &&
+    keys[0] === "approve" &&
+    approve?.type === "boolean" &&
+    approve.default === false &&
+    Array.isArray(schema.required) &&
+    schema.required.length === 1 &&
+    schema.required[0] === "approve"
+  return ok ? undefined : `form elicitation with properties [${keys.join(", ")}]`
 }
 
 // ---------------------------------------------------------------------------

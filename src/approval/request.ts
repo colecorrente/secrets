@@ -9,6 +9,7 @@
  *
  * Errors are fixed text (`InvalidRunInput`) and never quote the input.
  */
+
 import { Result, Schema } from "effect"
 import { type EnvNamePattern, matchesEnvNamePattern } from "../domain/env.ts"
 import {
@@ -17,6 +18,7 @@ import {
   parseSecretRef,
   type SecretRef,
 } from "../domain/names.ts"
+import { hasLoneSurrogate } from "../domain/unicode.ts"
 import { MAX_PROMPT_CHARS, refLabel, renderPrompt } from "./prompt.ts"
 
 /** Most arguments a command may have. */
@@ -104,10 +106,7 @@ export interface FreezeOptions {
   readonly providerEnvDenylist: ReadonlyArray<EnvNamePattern>
 }
 
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
-
-/** Whether a string has an unpaired surrogate (it could not be passed on as UTF-8 unchanged). */
-export const hasLoneSurrogate = (s: string): boolean => LONE_SURROGATE.test(s)
+export { hasLoneSurrogate, hasUnsafeText } from "../domain/unicode.ts"
 
 const isPlainObject = (u: unknown): u is Record<string, unknown> =>
   typeof u === "object" && u !== null && !Array.isArray(u)

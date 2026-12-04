@@ -5,7 +5,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
 import fc from "fast-check"
 import { parseEnvVarName, parseSecretRef } from "../domain/names.ts"
-import { quoteForPrompt, refLabel, renderPrompt } from "./prompt.ts"
+import { quoteForPrompt, refLabel, renderOverwritePrompt, renderPrompt } from "./prompt.ts"
 
 /** Independent parser for the escape format. */
 const unquote = (quoted: string): string => {
@@ -112,5 +112,31 @@ describe("approval prompt", () => {
     expect(refLabel(Result.getOrThrow(parseSecretRef("A")))).toBe("A")
     expect(refLabel(Result.getOrThrow(parseSecretRef("A.value")))).toBe("A")
     expect(refLabel(Result.getOrThrow(parseSecretRef("A.password")))).toBe("A.password")
+  })
+})
+
+describe("renderOverwritePrompt (I6)", () => {
+  it("I6: names the secret, the vault and the fields on marked lines inside one fence", () => {
+    const text = renderOverwritePrompt({
+      name: "GITHUB_TOKEN",
+      fields: ["username", "password"],
+      vault: 'Agents "x"\n',
+    })
+    const lines = text.split("\n")
+    const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
+    expect(fence).toHaveLength(2)
+    const block = lines.slice((fence[0] as number) + 1, fence[1])
+    expect(block).toEqual([
+      "SECRET",
+      " \u25B8 GITHUB_TOKEN",
+      "VAULT",
+      ' \u25B8 "Agents \\"x\\"\\n"',
+      "FIELDS THE FORM WILL ASK FOR (2)",
+      " \u25B8 username",
+      " \u25B8 password",
+    ])
+    expect(text).toMatch(/^Replace an existing secret\?/)
+    expect(text).toContain('tick "approve"')
+    expect(/^[\x20-\x7E\n\u25B8]*$/.test(text)).toBe(true)
   })
 })

@@ -21,11 +21,24 @@ import {
 } from "effect"
 import { Command } from "effect/cli"
 import * as Approval from "../approval/Approval.ts"
+import { layerBun as intakeListenerBun } from "../intake/bun.ts"
+import * as IntakeServer from "../intake/IntakeServer.ts"
+import * as IntakeSessions from "../intake/IntakeSessions.ts"
+import { pageLayer, sinkLayer } from "../mcp/intakePorts.ts"
 import * as McpServerLive from "../mcp/server.ts"
 import * as OnePassword from "../provider/onepassword/OnePassword.ts"
 import * as Runner from "../runner/Runner.ts"
 import { VERSION } from "../version.ts"
-import { AppConfig, MAX_APPROVAL_TIMEOUT_SECONDS, MIN_APPROVAL_TIMEOUT_SECONDS } from "./config.ts"
+import {
+  AppConfig,
+  clamp,
+  MAX_APPROVAL_TIMEOUT_SECONDS,
+  MAX_INTAKE_TTL_SECONDS,
+  MAX_INTAKE_WAIT_SECONDS,
+  MIN_APPROVAL_TIMEOUT_SECONDS,
+  MIN_INTAKE_TTL_SECONDS,
+  MIN_INTAKE_WAIT_SECONDS,
+} from "./config.ts"
 import * as Exclusive from "./exclusive.ts"
 import { EXIT_SOFTWARE, EXIT_UNSAFE, onFatal } from "./startup.ts"
 import { type ProtocolOutput, protocolOutput } from "./stdout-guard.ts"
@@ -100,21 +113,39 @@ const mcp = Command.make("mcp", {}, () =>
     const out = protocolOutput()
     if (out === undefined) return yield* new StdoutNotGuarded()
     const config = yield* AppConfig
-    const approvalTimeout = Math.min(
+    const approvalTimeout = clamp(
+      config.approvalTimeoutSeconds,
+      MIN_APPROVAL_TIMEOUT_SECONDS,
       MAX_APPROVAL_TIMEOUT_SECONDS,
-      Math.max(MIN_APPROVAL_TIMEOUT_SECONDS, config.approvalTimeoutSeconds),
+    )
+    const intakeTtl = clamp(config.intakeTtlSeconds, MIN_INTAKE_TTL_SECONDS, MAX_INTAKE_TTL_SECONDS)
+    const intakeWait = clamp(
+      config.intakeWaitSeconds,
+      MIN_INTAKE_WAIT_SECONDS,
+      MAX_INTAKE_WAIT_SECONDS,
     )
     yield* Effect.logInfo("starting MCP server on stdio", { vault: config.vault })
+    // One exclusive provider for the tools and for intake's sink (X6): a
+    // store takes the same lock as `op` calls and runs.
+    const exclusive = Exclusive.layer.pipe(
+      Layer.provide(Layer.mergeAll(OnePassword.layer({ vault: config.vault }), Runner.layer)),
+    )
+    // Sessions and the localhost server. Their finalizers end pending
+    // sessions (cancelled) and close the listener when the server stops
+    // (stdin closed, SIGINT/SIGTERM/SIGHUP, fatal error).
+    const intake = IntakeServer.layer.pipe(
+      Layer.provideMerge(IntakeSessions.layer),
+      Layer.provide(Layer.mergeAll(sinkLayer, pageLayer, intakeListenerBun)),
+    )
     const services = Layer.mergeAll(
-      Exclusive.layer.pipe(
-        Layer.provide(Layer.mergeAll(OnePassword.layer({ vault: config.vault }), Runner.layer)),
-      ),
+      intake,
       Approval.layer({ timeout: Duration.seconds(approvalTimeout) }),
-    )
-    const server = McpServerLive.layerStdio.pipe(
-      Layer.provide(services),
-      Layer.provide(layerProtocolStdio(out)),
-    )
+    ).pipe(Layer.provideMerge(exclusive))
+    const server = McpServerLive.layerStdio({
+      vault: config.vault,
+      ttl: Duration.seconds(intakeTtl),
+      wait: Duration.seconds(intakeWait),
+    }).pipe(Layer.provide(services), Layer.provide(layerProtocolStdio(out)))
     return yield* Effect.raceFirst(Layer.launch(server), shutdownRequested)
   }),
 ).pipe(Command.withDescription("Serve the secrets MCP server over stdio"))

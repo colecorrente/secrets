@@ -146,10 +146,15 @@ describe(`run (${serverMode()})`, () => {
   // S7: the tool surface
   // -------------------------------------------------------------------------
 
-  it("S7: tools/list is exactly run and secrets_list; run takes argv, env, cwd, timeout", async () => {
+  it("S7: tools/list is exactly run, secrets_list and the two intake tools; run takes argv, env, cwd, timeout", async () => {
     const server = await startServer()
     const { tools } = await server.client.listTools()
-    expect(tools.map((t) => t.name).sort()).toEqual(["run", "secrets_list"])
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      "run",
+      "secret_request",
+      "secret_submit",
+      "secrets_list",
+    ])
     const run = tools.find((t) => t.name === "run")
     expect(Object.keys(run?.inputSchema.properties ?? {}).sort()).toEqual([
       "command",

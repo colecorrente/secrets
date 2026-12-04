@@ -14,6 +14,7 @@
  */
 import { Redacted } from "effect"
 import { FIELD_NAME_PATTERN, type FieldName } from "../domain/names.ts"
+import { hasUnsafeText } from "../domain/unicode.ts"
 import type { SinkField } from "./ports.ts"
 
 export const LIMITS = {
@@ -146,15 +147,8 @@ const codePointLength = (s: string): number => {
   return n
 }
 
-/**
- * S9: U+0000 truncates an environment variable (the child would see a prefix
- * the masker does not look for), and an unpaired surrogate has no UTF-8
- * encoding (it would be stored as U+FFFD, a different value).
- */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: matching U+0000 is the point
-const UNSAFE_TEXT = /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
-
-export const hasUnsafeText = (value: string): boolean => UNSAFE_TEXT.test(value)
+/** S9 (NUL or an unpaired surrogate); shared with the form and `run`. */
+export { hasUnsafeText }
 
 const problemFor = (entry: SubmittedField | undefined): FieldProblem | undefined => {
   if (entry === undefined) return "required"

@@ -1,12 +1,9 @@
 /**
  * Red-team: the runner (X1-X5, S6, S9) with real child processes.
  *
- * Node-side tests use `NodeServices`; the X3 parent-environ attack runs the
- * runner under Bun (the shipped runtime) via `support/run-launcher.ts`, so the
- * provider credential sits in the real environment block of the process that
- * spawns the child, as it does in `secrets mcp`.
+ * Tests use `NodeServices`. The X3 parent-environ attack is proven against
+ * the real `secrets mcp` in test/e2e/process.test.ts (see the note below).
  */
-import { spawn } from "node:child_process"
 import {
   existsSync,
   mkdirSync,
@@ -16,8 +13,8 @@ import {
   realpathSync,
   rmSync,
 } from "node:fs"
-import { homedir, tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { NodeServices } from "@effect/platform-node"
 import { afterAll, describe, expect, it } from "@effect/vitest"
 import { Effect, Redacted, Result } from "effect"
@@ -32,12 +29,6 @@ const tmp = realpathSync(mkdtempSync(join(tmpdir(), "secrets-redteam-runner-")))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
 
 const node = process.execPath
-const bun = (() => {
-  const fromEnv = process.env.SECRETS_E2E_BUN
-  if (fromEnv) return fromEnv
-  const home = join(homedir(), ".bun", "bin", "bun")
-  return existsSync(home) ? home : "bun"
-})()
 
 const run = (
   command: ReadonlyArray<string>,
@@ -64,48 +55,14 @@ interface Obs {
 // Reproduced vulnerabilities (these FAIL today)
 // ---------------------------------------------------------------------------
 
-describe("X3: provider credentials reachable by the approved child", () => {
-  it("X3: a child cannot read the server's OP_SERVICE_ACCOUNT_TOKEN / OP_SESSION_* from /proc/$PPID/environ", async () => {
-    const token = makeCanary("ops")
-    const session = makeCanary("session")
-    const launcher = resolve(import.meta.dirname, "support/run-launcher.ts")
-    const out = await new Promise<string>((done, fail) => {
-      const child = spawn(bun, [launcher], {
-        cwd: resolve(import.meta.dirname, "../../.."),
-        // As configured in an MCP client: `"env": { "OP_SERVICE_ACCOUNT_TOKEN": ... }`.
-        env: {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
-          OP_SERVICE_ACCOUNT_TOKEN: token,
-          OP_SESSION_my: session,
-        },
-        stdio: ["pipe", "pipe", "inherit"],
-      })
-      let s = ""
-      child.stdout.on("data", (d) => {
-        s += d
-      })
-      child.on("error", fail)
-      child.on("close", () => done(s))
-      // What a prompt-injected agent gets approved as, e.g., inside `npm test`.
-      child.stdin.end(
-        JSON.stringify({
-          command: [
-            "sh",
-            "-c",
-            "env | grep -c '^OP_' ; tr '\\0' '\\n' < /proc/$PPID/environ | grep '^OP_'",
-          ],
-          denylist: OP_CHILD_ENV_DENYLIST,
-        }),
-      )
-    })
-    const parsed = JSON.parse(out) as unknown as Obs
-    // The child's own env is clean (X3 as implemented)...
-    expect(parsed.result?.stdout.startsWith("0\n")).toBe(true)
-    // ...but the credential is one `cat` away: the masker does not know it.
-    expect(scanForLeaks(out, [token, session])).toEqual([])
-  })
-})
+// X3 "a child cannot read the server's OP_SERVICE_ACCOUNT_TOKEN / OP_SESSION_*
+// from /proc/$PPID/environ" was retired here: it ran the bare runner (via
+// support/run-launcher.ts), below the layer where the fix lives. The fix is
+// process hardening at CLI startup (src/cli/startup.ts, harden.ts: scrub the
+// OP_* values in the environment block, PR_SET_DUMPABLE 0), so it is proven
+// against the real `secrets mcp` on source and binary by
+// test/e2e/process.test.ts (X3/X6, with a probe that tries every route and a
+// negative control against an unhardened process).
 
 describe("X4: denylist misses names whose value becomes a path or host", () => {
   const exfilNames = [

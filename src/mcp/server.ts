@@ -1,13 +1,14 @@
 /**
  * The MCP server: tool registrations plus the stdio transport.
  *
- * Only stateful protocol revisions are offered. Approval (C1) will use
- * `McpServer.elicit`, which needs a client session (`McpServerClient`); the
- * sessionless 2026-07-28 revision does not provide one.
+ * Only stateful protocol revisions are offered. Approval (C1, I6) and URL-mode
+ * elicitation need a client session (`McpServerClient`); the sessionless
+ * 2026-07-28 revision does not provide one.
  */
 import { Layer } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
 import { VERSION } from "../version.ts"
+import * as Intake from "./intake.ts"
 import { SecretsToolkit, SecretsToolkitHandlers } from "./tools.ts"
 
 export const SERVER_NAME = "secrets"
@@ -25,19 +26,28 @@ export const INSTRUCTIONS =
   '"env": { "TOKEN": "GITHUB_TOKEN" } }. The user approves every run after seeing the exact ' +
   "command, so keep commands short and specific, and say why you need them. " +
   "Secret values are never shown to you: in command output each one is replaced by [secret:NAME]. " +
-  "Do not try to reveal, transform or exfiltrate them."
+  "Do not try to reveal, transform or exfiltrate them. " +
+  "If a secret you need does not exist, call secret_request: the user types it into a form " +
+  "and it is stored in their password manager without you seeing it. Never ask the user to " +
+  "paste a secret into the chat."
 
-/** Tool registrations; requires `SecretProvider`, `Approval`, `Runner` and `FileSystem`. */
-export const registrations = McpServer.toolkit(SecretsToolkit).pipe(
-  Layer.provide(SecretsToolkitHandlers),
-)
+/**
+ * Tool registrations; requires `SecretProvider`, `Approval`, `Runner`,
+ * `FileSystem`, `IntakeSessions` and `IntakeServer`.
+ */
+export const registrations = (config: Intake.IntakeToolConfig) =>
+  Layer.mergeAll(
+    McpServer.toolkit(SecretsToolkit).pipe(Layer.provide(SecretsToolkitHandlers)),
+    Intake.layer(config),
+  )
 
-/** The MCP server over stdin/stdout. Requires `Stdio` and `SecretProvider`. */
-export const layerStdio = McpServer.layerStdio({
-  name: SERVER_NAME,
-  version: VERSION,
-  instructions: INSTRUCTIONS,
-  protocols: PROTOCOLS,
-  registrations,
-  onStdinEnd: "interrupt",
-})
+/** The MCP server over stdin/stdout. Requires `Stdio` and the services above. */
+export const layerStdio = (config: Intake.IntakeToolConfig) =>
+  McpServer.layerStdio({
+    name: SERVER_NAME,
+    version: VERSION,
+    instructions: INSTRUCTIONS,
+    protocols: PROTOCOLS,
+    registrations: registrations(config),
+    onStdinEnd: "interrupt",
+  })
