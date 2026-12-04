@@ -15,7 +15,7 @@ describe(`secrets mcp (${serverMode()})`, () => {
     expect(server.client.getInstructions()).toMatch(/Never ask the user to paste a secret/)
   })
 
-  it("S7/I5: tools/list shows exactly the four tools (no reveal tool); secret_submit is app-only", async () => {
+  it("S7/I5: tools/list shows exactly the four tools (no reveal tool); run takes command, env, cwd, timeout; secret_submit is app-only", async () => {
     const server = await startServer()
     const { tools } = await server.client.listTools()
     expect(tools.map((t) => t.name).sort()).toEqual([
@@ -24,6 +24,16 @@ describe(`secrets mcp (${serverMode()})`, () => {
       "secret_submit",
       "secrets_list",
     ])
+    const run = tools.find((t) => t.name === "run")
+    expect(Object.keys(run?.inputSchema.properties ?? {}).sort()).toEqual([
+      "command",
+      "cwd",
+      "env",
+      "timeoutSeconds",
+    ])
+    expect(run?.inputSchema.required).toEqual(["command"])
+    expect(run?.annotations?.readOnlyHint).toBe(false)
+    expect(run?.annotations?.destructiveHint).toBe(true)
     const list = tools.find((t) => t.name === "secrets_list")
     expect(list?.annotations?.readOnlyHint).toBe(true)
     expect(list?.inputSchema.properties ?? {}).toEqual({})
@@ -188,7 +198,7 @@ describe(`secrets mcp (${serverMode()})`, () => {
     // The automatic scan after this test proves no value reached stdout or stderr.
   })
 
-  it("fail closed: an op that is not signed in yields a clear error", async () => {
+  it("S6: an op that is not signed in yields a clear, fixed error", async () => {
     const server = await startServer({ failMode: "not-signed-in" })
     const result = await server.callTool("secrets_list")
     expect(result.isError).toBe(true)
@@ -211,19 +221,19 @@ describe(`secrets mcp (${serverMode()})`, () => {
     expect(server.opLog().some((r) => r.argv[0] === "item" && r.argv[1] === "list")).toBe(true)
   })
 
-  it("harness: the server sends no elicitation for secrets_list", async () => {
+  it("S7: secrets_list asks the user nothing (no elicitation)", async () => {
     const server = await startServer({ elicitation: { answers: [] } })
     await server.callTool("secrets_list")
     expect(server.elicitations).toEqual([])
   })
 
-  it("fail closed: listing does not need elicitation support", async () => {
+  it("S7: secrets_list works for a client without elicitation support", async () => {
     const server = await startServer({ elicitation: { supported: false } })
     const result = await server.callTool("secrets_list")
     expect(result.isError ?? false).toBe(false)
   })
 
-  it("lifecycle: the server exits cleanly when the client closes stdin", async () => {
+  it("X5: with nothing running, the server exits 0 when the client closes stdin", async () => {
     const server = await startServer()
     await server.close()
     expect(server.transport.exitStatus?.signal ?? null).toBeNull()

@@ -6,6 +6,8 @@
  *   compiled binary when `SECRETS_BIN` is set.
  * - Each server gets a temp dir with a fake `op` first on PATH, a fake-op
  *   state file (seeded from `seed`) and an invocation log.
+ * - The servers of one test share a private per-user lock directory
+ *   (`XDG_RUNTIME_DIR`), never the developer's real one; `env` overrides it.
  * - Every byte the server writes to stdout and stderr is recorded.
  * - After every test (see ./setup.ts), each server started in that test is
  *   closed and its transcript checked: no canary in any S2 form on stdout or
@@ -18,7 +20,7 @@
  * order. A request that arrives with no answer left is declined (fail closed)
  * and fails the test.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -187,6 +189,27 @@ interface Active {
 
 const active: Array<Active> = []
 
+/**
+ * The per-user lock directory (`XDG_RUNTIME_DIR`) of the servers started in
+ * the current test: a fresh 0700 directory inside the first one's temp dir,
+ * shared by every later server of the same test (two servers of one user
+ * share one lock, as in real use) and forgotten by `finishServers`. Without
+ * it every server would lock `/run/user/<uid>`: the lock of any real
+ * `secrets mcp` the developer runs, and one that makes test files wait for
+ * each other.
+ */
+let testRuntimeDir: string | undefined
+
+const runtimeDirFor = (serverDir: string): string => {
+  if (testRuntimeDir === undefined || !existsSync(testRuntimeDir)) {
+    const dir = join(serverDir, "runtime")
+    mkdirSync(dir, { mode: 0o700 })
+    chmodSync(dir, 0o700) // whatever the umask
+    testRuntimeDir = dir
+  }
+  return testRuntimeDir
+}
+
 export const startServer = async (options: StartOptions = {}): Promise<E2EServer> => {
   // SECRETS_E2E_TMPDIR lets a caller (the negative-control meta-test) collect
   // and remove the dirs kept for failing tests.
@@ -212,6 +235,8 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
       TMPDIR: dir,
       LANG: "C.UTF-8",
       SECRETS_VAULT: options.vault ?? "Agents",
+      // Overridden by `options.env` (tests of the lock itself pass their own).
+      XDG_RUNTIME_DIR: runtimeDirFor(dir),
       ...fakeOp.env,
       ...options.env,
     },
@@ -276,23 +301,12 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
         requestOptions,
       )) as CallToolResult,
     elicitationCompletes: () =>
-      transport.transcript
-        .stdout()
-        .split("\n")
-        .flatMap((line) => {
-          try {
-            const frame = JSON.parse(line) as {
-              method?: unknown
-              params?: { elicitationId?: unknown }
-            }
-            return frame.method === "notifications/elicitation/complete" &&
-              typeof frame.params?.elicitationId === "string"
-              ? [frame.params.elicitationId]
-              : []
-          } catch {
-            return []
-          }
-        }),
+      transport.transcript.jsonLines().flatMap((frame) => {
+        const id = (frame.params as { elicitationId?: unknown } | undefined)?.elicitationId
+        return frame.method === "notifications/elicitation/complete" && typeof id === "string"
+          ? [id]
+          : []
+      }),
     close: () => {
       closed ??= (async () => {
         try {
@@ -324,6 +338,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
 export const finishServers = async (): Promise<ReadonlyArray<string>> => {
   const problems: Array<string> = []
   const servers = active.splice(0, active.length)
+  testRuntimeDir = undefined
   for (const entry of servers) {
     const { server } = entry
     try {
@@ -377,7 +392,7 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
  * required boolean property `approve`, default `false`. `undefined` when the
  * request is URL mode or conforms.
  */
-export const formSchemaProblem = (params: ElicitRequest["params"]): string | undefined => {
+const formSchemaProblem = (params: ElicitRequest["params"]): string | undefined => {
   const p = params as { mode?: unknown; requestedSchema?: unknown }
   if (p.mode === "url") return undefined
   const schema = p.requestedSchema as

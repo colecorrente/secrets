@@ -34,5 +34,3 @@ export const registerCanary = (value: string): string => {
 }
 
 export const registeredCanaries = (): ReadonlyArray<string> => [...registry]
-
-export const clearCanaries = (): void => registry.clear()

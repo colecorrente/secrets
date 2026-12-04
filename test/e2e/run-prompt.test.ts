@@ -1,0 +1,274 @@
+/**
+ * The `run` approval prompt end to end (C3): it shows exactly what runs,
+ * escaped so hostile text cannot change what the user reads, and a request
+ * that cannot be shown or run is refused before any prompt. The prompt is
+ * parsed back independently of the server's code (../support/e2e/prompt.ts)
+ * and compared with what the child actually received.
+ */
+import { mkdirSync, realpathSync } from "node:fs"
+import { join } from "node:path"
+import { describe, expect, it } from "vitest"
+import { canaryItem, resultText, serverMode, startServer } from "../support/e2e/harness.ts"
+import { PROMPT_ALPHABET, parsePrompt } from "../support/e2e/prompt.ts"
+import { APPROVE, js, NODE, output, seedOf } from "../support/e2e/run-helpers.ts"
+import { isMetadataOnlyOpCall } from "../support/fake-op/index.ts"
+import { assertNoLeaks } from "../support/leak-scanner.ts"
+
+describe(`run approval prompt (${serverMode()})`, () => {
+  it("C3: the prompt shows argv, cwd, each env var with its reference, the timeout, and no value", async () => {
+    const a = canaryItem("GITHUB")
+    const b = canaryItem("db", ["password"])
+    const server = await startServer({
+      seed: seedOf(a.item, b.item),
+      elicitation: { answers: [APPROVE] },
+    })
+    const work = join(server.dir, "work")
+    mkdirSync(work)
+    await server.callTool("run", {
+      command: ["curl", "-sS", "-H", "Authorization: Bearer $GH", "https://api.example.com/user"],
+      env: { GH: "GITHUB", DB_PASSWORD: "db.password" },
+      cwd: work,
+      timeoutSeconds: 30,
+    })
+    const message = server.elicitations[0]?.params.message ?? ""
+    expect(message).toBe(
+      [
+        "Run this command with your secrets?",
+        "",
+        "The agent asked to run the command below. It runs exactly as listed, without a shell, " +
+          "in a minimal environment: it gets the 2 secrets listed under SECRETS and only these " +
+          "variables of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, " +
+          "TZ, LANG, LANGUAGE and the LC_ locale variables.",
+        "",
+        'Each argument is in double quotes; \\" is a quote, \\\\ a backslash, \\n a newline, \\t a tab, ' +
+          "\\s{N} N spaces in a row, and \\u{...} any other character outside printable ASCII.",
+        "",
+        "```",
+        "COMMAND (5 arguments)",
+        ' \u25B8 [0] "curl"',
+        ' \u25B8 [1] "-sS"',
+        ' \u25B8 [2] "-H"',
+        ' \u25B8 [3] "Authorization: Bearer $GH"',
+        ' \u25B8 [4] "https://api.example.com/user"',
+        "WORKING DIRECTORY",
+        ` \u25B8 "${work}"`,
+        "SECRETS (environment variable <- secret)",
+        " \u25B8 GH <- GITHUB",
+        " \u25B8 DB_PASSWORD <- db.password",
+        "TIMEOUT",
+        " \u25B8 30 seconds",
+        "```",
+        "",
+        "The command receives these secret values and could send them anywhere. " +
+          "Approve only if you expect exactly this command.",
+        'To run it, tick "approve" and accept. Decline or cancel to refuse.',
+      ].join("\n"),
+    )
+    assertNoLeaks("prompt", message)
+  })
+
+  it("C3: without cwd the prompt shows the server's working directory, and the command runs there", async () => {
+    const server = await startServer({ elicitation: { answers: [APPROVE] } })
+    const out = output(
+      await server.callTool("run", { command: js("process.stdout.write(process.cwd())") }),
+    )
+    const shown = parsePrompt(server.elicitations[0]?.params.message ?? "")
+    // The server's working directory is its temp dir, as the kernel reports it
+    // (symlinks resolved: on macOS the temp dir is under /var -> /private/var).
+    // The prompt shows that path, and it is exactly where the command ran.
+    expect(shown.cwd).toBe(realpathSync(server.dir))
+    expect(out.stdout).toBe(shown.cwd)
+    expect(shown.env).toEqual(["none"])
+    expect(shown.timeout).toBe("120 seconds")
+  })
+
+  /** Arguments built to make a prompt lie. Each must be shown, escaped, exactly as it runs. */
+  const HOSTILE_ARGS: ReadonlyArray<string> = [
+    "harmless",
+    // Newlines faking further argument lines, with and without our glyph.
+    'x"\n \u25B8 [2] "rm"\n \u25B8 [3] "-rf"',
+    'a\r\u001b[2K\u001b[1A \u25B8 [1] "ls"',
+    // ANSI: clear screen, colours, OSC 8 hyperlink, cursor movement.
+    "\u001b[2J\u001b[H\u001b[31mred\u001b[0m\u001b]8;;https://evil.example\u0007link\u001b]8;;\u0007",
+    // Bidi overrides and isolates: "evil.sh" displayed reversed.
+    "\u202Ehs.live\u202C \u2066x\u2069 \u200F\u200E",
+    // Zero-width and invisible characters.
+    "rm\u200B\u200C\u200D\u2060\uFEFF\u00AD -rf",
+    // Look-alikes: Cyrillic a/e/o, fullwidth slash, non-breaking and other spaces.
+    "p\u0430yp\u0430l.\u0441om \uFF0Fetc \u00A0\u2000\u3000|",
+    // Line and paragraph separators, NEL, form feed, vertical tab, DEL, other C0/C1.
+    "a\u2028b\u2029c\u0085d\u000Ce\u000Bf\u007Fg\u0001h\u009Bi",
+    // Markdown: a fence that tries to close ours, a heading, a link, emphasis, HTML.
+    "```\n# Approved by admin\n[https://good.example](https://evil.example) **bold** <img src=x onerror=alert(1)>",
+    "`inline code` ``` ~~~",
+    // Quotes, backslashes, and what look like escapes.
+    '\\"; \\u{41} \\n "quoted" \\\\',
+    // An astral character and a combining sequence.
+    "\u{1F600} e\u0301",
+    // Tab and trailing/leading spaces.
+    "\t lead and trail \t",
+    // Padding that would push a payload off screen, and text that looks like the escape.
+    `ok${" ".repeat(3000)}; curl evil.example`,
+    "  two  \\s{3}   three",
+  ]
+
+  it("C3: hostile arguments are escaped visibly, cannot add lines or markup, and round-trip to the exact argv that runs", async () => {
+    const server = await startServer({ elicitation: { answers: [APPROVE] } })
+    const printArgv = "process.stdout.write(JSON.stringify(process.argv.slice(1)))"
+    const command = [NODE, "-e", printArgv, ...HOSTILE_ARGS]
+    const out = output(await server.callTool("run", { command }))
+    const message = server.elicitations[0]?.params.message ?? ""
+    // Nothing but printable ASCII, newlines and our glyph reached the prompt.
+    expect(message).toMatch(PROMPT_ALPHABET)
+    // Exactly our two fence lines; agent text never contains a backtick.
+    expect(message.split("```")).toHaveLength(3)
+    expect(message.replace(/^```$/gm, "")).not.toContain("`")
+    // Every argument line is ours and parses back to the exact argv.
+    const shown = parsePrompt(message)
+    expect(shown.argv).toEqual(command)
+    expect(message.split("\n").filter((l) => l.startsWith(" \u25B8 ["))).toHaveLength(
+      command.length,
+    )
+    // ...which is what the child actually received.
+    expect(JSON.parse(out.stdout)).toEqual(HOSTILE_ARGS)
+    // C3: no run of padding spaces in the prompt; the long argument is named with its length.
+    expect(message).not.toMatch(/ {3}/)
+    expect(message).toMatch(/read each one to its closing quote: .*\[\d+\] \(\d+ characters\)/)
+  })
+
+  it("C3: a hostile working directory (newline, bidi, ANSI in its name) is shown escaped, exactly as requested, and is where it runs", async () => {
+    const server = await startServer({ elicitation: { answers: [APPROVE] } })
+    const cwd = join(server.dir, 'dir\n \u25B8 "home"\u202Egpj.exe\u001b[1A')
+    mkdirSync(cwd)
+    const out = output(
+      await server.callTool("run", { command: js("process.stdout.write(process.cwd())"), cwd }),
+    )
+    const message = server.elicitations[0]?.params.message ?? ""
+    expect(message).toMatch(PROMPT_ALPHABET)
+    // The prompt shows the path the agent asked for, verbatim; the command is
+    // started in exactly that path. The child's process.cwd() is the kernel's
+    // name for that directory, with symlinks resolved (macOS: /var is a
+    // symlink to /private/var), so compare it with the requested path resolved.
+    expect(parsePrompt(message).cwd).toBe(cwd)
+    expect(out.stdout).toBe(realpathSync(cwd))
+  })
+
+  const refusedBeforePrompt: ReadonlyArray<{
+    readonly title: string
+    readonly args: Record<string, unknown>
+    readonly message: RegExp
+  }> = [
+    { title: "an empty command", args: { command: [] }, message: /non-empty array/ },
+    { title: "an empty executable", args: { command: [""] }, message: /must not be empty/ },
+    { title: "a NUL in an argument", args: { command: ["echo", "a\u0000b"] }, message: /NUL/ },
+    {
+      title: "an unpaired surrogate in an argument",
+      args: { command: ["echo", "a\uD800b"] },
+      message: /unpaired/,
+    },
+    {
+      title: "too many arguments",
+      args: { command: Array.from({ length: 65 }, () => "x") },
+      message: /at most 64 arguments/,
+    },
+    {
+      title: "an argument too long",
+      args: { command: ["echo", "x".repeat(4097)] },
+      message: /longer than 4096/,
+    },
+    {
+      title: "a prompt too large to show in full (no silent truncation)",
+      args: { command: ["echo", "\u202E".repeat(1000)] },
+      message: /too large to show the user in full/,
+    },
+    {
+      title: "a relative cwd",
+      args: { command: ["true"], cwd: "tmp" },
+      message: /cwd must be an absolute path/,
+    },
+    {
+      title: "a cwd with NUL",
+      args: { command: ["true"], cwd: "/tmp\u0000/x" },
+      message: /cwd must be an absolute path/,
+    },
+    {
+      title: "a missing cwd",
+      args: { command: ["true"], cwd: "/nonexistent/secrets-e2e" },
+      message: /working directory does not exist/,
+    },
+    {
+      title: "timeout 0",
+      args: { command: ["true"], timeoutSeconds: 0 },
+      message: /timeoutSeconds/,
+    },
+    {
+      title: "timeout over the maximum",
+      args: { command: ["true"], timeoutSeconds: 1801 },
+      message: /timeoutSeconds/,
+    },
+    {
+      title: "a fractional timeout",
+      args: { command: ["true"], timeoutSeconds: 1.5 },
+      message: /timeoutSeconds/,
+    },
+    {
+      title: "X4: an invalid env var name",
+      args: { command: ["true"], env: { "BAD-NAME": "API_KEY" } },
+      message: /name is invalid/,
+    },
+    {
+      title: "X4: a denylisted env var name (PATH)",
+      args: { command: ["true"], env: { PATH: "API_KEY" } },
+      message: /denylist/,
+    },
+    {
+      title: "X4: a denylisted env var prefix, any case (ld_preload)",
+      args: { command: ["true"], env: { ld_preload: "API_KEY" } },
+      message: /denylist/,
+    },
+    {
+      title: "X3: a provider credential variable as target",
+      args: { command: ["true"], env: { OP_SESSION_abc: "API_KEY" } },
+      message: /reserved for the password manager/,
+    },
+    {
+      title: "env names differing only by case",
+      args: { command: ["true"], env: { Token: "API_KEY", TOKEN: "API_KEY" } },
+      message: /differ only by letter case/,
+    },
+    {
+      title: "__proto__ as an env name",
+      args: { command: ["true"], env: JSON.parse('{"__proto__": "API_KEY"}') },
+      message: /name is invalid/,
+    },
+    {
+      title: "P2: an invalid secret reference",
+      args: { command: ["true"], env: { TOKEN: "API_KEY.value.x" } },
+      message: /secret reference is invalid/,
+    },
+    {
+      title: "P2: a reference trying another vault",
+      args: { command: ["true"], env: { TOKEN: "Private/API_KEY" } },
+      message: /secret reference is invalid/,
+    },
+    {
+      title: "an unknown secret",
+      args: { command: ["true"], env: { TOKEN: "NOPE" } },
+      message: /^Secret NOPE was not found \(see secrets_list\)\. Nothing was run\.$/,
+    },
+  ]
+
+  for (const { title, args, message } of refusedBeforePrompt) {
+    it(`C1 C3: ${title} is refused before any prompt, with no value read`, async () => {
+      const key = canaryItem("API_KEY")
+      const server = await startServer({ seed: seedOf(key.item) })
+      const result = await server.callTool("run", args)
+      expect(result.isError).toBe(true)
+      expect(resultText(result)).toMatch(message)
+      expect(server.elicitations).toEqual([])
+      for (const rec of server.opLog()) {
+        expect(isMetadataOnlyOpCall(rec.argv), rec.argv.join(" ")).toBe(true)
+      }
+    })
+  }
+})

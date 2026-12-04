@@ -9,6 +9,7 @@
  * canary, and checks that every form-mode elicitation asked only for the
  * boolean `approve` (I8).
  */
+import { existsSync } from "node:fs"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
@@ -22,12 +23,11 @@ import {
   waitFor,
 } from "../support/e2e/harness.ts"
 import * as Page from "../support/e2e/intake-page.ts"
+import { APPROVE, itemOf, js, ok, sleep } from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall, type LogRecord, type SeedItem } from "../support/fake-op/index.ts"
 import { assertNoLeaks, scanForLeaks } from "../support/leak-scanner.ts"
 
-const NODE = process.execPath
 const META_KEY = "secrets/intake"
-const APPROVE: ElicitationAnswer = { action: "accept", content: { approve: true } }
 
 interface AppSession {
   readonly token: string
@@ -36,11 +36,6 @@ interface AppSession {
   readonly reason: string
   readonly expiresAt: number
   readonly overwrite: boolean
-}
-
-const ok = (r: CallToolResult) => {
-  expect(r.isError ?? false, resultText(r)).toBe(false)
-  return r
 }
 
 const status = (r: CallToolResult): unknown =>
@@ -65,12 +60,6 @@ const writes = (server: E2EServer): ReadonlyArray<LogRecord> =>
   server
     .opLog()
     .filter((r) => r.argv[0] === "item" && (r.argv[1] === "create" || r.argv[1] === "edit"))
-
-const itemOf = (server: E2EServer, title: string, vault = "Agents") =>
-  server.fakeOp
-    .state()
-    .vaults.find((v) => v.name === vault)
-    ?.items.find((i) => i.title === title)
 
 /** Field label -> { type, matches } without ever printing a value. */
 const fieldsOf = (server: E2EServer, title: string, expected: Record<string, string>) => {
@@ -136,8 +125,6 @@ const tokenElsewhere = (server: E2EServer, token: string): ReadonlyArray<string>
   }
   return problems
 }
-
-const js = (code: string): Array<string> => [NODE, "-e", code]
 
 describe(`secret intake (${serverMode()})`, () => {
   // -------------------------------------------------------------------------
@@ -270,10 +257,11 @@ describe(`secret intake (${serverMode()})`, () => {
   })
 
   it("I5: unknown, expired, used and cancelled tokens are indistinguishable through secret_submit; the token never reaches a log", async () => {
+    const TTL_SECONDS = 3
     const server = await startServer({
       apps: true,
       logLevel: "all",
-      env: { SECRETS_INTAKE_TTL_SECONDS: "3" },
+      env: { SECRETS_INTAKE_TTL_SECONDS: String(TTL_SECONDS) },
     })
     const fieldsFor = (label: string) => ({ value: { value: makeCanary(label), sensitive: true } })
     const used = appSession(ok(await request(server, { name: "USED", reason: "t" })))
@@ -304,7 +292,8 @@ describe(`secret intake (${serverMode()})`, () => {
       await submit(server, { token: cancelled.token, cancel: true }),
       await submit(server, { token: unknownToken, cancel: true }),
     ]
-    await new Promise((r) => setTimeout(r, 3500))
+    // Let the third session expire (nothing observable happens at expiry).
+    await sleep(TTL_SECONDS * 1000 + 500)
     submits.push(await submit(server, { token: expiring.token, fields: fieldsFor("expired") }))
     cancels.push(await submit(server, { token: expiring.token, cancel: true }))
 
@@ -881,7 +870,6 @@ describe(`secret intake (${serverMode()})`, () => {
       ),
       env: { K: "RUN_KEY" },
     })
-    const { existsSync } = await import("node:fs")
     expect(await waitFor(() => existsSync(start), 10_000)).toBe(true)
     const r = ok(await request(server, { name: "DURING_RUN", reason: "t" }))
     // The metadata check took the same lock: it ran only after the command ended.

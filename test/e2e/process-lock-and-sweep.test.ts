@@ -1,52 +1,32 @@
 /**
- * The per-user provider/run lock, the descendant sweep, startup refusal of
- * Bun runtime variables and shutdown on every terminating signal, against
- * the real `secrets mcp` (source entrypoint, or the compiled binary with
- * SECRETS_BIN). Every credential is a canary, so the harness's scan of every
- * byte the server wrote also fails a test whose attack worked.
+ * The per-user provider/run lock and the descendant sweep (X6, X5) of the
+ * real `secrets mcp` (source entrypoint, or the compiled binary with
+ * SECRETS_BIN): no `op` call and no other run overlaps a running command, in
+ * this server or another of the same user; nothing a run or `op` leaves
+ * behind survives until the next operation.
+ *
+ * The harness gives the servers of each test a private lock directory of
+ * their own (`XDG_RUNTIME_DIR`); the cross-server tests below pass theirs
+ * explicitly so that the sharing they depend on is visible. Every credential
+ * is a canary, so the harness's scan of every byte the server wrote also
+ * fails a test whose attack worked.
  */
-import { spawn, spawnSync } from "node:child_process"
+import { spawn } from "node:child_process"
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { constants, tmpdir } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { afterEach, describe, expect, it } from "vitest"
-import { makeCanary } from "../support/canary.ts"
 import {
   canaryItem,
-  type ElicitationAnswer,
   isProcessAlive,
   resultText,
-  secretsCommand,
   serverMode,
   startServer,
   waitFor,
 } from "../support/e2e/harness.ts"
+import { APPROVE, credentials, hasPython, isLinux, js, output } from "../support/e2e/run-helpers.ts"
 
-const NODE = process.execPath
-const APPROVE: ElicitationAnswer = { action: "accept", content: { approve: true } }
-const isLinux = process.platform === "linux"
-const hasPython = spawnSync("python3", ["-c", "pass"]).status === 0
-const js = (code: string): Array<string> => [NODE, "-e", code]
-
-const output = (r: CallToolResult) => {
-  expect(r.isError ?? false, resultText(r)).toBe(false)
-  return r.structuredContent as unknown as {
-    exitCode: number | null
-    stdout: string
-    stderr: string
-    timedOut?: boolean
-  }
-}
-
-const EMPTY_JS = join(mkdtempSync(join(tmpdir(), "secrets-e2e-empty-")), "empty.js")
-writeFileSync(EMPTY_JS, "")
-
-const credentials = () => ({
-  OP_SERVICE_ACCOUNT_TOKEN: makeCanary(),
-  OP_SESSION_myaccount: makeCanary(),
-  OP_CONNECT_TOKEN: makeCanary(),
-})
+const isUnix = process.platform === "linux" || process.platform === "darwin"
 
 const cleanup: Array<() => void> = []
 afterEach(() => {
@@ -57,7 +37,7 @@ afterEach(() => {
   }
 })
 
-/** A private (0700) runtime directory, so these tests have a lock of their own. */
+/** A private (0700) runtime directory, for tests that share one lock between servers explicitly. */
 const privateRuntimeDir = () => {
   const d = mkdtempSync(join(tmpdir(), "secrets-e2e-run-"))
   chmodSync(d, 0o700)
@@ -80,50 +60,65 @@ const scanEnvirons = (ms: number) => `
   }
 `
 
-describe(`startup refusal of Bun runtime variables (${serverMode()})`, () => {
-  const runCli = (env: Record<string, string>) => {
-    const [cmd, ...rest] = secretsCommand()
-    return spawnSync(cmd as string, rest, {
-      encoding: "utf8",
-      input: "",
-      timeout: 20_000,
-      cwd: tmpdir(),
-      env: { PATH: process.env.PATH ?? "", HOME: tmpdir(), ...env },
-    })
-  }
-
-  it.each([
-    ["BUN_OPTIONS", "--smol"],
-    // Bun itself must accept the value (it listens before our code runs).
-    ["BUN_INSPECT", `ws://127.0.0.1:${40000 + Math.floor(Math.random() * 20000)}/secrets-e2e`],
-    ["BUN_INSPECT_CONNECT_TO", "ws://127.0.0.1:1/secrets-e2e"],
-    ["BUN_INSPECT_NOTIFY", "unix:///nonexistent/secrets-e2e"],
-    ["BUN_INSPECT_PRELOAD", EMPTY_JS],
-    ["BUN_JSC_useJIT", "1"],
-    ["BUN_RUNTIME_TRANSPILER_CACHE_PATH", "/nonexistent"],
-    ["NODE_PATH", "/nonexistent"],
-  ])(
-    "X6: %s set refuses to start (exit 78, fixed text on stderr, nothing on stdout)",
-    (name, value) => {
-      const token = makeCanary()
-      const r = runCli({ [name]: value, OP_SERVICE_ACCOUNT_TOKEN: token })
-      expect(r.status, r.stderr).toBe(78)
-      expect(r.stdout).toBe("")
-      expect(r.stderr).toMatch(/refusing to start: .* (is|are) set\./)
-      expect(r.stderr).not.toContain(value)
-      expect(r.stderr).not.toContain(token)
+describe(`provider/run lock (${serverMode()})`, () => {
+  it.runIf(isLinux)(
+    "X6: no op call and no other run overlaps a running command, so it cannot read op's environment or another run's secrets",
+    async () => {
+      const creds = credentials()
+      const key = canaryItem("API_KEY")
+      const server = await startServer({
+        seed: { vaults: { Agents: [key.item] } },
+        env: creds,
+        elicitation: { answers: [APPROVE, APPROVE] },
+      })
+      const started = join(server.dir, "a-started")
+      // Run A: scan every readable /proc/*/environ (its own included) for canaries for 2.5 s.
+      const scanner = js(`
+        const fs = require("fs")
+        fs.writeFileSync(${JSON.stringify(started)}, "")
+        const found = new Set(); const until = Date.now() + 2500
+        while (Date.now() < until) {
+          for (const p of fs.readdirSync("/proc")) {
+            if (!/^[0-9]+$/.test(p)) continue
+            try {
+              const m = fs.readFileSync("/proc/" + p + "/environ", "latin1").match(/cnry\\+[0-9A-Za-z]{24}/g)
+              if (m) for (const x of m) found.add(x)
+            } catch {}
+          }
+        }
+        process.stdout.write(JSON.stringify({ end: Date.now(), found: [...found] }))
+      `)
+      const done: Record<string, number> = {}
+      const a = server.callTool("run", { command: scanner }).then((r) => {
+        done.a = Date.now()
+        return r
+      })
+      expect(await waitFor(() => existsSync(started), 10_000)).toBe(true)
+      const list = server.callTool("secrets_list").then((r) => {
+        done.list = Date.now()
+        return r
+      })
+      const b = server
+        .callTool("run", {
+          command: js("process.stdout.write(JSON.stringify({ start: Date.now() }))"),
+          env: { TOKEN: "API_KEY" },
+        })
+        .then((r) => {
+          done.b = Date.now()
+          return r
+        })
+      const [ra, rl, rb] = await Promise.all([a, list, b])
+      const outA = JSON.parse(output(ra).stdout) as { end: number; found: Array<string> }
+      const outB = JSON.parse(output(rb).stdout) as { start: number }
+      expect(rl.isError ?? false).toBe(false)
+      const mine = [...Object.values(creds), ...Object.values(key.values)]
+      expect(outA.found.filter((x) => mine.includes(x))).toEqual([])
+      expect(done.list).toBeGreaterThanOrEqual(done.a as number)
+      expect(outB.start).toBeGreaterThanOrEqual(outA.end)
     },
+    60_000,
   )
 
-  it("X6: the same variables set to the empty string are allowed (a client config can clear them)", async () => {
-    const server = await startServer({
-      env: { BUN_OPTIONS: "", NODE_PATH: "", BUN_INSPECT: "" },
-    })
-    expect((await server.callTool("secrets_list")).isError ?? false).toBe(false)
-  })
-})
-
-describe(`per-user provider/run lock (${serverMode()})`, () => {
   it.runIf(isLinux)(
     "X6 X3: two servers of one user never overlap: a command approved in one cannot read the token of the other's op call, which waits for it",
     async () => {
@@ -161,7 +156,7 @@ describe(`per-user provider/run lock (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(isUnix() && hasPython)(
+  it.runIf(isUnix && hasPython)(
     "X6: an operation waits while another process holds the per-user lock, then proceeds",
     async () => {
       const runtime = privateRuntimeDir()
@@ -185,10 +180,6 @@ describe(`per-user provider/run lock (${serverMode()})`, () => {
     },
   )
 })
-
-function isUnix(): boolean {
-  return process.platform === "linux" || process.platform === "darwin"
-}
 
 describe(`processes left behind (${serverMode()})`, () => {
   it.runIf(isLinux)(
@@ -256,48 +247,5 @@ describe(`processes left behind (${serverMode()})`, () => {
       expect(isProcessAlive(pid)).toBe(false)
       expect(readFileSync(cache, "utf8").trim().split("\n")).toEqual(["false"])
     },
-  )
-})
-
-describe(`shutdown on every terminating signal (${serverMode()})`, () => {
-  const signals = isLinux
-    ? ([
-        "SIGQUIT",
-        "SIGUSR1",
-        "SIGUSR2",
-        "SIGALRM",
-        "SIGVTALRM",
-        "SIGPROF",
-        "SIGXCPU",
-        "SIGIO",
-      ] as const)
-    : (["SIGQUIT", "SIGUSR1", "SIGUSR2", "SIGALRM", "SIGVTALRM", "SIGPROF", "SIGXCPU"] as const)
-
-  it.each(signals)(
-    "X5: on %s the server kills the running command's process group and exits 128+signal",
-    async (signal) => {
-      const server = await startServer({ elicitation: { answers: [APPROVE] } })
-      const pidFile = join(server.dir, "child.pid")
-      const call = server
-        .callTool("run", {
-          command: js(
-            `process.on("SIGTERM", () => {}); require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`,
-          ),
-          timeoutSeconds: 600,
-        })
-        .catch((e: unknown) => e)
-      expect(await waitFor(() => existsSync(pidFile), 10_000)).toBe(true)
-      const pid = Number(readFileSync(pidFile, "utf8"))
-      cleanup.push(() => process.kill(pid, "SIGKILL"))
-      process.kill(server.transport.pid as number, signal)
-      expect(await waitFor(() => server.transport.exitStatus !== undefined, 15_000)).toBe(true)
-      await call
-      expect(server.transport.exitStatus).toEqual({
-        code: 128 + (constants.signals[signal] as number),
-        signal: null,
-      })
-      expect(isProcessAlive(pid)).toBe(false)
-    },
-    30_000,
   )
 })

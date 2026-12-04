@@ -69,6 +69,27 @@ export class Transcript {
       .filter((l) => l !== "")
       .map((l) => JSON.parse(l) as JSONRPCMessage)
   }
+
+  /**
+   * Every stdout line that parses as JSON, in order; lines that do not are
+   * skipped. Usable while a test is still running and whatever
+   * `frameProblems()` says (the after-test check reports those).
+   */
+  jsonLines(): ReadonlyArray<Record<string, unknown>> {
+    return this.stdout()
+      .split("\n")
+      .filter((l) => l.trim() !== "")
+      .flatMap((l) => {
+        try {
+          const parsed: unknown = JSON.parse(l)
+          return typeof parsed === "object" && parsed !== null
+            ? [parsed as Record<string, unknown>]
+            : []
+        } catch {
+          return []
+        }
+      })
+  }
 }
 
 /**
