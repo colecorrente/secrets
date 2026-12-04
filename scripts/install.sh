@@ -1,0 +1,297 @@
+#!/bin/sh
+# Installer for `secrets`, an MCP server that lets AI agents use
+# password-manager credentials without seeing them.
+#
+#   curl -fsSL <URL of this file> | sh
+#   curl -fsSL <URL of this file> | sh -s -- v0.1.0     # a pinned version
+#
+# What it does, and nothing else:
+#   1. Picks the release asset for this machine: secrets-<linux|darwin>-<x64|arm64>.
+#   2. Downloads it and SHA256SUMS from the GitHub release (latest, or the
+#      version given as the first argument or in SECRETS_VERSION) into a
+#      temporary directory.
+#   3. Checks the asset's SHA-256 against SHA256SUMS and refuses on any
+#      mismatch, or if neither `sha256sum` nor `shasum` is available.
+#   4. Runs the downloaded binary with --version (it must start and report
+#      the expected version), then moves it to ~/.local/bin/secrets (or
+#      SECRETS_INSTALL_DIR). No sudo. An existing file there is replaced only
+#      if it is itself a `secrets` binary, unless SECRETS_OVERWRITE=1.
+#   5. Removes its temporary files on every exit.
+#
+# SHA256SUMS comes from the same release as the binary, so the check catches
+# corrupted and truncated downloads; authenticity rests on HTTPS to GitHub.
+# To also check who built the binary, see "Verify a download" in the README
+# (`gh attestation verify`).
+#
+# Settings (environment):
+#   SECRETS_VERSION        release tag to install, e.g. v0.1.0 (default: latest)
+#   SECRETS_INSTALL_DIR    where to put the binary (default: $HOME/.local/bin)
+#   SECRETS_OVERWRITE=1    replace an existing file that is not a `secrets` binary
+#   SECRETS_DOWNLOAD_BASE  release URL base (default below); for mirrors and
+#                          tests. Must be https, or http to 127.0.0.1/localhost.
+#                          The checksum is verified the same way either way.
+#
+# Tools used: curl or wget, uname, sha256sum or shasum, mktemp, mkdir, chmod,
+# mv, rm. Everything else is POSIX sh built-ins.
+#
+# The whole script is one function called on the last line, so a download
+# cut short runs nothing.
+
+set -eu
+
+# PLACEHOLDER: the GitHub repository that publishes the releases.
+SECRETS_REPO="OWNER/secrets"
+
+main() {
+  say() { printf '%s\n' "$*"; }
+  err() { printf 'secrets install: error: %s\n' "$*" >&2; }
+  die() {
+    err "$*"
+    err "nothing was installed."
+    exit 1
+  }
+
+  tmp=""
+  stage=""
+  cleanup() {
+    if [ -n "$stage" ]; then rm -f "$stage"; fi
+    if [ -n "$tmp" ]; then rm -rf "$tmp"; fi
+  }
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+
+  # ---- arguments and settings ------------------------------------------------
+  version="${SECRETS_VERSION:-}"
+  if [ "$#" -gt 1 ]; then die "usage: install.sh [VERSION]"; fi
+  if [ "$#" -eq 1 ]; then version=$1; fi
+  if [ -n "$version" ]; then
+    case $version in v*) ;; *) version="v$version" ;; esac
+    case $version in
+      v[0-9]*.[0-9]*.[0-9]*) ;;
+      *) die "version '$version' is not of the form vX.Y.Z" ;;
+    esac
+    case $version in
+      *[!0-9A-Za-z.-]*) die "version '$version' contains unexpected characters" ;;
+    esac
+  fi
+
+  if [ -z "${HOME:-}" ] && [ -z "${SECRETS_INSTALL_DIR:-}" ]; then
+    die "HOME is not set; set SECRETS_INSTALL_DIR"
+  fi
+  dir="${SECRETS_INSTALL_DIR:-$HOME/.local/bin}"
+  case $dir in
+    /*) ;;
+    *) die "install directory '$dir' is not an absolute path" ;;
+  esac
+
+  base="${SECRETS_DOWNLOAD_BASE:-https://github.com/$SECRETS_REPO/releases}"
+  base=${base%/}
+  case $base in
+    https://*) proto="https" ;;
+    http://127.0.0.1:* | http://127.0.0.1/* | http://localhost:* | http://localhost/*) proto="http" ;;
+    *) die "SECRETS_DOWNLOAD_BASE must be an https URL (got '$base')" ;;
+  esac
+  if [ -z "${SECRETS_DOWNLOAD_BASE:-}" ] && [ "${SECRETS_REPO%%/*}" = OWNER ]; then
+    die "this copy of install.sh has no repository set (SECRETS_REPO is a placeholder)"
+  fi
+
+  # ---- platform ----------------------------------------------------------------
+  os=$(uname -s) || die "uname failed"
+  arch=$(uname -m) || die "uname failed"
+  case $os in
+    Linux) os=linux ;;
+    Darwin) os=darwin ;;
+    *) die "unsupported operating system: $os (supported: Linux, macOS)" ;;
+  esac
+  case $arch in
+    x86_64 | amd64) arch=x64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) die "unsupported CPU architecture: $arch (supported: x86_64, arm64)" ;;
+  esac
+  asset="secrets-$os-$arch"
+
+  musl=""
+  if [ "$os" = linux ]; then
+    for loader in /lib/ld-musl-*; do
+      if [ -e "$loader" ]; then musl=1; fi
+    done
+  fi
+
+  # ---- tools ---------------------------------------------------------------------
+  if command -v curl >/dev/null 2>&1; then
+    fetcher=curl
+  elif command -v wget >/dev/null 2>&1; then
+    fetcher=wget
+    gnu_wget=""
+    if wget --version >/dev/null 2>&1; then gnu_wget=1; fi
+  else
+    die "neither curl nor wget is installed"
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    hasher=sha256sum
+  elif command -v shasum >/dev/null 2>&1; then
+    hasher=shasum
+  else
+    die "neither sha256sum nor shasum is installed: cannot verify the download, refusing to install"
+  fi
+
+  # fetch URL FILE: fails on any HTTP error, network error or empty body.
+  fetch() {
+    if [ "$fetcher" = curl ]; then
+      curl --fail --silent --show-error --location \
+        --proto "=$proto" --proto-redir "=$proto" \
+        --connect-timeout 20 --output "$2" "$1" || return 1
+    else
+      # wget cannot be restricted to https across redirects; curl is preferred.
+      # GNU wget retries 20 times by default; BusyBox wget has no --tries.
+      if [ -n "$gnu_wget" ]; then
+        wget -q --tries=2 --timeout=30 -O "$2" "$1" || return 1
+      else
+        wget -q -O "$2" "$1" || return 1
+      fi
+    fi
+    [ -s "$2" ] || return 1
+  }
+
+  # sha256 FILE: prints the lowercase hex digest.
+  sha256() {
+    if [ "$hasher" = sha256sum ]; then
+      out=$(sha256sum "$1") || return 1
+    else
+      out=$(shasum -a 256 "$1") || return 1
+    fi
+    printf '%s\n' "${out%% *}"
+  }
+
+  is_sha256() {
+    [ "${#1}" -eq 64 ] || return 1
+    case $1 in *[!0-9a-f]*) return 1 ;; esac
+  }
+
+  # ---- download ----------------------------------------------------------------
+  if [ -n "$version" ]; then
+    url="$base/download/$version"
+    what="$version"
+  else
+    url="$base/latest/download"
+    what="the latest release"
+  fi
+
+  tmp=$(mktemp -d 2>/dev/null || mktemp -d -t secrets-install) || die "mktemp failed"
+  [ -d "$tmp" ] || die "mktemp did not create a directory"
+
+  say "Installing secrets ($asset, $what)"
+  say "  from $url/"
+  fetch "$url/SHA256SUMS" "$tmp/SHA256SUMS" ||
+    die "could not download SHA256SUMS from $url/ (is $what published?)"
+  fetch "$url/$asset" "$tmp/$asset" ||
+    die "could not download $asset from $url/ (no build for this platform in $what?)"
+
+  # ---- verify ------------------------------------------------------------------
+  expected=""
+  matches=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    case $line in
+      *"  $asset" | *" *$asset")
+        expected=${line%% *}
+        matches=$((matches + 1))
+        ;;
+    esac
+  done <"$tmp/SHA256SUMS"
+  [ "$matches" -eq 1 ] ||
+    die "SHA256SUMS has $matches entries for $asset (expected exactly one); it may not be a checksum file"
+  is_sha256 "$expected" || die "SHA256SUMS entry for $asset is not a SHA-256 digest"
+
+  actual=$(sha256 "$tmp/$asset") || die "$hasher failed"
+  is_sha256 "$actual" || die "$hasher did not print a SHA-256 digest"
+  if [ "$actual" != "$expected" ]; then
+    err "checksum mismatch for $asset"
+    err "  expected $expected"
+    err "  got      $actual"
+    die "the download is corrupt, truncated, or not the published file"
+  fi
+  say "  sha256 $actual  ok"
+
+  chmod 755 "$tmp/$asset" || die "chmod failed"
+  reported=$("$tmp/$asset" --version 2>/dev/null) || {
+    if [ -n "$musl" ]; then
+      die "the binary does not run here; this looks like a musl system (Alpine?), and only glibc builds are published"
+    fi
+    die "the downloaded binary does not run on this machine"
+  }
+  case $reported in
+    "secrets v"*) ;;
+    *) die "the downloaded binary reported '$reported' instead of a secrets version" ;;
+  esac
+  if [ -n "$version" ] && [ "$reported" != "secrets $version" ]; then
+    die "asked for $version but the binary reports '$reported'"
+  fi
+
+  # ---- install -----------------------------------------------------------------
+  dest="$dir/secrets"
+  mkdir -p "$dir" || die "could not create $dir"
+
+  previous=""
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if [ -f "$dest" ] && [ ! -L "$dest" ] && [ -x "$dest" ]; then
+      previous=$("$dest" --version 2>/dev/null) || previous=""
+      case $previous in "secrets v"*) ;; *) previous="" ;; esac
+    fi
+    if [ -z "$previous" ]; then
+      if [ "${SECRETS_OVERWRITE:-}" = 1 ]; then
+        err "warning: replacing $dest, which is not a secrets binary (SECRETS_OVERWRITE=1)"
+      else
+        err "$dest already exists and is not a secrets binary (or is a link or directory)."
+        err "move it away, set SECRETS_INSTALL_DIR to install elsewhere, or set SECRETS_OVERWRITE=1 to replace it."
+        die "refusing to overwrite $dest"
+      fi
+    fi
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then die "$dest is a directory"; fi
+  fi
+
+  # Move into the target directory under a temporary name first, so the final
+  # rename is atomic and an interrupted install never leaves a partial binary.
+  stage=$(mktemp "$dir/.secrets.XXXXXX") || die "could not create a file in $dir"
+  mv -f "$tmp/$asset" "$stage" || die "could not move the binary into $dir"
+  chmod 755 "$stage" || die "chmod failed"
+  mv -f "$stage" "$dest" || die "could not install $dest"
+  stage=""
+
+  if [ -n "$previous" ]; then
+    say "Replaced $previous with $reported at $dest"
+  else
+    say "Installed $reported to $dest"
+  fi
+
+  # ---- next steps --------------------------------------------------------------
+  cmd="secrets"
+  case ":${PATH:-}:" in
+    *":$dir:"*) ;;
+    *)
+      cmd="$dest"
+      say ""
+      say "$dir is not on your PATH. Add it in your shell's startup file:"
+      say "  export PATH=\"$dir:\$PATH\""
+      ;;
+  esac
+
+  say ""
+  say "Next steps:"
+  if command -v op >/dev/null 2>&1; then
+    say "  1. The 1Password CLI (op) is installed. Sign in (op signin) or use a service account."
+  else
+    say "  1. Install the 1Password CLI (op), which secrets requires:"
+    say "     https://developer.1password.com/docs/cli/get-started/"
+  fi
+  say "  2. In 1Password, create a vault named Agents holding only what agents may use"
+  say "     (or set SECRETS_VAULT to another vault name)."
+  say "  3. Add the server to Claude Code:"
+  say "     claude mcp add secrets -- $cmd mcp"
+  say ""
+  say "Read what secrets protects and what it does not before relying on it:"
+  say "  https://github.com/$SECRETS_REPO#what-it-protects-and-what-it-does-not"
+}
+
+main "$@"

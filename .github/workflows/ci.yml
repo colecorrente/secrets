@@ -1,0 +1,62 @@
+# Runs the full `bun run verify` on Linux and macOS.
+#
+# The macOS job is the first real run of the macOS process-hardening and
+# stdout-guard code paths (docs/security.md, "Known gaps in the proof").
+# It may fail; that is information, so it is deliberately not
+# continue-on-error.
+#
+# Also called by release.yml before anything is built for a release.
+#
+# Actions are pinned by commit SHA (tag in the comment). Each was looked up
+# with the GitHub API and is at least 14 days old, matching bunfig.toml's
+# minimumReleaseAge for packages.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Vitest and the fake `op` run under Node (type stripping needs Node 23.6+).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.2"
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+          no-cache: true
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # The intake UI browser tests (AGENTS.md, "UI"): headless Chromium at the
+      # revision the pinned playwright-core expects, plus its system libraries
+      # on Linux.
+      - name: Install headless Chromium
+        run: bun x playwright-core install chromium-headless-shell
+
+      - name: Install Chromium system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: sudo "$(command -v bun)" x playwright-core install-deps chromium
+
+      - name: bun run verify
+        run: bun run verify

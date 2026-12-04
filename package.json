@@ -12,9 +12,11 @@
     "format": "biome check --write .",
     "test": "bun run build:ui && vitest run --project unit",
     "test:e2e": "bun run build:ui && vitest run --project e2e",
-    "build": "bun run build:ui && bun build --compile src/bin.ts --outfile dist/secrets",
+    "build": "bun run build:ui && bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig src/bin.ts --outfile dist/secrets",
+    "build:release": "bun scripts/release-build.ts",
+    "test:release": "vitest run --config test/release/vitest.config.ts",
     "test:e2e:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e",
-    "verify": "bun install --frozen-lockfile && bun run check && bun run test && bun run test:e2e && bun run test:e2e:bin && bun run test:redteam",
+    "verify": "bun install --frozen-lockfile && bun run check && bun run test && bun run test:e2e && bun run test:e2e:bin && bun run test:release && bun run test:redteam",
     "test:redteam": "bun run build:ui && (vitest run --config test/redteam/core/vitest.config.ts; core=$?; vitest run --config test/redteam/intake/vitest.config.ts && exit $core)"
   },
   "dependencies": {
