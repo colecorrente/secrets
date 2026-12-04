@@ -1,7 +1,8 @@
 /**
  * Test-only launcher: hosts the real intake services (sessions, server,
- * handler) with a fake sink and the test page, under whichever runtime runs
- * this file. `bun test/support/intake/launcher.ts` serves with
+ * handler) with a fake sink and the test page (or, with
+ * `INTAKE_LAUNCHER_PAGE=real`, the real page from `src/ui`), under whichever
+ * runtime runs this file. `bun test/support/intake/launcher.ts` serves with
  * `BunHttpServer` (the shipped code path); `node test/support/intake/launcher.ts`
  * serves with `NodeHttpServer`. The black-box suite drives both the same way.
  *
@@ -12,22 +13,25 @@
  * submitted value: stored values are reported as SHA-256 digests.
  *
  * Ops:
- * - create { name, fields: [{name, sensitive}], reason, overwrite?, ttlMs? }
- *     -> { session, url, token }   (starts the server; I7)
+ * - create { name, fields: [name], reason, overwrite?, ttlMs? }
+ *     -> { session, url, token, pageKey }   (starts the server; I7). `pageKey`
+ *     (base64url) is what the real page would embed; tests use it to verify
+ *     proofs (I10). Test-only: the shipped code never returns it.
  * - outcome { session } -> { outcome }   (waits)
  * - cancel { session } -> {}
- * - status -> { running, port?, sessions? }
+ * - status -> { running, port?, until? }
  * - pending -> { count }
  * - sink { mode?, existing? } -> {}
  * - stored -> { stored: StoredDigest[], calls }
  * - exit -> closes the runtime, then the process exits 0
  */
 import { createInterface } from "node:readline"
-import { Effect, Exit, Layer, Logger, ManagedRuntime, Redacted, References } from "effect"
+import { Effect, Exit, Layer, Logger, ManagedRuntime, Option, Redacted, References } from "effect"
 import type { FieldName, SecretName } from "../../../src/domain/names.ts"
 import type { IntakeListener } from "../../../src/intake/IntakeListener.ts"
 import * as IntakeServer from "../../../src/intake/IntakeServer.ts"
 import * as IntakeSessions from "../../../src/intake/IntakeSessions.ts"
+import { IntakePage } from "../../../src/intake/ports.ts"
 import { makeFakeSink, type SinkMode, testPageLayer } from "./fakes.ts"
 
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined"
@@ -38,9 +42,19 @@ const listenerLayer: Layer.Layer<IntakeListener> = isBun
 
 const sink = makeFakeSink()
 
+const pageLayer: Layer.Layer<IntakePage> =
+  process.env.INTAKE_LAUNCHER_PAGE === "real"
+    ? Layer.succeed(
+        IntakePage,
+        IntakePage.of({
+          render: (await import("../../../src/ui/index.ts")).renderLocalPage,
+        }),
+      )
+    : testPageLayer
+
 const sessionsLayer = IntakeSessions.layer.pipe(Layer.provide(sink.layer))
 const appLayer = Layer.provideMerge(
-  IntakeServer.layer.pipe(Layer.provide([testPageLayer, listenerLayer])),
+  IntakeServer.layer.pipe(Layer.provide([pageLayer, listenerLayer])),
   sessionsLayer,
 )
 
@@ -72,17 +86,22 @@ const handle = (cmd: Command) =>
       case "create": {
         const session = yield* intake.create({
           name: cmd.name as SecretName,
-          fields: cmd.fields as ReadonlyArray<{ name: FieldName; sensitive: boolean }>,
+          fields: cmd.fields as ReadonlyArray<FieldName>,
           reason: cmd.reason as string,
           overwrite: cmd.overwrite === true,
           ttl: typeof cmd.ttlMs === "number" ? cmd.ttlMs : undefined,
         })
         sessions.set(session.id, session)
         const url = yield* server.urlFor(session)
+        const view = yield* intake.view(Redacted.value(session.token))
         return {
           session: session.id,
           url: Redacted.value(url),
           token: Redacted.value(session.token),
+          pageKey: Option.match(view, {
+            onNone: () => "",
+            onSome: (v) => Buffer.from(Redacted.value(v.pageKey)).toString("base64url"),
+          }),
         }
       }
       case "outcome": {

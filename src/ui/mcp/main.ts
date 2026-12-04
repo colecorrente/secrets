@@ -7,14 +7,17 @@
  *    session and token from its `_meta` (never from `tool-input`, which is
  *    the model's unvalidated arguments).
  * 3. Mount the form. Submit is a `tools/call` of the app-only
- *    `secret_submit` with `{ token, fields }`.
+ *    `secret_submit` with `{ token, fields: { <name>: { value, sensitive } } }`;
+ *    Cancel is `secret_submit` with `{ token, cancel: true }`, so the session
+ *    ends at once rather than at its expiry. The host relays these; the page
+ *    does not authenticate a server (no HTTP is involved).
  * 4. On stored or cancelled, tell the conversation with
  *    `ui/update-model-context` and `ui/message`: the secret's name and the
  *    outcome only.
  */
 import { Effect, Option, Redacted } from "effect"
 import { mountIntake, showStatic } from "../browser/mount.ts"
-import { type IntakeFormEvents, submitSecretLayer } from "../IntakeForm.ts"
+import { hostLayer, type IntakeFormEvents, type SubmitFields } from "../IntakeForm.ts"
 import { outcomeFromBody, SubmitOutcome } from "../session.ts"
 import { type Bridge, connect } from "./bridge.ts"
 import { type IntakeAppSession, SUBMIT_TOOL_NAME, sessionFromToolResult } from "./contract.ts"
@@ -24,35 +27,49 @@ const APP_INFO = { name: "secrets-intake", version: "1" }
 /** Submits can wait on a password manager unlock prompt. */
 const SUBMIT_TIMEOUT_MS = 5 * 60_000
 
-const failed = SubmitOutcome.cases.Failed.make({})
+/** The request reached the host, so the values may have been stored: never claim otherwise. */
+const unconfirmed = SubmitOutcome.cases.Unconfirmed.make({})
 
-const submitVia =
-  (bridge: Bridge, token: string) =>
-  (fields: Readonly<Record<string, Redacted.Redacted<string>>>) =>
-    Effect.tryPromise({
-      try: () =>
-        bridge.request(
-          "tools/call",
-          {
-            name: SUBMIT_TOOL_NAME,
-            arguments: {
-              token,
-              fields: Object.fromEntries(
-                Object.entries(fields).map(([name, value]) => [name, Redacted.value(value)]),
-              ),
-            },
+const submitVia = (bridge: Bridge, token: string) => (fields: SubmitFields) =>
+  Effect.tryPromise({
+    try: () =>
+      bridge.request(
+        "tools/call",
+        {
+          name: SUBMIT_TOOL_NAME,
+          arguments: {
+            token,
+            fields: Object.fromEntries(
+              Object.entries(fields).map(([name, field]) => [
+                name,
+                { value: Redacted.value(field.value), sensitive: field.sensitive },
+              ]),
+            ),
           },
-          SUBMIT_TIMEOUT_MS,
-        ),
-      catch: () => failed,
-    }).pipe(
-      Effect.map((result) =>
-        typeof result === "object" && result !== null && "structuredContent" in result
-          ? outcomeFromBody((result as { readonly structuredContent: unknown }).structuredContent)
-          : failed,
+        },
+        SUBMIT_TIMEOUT_MS,
       ),
-      Effect.catch(() => Effect.succeed(failed)),
-    )
+    catch: () => unconfirmed,
+  }).pipe(
+    Effect.map((result) =>
+      typeof result === "object" && result !== null && "structuredContent" in result
+        ? outcomeFromBody((result as { readonly structuredContent: unknown }).structuredContent)
+        : unconfirmed,
+    ),
+    Effect.catch(() => Effect.succeed(unconfirmed)),
+  )
+
+/** Ends the session on the server; the outcome does not change what the form shows. */
+const cancelVia = (bridge: Bridge, token: string) => () =>
+  Effect.tryPromise({
+    try: () =>
+      bridge.request(
+        "tools/call",
+        { name: SUBMIT_TOOL_NAME, arguments: { token, cancel: true } },
+        SUBMIT_TIMEOUT_MS,
+      ),
+    catch: () => undefined,
+  }).pipe(Effect.ignore)
 
 /** Fixed wording; the name is validated (P2) and the values are never mentioned. */
 const tellConversation = (bridge: Bridge, name: string, event: IntakeFormEvents) => {
@@ -107,7 +124,7 @@ const main = async () => {
     void mountIntake({
       container,
       session: form,
-      submit: submitSecretLayer(Effect.succeed(submitVia(bridge, token))),
+      host: hostLayer({ submit: submitVia(bridge, token), cancel: cancelVia(bridge, token) }),
       onEmit: (event) => tellConversation(bridge, form.name, event),
     }).then((mounted) => {
       clear = mounted.clear

@@ -48,6 +48,20 @@ export class InvalidIntakeRequest extends Schema.TaggedError<InvalidIntakeReques
 }
 
 /**
+ * `IntakeSessions.create` refused because `MAX_PENDING` sessions are already
+ * waiting for the user (I1). Each one holds memory and keeps the localhost
+ * listener bound, so an agent must not be able to open them without bound.
+ */
+export class TooManyPendingIntakes extends Schema.TaggedError<TooManyPendingIntakes>()(
+  "TooManyPendingIntakes",
+  { limit: Schema.Number },
+) {
+  override get message(): string {
+    return `Too many secret requests are waiting for the user (at most ${this.limit}). Wait for one to finish, or cancel one, before asking again`
+  }
+}
+
+/**
  * The localhost page could not be offered: the server failed to bind, did not
  * bind loopback, or the session is no longer pending.
  */

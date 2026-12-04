@@ -1,7 +1,7 @@
 /**
  * The intake form: the one component both hosts mount (the localhost page and
  * the MCP App). Hosts differ only in the props they decode and in the Layer
- * they provide for `SubmitSecret` (see `submitSecretLayer`).
+ * they provide for `SubmitSecret` and `CancelSecret` (see `hostLayer`).
  *
  * Secret handling:
  *
@@ -14,15 +14,23 @@
  * - Inputs carry no `name` attribute, so the browser's form payload (which
  *   `submit` handlers receive) holds nothing, and the submit message is a
  *   constant.
- * - After a terminal outcome (stored, gone, exists, expired, cancelled) and
- *   on `HidPage` (hosts send it on `pagehide`), the values are dropped from
- *   the Model, which empties the inputs (they are controlled).
+ * - After a final outcome (stored, gone, exists, expired, cancelled, not
+ *   running) and on `HidPage` (hosts send it on `pagehide`: the page is
+ *   being unloaded or put in the back/forward cache), the values are dropped
+ *   from the Model, which empties the inputs (they are controlled). Switching
+ *   to another tab or app (`visibilitychange`) keeps them: the user may be
+ *   copying a value from their password manager.
  *
- * Hostile text: `name` and `reason` are rendered as text nodes only, after
- * `displayText` replaces control and bidi-override characters, inside
- * elements that isolate their direction.
+ * Sensitivity (S5): the agent names the fields, the user decides which are
+ * secret. Every field starts secret (masked, at least 8 characters); the
+ * user can untick "Secret" for a value such as a username, which makes it a
+ * plain text field that may be short. The choice is submitted with the value.
+ *
+ * Hostile text: `name`, field names and `reason` are rendered as text nodes
+ * only, after `displayText` replaces control and bidi-override characters,
+ * inside elements that isolate their direction.
  */
-import { Effect, Redacted, Schema, Stream } from "effect"
+import { Effect, Layer, Redacted, Schema, Stream } from "effect"
 import { Command, Component, Subscription, UiSchema } from "effect/ui"
 import { Html, HtmlCommand } from "effect/ui/html"
 import {
@@ -41,24 +49,30 @@ export type Secret = typeof Secret.Type
 const Phase = Schema.Literals([
   "editing",
   "submitting",
+  "cancelling",
   "stored",
   "gone",
   "exists",
   "expired",
   "cancelled",
+  "notRunning",
 ])
 export type Phase = typeof Phase.Type
+type FinalPhase = Exclude<Phase, "editing" | "submitting" | "cancelling">
 
 /** A retryable problem shown above the actions while still editing. */
-const Notice = Schema.NullOr(Schema.Literals(["unavailable", "failed", "rejected"]))
+const Notice = Schema.NullOr(Schema.Literals(["unavailable", "unconfirmed", "rejected"]))
+type Notice = Exclude<typeof Notice.Type, null>
 
 export const IntakeFormMessage = UiSchema.TaggedEnum({
   ChangedField: { field: Schema.String, value: Secret },
   LeftField: { field: Schema.String },
   ToggledReveal: { field: Schema.String },
+  ToggledSecret: { field: Schema.String },
   SubmittedForm: {},
   Submitted: { outcome: SubmitOutcomeSchema },
   ClickedCancel: {},
+  FinishedCancel: {},
   ReachedExpiry: {},
   HidPage: {},
 })
@@ -73,48 +87,75 @@ export type IntakeFormEvents = typeof IntakeFormEvents.Type
 
 export const IntakeFormModel = Schema.Struct({
   values: Schema.Record(Schema.String, Secret),
+  /** The user's choice per field; every field starts `true` (S5). */
+  secret: Schema.Record(Schema.String, Schema.Boolean),
   revealed: Schema.Array(Schema.String),
   touched: Schema.Array(Schema.String),
   attempted: Schema.Boolean,
   rejected: FieldProblems,
   phase: Phase,
   notice: Notice,
+  /** An earlier submit was sent without a trustworthy answer: it may have stored. */
+  uncertain: Schema.Boolean,
 })
 export type IntakeFormModel = typeof IntakeFormModel.Type
 
+/** One field as submitted: the value and the user's sensitivity choice. */
+export const SubmitField = Schema.Struct({ value: Secret, sensitive: Schema.Boolean })
+export type SubmitFields = Readonly<
+  Record<string, { readonly value: Redacted.Redacted<string>; readonly sensitive: boolean }>
+>
+
 /**
- * Sends the values to wherever this host stores them. Each host provides its
- * own Layer with `submitSecretLayer`; the args are `Redacted` so the log and
- * a Story see `<redacted>`.
+ * Sends the values to wherever this host stores them. The args are
+ * `Redacted` so the log and a Story see `<redacted>`.
  */
 export class SubmitSecret extends Command.Service<SubmitSecret>()("secrets/SubmitSecret", {
-  args: { fields: Schema.Record(Schema.String, Secret) },
+  args: { fields: Schema.Record(Schema.String, SubmitField) },
   success: IntakeFormMessage,
 }) {}
 
+/** Ends the session on the server when the user cancels. */
+export class CancelSecret extends Command.Service<CancelSecret>()("secrets/CancelSecret", {
+  args: { by: Schema.Literal("user") },
+  success: IntakeFormMessage,
+}) {}
+
+export type SubmitSecretFn = (fields: SubmitFields) => Effect.Effect<SubmitOutcome>
+export type CancelSecretFn = () => Effect.Effect<void>
+
+const unconfirmed = SubmitOutcomeSchema.cases.Unconfirmed.make({})
+
 /**
- * Builds a host's `SubmitSecret` Layer from a function that submits the
- * values and reports the outcome. The function must not fail: a host maps
- * every failure to `Failed` (or a more precise outcome) itself.
+ * A host's Layer for both Commands. `submit` reports the outcome; a failure
+ * or defect becomes `Unconfirmed` (the values may have left the page).
+ * `cancel` may do anything; the form shows "Cancelled" once it finishes.
  */
-export const submitSecretLayer = <E, R>(
-  make: Effect.Effect<
-    (fields: Readonly<Record<string, Redacted.Redacted<string>>>) => Effect.Effect<SubmitOutcome>,
-    E,
-    R
-  >,
-) =>
-  SubmitSecret.toLayer(
-    Effect.map(
-      make,
-      (submit) =>
-        ({ fields }: { readonly fields: Readonly<Record<string, Redacted.Redacted<string>>> }) =>
-          Effect.map(submit(fields), (outcome) => IntakeFormMessage.Submitted({ outcome })),
+export const hostLayer = (host: {
+  readonly submit: SubmitSecretFn
+  readonly cancel: CancelSecretFn
+}): Layer.Layer<SubmitSecret | CancelSecret> =>
+  Layer.mergeAll(
+    SubmitSecret.toLayer(
+      Effect.succeed(({ fields }: { readonly fields: SubmitFields }) =>
+        host.submit(fields).pipe(
+          Effect.catchCause(() => Effect.succeed(unconfirmed)),
+          Effect.map((outcome) => IntakeFormMessage.Submitted({ outcome })),
+        ),
+      ),
+    ),
+    CancelSecret.toLayer(
+      Effect.succeed(() =>
+        host.cancel().pipe(
+          Effect.catchCause(() => Effect.void),
+          Effect.as(IntakeFormMessage.FinishedCancel()),
+        ),
+      ),
     ),
   )
 
 // ---------------------------------------------------------------------------
-// Validation (S5 mirrored client-side; the server is authoritative)
+// Validation (S5, S9 mirrored client-side; the server is authoritative)
 
 /** Length in code points, so a value is never shorter than the server counts it. */
 export const codePointLength = (value: string): number => {
@@ -123,41 +164,46 @@ export const codePointLength = (value: string): number => {
   return length
 }
 
+/** S9: U+0000, or a surrogate without its pair. */
+const UNSAFE_TEXT =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching U+0000 is the point
+  /\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+
 /** The client-side check for one field: `undefined` when it passes. */
 export const checkField = (
-  sensitive: boolean,
+  secret: boolean,
   value: Redacted.Redacted<string>,
 ): FieldProblem | undefined => {
   const raw = Redacted.value(value)
   if (raw.length === 0) return "required"
-  if (sensitive && codePointLength(raw) < MIN_SENSITIVE_LENGTH) return "too_short"
+  if (UNSAFE_TEXT.test(raw)) return "invalid_characters"
+  if (secret && codePointLength(raw) < MIN_SENSITIVE_LENGTH) return "too_short"
   return undefined
 }
 
-const problemText = (problem: FieldProblem, sensitive: boolean): string => {
+const problemText = (problem: FieldProblem): string => {
   switch (problem) {
     case "required":
       return "Enter a value."
     case "too_short":
-      return sensitive
-        ? `Use at least ${MIN_SENSITIVE_LENGTH} characters. Shorter secrets can't be masked safely.`
-        : "This value is too short."
+      return `Use at least ${MIN_SENSITIVE_LENGTH} characters: shorter secrets can't be masked safely. If this value isn't secret (a username, say), untick Secret.`
     case "too_long":
       return "This value is too long."
+    case "invalid_characters":
+      return "This value contains a character that can't be stored safely (a null character or a broken Unicode character). Remove it and try again."
     case "unexpected":
       return "This field wasn't expected. Ask the agent to start a new request."
   }
 }
 
+const isSecret = (model: IntakeFormModel, field: string): boolean => model.secret[field] !== false
+
 /** The problem a field shows now: a server rejection, else a client check once shown. */
-const shownProblem = (
-  model: IntakeFormModel,
-  field: { readonly name: string; readonly sensitive: boolean },
-): FieldProblem | undefined => {
-  const rejected = model.rejected[field.name]
+const shownProblem = (model: IntakeFormModel, field: string): FieldProblem | undefined => {
+  const rejected = model.rejected[field]
   if (rejected !== undefined) return rejected
-  if (!model.attempted && !model.touched.includes(field.name)) return undefined
-  return checkField(field.sensitive, model.values[field.name] ?? empty)
+  if (!model.attempted && !model.touched.includes(field)) return undefined
+  return checkField(isSecret(model, field), model.values[field] ?? empty)
 }
 
 // ---------------------------------------------------------------------------
@@ -165,7 +211,10 @@ const shownProblem = (
 
 const BIDI_AND_CONTROL =
   // biome-ignore lint/suspicious/noControlCharactersInRegex: matching them is the point
-  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F؜‎‏‪-‮⁦-⁩﻿]/g
+  /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g
+
+const REPLACEMENT = "\uFFFD"
+const ELLIPSIS = "\u2026"
 
 /**
  * Makes agent-written text safe to show as text: control, bidi embedding,
@@ -176,10 +225,10 @@ export const displayText = (
   text: string,
   max: number,
 ): { readonly text: string; readonly cut: boolean } => {
-  const cleaned = text.replace(BIDI_AND_CONTROL, "�")
+  const cleaned = text.replace(BIDI_AND_CONTROL, REPLACEMENT)
   const chars = Array.from(cleaned)
   return chars.length > max
-    ? { text: `${chars.slice(0, max).join("")}…`, cut: true }
+    ? { text: `${chars.slice(0, max).join("")}${ELLIPSIS}`, cut: true }
     : { text: cleaned, cut: false }
 }
 
@@ -200,14 +249,14 @@ const formatExpiry = (expiresAt: number): string => {
 const empty = Redacted.make("")
 
 const blankValues = (session: IntakeSession): Record<string, Redacted.Redacted<string>> =>
-  Object.fromEntries(session.fields.map((field) => [field.name, empty]))
+  Object.fromEntries(session.fields.map((field) => [field, empty]))
 
 const FieldInput = Html.ref("IntakeForm.field", "input")
 const Outcome = Html.ref("IntakeForm.outcome", "h2")
 const NoticeText = Html.ref("IntakeForm.notice", "p")
 
-/** Terminal: the values are dropped and the form is replaced by a result. */
-const terminal = (model: IntakeFormModel, phase: Phase): IntakeFormModel => ({
+/** Final: the values are dropped and the form is replaced by a result. */
+const final = (model: IntakeFormModel, phase: FinalPhase): IntakeFormModel => ({
   ...model,
   values: Object.fromEntries(Object.keys(model.values).map((name) => [name, empty])),
   revealed: [],
@@ -230,12 +279,14 @@ export const IntakeForm = Html.component({
 }).make({
   init: ($) => ({
     values: blankValues($.props),
+    secret: Object.fromEntries($.props.fields.map((field) => [field, true])),
     revealed: [],
     touched: [],
     attempted: false,
     rejected: {},
     phase: "editing" as const,
     notice: null,
+    uncertain: false,
   }),
   update: {
     ChangedField: ($, { field, value }) =>
@@ -251,7 +302,7 @@ export const IntakeForm = Html.component({
         ? $.model
         : { ...$.model, touched: [...$.model.touched, field] },
     ToggledReveal: ($, { field }) =>
-      $.model.phase !== "editing"
+      $.model.phase !== "editing" || !isSecret($.model, field)
         ? $.model
         : {
             ...$.model,
@@ -259,30 +310,45 @@ export const IntakeForm = Html.component({
               ? $.model.revealed.filter((name) => name !== field)
               : [...$.model.revealed, field],
           },
+    ToggledSecret: ($, { field }) =>
+      $.model.phase !== "editing" || !Object.hasOwn($.model.secret, field)
+        ? $.model
+        : {
+            ...$.model,
+            secret: { ...$.model.secret, [field]: !isSecret($.model, field) },
+            revealed: $.model.revealed.filter((name) => name !== field),
+            rejected: withoutRejection($.model.rejected, field),
+          },
     SubmittedForm: ($) => {
       if ($.model.phase !== "editing") return $.model
       const attempted = { ...$.model, attempted: true, notice: null }
       const invalid = $.props.fields.some(
         (field) =>
-          attempted.rejected[field.name] !== undefined ||
-          checkField(field.sensitive, attempted.values[field.name] ?? empty) !== undefined,
+          attempted.rejected[field] !== undefined ||
+          checkField(isSecret(attempted, field), attempted.values[field] ?? empty) !== undefined,
       )
       if (invalid) return attempted
+      const fields = Object.fromEntries(
+        $.props.fields.map((field) => [
+          field,
+          { value: attempted.values[field] ?? empty, sensitive: isSecret(attempted, field) },
+        ]),
+      )
       return $.set({ ...attempted, phase: "submitting", revealed: [] }).run(
-        SubmitSecret.make({ fields: { ...attempted.values } }),
+        SubmitSecret.make({ fields }),
       )
     },
     Submitted: ($, { outcome }) => {
       if ($.model.phase !== "submitting") return $.model
       switch (outcome._tag) {
         case "Stored":
-          return $.set(terminal($.model, "stored"))
-            .emit(IntakeFormEvents.Stored())
-            .run(focusOutcome)
+          return $.set(final($.model, "stored")).emit(IntakeFormEvents.Stored()).run(focusOutcome)
         case "Gone":
-          return $.set(terminal($.model, "gone")).run(focusOutcome)
+          return $.set(final($.model, "gone")).run(focusOutcome)
         case "Exists":
-          return $.set(terminal($.model, "exists")).run(focusOutcome)
+          return $.set(final($.model, "exists")).run(focusOutcome)
+        case "NotRunning":
+          return $.set(final($.model, "notRunning")).run(focusOutcome)
         case "Rejected": {
           const known = Object.fromEntries(
             Object.entries(outcome.fields).filter(([name]) => Object.hasOwn($.model.values, name)),
@@ -296,18 +362,27 @@ export const IntakeForm = Html.component({
         }
         case "Unavailable":
           return $.set({ ...$.model, phase: "editing", notice: "unavailable" }).run(focusNotice)
-        case "Failed":
-          return $.set({ ...$.model, phase: "editing", notice: "failed" }).run(focusNotice)
+        case "Unconfirmed":
+          return $.set({
+            ...$.model,
+            phase: "editing",
+            notice: "unconfirmed",
+            uncertain: true,
+          }).run(focusNotice)
       }
     },
     ClickedCancel: ($) =>
       $.model.phase !== "editing"
         ? $.model
-        : $.set(terminal($.model, "cancelled"))
-            .emit(IntakeFormEvents.Cancelled())
-            .run(focusOutcome),
+        : $.set({ ...final($.model, "cancelled"), phase: "cancelling" }).run(
+            CancelSecret.make({ by: "user" }),
+          ),
+    FinishedCancel: ($) =>
+      $.model.phase !== "cancelling"
+        ? $.model
+        : $.set(final($.model, "cancelled")).emit(IntakeFormEvents.Cancelled()).run(focusOutcome),
     ReachedExpiry: ($) =>
-      $.model.phase !== "editing" ? $.model : $.set(terminal($.model, "expired")).run(focusOutcome),
+      $.model.phase !== "editing" ? $.model : $.set(final($.model, "expired")).run(focusOutcome),
     HidPage: ($) =>
       $.model.phase === "editing" || $.model.phase === "submitting"
         ? { ...$.model, values: blankValues($.props), revealed: [] }
@@ -334,7 +409,7 @@ export const IntakeForm = Html.component({
     const header = h.header
       .class("intake-header")
       .children(
-        h.p.class("eyebrow").children("secrets · new secret"),
+        h.p.class("eyebrow").children("secrets \u00B7 new secret"),
         h.h1
           .attr("id", h.id("title"))
           .children(
@@ -345,7 +420,7 @@ export const IntakeForm = Html.component({
         h.p
           .class("lede")
           .children(
-            "What you type here goes straight to your password manager. The AI agent never sees it.",
+            "What you type here goes straight to your password manager. The AI agent is never given it.",
           ),
       )
 
@@ -356,7 +431,9 @@ export const IntakeForm = Html.component({
         h.h2.attr("id", h.id("reason-label")).children("The agent's reason"),
         h.p
           .class("reason-note")
-          .children("Written by the AI agent, not by secrets. It may be wrong or misleading."),
+          .children(
+            "Written by the AI agent, not by secrets. It may be wrong or misleading. Don't untick Secret, or type anything other than what this form asks for, because it says so.",
+          ),
         h.blockquote
           .class("reason-text")
           .attr("dir", "auto")
@@ -380,40 +457,54 @@ export const IntakeForm = Html.component({
       return h.main
         .class("intake")
         .attr("aria-labelledby", h.id("title"))
-        .children(header, outcomeView(h, model.phase, name))
+        .children(
+          header,
+          model.phase === "cancelling"
+            ? h.p.attrs({ role: "status" }).children("Cancelling\u2026")
+            : outcomeView(h, model, model.phase, name),
+        )
     }
 
     const submitting = model.phase === "submitting"
 
-    const field = (spec: { readonly name: string; readonly sensitive: boolean }) => {
-      const id = h.id(`field-${spec.name}`)
-      const problem = shownProblem(model, spec)
-      const revealed = model.revealed.includes(spec.name)
-      const value = model.values[spec.name] ?? empty
+    const field = (fieldName: string) => {
+      const id = h.id(`field-${fieldName}`)
+      const shownName = displayText(fieldName, 64).text
+      const secret = isSecret(model, fieldName)
+      const problem = shownProblem(model, fieldName)
+      const revealed = secret && model.revealed.includes(fieldName)
+      const value = model.values[fieldName] ?? empty
       const describedBy = [
-        spec.sensitive ? h.id(`hint-${spec.name}`) : null,
-        problem !== undefined ? h.id(`error-${spec.name}`) : null,
+        h.id(`hint-${fieldName}`),
+        problem !== undefined ? h.id(`error-${fieldName}`) : null,
       ]
         .filter((x) => x !== null)
         .join(" ")
       return h.div
-        .class("field")
-        .key(spec.name)
+        .class(secret ? "field" : "field field-plain")
+        .key(fieldName)
         .children(
           h.div.class("field-head").children(
-            h.label.attr("for", id).children(h.span.class("field-name").children(spec.name)),
-            h.span
-              .class(spec.sensitive ? "badge badge-secret" : "badge")
-              .attr("aria-hidden", "true")
-              .children(spec.sensitive ? "secret" : "not secret"),
+            h.label.attr("for", id).children(h.span.class("field-name").children(shownName)),
+            h.label
+              .class(secret ? "secret-toggle badge badge-secret" : "secret-toggle badge")
+              .children(
+                h.input
+                  .attrs({ type: "checkbox", "aria-describedby": h.id(`hint-${fieldName}`) })
+                  .checked(secret)
+                  .disabled(submitting)
+                  .on("click", IntakeFormMessage.ToggledSecret({ field: fieldName })),
+                " Secret",
+                h.span.class("visually-hidden").children(` (${shownName})`),
+              ),
           ),
           h.div.class("input-row").children(
             h.input
-              .ref(FieldInput.at(spec.name))
+              .ref(FieldInput.at(fieldName))
               .attrs({
                 id,
-                type: spec.sensitive && !revealed ? "password" : "text",
-                autocomplete: spec.sensitive ? "new-password" : "off",
+                type: secret && !revealed ? "password" : "text",
+                autocomplete: secret ? "new-password" : "off",
                 spellcheck: "false",
                 autocapitalize: "off",
                 autocorrect: "off",
@@ -422,14 +513,14 @@ export const IntakeForm = Html.component({
                 required: "",
                 "aria-required": "true",
                 "aria-invalid": problem !== undefined ? "true" : undefined,
-                "aria-describedby": describedBy === "" ? undefined : describedBy,
+                "aria-describedby": describedBy,
               })
               .value(Redacted.value(value))
               .disabled(submitting)
               .on("input", ({ value }) =>
-                IntakeFormMessage.ChangedField({ field: spec.name, value: Redacted.make(value) }),
+                IntakeFormMessage.ChangedField({ field: fieldName, value: Redacted.make(value) }),
               )
-              .on("blur", IntakeFormMessage.LeftField({ field: spec.name }))
+              .on("blur", IntakeFormMessage.LeftField({ field: fieldName }))
               // Enter submits. Not through the form's `submit` event: see the
               // note on the form below.
               .on(
@@ -438,7 +529,7 @@ export const IntakeForm = Html.component({
                   key === "Enter" && !composing ? IntakeFormMessage.SubmittedForm() : undefined,
                 { preventDefault: true },
               ),
-            spec.sensitive
+            secret
               ? h.button
                   .class("reveal")
                   .attrs({
@@ -447,36 +538,31 @@ export const IntakeForm = Html.component({
                     "aria-pressed": revealed ? "true" : "false",
                   })
                   .disabled(submitting)
-                  .on("click", IntakeFormMessage.ToggledReveal({ field: spec.name }))
+                  .on("click", IntakeFormMessage.ToggledReveal({ field: fieldName }))
                   .children(
                     revealed ? "Hide" : "Show",
-                    h.span.class("visually-hidden").children(` ${spec.name}`),
+                    h.span.class("visually-hidden").children(` ${shownName}`),
                   )
               : null,
           ),
-          spec.sensitive
-            ? h.p
-                .class("hint")
-                .attr("id", h.id(`hint-${spec.name}`))
-                .children(`At least ${MIN_SENSITIVE_LENGTH} characters.`)
-            : null,
+          h.p
+            .class(secret ? "hint" : "hint hint-warning")
+            .attr("id", h.id(`hint-${fieldName}`))
+            .children(
+              secret
+                ? `Secret: hidden as you type and masked if a command prints it. At least ${MIN_SENSITIVE_LENGTH} characters.`
+                : `Not secret: shown as you type. The agent is still never given it, but if a command prints it and it is shorter than ${MIN_SENSITIVE_LENGTH} characters, the agent can read it in the output. Only for values like a username.`,
+            ),
           problem !== undefined
             ? h.p
                 .class("error")
-                .attr("id", h.id(`error-${spec.name}`))
-                .children(problemText(problem, spec.sensitive))
+                .attr("id", h.id(`error-${fieldName}`))
+                .children(problemText(problem))
             : null,
         )
     }
 
-    const notice =
-      model.notice === null
-        ? null
-        : h.p
-            .ref(NoticeText)
-            .class("callout callout-error")
-            .attrs({ role: "alert", tabindex: "-1" })
-            .children(noticeText(model.notice))
+    const notice = model.notice === null ? null : noticeView(h, model.notice, name)
 
     return h.main
       .class("intake")
@@ -504,7 +590,7 @@ export const IntakeForm = Html.component({
               .class("meta")
               .children(
                 `This request expires at ${formatExpiry(session.expiresAt)}. `,
-                "Nothing is stored until you choose ",
+                "Nothing is sent until you choose ",
                 h.strong(session.overwrite ? "Replace secret" : "Store secret"),
                 ".",
               ),
@@ -518,7 +604,11 @@ export const IntakeForm = Html.component({
                 .disabled(submitting)
                 .on("click", IntakeFormMessage.SubmittedForm())
                 .children(
-                  submitting ? "Storing…" : session.overwrite ? "Replace secret" : "Store secret",
+                  submitting
+                    ? `Storing${ELLIPSIS}`
+                    : session.overwrite
+                      ? "Replace secret"
+                      : "Store secret",
                 ),
               h.button
                 .class("secondary")
@@ -531,82 +621,129 @@ export const IntakeForm = Html.component({
         h.p
           .class("visually-hidden")
           .attrs({ role: "status", "aria-live": "polite" })
-          .children(submitting ? "Storing the secret…" : ""),
+          .children(submitting ? `Storing the secret${ELLIPSIS}` : ""),
       )
   },
 })
 
-const noticeText = (notice: "unavailable" | "failed" | "rejected"): string => {
+const secretName = (h: Html.H<IntakeFormMessage>, name: string) =>
+  h.bdi.class("secret-name").children(name)
+
+const noticeView = (h: Html.H<IntakeFormMessage>, notice: Notice, name: string) => {
+  const p = h.p
+    .ref(NoticeText)
+    .class("callout callout-error")
+    .attrs({ role: "alert", tabindex: "-1" })
   switch (notice) {
     case "unavailable":
-      return "Your password manager couldn't take the secret right now (it may be locked). Nothing was stored. Unlock it and try again."
-    case "failed":
-      return "Couldn't reach secrets. Nothing was stored. Try again."
+      return p.children(
+        "Your password manager couldn't take the secret right now (it may be locked). Nothing was stored. Unlock it and try again.",
+      )
+    case "unconfirmed":
+      return p.children(
+        "Your values were sent, but secrets didn't confirm whether they were stored. Check your password manager for ",
+        secretName(h, name),
+        " before trying again. Trying again is safe: if it was stored, this page will say the request is no longer valid.",
+      )
     case "rejected":
-      return "Some values weren't accepted. Nothing was stored. Fix the fields marked below."
+      return p.children(
+        "Some values weren't accepted. Nothing was stored. Fix the fields marked below.",
+      )
   }
 }
 
+/** Shown instead of "Nothing was stored" when an earlier attempt may have stored. */
+const uncertainNote = (h: Html.H<IntakeFormMessage>, name: string) =>
+  h.p.children(
+    "An earlier attempt from this page may have reached secrets: check your password manager for ",
+    secretName(h, name),
+    " before asking again.",
+  )
+
 const outcomeView = (
   h: Html.H<IntakeFormMessage>,
-  phase: Exclude<Phase, "editing" | "submitting">,
+  model: IntakeFormModel,
+  phase: FinalPhase,
   name: string,
 ) => {
-  const copy = outcomeCopy(phase)
-  return h.section
-    .class(`outcome outcome-${copy.tone}`)
-    .attrs({ role: copy.tone === "success" ? "status" : "alert" })
-    .children(
-      h.h2.ref(Outcome).attr("tabindex", "-1").children(copy.title),
-      h.p.children(copy.before, h.bdi.class("secret-name").children(name), copy.after),
-      h.p.class("close-hint").children("You can close this page."),
-    )
-}
-
-const outcomeCopy = (
-  phase: Exclude<Phase, "editing" | "submitting">,
-): {
-  readonly tone: "success" | "error" | "neutral"
-  readonly title: string
-  readonly before: string
-  readonly after: string
-} => {
+  const n = secretName(h, name)
+  const uncertain = model.uncertain
+  const plain = Object.entries(model.secret)
+    .filter(([, secret]) => !secret)
+    .map(([field]) => displayText(field, 64).text)
+  const tone =
+    phase === "stored"
+      ? "success"
+      : phase === "cancelled" || phase === "expired"
+        ? "neutral"
+        : "error"
+  const section = h.section
+    .class(`outcome outcome-${tone}`)
+    .attrs({ role: tone === "success" ? "status" : "alert" })
+  const heading = (title: string) => h.h2.ref(Outcome).attr("tabindex", "-1").children(title)
+  const close = h.p.class("close-hint").children("You can close this page.")
   switch (phase) {
     case "stored":
-      return {
-        tone: "success",
-        title: "Stored",
-        before: "",
-        after: " is now in your password manager. The agent can use it, but never see it.",
-      }
+      return section.children(
+        heading("Stored"),
+        h.p.children(
+          n,
+          " is now in your password manager. The agent can use it without ever being given it.",
+        ),
+        plain.length === 0
+          ? null
+          : h.p.children(
+              `You marked ${plain.join(", ")} as not secret: a value shorter than ${MIN_SENSITIVE_LENGTH} characters there can show up in command output the agent reads.`,
+            ),
+        close,
+      )
     case "gone":
-      return {
-        tone: "error",
-        title: "This request is no longer valid",
-        before: "The request to store ",
-        after:
-          " has expired or was already used. Nothing was stored. Ask the agent to make a new request.",
-      }
+      return section.children(
+        heading("This request is no longer valid"),
+        h.p.children(
+          "The request to store ",
+          n,
+          uncertain
+            ? " has expired or was already used."
+            : " has expired or was already used. Nothing from this page was stored. Ask the agent to make a new request.",
+        ),
+        uncertain ? uncertainNote(h, name) : null,
+        close,
+      )
     case "exists":
-      return {
-        tone: "error",
-        title: "A secret with this name already exists",
-        before: "Nothing was changed: ",
-        after: " is already in your password manager, and this request didn't ask to replace it.",
-      }
+      return section.children(
+        heading("A secret with this name already exists"),
+        h.p.children(
+          "Nothing was changed: ",
+          n,
+          " is already in your password manager, and this request didn't ask to replace it.",
+        ),
+        close,
+      )
     case "expired":
-      return {
-        tone: "neutral",
-        title: "This request has expired",
-        before: "Nothing was stored for ",
-        after: ". Ask the agent to make a new request.",
-      }
+      return section.children(
+        heading("This request has expired"),
+        uncertain
+          ? uncertainNote(h, name)
+          : h.p.children("Nothing was stored for ", n, ". Ask the agent to make a new request."),
+        close,
+      )
     case "cancelled":
-      return {
-        tone: "neutral",
-        title: "Cancelled",
-        before: "Nothing was stored for ",
-        after: ".",
-      }
+      return section.children(
+        heading("Cancelled"),
+        uncertain ? uncertainNote(h, name) : h.p.children("Nothing was stored for ", n, "."),
+        close,
+      )
+    case "notRunning":
+      return section.children(
+        heading("secrets is no longer running"),
+        h.p.children(
+          "This page checks that it is talking to the secrets tool before it sends anything, and the tool didn't answer. Nothing was sent. If the agent still needs ",
+          n,
+          ", ask it for a new link.",
+        ),
+        uncertain ? uncertainNote(h, name) : null,
+        close,
+      )
   }
 }

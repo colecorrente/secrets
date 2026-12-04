@@ -1,11 +1,17 @@
 /**
- * Intake sessions (I1, I2, I5, I6, S5).
+ * Intake sessions (I1, I2, I5, I6, S5, S9).
  *
- * A session is created by the MCP tool for one secret name and field list. It
- * is identified by a 256-bit single-use token (see `token.ts`) and ends in
- * exactly one outcome: `stored`, `expired`, `cancelled` or `exists`.
+ * A session is created by the MCP tool for one secret name and a list of
+ * field names. The agent does not say whether a field is sensitive: the user
+ * decides that in the form, per field, and the choice arrives with each
+ * submitted value (see `validate.ts`). A session is identified by a 256-bit
+ * single-use token (see `token.ts`), has a 256-bit page key for server
+ * authentication on the localhost page (see `proof.ts`), and ends in exactly
+ * one outcome: `stored`, `expired`, `cancelled` or `exists`.
  *
  * Lifecycle rules:
+ * - At most `MAX_PENDING` sessions are pending at once; `create` fails with
+ *   `TooManyPendingIntakes` beyond that.
  * - The first successful submit consumes the session.
  * - A submit that fails validation leaves the session pending, so the user can
  *   correct the form within the TTL. This gives nothing to an attacker: the
@@ -36,21 +42,22 @@ import {
   Scope,
   Semaphore,
 } from "effect"
-import { FIELD_NAME_PATTERN, SECRET_NAME_PATTERN, type SecretName } from "../domain/names.ts"
-import { InvalidIntakeRequest } from "./errors.ts"
-import { SecretSink } from "./ports.ts"
-import { digestsEqual, digestToken, makeToken } from "./token.ts"
 import {
-  type FieldProblem,
-  LIMITS,
-  type SessionField,
-  type Submitted,
-  validateSubmission,
-} from "./validate.ts"
+  FIELD_NAME_PATTERN,
+  type FieldName,
+  SECRET_NAME_PATTERN,
+  type SecretName,
+} from "../domain/names.ts"
+import { InvalidIntakeRequest, TooManyPendingIntakes } from "./errors.ts"
+import { SecretSink } from "./ports.ts"
+import { digestsEqual, digestToken, makePageKey, makeToken } from "./token.ts"
+import { type FieldProblem, LIMITS, type Submitted, validateSubmission } from "./validate.ts"
 
 export const DEFAULT_TTL = Duration.minutes(10)
 export const MIN_TTL = Duration.seconds(1)
 export const MAX_TTL = Duration.minutes(30)
+/** Pending sessions per process (I1). A user answers one request at a time. */
+export const MAX_PENDING = 8
 
 export type IntakeOutcome =
   | { readonly _tag: "stored" }
@@ -61,8 +68,11 @@ export type IntakeOutcome =
 
 export interface IntakeRequest {
   readonly name: SecretName
-  /** 1 to 16 fields with distinct names; each says whether it is sensitive (S5). */
-  readonly fields: ReadonlyArray<SessionField>
+  /**
+   * 1 to 16 distinct field names. Names only: whether a field is sensitive is
+   * the user's choice in the form, never the agent's (S5).
+   */
+  readonly fields: ReadonlyArray<FieldName>
   /** Agent-supplied and hostile. Stored as is; the page must render it as text only. */
   readonly reason: string
   /**
@@ -75,14 +85,20 @@ export interface IntakeRequest {
   readonly ttl?: Duration.Input | undefined
 }
 
-/** What the page shows. Never includes the token. */
+/** What the form shows. Never includes the token. */
 export interface SessionView {
   readonly name: SecretName
-  readonly fields: ReadonlyArray<SessionField>
+  readonly fields: ReadonlyArray<FieldName>
   readonly reason: string
   /** Unix epoch milliseconds. */
   readonly expiresAt: number
   readonly overwrite: boolean
+}
+
+/** What the localhost handler needs for a pending session: the view and the page key. */
+export interface PageView extends SessionView {
+  /** I10: embedded in the served page only; never logged, never in a URL or tool result. */
+  readonly pageKey: Redacted.Redacted<Uint8Array>
 }
 
 export interface IntakeSession extends SessionView {
@@ -105,12 +121,18 @@ export type SubmitResult =
   | { readonly _tag: "exists" }
   | { readonly _tag: "unavailable" }
 
+export type CancelResult = { readonly _tag: "cancelled" } | { readonly _tag: "gone" }
+
 export interface IntakeSessionsService {
-  readonly create: (request: IntakeRequest) => Effect.Effect<IntakeSession, InvalidIntakeRequest>
-  /** The page data for a pending session. Does not consume it. */
-  readonly view: (token: string) => Effect.Effect<Option.Option<SessionView>>
+  readonly create: (
+    request: IntakeRequest,
+  ) => Effect.Effect<IntakeSession, InvalidIntakeRequest | TooManyPendingIntakes>
+  /** The page data and key for a pending session. Does not consume it. */
+  readonly view: (token: string) => Effect.Effect<Option.Option<PageView>>
   /** Validate and store. `submitted` values must already be `Redacted`. */
   readonly submit: (token: string, submitted: Submitted) => Effect.Effect<SubmitResult>
+  /** The user cancelled from the page: end the session with `cancelled`. */
+  readonly cancel: (token: string) => Effect.Effect<CancelResult>
   readonly pendingCount: Effect.Effect<number>
 }
 
@@ -123,6 +145,7 @@ interface Entry {
   readonly key: string
   readonly digest: Buffer
   readonly view: SessionView
+  readonly pageKey: Redacted.Redacted<Uint8Array>
   readonly lock: Semaphore.Semaphore
   readonly outcome: Deferred.Deferred<IntakeOutcome>
   pending: boolean
@@ -135,17 +158,15 @@ const checkRequest = (request: IntakeRequest): InvalidIntakeRequest | undefined 
   if (typeof request.name !== "string" || !SECRET_NAME_PATTERN.test(request.name)) {
     return fail("invalid-name")
   }
+  if (!Array.isArray(request.fields)) return fail("invalid-field-name")
   if (request.fields.length === 0) return fail("no-fields")
   for (const field of request.fields) {
-    if (typeof field.name !== "string" || !FIELD_NAME_PATTERN.test(field.name)) {
+    if (typeof field !== "string" || !FIELD_NAME_PATTERN.test(field)) {
       return fail("invalid-field-name")
     }
-    if (typeof field.sensitive !== "boolean") return fail("invalid-field-name")
   }
   if (request.fields.length > LIMITS.maxFields) return fail("too-many-fields")
-  if (new Set(request.fields.map((f) => f.name)).size !== request.fields.length) {
-    return fail("duplicate-field")
-  }
+  if (new Set(request.fields).size !== request.fields.length) return fail("duplicate-field")
   if (typeof request.reason !== "string") return fail("reason-not-text")
   if (request.reason.length > LIMITS.maxReasonLength) return fail("reason-too-long")
   return undefined
@@ -175,6 +196,7 @@ export const make = Effect.gen(function* () {
       if (ended && entry.timer !== undefined) {
         yield* Fiber.interrupt(entry.timer).pipe(Effect.forkIn(scope))
       }
+      return ended
     })
 
   /**
@@ -210,6 +232,10 @@ export const make = Effect.gen(function* () {
       if (Duration.isLessThan(ttl, MIN_TTL) || Duration.isGreaterThan(ttl, MAX_TTL)) {
         return yield* new InvalidIntakeRequest({ reason: "ttl-out-of-range" })
       }
+      if (entries.size >= MAX_PENDING) {
+        yield* Effect.logWarning("intake: refused a request (too many pending)")
+        return yield* new TooManyPendingIntakes({ limit: MAX_PENDING })
+      }
       const token = yield* makeToken
       const digest = digestToken(token)
       const now = yield* Clock.currentTimeMillis
@@ -219,11 +245,12 @@ export const make = Effect.gen(function* () {
         digest,
         view: {
           name: request.name,
-          fields: request.fields.map((f) => ({ name: f.name, sensitive: f.sensitive })),
+          fields: [...request.fields],
           reason: request.reason,
           expiresAt: now + Duration.toMillis(ttl),
           overwrite: request.overwrite === true,
         },
+        pageKey: yield* makePageKey,
         lock: yield* Semaphore.make(1),
         outcome: yield* Deferred.make<IntakeOutcome>(),
         pending: true,
@@ -243,13 +270,17 @@ export const make = Effect.gen(function* () {
         token: Redacted.make(token, { label: "intake-token" }),
         outcome: Deferred.await(entry.outcome),
         isPending: Effect.sync(() => entry.pending),
-        cancel: entry.lock.withPermit(end(entry, { _tag: "cancelled" })),
+        cancel: entry.lock.withPermit(end(entry, { _tag: "cancelled" })).pipe(Effect.asVoid),
       }
       return session
     })
 
   const view = (token: string) =>
-    Effect.map(lookup(token), (entry) => Option.fromNullishOr(entry?.view))
+    Effect.map(lookup(token), (entry) =>
+      entry === undefined
+        ? Option.none<PageView>()
+        : Option.some<PageView>({ ...entry.view, pageKey: entry.pageKey }),
+    )
 
   const gone: SubmitResult = { _tag: "gone" }
 
@@ -293,10 +324,19 @@ export const make = Effect.gen(function* () {
       Effect.uninterruptible,
     )
 
+  const cancel = (token: string) =>
+    Effect.gen(function* () {
+      const entry = yield* lookup(token)
+      if (entry === undefined) return { _tag: "gone" } satisfies CancelResult
+      const ended = yield* entry.lock.withPermit(end(entry, { _tag: "cancelled" }))
+      return (ended ? { _tag: "cancelled" } : { _tag: "gone" }) satisfies CancelResult
+    }).pipe(Effect.uninterruptible)
+
   return IntakeSessions.of({
     create,
     view,
     submit,
+    cancel,
     pendingCount: Effect.sync(() => entries.size),
   })
 })

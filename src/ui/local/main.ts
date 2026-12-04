@@ -2,52 +2,42 @@
 /**
  * Browser entry of the localhost intake page (`renderLocalPage`).
  *
- * The server writes the session as a JSON data block. The page submits with
- * `fetch` to its own URL (`/s/<token>`; the token is the path), so nothing
- * but the values and field names goes in the body. The CSP allows
- * `connect-src 'self'` only.
+ * The server writes the session and the page key as a JSON data block, which
+ * is read once and removed from the document. The key is imported as a
+ * non-extractable WebCrypto key and the raw bytes are dropped. Every request
+ * goes to the page's own URL (`/s/<token>`, `/hello`, `/cancel`; the CSP
+ * allows `connect-src 'self'` only) and follows `protocol.ts`: the page
+ * authenticates the server before it sends any value (I10).
  */
 import { Effect, Redacted } from "effect"
 import { mountIntake, showStatic } from "../browser/mount.ts"
-import { submitSecretLayer } from "../IntakeForm.ts"
-import { decodeSession, outcomeFromHttp, SubmitOutcome } from "../session.ts"
+import { type CancelSecretFn, hostLayer, type SubmitFields } from "../IntakeForm.ts"
+import { canVerify, importPageKey } from "../proof.ts"
+import { decodeSession } from "../session.ts"
 import { APP_ELEMENT_ID, SESSION_ELEMENT_ID } from "./ids.ts"
+import { cancelWithProof, type Post, submitWithProof } from "./protocol.ts"
 
-const failed = SubmitOutcome.cases.Failed.make({})
+const post: Post = async (suffix, body) => {
+  const response = await fetch(`${location.origin}${location.pathname}${suffix}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    mode: "same-origin",
+    credentials: "omit",
+    cache: "no-store",
+    redirect: "error",
+    referrerPolicy: "no-referrer",
+  })
+  let json: unknown
+  try {
+    json = await response.json()
+  } catch {
+    json = undefined
+  }
+  return { status: response.status, body: json }
+}
 
-const post = (fields: Readonly<Record<string, Redacted.Redacted<string>>>) =>
-  Effect.tryPromise({
-    try: async (signal) => {
-      const body = JSON.stringify({
-        fields: Object.fromEntries(
-          Object.entries(fields).map(([name, value]) => [name, Redacted.value(value)]),
-        ),
-      })
-      const response = await fetch(`${location.origin}${location.pathname}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body,
-        signal,
-        mode: "same-origin",
-        credentials: "omit",
-        cache: "no-store",
-        redirect: "error",
-        referrerPolicy: "no-referrer",
-      })
-      let json: unknown
-      try {
-        json = await response.json()
-      } catch {
-        json = undefined
-      }
-      return outcomeFromHttp(response.status, json)
-    },
-    catch: () => failed,
-  }).pipe(Effect.catch(() => Effect.succeed(failed)))
-
-const main = () => {
-  const container = document.getElementById(APP_ELEMENT_ID)
-  if (container === null) return
+const readData = (): { readonly session: unknown; readonly pageKey: unknown } => {
   const data = document.getElementById(SESSION_ELEMENT_ID)
   let parsed: unknown
   try {
@@ -56,20 +46,53 @@ const main = () => {
     parsed = undefined
   }
   data?.remove()
-  const session = decodeSession(parsed)
+  if (typeof parsed !== "object" || parsed === null)
+    return { session: undefined, pageKey: undefined }
+  const { pageKey, ...session } = parsed as Record<string, unknown>
+  return { session, pageKey }
+}
+
+const main = async () => {
+  const container = document.getElementById(APP_ELEMENT_ID)
+  if (container === null) return
+  const data = readData()
+  const session = decodeSession(data.session)
   if (session._tag === "None") {
     showStatic(
       container,
       "This page couldn't start",
-      "The request data was missing or malformed. Ask the agent to make a new request.",
+      "The request data was missing or malformed. Nothing will be sent. Ask the agent to make a new request.",
     )
     return
   }
+  const key =
+    canVerify() && typeof data.pageKey === "string" ? await importPageKey(data.pageKey) : undefined
+  if (key === undefined) {
+    showStatic(
+      container,
+      "This page can't check who it's talking to",
+      "Your browser can't verify that this page is talking to secrets, so it won't send anything. Ask the agent to make a new request, or use another browser.",
+    )
+    return
+  }
+  const submit = (fields: SubmitFields) =>
+    Effect.promise(() =>
+      submitWithProof(key, post, () =>
+        Object.fromEntries(
+          Object.entries(fields).map(([name, field]) => [
+            name,
+            { value: Redacted.value(field.value), sensitive: field.sensitive },
+          ]),
+        ),
+      ),
+    )
+  const cancel: CancelSecretFn = () =>
+    Effect.promise(() => cancelWithProof(key, post)).pipe(Effect.asVoid)
   void mountIntake({
     container,
     session: session.value,
-    submit: submitSecretLayer(Effect.succeed(post)),
+    host: hostLayer({ submit, cancel }),
   })
 }
 
-main()
+void main()

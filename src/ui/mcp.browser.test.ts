@@ -2,7 +2,10 @@
  * The built MCP App document in headless Chromium, inside a minimal host that
  * implements the host side of SEP-1865 (see test/support/ui/mcp-host.ts).
  * Host, App and attacker frames have three different origins. Every test
- * fails on any CSP violation and on any console output, in any frame.
+ * fails on any CSP violation and on any console output, in any frame, on
+ * any use of a guarded API in the App frame (storage, cookies, history
+ * state, window.name writes, eval/Function, network APIs), and on any
+ * request other than the three documents.
  */
 import type { Frame, Page } from "playwright-core"
 import { afterAll, describe, expect, it } from "vitest"
@@ -26,7 +29,7 @@ const TOKEN = "tok_0123456789abcdefghijklmnopqrstuv"
 const session = (overrides: Record<string, unknown> = {}) => ({
   token: TOKEN,
   name: "GITHUB_TOKEN",
-  fields: [{ name: "value", sensitive: true }],
+  fields: ["value"],
   reason: "Deploy the site",
   expiresAt: Date.now() + 10 * 60_000,
   overwrite: false,
@@ -82,6 +85,16 @@ const withHost = async (
     await body(recorded.page, frame)
     expect(await recorded.violations()).toEqual([])
     expect(recorded.console).toEqual([])
+    expect(await recorded.touches(frame)).toEqual([])
+    const documents = new Set([`GET ${host.hostUrl}`, `GET ${host.appOrigin}/app`])
+    expect(
+      recorded.requests.filter(
+        (r) =>
+          !documents.has(r) &&
+          !/^GET http:\/\/127\.0\.0\.1:\d+\/attacker$/.test(r) &&
+          !r.endsWith("/favicon.ico"),
+      ),
+    ).toEqual([])
   } finally {
     await recorded.close()
     await host.close()
@@ -122,7 +135,7 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         expect(calls).toHaveLength(1)
         expect(calls[0]!.params).toEqual({
           name: "secret_submit",
-          arguments: { token: TOKEN, fields: { value: canary } },
+          arguments: { token: TOKEN, fields: { value: { value: canary, sensitive: true } } },
         })
         const text = 'The user stored the secret "GITHUB_TOKEN" in their password manager.'
         expect(messages.find((m) => m.method === "ui/update-model-context")!.params).toEqual({
@@ -140,6 +153,8 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         expect(surfaces.inputValues).toEqual([])
         expect(surfaces.localStorage).toBe("{}")
         expect(surfaces.sessionStorage).toBe("{}")
+        expect(surfaces.windowName).toBe("")
+        expect(surfaces.historyState).toBe("null")
         expect(scanForLeaks(JSON.stringify(surfaces))).toEqual([])
         expect(JSON.stringify(surfaces)).not.toContain(TOKEN)
       },
@@ -216,7 +231,10 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         await frame.getByRole("alert").getByText("Some values weren't accepted").waitFor()
         await field(frame, "value").fill("another long value")
         await store.click()
-        await frame.getByRole("alert").getByText("Couldn't reach secrets").waitFor()
+        await frame
+          .getByRole("alert")
+          .getByText("Your values were sent, but secrets didn't confirm")
+          .waitFor()
         await store.click()
         await frame.getByRole("heading", { name: "Stored" }).waitFor()
         await waitForMethod(page, "ui/message")
@@ -244,19 +262,28 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
     )
   })
 
-  it("I5: cancel tells the conversation, by name only, and calls no tool", async () => {
-    await withHost({ toolInput: {}, toolResult: toolResult(session()) }, async (page, frame) => {
-      await field(frame, "value").fill(makeCanary())
-      await frame.getByRole("button", { name: "Cancel" }).click()
-      await frame.getByRole("heading", { name: "Cancelled" }).waitFor()
-      await waitForMethod(page, "ui/message")
-      const messages = await log(page)
-      expect(messages.filter((m) => m.method === "tools/call")).toEqual([])
-      expect(messages.find((m) => m.method === "ui/update-model-context")!.params).toMatchObject({
-        structuredContent: { secret: "GITHUB_TOKEN", status: "cancelled" },
-      })
-      expect(scanForLeaks(JSON.stringify(messages))).toEqual([])
-    })
+  it("I1/I5: cancel ends the session through secret_submit {token, cancel} and tells the conversation by name only", async () => {
+    await withHost(
+      {
+        toolInput: {},
+        toolResult: toolResult(session()),
+        toolCallResults: [submitted({ status: "cancelled" })],
+      },
+      async (page, frame) => {
+        await field(frame, "value").fill(makeCanary())
+        await frame.getByRole("button", { name: "Cancel" }).click()
+        await frame.getByRole("heading", { name: "Cancelled" }).waitFor()
+        await waitForMethod(page, "ui/message")
+        const messages = await log(page)
+        expect(messages.filter((m) => m.method === "tools/call").map((m) => m.params)).toEqual([
+          { name: "secret_submit", arguments: { token: TOKEN, cancel: true } },
+        ])
+        expect(messages.find((m) => m.method === "ui/update-model-context")!.params).toMatchObject({
+          structuredContent: { secret: "GITHUB_TOKEN", status: "cancelled" },
+        })
+        expect(scanForLeaks(JSON.stringify(messages))).toEqual([])
+      },
+    )
   })
 
   it("I5: a result without the session in _meta (even with it in structuredContent) starts nothing", async () => {

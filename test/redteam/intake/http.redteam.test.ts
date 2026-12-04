@@ -10,10 +10,12 @@ import { makeCanary } from "../../support/canary.ts"
 import { bunExecutable } from "../../support/e2e/harness.ts"
 import {
   type CreatedSession,
+  challenge,
   type IntakeTarget,
   type Runtime,
   type SessionSpec,
   startTarget,
+  submitBody,
 } from "../../support/intake/harness.ts"
 import {
   buildRequest,
@@ -81,8 +83,10 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
       ],
       body,
     })
+  // Contract change: a submit carries a fresh challenge and, per field,
+  // `{ value, sensitive }` (the user's choice); `submitBody` builds that.
   const post = (s: CreatedSession, fields: Record<string, unknown>) =>
-    postBody(s, JSON.stringify({ fields }))
+    postBody(s, submitBody(s, fields))
 
   beforeAll(async () => {
     t = await startTarget(runtime)
@@ -117,7 +121,7 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
     const s = await create()
     const before = (await t.stored()).calls
     // JSON escapes reach JSON.parse even though the body is valid UTF-8.
-    const body = `{"fields":{"value":"${makeCanary()}\\ud800"}}`
+    const body = `{"challenge":"${challenge()}","fields":{"value":{"value":"${makeCanary()}\\ud800","sensitive":true}}}`
     const r = await postBody(s, body)
     expect(r.status).toBe(400)
     expect((await t.stored()).calls).toBe(before)
@@ -127,14 +131,17 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
   it("I2/P2: prototype keys, duplicate keys, non-strings and deep nesting are refused without echo", async () => {
     const s = await create()
     const c = makeCanary()
+    const ch = challenge()
+    const f = (v: string) => `{"value":"${v}","sensitive":true}`
     const bodies = [
-      `{"fields":{"__proto__":"${c}","value":"${makeCanary()}"}}`,
-      `{"fields":{"constructor":"${c}","value":"${makeCanary()}"}}`,
-      `{"fields":{"value":"${c}"},"__proto__":{"x":1}}`,
-      `{"fields":{"value":{"toString":"${c}"}}}`,
-      `{"fields":{"value":["${c}"]}}`,
-      `{"fields":${"[".repeat(200_000)}${"]".repeat(200_000)}}`,
-      `{"fields":{"value":${"[".repeat(400_000)}}}`,
+      `{"challenge":"${ch}","fields":{"__proto__":${f(c)},"value":${f(makeCanary())}}}`,
+      `{"challenge":"${ch}","fields":{"constructor":${f(c)},"value":${f(makeCanary())}}}`,
+      `{"challenge":"${ch}","fields":{"value":${f(c)}},"__proto__":{"x":1}}`,
+      `{"challenge":"${ch}","fields":{"value":{"toString":"${c}"}}}`,
+      `{"challenge":"${ch}","fields":{"value":{"value":"${c}","sensitive":true,"__proto__":{"sensitive":false}}}}`,
+      `{"challenge":"${ch}","fields":{"value":["${c}"]}}`,
+      `{"challenge":"${ch}","fields":${"[".repeat(200_000)}${"]".repeat(200_000)}}`,
+      `{"challenge":"${ch}","fields":{"value":${"[".repeat(400_000)}}}`,
     ]
     for (const body of bodies) {
       const r = await postBody(s, body)
@@ -143,7 +150,10 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
       expect(r.text).not.toContain("proto")
     }
     // A duplicate key: last one wins in JSON.parse; it is a value either way, not a crash.
-    const dup = await postBody(s, `{"fields":{"value":"short","value":"${makeCanary()}"}}`)
+    const dup = await postBody(
+      s,
+      `{"challenge":"${challenge()}","fields":{"value":${f("short")},"value":${f(makeCanary())}}}`,
+    )
     expect(dup.status).toBe(200)
     expect(await t.outcome(s.session)).toBe("stored")
   })
@@ -212,7 +222,7 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
         ["Origin", "http://evil.example"],
         ["Content-Type", "application/json"],
       ],
-      body: JSON.stringify({ fields: { value: makeCanary() } }),
+      body: submitBody(s, { value: makeCanary() }),
     }).toString("latin1")
     const shapes: Array<Buffer> = [
       // CL.TE
@@ -265,7 +275,7 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
           ["Origin", origin(s)],
           ["Content-Type", type],
         ],
-        body: JSON.stringify({ fields: { value: makeCanary() } }),
+        body: submitBody(s, { value: makeCanary() }),
       })
       expect(r.status, type).toBe(415)
     }
@@ -279,7 +289,7 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
         ["Origin", origin(s)],
         ["Content-Type", "application/json"],
       ],
-      body: JSON.stringify({ fields: { value: makeCanary() } }),
+      body: submitBody(s, { value: makeCanary() }),
     })
     expect(r.status).not.toBe(400)
     expect(await t.pending()).toBeGreaterThan(0)
@@ -384,7 +394,7 @@ describe.each(["node", "bun"] as const)("red team: intake lifecycle on %s", (run
         ["Origin", origin(s)],
         ["Content-Type", "application/json"],
       ],
-      body: JSON.stringify({ fields }),
+      body: submitBody(s, fields),
     })
 
   beforeEach(async () => {
@@ -395,8 +405,13 @@ describe.each(["node", "bun"] as const)("red team: intake lifecycle on %s", (run
     expect(scanForLeaks(t.stderr())).toEqual([])
   })
 
+  // Contract change (I7): the listener now stays bound, answering gone, until
+  // the latest expiry of every URL handed out (so a still-open page never
+  // talks to whoever binds the freed port). The property under test is kept:
+  // held-open connections must not keep it alive past that point. Sessions
+  // use a short TTL so the test does not wait ten minutes.
   it("I7: a client holding a connection open (slow-loris) does not keep the server alive after the last session ends", async () => {
-    const s = await create()
+    const s = await create({ ...ONE, ttlMs: 1500 })
     const sockets: Array<Socket> = []
     for (let i = 0; i < 5; i++) {
       const socket = connect({ host: "127.0.0.1", port: s.port })
@@ -410,6 +425,10 @@ describe.each(["node", "bun"] as const)("red team: intake lifecycle on %s", (run
     }, 200)
     await sleep(300)
     expect((await post(s, { value: makeCanary() })).status).toBe(200)
+    // Still bound right after the session ended (answering gone)...
+    expect(await isListening(s.port)).toBe(true)
+    // ...and gone within 5 s of the URL's expiry despite the trickling clients.
+    await sleep(1500)
     const stopped = await waitUntil(async () => !(await isListening(s.port)), 5000)
     clearInterval(trickle)
     for (const socket of sockets) socket.destroy()
@@ -417,7 +436,8 @@ describe.each(["node", "bun"] as const)("red team: intake lifecycle on %s", (run
   })
 
   it("I7: the server stops promptly even while an upload to a pending session is in flight when that session is cancelled", async () => {
-    const s = await create()
+    // Contract change (I7): it stops at the URL's expiry, not at the cancel.
+    const s = await create({ ...ONE, ttlMs: 1500 })
     const socket = connect({ host: "127.0.0.1", port: s.port })
     const chunks: Array<Buffer> = []
     socket.on("data", (d) => chunks.push(d))
@@ -427,6 +447,7 @@ describe.each(["node", "bun"] as const)("red team: intake lifecycle on %s", (run
     )
     await sleep(200)
     await t.cancel(s.session)
+    await sleep(1300)
     const stopped = await waitUntil(async () => !(await isListening(s.port)), 5000)
     socket.destroy()
     expect(stopped).toBe(true)

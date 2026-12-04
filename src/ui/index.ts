@@ -24,7 +24,6 @@ export {
 export { LocalPageError, type LocalPageInput, renderLocalPage } from "./page.ts"
 export {
   type FieldProblem,
-  type IntakeField,
   IntakeSession,
   MIN_SENSITIVE_LENGTH,
   outcomeFromBody,
@@ -76,12 +75,34 @@ export const secretRequestResultMeta = (
   session: IntakeAppSession,
 ): { readonly [INTAKE_META_KEY]: IntakeAppSession } => ({ [INTAKE_META_KEY]: session })
 
-/** The structured result `secret_submit` returns; mirrors the localhost responses. */
+/**
+ * `secret_submit`'s arguments, from the App (validate them; the App is
+ * hostile-tolerant but the host may be buggy):
+ *
+ * - submit: `{ token, fields: { <field>: { value: string, sensitive: boolean } } }`
+ *   (`sensitive` is the user's choice; parse `fields` with
+ *   `parseSubmittedFields` from `src/intake`, then `IntakeSessions.submit`);
+ * - cancel: `{ token, cancel: true }` (`IntakeSessions.cancel`).
+ */
+export type SecretSubmitArguments =
+  | {
+      readonly token: string
+      readonly fields: Readonly<
+        Record<string, { readonly value: string; readonly sensitive: boolean }>
+      >
+    }
+  | { readonly token: string; readonly cancel: true }
+
+/**
+ * The `structuredContent` `secret_submit` returns; mirrors the localhost
+ * responses without the proof (the App talks through the host, not HTTP).
+ */
 export type SecretSubmitResult =
   | { readonly status: "stored" }
+  | { readonly status: "cancelled" }
   | {
       readonly error: "invalid" | "gone" | "exists" | "unavailable"
       readonly fields?: Readonly<
-        Record<string, "too_short" | "required" | "too_long" | "unexpected">
+        Record<string, "too_short" | "required" | "too_long" | "invalid_characters" | "unexpected">
       >
     }

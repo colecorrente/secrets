@@ -250,12 +250,22 @@ h2 {
   border-color: var(--accent);
 }
 
+/* The user's per-field "Secret" switch (S5): a checkbox inside the badge. */
+.secret-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-left: auto;
+  padding: 0.1rem 0.55rem;
+  cursor: pointer;
+}
+
 .input-row {
   display: flex;
   gap: 0.5rem;
 }
 
-input {
+input:not([type="checkbox"]) {
   flex: 1;
   min-width: 0;
   font: inherit;
@@ -273,6 +283,11 @@ input[aria-invalid="true"] {
 
 input:disabled {
   opacity: 0.6;
+}
+
+input[type="checkbox"] {
+  margin: 0;
+  accent-color: var(--accent);
 }
 
 button {
@@ -316,6 +331,10 @@ button.reveal {
   margin: 0.35rem 0 0;
   color: var(--muted);
   font-size: 0.85rem;
+}
+
+.hint-warning {
+  color: var(--warning);
 }
 
 .error {

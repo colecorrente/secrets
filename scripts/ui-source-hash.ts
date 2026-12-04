@@ -1,21 +1,27 @@
 /**
  * A hash of everything the intake UI bundles are built from. The build writes
- * it into `src/ui/generated/assets.ts`; `src/ui/assets.test.ts` recomputes it
- * and fails when the generated documents are stale. Runs under Bun (build)
- * and Node (Vitest): `node:` imports only.
+ * it, with the list of files the bundler actually read, into
+ * `src/ui/generated/assets.ts`; `src/ui/assets.test.ts` recomputes it and
+ * fails when the generated documents are stale. Runs under Bun (build) and
+ * Node (Vitest): `node:` imports only.
+ *
+ * Inputs:
+ * - every `.ts`/`.css` file under `src/ui` and `src/domain` (so a new import
+ *   from either changes the hash even before a rebuild records it);
+ * - every file the bundler read for either bundle (`bundled`: the build's
+ *   metafile inputs, including each `node_modules` file, so a patched or
+ *   reinstalled dependency counts, not just a version bump);
+ * - the build scripts, `package.json` and `bun.lock`;
+ * - the Bun version that bundled them (passed in; the test asks `bun`).
  */
 import { createHash } from "node:crypto"
-import { readdirSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join, relative } from "node:path"
 
 export const repoRoot = join(import.meta.dirname, "..")
 
 const INPUT_DIRS = ["src/ui", "src/domain"]
-const INPUT_FILES = [
-  "scripts/build-ui.ts",
-  "scripts/ui-source-hash.ts",
-  "node_modules/effect/package.json",
-]
+const INPUT_FILES = ["scripts/build-ui.ts", "scripts/ui-source-hash.ts", "package.json", "bun.lock"]
 
 const isInput = (path: string) =>
   !path.includes(`${join("src", "ui", "generated")}`) &&
@@ -28,20 +34,31 @@ const walk = (dir: string): Array<string> =>
     return statSync(path).isDirectory() ? walk(path) : [path]
   })
 
-export const uiInputFiles = (root = repoRoot): Array<string> =>
-  [
-    ...INPUT_DIRS.flatMap((dir) => walk(join(root, dir))).filter(isInput),
-    ...INPUT_FILES.map((file) => join(root, file)),
-  ]
-    .map((path) => relative(root, path))
-    .sort()
+/** Every input file, repo-relative and sorted, without duplicates. */
+export const uiInputFiles = (bundled: ReadonlyArray<string>, root = repoRoot): Array<string> => {
+  const files = new Set<string>([
+    ...INPUT_DIRS.flatMap((dir) => walk(join(root, dir)))
+      .filter(isInput)
+      .map((path) => relative(root, path)),
+    ...INPUT_FILES,
+    ...bundled,
+  ])
+  return [...files].sort()
+}
 
-export const uiSourceHash = (root = repoRoot): string => {
+export const uiSourceHash = (
+  bundled: ReadonlyArray<string>,
+  bunVersion: string,
+  root = repoRoot,
+): string => {
   const hash = createHash("sha256")
-  for (const file of uiInputFiles(root)) {
+  hash.update(`bun ${bunVersion}\0`)
+  for (const file of uiInputFiles(bundled, root)) {
     hash.update(file)
     hash.update("\0")
-    hash.update(readFileSync(join(root, file)))
+    // A recorded input that disappeared hashes differently from any content.
+    const path = join(root, file)
+    hash.update(existsSync(path) ? readFileSync(path) : "\0missing\0")
     hash.update("\0")
   }
   return hash.digest("hex")

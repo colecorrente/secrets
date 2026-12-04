@@ -1,5 +1,5 @@
 /**
- * The localhost intake page's request handler (I2, I3, I4, I5).
+ * The localhost intake page's request handler (I2, I3, I4, I5, I10).
  *
  * One handler, no router: every request is checked here, in this order, and
  * anything unexpected gets a fixed answer with no detail.
@@ -10,14 +10,17 @@
  *    refused too: the URL we hand out uses the IP literal, so a real browser
  *    never sends it, and accepting it would add an origin to trust for nothing.
  *    Failure: 403, empty body.
- * 2. Path: exactly `/s/<token>`, no query string, no trailing slash, no dot
- *    segments, token characters `[A-Za-z0-9_-]` only. Failure: 404, empty.
- * 3. Method: `GET` (page) or `POST` (submit). Anything else, including `HEAD`
- *    and `OPTIONS` (so a CORS preflight fails), is 405 with `Allow`.
+ * 2. Path: exactly `/s/<token>`, `/s/<token>/hello` or `/s/<token>/cancel`,
+ *    no query string, no trailing slash, no dot segments, token characters
+ *    `[A-Za-z0-9_-]` only. Failure: 404, empty.
+ * 3. Method: `GET` (page) or `POST` (submit) on `/s/<token>`; `POST` only on
+ *    `/hello` and `/cancel`. Anything else, including `HEAD` and `OPTIONS`
+ *    (so a CORS preflight fails), is 405 with `Allow`.
  * 4. `GET`: no cross-origin `Origin`; if the browser sends fetch metadata it
  *    must be a top-level navigation (`Sec-Fetch-Mode: navigate`,
  *    `Sec-Fetch-Dest: document`). `Sec-Fetch-Site` may be `cross-site`: the
  *    user follows the link from a chat client. Does not consume the token.
+ *    The page embeds the session's page key (I10).
  * 5. `POST`: `Origin` must be exactly `http://127.0.0.1:<port>` (a missing
  *    Origin or `Origin: null` is refused: browsers always send it on a
  *    `fetch` POST, so its absence means a non-browser or a privacy-sandboxed
@@ -30,15 +33,29 @@
  *    `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin` and
  *    `Cross-Origin-Resource-Policy: same-origin`. No CORS headers, ever.
  *
- * No response body contains a submitted value, the token, or anything else
- * from the request. Nothing here logs.
+ * POST bodies and answers (all JSON; `C` is a fresh 43-character base64url
+ * challenge chosen by the page, `P` the proof from `proof.ts`):
+ *
+ * - `/s/<t>/hello` `{"challenge":C}` -> 200 `{"status":"ready","proof":P}`.
+ * - `/s/<t>` `{"challenge":C,"fields":{"<f>":{"value":"..","sensitive":b}}}`
+ *   -> 200 `{"status":"stored","proof":P}`,
+ *   400 `{"error":"invalid","fields":{"<f>":"<problem>"},"proof":P}`,
+ *   409 `{"error":"exists","proof":P}`, 503 `{"error":"unavailable","proof":P}`.
+ * - `/s/<t>/cancel` `{"challenge":C}` -> 200 `{"status":"cancelled","proof":P}`.
+ * - Any of them, for an unknown, used, expired or cancelled token: 404
+ *   `{"error":"gone"}` (no proof: identical for every such token, I5).
+ * - A malformed body: 400 `{"error":"invalid","fields":{}}` (no proof).
+ *
+ * No response body contains a submitted value, the token, the page key, or
+ * anything else from the request. Nothing here logs.
  */
-import { ByteSize, Effect, Option } from "effect"
+import { ByteSize, Effect, Option, Redacted } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import type { IntakeSessionsService, SubmitResult } from "./IntakeSessions.ts"
 import type { IntakePageService } from "./ports.ts"
+import { type ProofResult, prove } from "./proof.ts"
 import { makeNonce } from "./token.ts"
-import { LIMITS, parseSubmitBody } from "./validate.ts"
+import { LIMITS, parseChallengeBody, parseSubmitBody } from "./validate.ts"
 
 export interface HandlerDeps {
   readonly sessions: IntakeSessionsService
@@ -47,7 +64,7 @@ export interface HandlerDeps {
   readonly port: number
 }
 
-const PATH_PATTERN = /^\/s\/([A-Za-z0-9_-]{1,256})$/
+const PATH_PATTERN = /^\/s\/([A-Za-z0-9_-]{1,256})(?:\/(hello|cancel))?$/
 
 /** Headers whose duplicates Node silently discards; a duplicate is refused outright. */
 const SINGLE_HEADERS = new Set(["host", "origin", "content-type", "content-length"])
@@ -194,14 +211,20 @@ const submitStatus: Record<SubmitResult["_tag"], number> = {
   unavailable: 503,
 }
 
-const submitBody = (result: SubmitResult): unknown => {
+const GONE_BODY = { error: "gone" }
+const MALFORMED_BODY = { error: "invalid", fields: {} }
+
+/** The JSON body for an authenticated result, with its proof. */
+const provenBody = (result: ProofResult, proof: string): unknown => {
   switch (result._tag) {
+    case "ready":
     case "stored":
-      return { status: "stored" }
+    case "cancelled":
+      return { status: result._tag, proof }
     case "invalid":
-      return { error: "invalid", fields: result.fields }
+      return { error: "invalid", fields: result.fields, proof }
     default:
-      return { error: result._tag }
+      return { error: result._tag, proof }
   }
 }
 
@@ -231,6 +254,7 @@ export const makeHandler = (deps: HandlerDeps) => {
       const v = view.value
       const body = deps.page.render({
         nonce,
+        pageKey: Buffer.from(Redacted.value(v.pageKey)).toString("base64url"),
         name: v.name,
         fields: v.fields,
         reason: v.reason,
@@ -240,18 +264,20 @@ export const makeHandler = (deps: HandlerDeps) => {
       return html(nonce, 200, body)
     })
 
-  const handlePost = (nonce: string, request: HttpServerRequest.HttpServerRequest, token: string) =>
+  /** Steps shared by every POST: origin, fetch metadata, content type, bounded body. */
+  const readPostBody = (nonce: string, request: HttpServerRequest.HttpServerRequest) =>
     Effect.gen(function* () {
       const h = request.headers
-      if (h.origin !== origin) return empty(nonce, 403)
+      const refuse = (status: number) => ({ ok: false as const, response: empty(nonce, status) })
+      if (h.origin !== origin) return refuse(403)
       if (h["sec-fetch-site"] !== undefined && h["sec-fetch-site"] !== "same-origin") {
-        return empty(nonce, 403)
+        return refuse(403)
       }
-      if (!isJsonContentType(h["content-type"])) return empty(nonce, 415)
+      if (!isJsonContentType(h["content-type"])) return refuse(415)
       const declared = h["content-length"]
       if (declared !== undefined) {
-        if (!/^\d{1,10}$/.test(declared)) return empty(nonce, 400)
-        if (Number(declared) > LIMITS.maxBodyBytes) return empty(nonce, 413)
+        if (!/^\d{1,10}$/.test(declared)) return refuse(400)
+        if (Number(declared) > LIMITS.maxBodyBytes) return refuse(413)
       }
       const body = yield* request.arrayBuffer.pipe(
         Effect.map((buffer) => ({ ok: true as const, bytes: new Uint8Array(buffer) })),
@@ -260,11 +286,49 @@ export const makeHandler = (deps: HandlerDeps) => {
         ),
         Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.bytes(LIMITS.maxBodyBytes)),
       )
-      if (!body.ok) return empty(nonce, body.tooLarge ? 413 : 400)
-      const submitted = parseSubmitBody(body.bytes)
-      if (submitted === undefined) return json(nonce, 400, { error: "invalid", fields: {} })
-      const result = yield* deps.sessions.submit(token, submitted)
-      return json(nonce, submitStatus[result._tag], submitBody(result))
+      if (!body.ok) return refuse(body.tooLarge ? 413 : 400)
+      return { ok: true as const, bytes: body.bytes }
+    })
+
+  const handlePost = (
+    nonce: string,
+    request: HttpServerRequest.HttpServerRequest,
+    token: string,
+    action: "submit" | "hello" | "cancel",
+  ) =>
+    Effect.gen(function* () {
+      const read = yield* readPostBody(nonce, request)
+      if (!read.ok) return read.response
+      if (action === "submit") {
+        const parsed = parseSubmitBody(read.bytes)
+        if (parsed === undefined) return json(nonce, 400, MALFORMED_BODY)
+        // The key is read before the submit: a successful store ends the session.
+        const view = yield* deps.sessions.view(token)
+        if (Option.isNone(view)) return json(nonce, 404, GONE_BODY)
+        const result = yield* deps.sessions.submit(token, parsed.fields)
+        if (result._tag === "gone") return json(nonce, 404, GONE_BODY)
+        const proof = prove(view.value.pageKey, "submit", parsed.challenge, result)
+        return json(nonce, submitStatus[result._tag], provenBody(result, proof))
+      }
+      const challenge = parseChallengeBody(read.bytes)
+      if (challenge === undefined) return json(nonce, 400, MALFORMED_BODY)
+      const view = yield* deps.sessions.view(token)
+      if (Option.isNone(view)) return json(nonce, 404, GONE_BODY)
+      if (action === "hello") {
+        const ready: ProofResult = { _tag: "ready" }
+        return json(
+          nonce,
+          200,
+          provenBody(ready, prove(view.value.pageKey, "hello", challenge, ready)),
+        )
+      }
+      const result = yield* deps.sessions.cancel(token)
+      if (result._tag === "gone") return json(nonce, 404, GONE_BODY)
+      return json(
+        nonce,
+        200,
+        provenBody(result, prove(view.value.pageKey, "cancel", challenge, result)),
+      )
     })
 
   return Effect.gen(function* () {
@@ -276,8 +340,13 @@ export const makeHandler = (deps: HandlerDeps) => {
       const match = PATH_PATTERN.exec(request.url)
       const token = match?.[1]
       if (token === undefined) return empty(nonce, 404)
+      const action = match?.[2] as "hello" | "cancel" | undefined
+      if (action !== undefined) {
+        if (request.method === "POST") return yield* handlePost(nonce, request, token, action)
+        return empty(nonce, 405, { allow: "POST" })
+      }
       if (request.method === "GET") return yield* handleGet(nonce, request, token)
-      if (request.method === "POST") return yield* handlePost(nonce, request, token)
+      if (request.method === "POST") return yield* handlePost(nonce, request, token, "submit")
       return empty(nonce, 405, { allow: "GET, POST" })
     }).pipe(Effect.catchCause(() => Effect.succeed(empty(nonce, 500))))
   })

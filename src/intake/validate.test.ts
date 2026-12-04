@@ -4,23 +4,58 @@ import fc from "fast-check"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../domain/names.ts"
-import { LIMITS, parseSubmitBody, type Submitted, validateSubmission } from "./validate.ts"
+import {
+  hasUnsafeText,
+  LIMITS,
+  parseChallengeBody,
+  parseSubmitBody,
+  type Submitted,
+  validateSubmission,
+} from "./validate.ts"
 
 const enc = (s: string) => new TextEncoder().encode(s)
-const fields = [
-  { name: "username" as FieldName, sensitive: false },
-  { name: "password" as FieldName, sensitive: true },
-]
+const fields = ["username" as FieldName, "password" as FieldName]
+const CHALLENGE = "A".repeat(43)
 
 describe("parseSubmitBody", () => {
-  it("I2: accepts exactly { fields: { key: value } } and wraps values in Redacted", () => {
+  it("I2: accepts exactly { challenge, fields: { key: { value, sensitive } } } and wraps values in Redacted", () => {
     const c = makeCanary()
-    const parsed = parseSubmitBody(enc(JSON.stringify({ fields: { password: c, n: 1 } })))
-    expect(parsed?.get("n")).toBeUndefined()
-    expect(parsed?.has("n")).toBe(true)
-    const value = parsed?.get("password")
-    expect(value !== undefined && Redacted.value(value)).toBe(c)
-    expect(String(value)).not.toContain(c)
+    const parsed = parseSubmitBody(
+      enc(
+        JSON.stringify({
+          challenge: CHALLENGE,
+          fields: {
+            password: { value: c, sensitive: true },
+            n: 1,
+            bare: "string",
+            extra: { value: "x", sensitive: true, more: 1 },
+            notBool: { value: "x", sensitive: "yes" },
+          },
+        }),
+      ),
+    )
+    expect(parsed?.challenge).toBe(CHALLENGE)
+    for (const key of ["n", "bare", "extra", "notBool"]) {
+      expect(parsed?.fields.has(key)).toBe(true)
+      expect(parsed?.fields.get(key)).toBeUndefined()
+    }
+    const entry = parsed?.fields.get("password")
+    expect(entry?.sensitive).toBe(true)
+    expect(entry !== undefined && Redacted.value(entry.value)).toBe(c)
+    expect(String(entry?.value)).not.toContain(c)
+  })
+
+  it("I10: the challenge is required, 43 base64url characters, and no other key is allowed", () => {
+    const body = (o: unknown) => parseSubmitBody(enc(JSON.stringify(o)))
+    expect(body({ fields: {} })).toBeUndefined()
+    expect(body({ challenge: "short", fields: {} })).toBeUndefined()
+    expect(body({ challenge: `${"A".repeat(42)}=`, fields: {} })).toBeUndefined()
+    expect(body({ challenge: CHALLENGE, fields: {}, x: 1 })).toBeUndefined()
+    expect(body({ challenge: CHALLENGE, fields: {} })).toBeDefined()
+    expect(parseChallengeBody(enc(JSON.stringify({ challenge: CHALLENGE })))).toBe(CHALLENGE)
+    for (const bad of [{}, { challenge: CHALLENGE, x: 1 }, { challenge: 1 }, [CHALLENGE]]) {
+      expect(parseChallengeBody(enc(JSON.stringify(bad)))).toBeUndefined()
+    }
   })
 
   it("I2 (property): never throws, whatever the bytes", () => {
@@ -40,19 +75,28 @@ describe("parseSubmitBody", () => {
 
   it("I3: more than twice the field limit is refused as malformed", () => {
     const many = Object.fromEntries(
-      Array.from({ length: LIMITS.maxFields * 2 + 1 }, (_, i) => [`f${i}`, "x"]),
+      Array.from({ length: LIMITS.maxFields * 2 + 1 }, (_, i) => [
+        `f${i}`,
+        { value: "x", sensitive: false },
+      ]),
     )
-    expect(parseSubmitBody(enc(JSON.stringify({ fields: many })))).toBeUndefined()
+    expect(
+      parseSubmitBody(enc(JSON.stringify({ challenge: CHALLENGE, fields: many }))),
+    ).toBeUndefined()
   })
 })
 
 describe("validateSubmission", () => {
+  /** The user unticks "Secret" for `username` only, as in the form. */
   const sub = (entries: Record<string, string | undefined>): Submitted =>
     new Map(
-      Object.entries(entries).map(([k, v]) => [k, v === undefined ? undefined : Redacted.make(v)]),
+      Object.entries(entries).map(([k, v]) => [
+        k,
+        v === undefined ? undefined : { value: Redacted.make(v), sensitive: k !== "username" },
+      ]),
     )
 
-  it("S5: passes sensitivity through to the sink fields", () => {
+  it("S5: passes the user's sensitivity choice through to the sink fields", () => {
     const c = makeCanary()
     const result = validateSubmission(fields, sub({ username: "me", password: c }))
     expect(result._tag).toBe("valid")
@@ -61,6 +105,46 @@ describe("validateSubmission", () => {
       ["username", false],
       ["password", true],
     ])
+  })
+
+  it("S5: the user's choice, not the field name, decides the minimum length", () => {
+    const pick = (sensitive: boolean, value: string): Submitted =>
+      new Map([["password", { value: Redacted.make(value), sensitive }]])
+    expect(validateSubmission(["password" as FieldName], pick(true, "1234"))).toEqual({
+      _tag: "invalid",
+      fields: { password: "too_short" },
+    })
+    expect(validateSubmission(["password" as FieldName], pick(false, "1234"))._tag).toBe("valid")
+    expect(
+      validateSubmission(
+        ["username" as FieldName],
+        new Map([["username", { value: Redacted.make("me"), sensitive: true }]]),
+      ),
+    ).toEqual({
+      _tag: "invalid",
+      fields: { username: "too_short" },
+    })
+  })
+
+  it.each([
+    ["NUL", `${"x".repeat(10)}\u0000y`, true],
+    ["NUL in a short non-secret value", "a\u0000", false],
+    ["lone high surrogate", `${"x".repeat(10)}\uD800`, true],
+    ["lone low surrogate", `\uDC00${"x".repeat(10)}`, false],
+    ["reversed pair", `\uDC00\uD800${"x".repeat(10)}`, true],
+  ])("S9: a value with a %s is refused as invalid_characters", (_label, value, sensitive) => {
+    const result = validateSubmission(
+      ["value" as FieldName],
+      new Map([["value", { value: Redacted.make(value), sensitive }]]),
+    )
+    expect(result).toEqual({ _tag: "invalid", fields: { value: "invalid_characters" } })
+  })
+
+  it("S9: paired surrogates (emoji) and other control characters are fine", () => {
+    expect(hasUnsafeText("\u{1F511}\u{1F511}abcdefgh")).toBe(false)
+    expect(hasUnsafeText("tab\there\u0001")).toBe(false)
+    expect(hasUnsafeText("\uD83D\uDD11")).toBe(false)
+    expect(hasUnsafeText("\uD83D")).toBe(true)
   })
 
   it("I2 (property): a result never contains a value, and only echoes valid field names", () => {
@@ -85,8 +169,10 @@ describe("validateSubmission", () => {
           Object.keys(withCanary).length === 2 &&
           typeof withCanary.username === "string" &&
           withCanary.username.length > 0 &&
+          !hasUnsafeText(withCanary.username) &&
           typeof withCanary.password === "string" &&
-          withCanary.password.length <= LIMITS.maxValueLength
+          withCanary.password.length <= LIMITS.maxValueLength &&
+          !hasUnsafeText(withCanary.password)
         expect(result._tag === "valid").toBe(exact)
       }),
       { numRuns: 1000 },

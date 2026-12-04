@@ -33,21 +33,23 @@ describe("red team: stdout guard (S1)", () => {
 })
 
 describe("red team: intake validation (S9, unit)", () => {
-  const value = { name: "value" as FieldName, sensitive: true }
-  const user = { name: "username" as FieldName, sensitive: false }
-  const sub = (o: Record<string, string>) =>
-    new Map(Object.entries(o).map(([k, v]) => [k, Redacted.make(v)]))
+  // Contract change: sessions carry field names only; each submitted value
+  // carries the user's sensitivity choice.
+  const value = "value" as FieldName
+  const user = "username" as FieldName
+  const sub = (o: Record<string, string>, sensitive: boolean) =>
+    new Map(Object.entries(o).map(([k, v]) => [k, { value: Redacted.make(v), sensitive }]))
 
   it.each([
     ["NUL", "abcdefgh\u0000ijk"],
     ["lone high surrogate", "abcdefgh\ud800"],
     ["lone low surrogate", "\udc00abcdefgh"],
   ])("S9: validateSubmission refuses a sensitive value with a %s", (_label, v) => {
-    expect(validateSubmission([value], sub({ value: v }))._tag).toBe("invalid")
+    expect(validateSubmission([value], sub({ value: v }, true))._tag).toBe("invalid")
   })
 
   it("S9: validateSubmission refuses a non-sensitive value with a NUL", () => {
-    expect(validateSubmission([user], sub({ username: "me\u0000" }))._tag).toBe("invalid")
+    expect(validateSubmission([user], sub({ username: "me\u0000" }, false))._tag).toBe("invalid")
   })
 })
 
@@ -122,14 +124,37 @@ describe("red team: supply chain", () => {
     expect(entries.every((l) => /"sha512-[A-Za-z0-9+/=]+"\],?$/.test(l))).toBe(true)
   })
 
-  it("minimumReleaseAge exclusions cover only exactly-pinned direct dependencies (no transitive caret ranges skip the quarantine)", () => {
+  // Originally: "exclusions cover only exactly-pinned direct dependencies".
+  // Effect 4.2.0 requires releases of ws and undici (transitive, caret
+  // ranges) younger than 14 days, so a transitive name must be excluded.
+  // Bun 1.4 accepts `name@version` exclusions and matches the version
+  // exactly (checked: `ws@8.23.0` does not admit 8.23.1), so the strongest
+  // check is that every exclusion names one exact version, that version is
+  // the one locked (and pinned, for a direct dependency), and the list
+  // carries an expiry that has not passed.
+  it("minimumReleaseAge exclusions each admit one exact, locked version (no name-wide exclusion lets future releases skip the quarantine)", () => {
     const bunfig = readFileSync(join(ROOT, "bunfig.toml"), "utf8")
     const list = /minimumReleaseAgeExcludes\s*=\s*\[([^\]]*)\]/.exec(bunfig)?.[1] ?? ""
-    const excluded = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]!)
-    const notDirect = excluded.filter((name) => direct[name] === undefined)
-    // ws (^8.23.1) and undici (^8.14.0) are caret ranges of transitive deps:
-    // excluded by name, every future release of them skips the 14-day delay
-    // the next time the lockfile is regenerated.
-    expect(notDirect).toEqual([])
+    const excluded = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? "")
+    for (const entry of excluded) {
+      const m = /^((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@(\d+\.\d+\.\d+)$/.exec(entry)
+      expect(m, `${entry} is not name@exact-version`).not.toBeNull()
+      const name = m?.[1] ?? ""
+      const version = m?.[2] ?? ""
+      if (direct[name] !== undefined) expect(direct[name], entry).toBe(version)
+      const locked = new RegExp(
+        `^\\s{4}"${name.replace("/", "\\/")}": \\["${name.replace("/", "\\/")}@${version.replaceAll(".", "\\.")}"`,
+        "m",
+      )
+      expect(lock, `${entry} is not the locked version`).toMatch(locked)
+    }
+    if (excluded.length > 0) {
+      const expiry = /^# exclusions-expire: (\d{4}-\d{2}-\d{2})$/m.exec(bunfig)?.[1]
+      expect(expiry, "bunfig.toml needs an `# exclusions-expire: YYYY-MM-DD` line").toBeDefined()
+      // Past the expiry every excluded version is older than 14 days: empty the list.
+      expect(new Date() < new Date(`${expiry}T00:00:00Z`), "remove the expired exclusions").toBe(
+        true,
+      )
+    }
   })
 })

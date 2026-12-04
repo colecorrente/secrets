@@ -22,7 +22,11 @@ export const realPageLayer = Layer.succeed(
 export interface RealIntake {
   readonly create: (spec: {
     name: string
-    fields: ReadonlyArray<{ name: string; sensitive: boolean }>
+    /**
+     * Contract change: the agent names fields only. `sensitive` is what an
+     * agent would have asked for under the old contract; it is not sent.
+     */
+    fields: ReadonlyArray<{ name: string; sensitive?: boolean }>
     reason?: string
     overwrite?: boolean
     ttlMs?: number
@@ -40,6 +44,7 @@ export const startRealIntake = (): RealIntake => {
     sessionsLayer,
   )
   const runtime = ManagedRuntime.make(app)
+  let disposed: Promise<void> | undefined
   return {
     create: (spec) =>
       runtime.runPromise(
@@ -48,7 +53,7 @@ export const startRealIntake = (): RealIntake => {
           const server = yield* IntakeServer.IntakeServer
           const session = yield* intake.create({
             name: spec.name as SecretName,
-            fields: spec.fields as ReadonlyArray<{ name: FieldName; sensitive: boolean }>,
+            fields: spec.fields.map((f) => f.name as FieldName),
             reason: spec.reason ?? "red team",
             overwrite: spec.overwrite === true,
             ttl: spec.ttlMs,
@@ -59,7 +64,11 @@ export const startRealIntake = (): RealIntake => {
       ),
     stored: () => sink.storedDigests(),
     calls: () => sink.calls(),
-    dispose: () => runtime.dispose(),
+    // Idempotent: a test may stop the server early (the process "exits").
+    dispose: () => {
+      disposed ??= runtime.dispose()
+      return disposed
+    },
   }
 }
 

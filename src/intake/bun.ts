@@ -17,8 +17,10 @@ export const layerBun: Layer.Layer<IntakeListener> = Layer.succeed(
       // Bun's own defaults are 0 (no idle timeout, via Effect) and 128 MiB.
       idleTimeout: LISTEN.idleTimeoutSeconds,
       maxRequestBodySize: LISTEN.maxRequestBodyBytes,
-      // The server stops only when no session is pending; a request still in
-      // flight then has nothing left to do.
+      // The server stops only after the latest expiry of every URL it handed
+      // out (or when the process exits); a request still in flight then has
+      // nothing left to do. LISTEN.maxHeaderBytes cannot be passed here: see
+      // its comment (Bun's process-wide default is the same 16 KiB).
       gracefulShutdownTimeout: "1 second",
     }),
   }),

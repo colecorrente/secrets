@@ -5,7 +5,7 @@ import { NetAddress } from "effect/net"
 import { TestClock } from "effect/testing"
 import { makeFakeSink, testPageLayer } from "../../test/support/intake/fakes.ts"
 import { layerNode } from "../../test/support/intake/node-listener.ts"
-import { isListening } from "../../test/support/intake/raw-http.ts"
+import { isListening, rawRequest } from "../../test/support/intake/raw-http.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import { IntakeListener } from "./IntakeListener.ts"
 import * as IntakeServer from "./IntakeServer.ts"
@@ -13,7 +13,7 @@ import * as IntakeSessions from "./IntakeSessions.ts"
 
 const request = {
   name: "API_KEY" as SecretName,
-  fields: [{ name: "value" as FieldName, sensitive: true }],
+  fields: ["value" as FieldName],
   reason: "",
 }
 
@@ -50,25 +50,51 @@ const build = (listener: Layer.Layer<IntakeListener>) => {
 }
 
 describe("IntakeServer", () => {
-  it.effect("I7: not running until a URL is needed; stops when the last session ends", () => {
+  it.effect(
+    "I7: not running until a URL is needed; stays bound until the latest expiry of every URL handed out",
+    () => {
+      const listener = fakeListener("127.0.0.1")
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const server = yield* IntakeServer.IntakeServer
+        expect(yield* server.status).toEqual({ running: false })
+        const a = yield* intake.create(request)
+        expect(yield* server.status).toEqual({ running: false })
+        const urlA = yield* server.urlFor(a)
+        expect(Redacted.value(urlA)).toBe(`http://127.0.0.1:40000/s/${Redacted.value(a.token)}`)
+        expect(String(urlA)).not.toContain(Redacted.value(a.token))
+        const b = yield* intake.create({ ...request, ttl: "2 minutes" })
+        yield* server.urlFor(b)
+        yield* server.urlFor(b) // idempotent
+        expect(yield* server.status).toEqual({ running: true, port: 40000, until: a.expiresAt })
+        // Every session ending does not stop it: a page may still be open.
+        yield* a.cancel
+        yield* TestClock.adjust("2 minutes") // b expires
+        yield* Effect.yieldNow
+        expect(yield* intake.pendingCount).toBe(0)
+        expect(yield* server.status).toMatchObject({ running: true, port: 40000 })
+        yield* TestClock.adjust("8 minutes") // a's URL would have expired now
+        yield* Effect.yieldNow
+        expect(yield* server.status).toEqual({ running: false })
+        expect(listener.counts).toMatchObject({ started: 1, stopped: 1 })
+      }).pipe(Effect.provide(build(listener.layer)))
+    },
+  )
+
+  it.effect("I7: a later URL with a later expiry extends the lifetime", () => {
     const listener = fakeListener("127.0.0.1")
     return Effect.gen(function* () {
       const intake = yield* IntakeSessions.IntakeSessions
       const server = yield* IntakeServer.IntakeServer
-      expect(yield* server.status).toEqual({ running: false })
-      const a = yield* intake.create(request)
-      expect(yield* server.status).toEqual({ running: false })
-      const urlA = yield* server.urlFor(a)
-      expect(Redacted.value(urlA)).toBe(`http://127.0.0.1:40000/s/${Redacted.value(a.token)}`)
-      expect(String(urlA)).not.toContain(Redacted.value(a.token))
-      const b = yield* intake.create({ ...request, ttl: "2 minutes" })
+      const a = yield* intake.create({ ...request, ttl: "1 minute" })
+      yield* server.urlFor(a)
+      yield* TestClock.adjust("30 seconds")
+      const b = yield* intake.create({ ...request, ttl: "5 minutes" })
       yield* server.urlFor(b)
-      yield* server.urlFor(b) // idempotent
-      expect(yield* server.status).toEqual({ running: true, port: 40000, sessions: 2 })
-      yield* a.cancel
+      yield* TestClock.adjust("1 minute")
       yield* Effect.yieldNow
-      expect(yield* server.status).toEqual({ running: true, port: 40000, sessions: 1 })
-      yield* TestClock.adjust("2 minutes") // b expires
+      expect(yield* server.status).toMatchObject({ running: true, until: b.expiresAt })
+      yield* TestClock.adjust("4 minutes")
       yield* Effect.yieldNow
       expect(yield* server.status).toEqual({ running: false })
       expect(listener.counts).toMatchObject({ started: 1, stopped: 1 })
@@ -80,9 +106,10 @@ describe("IntakeServer", () => {
     return Effect.gen(function* () {
       const intake = yield* IntakeSessions.IntakeSessions
       const server = yield* IntakeServer.IntakeServer
-      const a = yield* intake.create(request)
+      const a = yield* intake.create({ ...request, ttl: "1 minute" })
       yield* server.urlFor(a)
       yield* a.cancel
+      yield* TestClock.adjust("1 minute")
       yield* Effect.yieldNow
       expect(yield* server.status).toEqual({ running: false })
       const b = yield* intake.create(request)
@@ -132,18 +159,27 @@ describe("IntakeServer", () => {
     }).pipe(Effect.provide(build(listener.layer)))
   })
 
-  it.live("I7: with a real Node server the port stops accepting connections", () =>
-    Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
-      const server = yield* IntakeServer.IntakeServer
-      const a = yield* intake.create(request)
-      const port = Number(new URL(Redacted.value(yield* server.urlFor(a))).port)
-      expect(yield* Effect.promise(() => isListening(port))).toBe(true)
-      yield* a.cancel
-      yield* Effect.sleep("50 millis")
-      expect(yield* server.status).toEqual({ running: false })
-      expect(yield* Effect.promise(() => isListening(port))).toBe(false)
-    }).pipe(Effect.provide(build(layerNode))),
+  it.live(
+    "I7: with a real Node server the port answers gone after the session ends, then closes at expiry",
+    () =>
+      Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const server = yield* IntakeServer.IntakeServer
+        const a = yield* intake.create({ ...request, ttl: "1 second" })
+        const url = new URL(Redacted.value(yield* server.urlFor(a)))
+        const port = Number(url.port)
+        expect(yield* Effect.promise(() => isListening(port))).toBe(true)
+        yield* a.cancel
+        yield* Effect.sleep("50 millis")
+        expect(yield* Effect.promise(() => isListening(port))).toBe(true)
+        const r = yield* Effect.promise(() =>
+          rawRequest(port, { target: url.pathname, headers: [["Host", url.host]] }),
+        )
+        expect(r.status).toBe(404)
+        yield* Effect.sleep("1200 millis")
+        expect(yield* server.status).toEqual({ running: false })
+        expect(yield* Effect.promise(() => isListening(port))).toBe(false)
+      }).pipe(Effect.provide(build(layerNode))),
   )
 
   it.live("I7: closing the layer stops a running server", () =>

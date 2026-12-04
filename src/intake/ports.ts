@@ -37,8 +37,15 @@ export class SecretSink extends Context.Service<SecretSink, SecretSinkService>()
 export interface IntakePageInput {
   /** The per-response CSP nonce. Every inline `<script>` and `<style>` must carry it. */
   readonly nonce: string
+  /**
+   * I10: the session's page key, unpadded base64url of 32 bytes. Embed it in
+   * the document for the page script only (it authenticates the server); it
+   * must not appear in a URL, an attribute or visible text.
+   */
+  readonly pageKey: string
   readonly name: SecretName
-  readonly fields: ReadonlyArray<{ readonly name: FieldName; readonly sensitive: boolean }>
+  /** Field names only; the user marks each one secret or not in the form (S5). */
+  readonly fields: ReadonlyArray<FieldName>
   readonly reason: string
   /** Unix epoch milliseconds. */
   readonly expiresAt: number
@@ -48,9 +55,9 @@ export interface IntakePageInput {
 export interface IntakePageService {
   /**
    * A complete HTML document. It must escape `reason` (and everything else it
-   * interpolates), load nothing from other origins, and submit with
-   * `fetch(location.pathname, { method: "POST", headers: { "Content-Type":
-   * "application/json" }, body: JSON.stringify({ fields }) })`.
+   * interpolates), load nothing from other origins, and talk to the server
+   * only as described in `http.ts` (hello, submit, cancel, each with a fresh
+   * challenge, verifying every proof before trusting a reply).
    */
   readonly render: (input: IntakePageInput) => string
 }

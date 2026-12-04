@@ -18,7 +18,13 @@ export const LISTEN = {
   idleTimeoutSeconds: 30,
   /** Bytes; the handler enforces 1 MiB itself, this is the platform's backstop. */
   maxRequestBodyBytes: 2 * 1024 * 1024,
-  /** Bytes of request line plus headers. */
+  /**
+   * Bytes of request line plus headers. Node: `maxHeaderSize`. Bun has no
+   * per-server option; its process-wide limit (`--max-http-header-size`)
+   * defaults to exactly this, and the Bun black-box suite asserts that a
+   * larger header is refused with 431 (so a Bun upgrade that changes the
+   * default fails a test rather than silently widening it).
+   */
   maxHeaderBytes: 16 * 1024,
 } as const
 

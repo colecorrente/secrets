@@ -1,5 +1,5 @@
 /**
- * Black-box suite for the localhost intake server (I1-I7, S5), over real
+ * Black-box suite for the localhost intake server (I1-I7, I10, S5, S9), over real
  * sockets, run against the real intake services hosted under **Node**
  * (`NodeHttpServer`) and under **Bun** (`BunHttpServer`, the shipped code
  * path) by `test/support/intake/launcher.ts`.
@@ -8,15 +8,18 @@
  * canaries, issued tokens and the unescaped hostile reason after each runtime.
  */
 import { networkInterfaces } from "node:os"
-import { afterAll, beforeAll, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { sha256 } from "../../test/support/intake/fakes.ts"
 import {
   type CreatedSession,
+  challenge,
   type IntakeTarget,
   type Runtime,
   type SessionSpec,
   startTarget,
+  submitBody,
+  verifyProof,
 } from "../../test/support/intake/harness.ts"
 import {
   isListening,
@@ -29,7 +32,7 @@ import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 const HOSTILE_REASON = "<script>alert(1)</script>"
 const ONE: SessionSpec = {
   name: "API_KEY",
-  fields: [{ name: "value", sensitive: true }],
+  fields: [{ name: "value" }],
   reason: HOSTILE_REASON,
 }
 const LOGIN: SessionSpec = {
@@ -71,12 +74,14 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
   let t: IntakeTarget
   const responses: Array<RawResponse> = []
   const tokens: Array<string> = []
+  const open: Array<number> = []
   let counter = 0
 
   /** A session; names get a unique suffix (the fake sink remembers stored names) unless `exact`. */
   const create = async (spec: SessionSpec = ONE, exact = false): Promise<CreatedSession> => {
     const s = await t.create(exact ? spec : { ...spec, name: `${spec.name}_${++counter}` })
     tokens.push(s.token)
+    open.push(s.session)
     return s
   }
 
@@ -112,11 +117,48 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       ...rest,
     })
 
-  const post = (s: CreatedSession, fields: Record<string, unknown>) =>
-    postRaw(s, JSON.stringify({ fields }))
+  /** A submit with a fresh challenge; string values carry the simulated user's choice. */
+  const post = (s: CreatedSession, fields: Record<string, unknown>, ch = challenge()) =>
+    postRaw(s, submitBody(s, fields, ch))
+
+  const postTo = (s: CreatedSession, suffix: "/hello" | "/cancel", body: string) =>
+    send(s.port, {
+      method: "POST",
+      target: `${s.path}${suffix}`,
+      headers: [
+        ["Host", host(s)],
+        ["Origin", origin(s)],
+        ["Content-Type", "application/json"],
+      ],
+      body,
+    })
+
+  /** The body of an authenticated reply, after checking its proof (I10). */
+  const proven = (
+    s: CreatedSession,
+    r: RawResponse,
+    purpose: "hello" | "submit" | "cancel",
+    ch: string,
+  ) => {
+    const { proof, ...rest } = r.json() as Record<string, unknown>
+    const result = (
+      "status" in rest
+        ? { _tag: rest.status }
+        : rest.error === "invalid"
+          ? { _tag: "invalid", fields: rest.fields }
+          : { _tag: rest.error }
+    ) as Parameters<typeof verifyProof>[3]
+    expect(verifyProof(s, purpose, ch, result, proof), "proof").toBe(true)
+    return rest
+  }
 
   beforeAll(async () => {
     t = await startTarget(runtime)
+  })
+
+  // Stay under MAX_PENDING: end whatever a test left pending.
+  afterEach(async () => {
+    for (const id of open.splice(0)) await t.cancel(id)
   })
 
   afterAll(async () => {
@@ -135,7 +177,7 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
         expectSecurityHeaders(r)
       } else {
         // Answered by the platform before our handler ran: no detail at all.
-        expect([400, 413, 501, 505], `platform response ${r.status}`).toContain(r.status)
+        expect([400, 413, 431, 501, 505], `platform response ${r.status}`).toContain(r.status)
         expect(r.body.length).toBeLessThan(64)
       }
     }
@@ -303,6 +345,36 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
         expect(r.header("allow")).toBe("GET, POST")
         expect(r.body.length).toBe(0)
       }
+      for (const suffix of ["/hello", "/cancel"]) {
+        for (const method of ["GET", "HEAD", "PUT", "OPTIONS"]) {
+          const r = await send(s.port, {
+            method,
+            target: `${s.path}${suffix}`,
+            headers: [["Host", host(s)]],
+          })
+          expect(r.status, `${method} ${suffix}`).toBe(405)
+          expect(r.header("allow")).toBe("POST")
+          expect(r.body.length).toBe(0)
+        }
+      }
+      for (const target of [
+        `${s.path}/hello/`,
+        `${s.path}/Hello`,
+        `${s.path}/submit`,
+        `${s.path}/hello?x`,
+      ]) {
+        const r = await send(s.port, {
+          method: "POST",
+          target,
+          headers: [
+            ["Host", host(s)],
+            ["Origin", origin(s)],
+            ["Content-Type", "application/json"],
+          ],
+          body: "{}",
+        })
+        expect(r.status, target).toBe(404)
+      }
     })
 
     it("I3: a CORS preflight fails (405, no Access-Control-* headers)", async () => {
@@ -343,7 +415,7 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       const s = await create()
       const before = (await t.stored()).calls
       const c = makeCanary()
-      const body = JSON.stringify({ fields: { value: c } })
+      const body = submitBody(s, { value: c })
       const origins: Array<ReadonlyArray<readonly [string, string]>> = [
         [],
         [["Origin", "null"]],
@@ -363,9 +435,20 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
         ],
       ]
       for (const o of origins) {
-        const r = await postRaw(s, body, [...o, ["Content-Type", "application/json"]])
-        expect(r.status, JSON.stringify(o)).toBe(403)
-        expect(r.body.length).toBe(0)
+        for (const [target, b] of [
+          [s.path, body],
+          [`${s.path}/hello`, JSON.stringify({ challenge: challenge() })],
+          [`${s.path}/cancel`, JSON.stringify({ challenge: challenge() })],
+        ] as const) {
+          const r = await send(s.port, {
+            method: "POST",
+            target,
+            headers: [["Host", host(s)], ...o, ["Content-Type", "application/json"]],
+            body: b,
+          })
+          expect(r.status, `${target} ${JSON.stringify(o)}`).toBe(403)
+          expect(r.body.length).toBe(0)
+        }
       }
       expect((await t.stored()).calls).toBe(before)
       expect(await t.pending()).toBeGreaterThan(0)
@@ -376,14 +459,14 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
     it("I3: POST with cross-site fetch metadata is refused even with our Origin", async () => {
       const s = await create()
       for (const site of ["cross-site", "same-site", "none"]) {
-        const r = await postRaw(s, JSON.stringify({ fields: { value: makeCanary() } }), [
+        const r = await postRaw(s, submitBody(s, { value: makeCanary() }), [
           ["Origin", origin(s)],
           ["Content-Type", "application/json"],
           ["Sec-Fetch-Site", site],
         ])
         expect(r.status, site).toBe(403)
       }
-      const ok = await postRaw(s, JSON.stringify({ fields: { value: makeCanary() } }), [
+      const ok = await postRaw(s, submitBody(s, { value: makeCanary() }), [
         ["Origin", origin(s)],
         ["Content-Type", "application/json"],
         ["Sec-Fetch-Site", "same-origin"],
@@ -397,7 +480,7 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       const c = makeCanary()
       const forms: Array<[string, string]> = [
         ["application/x-www-form-urlencoded", `fields[value]=${encodeURIComponent(c)}`],
-        ["text/plain", JSON.stringify({ fields: { value: c } })],
+        ["text/plain", submitBody(s, { value: c })],
         [
           "multipart/form-data; boundary=x",
           `--x\r\nContent-Disposition: form-data; name="v"\r\n\r\n${c}\r\n--x--`,
@@ -434,10 +517,10 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       ]) {
         const headers: Array<readonly [string, string]> = [["Origin", origin(s)]]
         if (type !== undefined) headers.push(["Content-Type", type])
-        const r = await postRaw(s, JSON.stringify({ fields: { value: makeCanary() } }), headers)
+        const r = await postRaw(s, submitBody(s, { value: makeCanary() }), headers)
         expect(r.status, String(type)).toBe(415)
       }
-      const r = await postRaw(s, JSON.stringify({ fields: { value: makeCanary() } }), [
+      const r = await postRaw(s, submitBody(s, { value: makeCanary() }), [
         ["Origin", origin(s)],
         ["Content-Type", "Application/JSON; charset=utf-8"],
       ])
@@ -478,10 +561,12 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
     it("I2: a valid submit stores the value and answers only {status: stored}", async () => {
       const s = await create(LOGIN)
       const pw = makeCanary()
-      const r = await post(s, { username: "me", password: pw })
+      const ch = challenge()
+      const r = await post(s, { username: "me", password: pw }, ch)
       expect(r.status).toBe(200)
       expect(r.header("content-type")).toBe("application/json; charset=utf-8")
-      expect(r.text).toBe('{"status":"stored"}')
+      expect(Object.keys(r.json() as object)).toEqual(["status", "proof"])
+      expect(proven(s, r, "submit", ch)).toEqual({ status: "stored" })
       expect(await t.outcome(s.session)).toBe("stored")
       const stored = (await t.stored()).stored.at(-1)
       expect(stored).toEqual({
@@ -522,14 +607,31 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
         [{ username: "me", password: "x".repeat(16_385) }, { password: "too_long" }],
         [{ username: "me", password: makeCanary(), extra: "x" }, { extra: "unexpected" }],
         [
+          { username: "me", password: { value: makeCanary(), sensitive: "yes" } },
+          { password: "required" },
+        ],
+        [{ username: "me", password: { value: makeCanary() } }, { password: "required" }],
+        [
+          { username: "me", password: makeCanary(), x: { value: "x", sensitive: true } },
+          { x: "unexpected" },
+        ],
+        [{ username: "me\u0000", password: makeCanary() }, { username: "invalid_characters" }],
+        [{ username: "me", password: `${makeCanary()}\uDFFF` }, { password: "invalid_characters" }],
+        // The user ticked "Secret" for the username: then it must be 8+ characters too.
+        [
+          { username: { value: "me", sensitive: true }, password: makeCanary() },
+          { username: "too_short" },
+        ],
+        [
           { username: "me", password: makeCanary(), constructor: "x" },
           { constructor: "unexpected" },
         ],
       ]
       for (const [fields, problems] of cases) {
-        const r = await post(s, fields)
+        const ch = challenge()
+        const r = await post(s, fields, ch)
         expect(r.status).toBe(400)
-        expect(r.json()).toEqual({ error: "invalid", fields: problems })
+        expect(proven(s, r, "submit", ch)).toEqual({ error: "invalid", fields: problems })
       }
       expect((await post(s, { username: "a", password: "12345678" })).status).toBe(200)
     })
@@ -538,35 +640,43 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       const s = await create()
       const c = makeCanary()
       for (const key of [c, HOSTILE_REASON, "Value", "__proto__", "a".repeat(40)]) {
+        const ch = challenge()
         const r = await postRaw(
           s,
-          `{"fields":{"value":${JSON.stringify(makeCanary())},${JSON.stringify(key)}:"x"}}`,
+          `{"challenge":"${ch}","fields":{"value":{"value":${JSON.stringify(makeCanary())},"sensitive":true},${JSON.stringify(key)}:{"value":"x","sensitive":false}}}`,
         )
         expect(r.status).toBe(400)
-        expect(r.json()).toEqual({ error: "invalid", fields: {} })
+        expect(proven(s, r, "submit", ch)).toEqual({ error: "invalid", fields: {} })
       }
     })
 
     it("I2: malformed bodies are refused without echoing them", async () => {
       const s = await create()
       const c = makeCanary()
+      const ch = challenge()
+      const v = `{"value":"${c}","sensitive":true}`
       const bodies: Array<string | Buffer> = [
-        `{"fields":{"value":"${c}"`,
-        `{"fields":{"value":"${c}"}}}`,
+        `{"challenge":"${ch}","fields":{"value":${v}`,
+        `{"challenge":"${ch}","fields":{"value":${v}}}}`,
         `"${c}"`,
-        `[{"fields":{"value":"${c}"}}]`,
-        `{"fields":{"value":"${c}"},"extra":1}`,
-        `{"fields":["${c}"]}`,
-        `{"fields":null}`,
-        `{"fields":"${c}"}`,
-        `{"value":"${c}"}`,
+        `[{"challenge":"${ch}","fields":{"value":${v}}}]`,
+        `{"challenge":"${ch}","fields":{"value":${v}},"extra":1}`,
+        `{"challenge":"${ch}","fields":[${v}]}`,
+        `{"challenge":"${ch}","fields":null}`,
+        `{"challenge":"${ch}","fields":"${c}"}`,
+        `{"challenge":"${ch}","value":${v}}`,
+        // I10: no challenge, or a malformed one.
+        `{"fields":{"value":${v}}}`,
+        `{"challenge":"short","fields":{"value":${v}}}`,
+        `{"challenge":null,"fields":{"value":${v}}}`,
+        `{"challenge":"${ch}=","fields":{"value":${v}}}`,
         "",
         Buffer.concat([
-          Buffer.from(`{"fields":{"value":"${c}`),
+          Buffer.from(`{"challenge":"${ch}","fields":{"value":{"value":"${c}`),
           Buffer.from([0xff, 0xfe]),
-          Buffer.from(`"}}`),
+          Buffer.from(`","sensitive":true}}}`),
         ]),
-        `{"fields":{${Array.from({ length: 40 }, (_, i) => `"f${i}":"${c}"`).join(",")}}}`,
+        `{"challenge":"${ch}","fields":{${Array.from({ length: 40 }, (_, i) => `"f${i}":${v}`).join(",")}}}`,
       ]
       for (const body of bodies) {
         const r = await postRaw(s, body)
@@ -579,7 +689,7 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
     it("I3: bodies over 1 MiB are refused", async () => {
       const s = await create()
       const c = makeCanary()
-      const big = JSON.stringify({ fields: { value: c + "x".repeat(1024 * 1024) } })
+      const big = submitBody(s, { value: c + "x".repeat(1024 * 1024) })
       const declared = await postRaw(
         s,
         "{}",
@@ -636,9 +746,10 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
     it("I6: an existing secret is not overwritten: 409, outcome exists", async () => {
       await t.sink({ existing: ["EXISTING"] })
       const s = await create({ ...ONE, name: "EXISTING" }, true)
-      const r = await post(s, { value: makeCanary() })
+      const ch = challenge()
+      const r = await post(s, { value: makeCanary() }, ch)
       expect(r.status).toBe(409)
-      expect(r.text).toBe('{"error":"exists"}')
+      expect(proven(s, r, "submit", ch)).toEqual({ error: "exists" })
       expect(await t.outcome(s.session)).toBe("exists")
       expect((await post(s, { value: makeCanary() })).status).toBe(404)
     })
@@ -655,13 +766,18 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       const s = await create()
       const c = makeCanary()
       await t.sink({ mode: "unavailable" })
-      const r1 = await post(s, { value: c })
+      const ch1 = challenge()
+      const r1 = await post(s, { value: c }, ch1)
       await t.sink({ mode: "defect" }) // dies with the value in its message
-      const r2 = await post(s, { value: c })
+      const ch2 = challenge()
+      const r2 = await post(s, { value: c }, ch2)
       await t.sink({ mode: "ok" })
-      for (const r of [r1, r2]) {
+      for (const [r, ch] of [
+        [r1, ch1],
+        [r2, ch2],
+      ] as const) {
         expect(r.status).toBe(503)
-        expect(r.text).toBe('{"error":"unavailable"}')
+        expect(proven(s, r, "submit", ch)).toEqual({ error: "unavailable" })
       }
       expect((await post(s, { value: c })).status).toBe(200)
       expect(scanForLeaks(t.stderr())).toEqual([])
@@ -692,6 +808,8 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       for (const send of [
         (s: CreatedSession) => post(s, { value: makeCanary() }),
         (s: CreatedSession) => get(s),
+        (s: CreatedSession) => postTo(s, "/hello", JSON.stringify({ challenge: challenge() })),
+        (s: CreatedSession) => postTo(s, "/cancel", JSON.stringify({ challenge: challenge() })),
       ]) {
         const all = await Promise.all(
           [unknown, nearMiss, used, expired, cancelled].map((s) => send(s)),
@@ -702,6 +820,94 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       }
       expect(await t.outcome(expired.session)).toBe("expired")
       expect((await get(live)).status).toBe(200)
+    })
+  })
+
+  describe("I10: the page can authenticate the server", () => {
+    it("I10: hello answers a proof bound to the page's challenge and the session's page key", async () => {
+      const s = await create()
+      const ch = challenge()
+      const r = await postTo(s, "/hello", JSON.stringify({ challenge: ch }))
+      expect(r.status).toBe(200)
+      expect(proven(s, r, "hello", ch)).toEqual({ status: "ready" })
+      const { proof } = r.json() as { proof: string }
+      // Bound to the challenge, the purpose and the key.
+      expect(verifyProof(s, "hello", challenge(), { _tag: "ready" }, proof)).toBe(false)
+      expect(verifyProof(s, "submit", ch, { _tag: "stored" }, proof)).toBe(false)
+      const other = await create()
+      expect(other.pageKey).not.toBe(s.pageKey)
+      expect(verifyProof(other, "hello", ch, { _tag: "ready" }, proof)).toBe(false)
+      // Hello does not consume or change anything.
+      expect(await t.pending()).toBeGreaterThan(0)
+      expect((await post(s, { value: makeCanary() })).status).toBe(200)
+    })
+
+    it("I10: the page key reaches nobody but the page: not in hello, submit or cancel replies", async () => {
+      const s = await create()
+      const replies = [
+        await postTo(s, "/hello", JSON.stringify({ challenge: challenge() })),
+        await post(s, { value: "short" }),
+        await postTo(s, "/cancel", JSON.stringify({ challenge: challenge() })),
+      ]
+      for (const r of replies) expect(r.raw.includes(s.pageKey)).toBe(false)
+      expect(t.stderr().includes(s.pageKey)).toBe(false)
+    })
+
+    it("I10: hello and cancel bodies must be exactly {challenge}", async () => {
+      const s = await create()
+      for (const suffix of ["/hello", "/cancel"] as const) {
+        for (const body of [
+          "{}",
+          `{"challenge":"short"}`,
+          `{"challenge":"${challenge()}","x":1}`,
+          `["${challenge()}"]`,
+          "",
+          "nope",
+        ]) {
+          const r = await postTo(s, suffix, body)
+          expect(r.status, `${suffix} ${body}`).toBe(400)
+          expect(r.json()).toEqual({ error: "invalid", fields: {} })
+        }
+      }
+      expect(await t.pending()).toBeGreaterThan(0)
+    })
+
+    it("I1: cancel from the page ends the session with outcome cancelled, authenticated", async () => {
+      const s = await create()
+      const ch = challenge()
+      const r = await postTo(s, "/cancel", JSON.stringify({ challenge: ch }))
+      expect(r.status).toBe(200)
+      expect(proven(s, r, "cancel", ch)).toEqual({ status: "cancelled" })
+      expect(await t.outcome(s.session)).toBe("cancelled")
+      const again = await postTo(s, "/cancel", JSON.stringify({ challenge: challenge() }))
+      expect(again.status).toBe(404)
+      expect(again.text).toBe('{"error":"gone"}')
+      expect((await post(s, { value: makeCanary() })).status).toBe(404)
+      expect((await postTo(s, "/hello", JSON.stringify({ challenge: challenge() }))).status).toBe(
+        404,
+      )
+    })
+  })
+
+  describe("I3: platform limits", () => {
+    it("I3: a request header block over 16 KiB is refused by the platform (431); 15 KiB is fine", async () => {
+      const s = await create()
+      const big = await send(s.port, {
+        target: s.path,
+        headers: [
+          ["Host", host(s)],
+          ["X-Pad", "a".repeat(17 * 1024)],
+        ],
+      })
+      expect(big.status).toBe(431)
+      const ok = await send(s.port, {
+        target: s.path,
+        headers: [
+          ["Host", host(s)],
+          ["X-Pad", "a".repeat(15 * 1024)],
+        ],
+      })
+      expect(ok.status).toBe(200)
     })
   })
 
@@ -754,15 +960,13 @@ describe.each(["node", "bun"] as const)("intake server lifecycle on %s", (runtim
     expect(scanForLeaks(t.stderr())).toEqual([])
   })
 
-  it("I7: the server stops when no session is pending and restarts on demand", async () => {
+  it("I7: the server stays bound, answering gone, until the latest expiry of every URL; then stops and restarts on demand", async () => {
     expect(await t.status()).toEqual({ running: false })
-    const a = await t.create(ONE)
-    const b = await t.create(LOGIN)
+    const a = await t.create({ ...ONE, ttlMs: 1500 })
+    const b = await t.create({ ...LOGIN, ttlMs: 2500 })
     expect(b.port).toBe(a.port)
-    expect(await t.status()).toEqual({ running: true, port: a.port, sessions: 2 })
+    expect(await t.status()).toMatchObject({ running: true, port: a.port })
     await t.cancel(a.session)
-    await sleep(50)
-    expect(await isListening(a.port)).toBe(true)
     const r = await rawRequest(b.port, {
       method: "POST",
       target: b.path,
@@ -771,18 +975,38 @@ describe.each(["node", "bun"] as const)("intake server lifecycle on %s", (runtim
         ["Origin", `http://127.0.0.1:${b.port}`],
         ["Content-Type", "application/json"],
       ],
-      body: JSON.stringify({ fields: { username: "me", password: makeCanary() } }),
+      body: submitBody(b, { username: "me", password: makeCanary() }),
     })
     expect(r.status).toBe(200)
     expect(scanForLeaks(r.raw)).toEqual([])
+    expect(await t.pending()).toBe(0)
+    // Nothing pending, but the URLs handed out have not expired: still bound, answering gone.
     await sleep(200)
+    expect(await isListening(a.port)).toBe(true)
+    const gone = await rawRequest(a.port, {
+      target: a.path,
+      headers: [["Host", `127.0.0.1:${a.port}`]],
+    })
+    expect(gone.status).toBe(404)
+    expect(gone.text).not.toContain("<form")
+    // After the latest expiry it stops.
+    await sleep(2600)
     expect(await t.status()).toEqual({ running: false })
     expect(await isListening(a.port)).toBe(false)
     const c = await t.create({ ...ONE, ttlMs: 1000 })
     expect(await isListening(c.port)).toBe(true)
     expect(await t.outcome(c.session)).toBe("expired")
-    await sleep(200)
+    await sleep(300)
     expect(await t.status()).toEqual({ running: false })
     expect(await isListening(c.port)).toBe(false)
+  })
+
+  it("I1: at most 8 sessions are pending; the 9th is refused with a fixed error", async () => {
+    const made: Array<CreatedSession> = []
+    for (let i = 0; i < 8; i++) made.push(await t.create({ ...ONE, name: `CAP_${i}` }))
+    await expect(t.create({ ...ONE, name: "CAP_X" })).rejects.toThrow(/TooManyPendingIntakes/)
+    for (const s of made) await t.cancel(s.session)
+    const again = await t.create({ ...ONE, name: "CAP_Y" })
+    await t.cancel(again.session)
   })
 })

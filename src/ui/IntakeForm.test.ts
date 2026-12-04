@@ -14,19 +14,21 @@ import { Locator, Story, TestHost } from "effect/ui/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import {
+  CancelSecret,
   checkField,
   displayText,
+  hostLayer,
   IntakeForm,
   IntakeFormEvents,
   IntakeFormMessage,
+  type SubmitFields,
   SubmitSecret,
-  submitSecretLayer,
 } from "./IntakeForm.ts"
 import { type IntakeSession, SubmitOutcome } from "./session.ts"
 
 const token: IntakeSession = {
   name: "GITHUB_TOKEN",
-  fields: [{ name: "value", sensitive: true }],
+  fields: ["value"],
   reason: "Deploy the site",
   expiresAt: Date.now() + 600_000,
   overwrite: false,
@@ -34,10 +36,7 @@ const token: IntakeSession = {
 
 const login: IntakeSession = {
   name: "STRIPE_LOGIN",
-  fields: [
-    { name: "username", sensitive: false },
-    { name: "password", sensitive: true },
-  ],
+  fields: ["username", "password"],
   reason: "Check payouts",
   expiresAt: Date.now() + 600_000,
   overwrite: false,
@@ -47,6 +46,7 @@ const secret = (value: string) => Redacted.make(value)
 const changed = (field: string, value: string) =>
   IntakeFormMessage.ChangedField({ field, value: secret(value) })
 const outcome = (o: SubmitOutcome) => IntakeFormMessage.Submitted({ outcome: o })
+const untick = (field: string) => IntakeFormMessage.ToggledSecret({ field })
 const cases = SubmitOutcome.cases
 const focused = { found: true }
 
@@ -71,25 +71,42 @@ describe("IntakeForm validation (Story)", () => {
   )
 
   it("S5: length counts code points, so 7 emoji (14 UTF-16 units) are still too short", () => {
-    assert.strictEqual(checkField(true, secret("🔑".repeat(7))), "too_short")
-    assert.isUndefined(checkField(true, secret("🔑".repeat(8))))
+    assert.strictEqual(checkField(true, secret("\u{1F511}".repeat(7))), "too_short")
+    assert.isUndefined(checkField(true, secret("\u{1F511}".repeat(8))))
   })
 
-  it.effect("S5: a non-sensitive value may be short but not empty", () =>
+  it.effect("S5: every field starts secret; only the user's untick allows a short value", () =>
     Effect.gen(function* () {
       assert.strictEqual(checkField(false, secret("")), "required")
       assert.isUndefined(checkField(false, secret("a")))
       const s = yield* Story.make(IntakeForm, login)
+      assert.deepStrictEqual(s.model.secret, { username: true, password: true })
       s.send(changed("password", "long enough"))
-        .send(IntakeFormMessage.SubmittedForm())
-        .expectNone()
         .send(changed("username", "a"))
         .send(IntakeFormMessage.SubmittedForm())
+        .expectNone()
+        .send(untick("username"))
+        .send(untick("ghost"))
+        .send(IntakeFormMessage.SubmittedForm())
         .expectExact(SubmitSecret)
-        .resolve(SubmitSecret, outcome(cases.Unavailable.make({})))
-        .resolve(HtmlCommand.Focus, focused)
+      assert.deepStrictEqual(s.model.secret, { username: false, password: true })
+      const args = s.pending[0]!.command.args as { fields: SubmitFields }
+      assert.deepStrictEqual(
+        Object.fromEntries(Object.entries(args.fields).map(([k, v]) => [k, v.sensitive])),
+        { username: false, password: true },
+      )
+      s.resolve(SubmitSecret, outcome(cases.Unavailable.make({}))).resolve(
+        HtmlCommand.Focus,
+        focused,
+      )
     }),
   )
+
+  it("S9: NUL and lone surrogates are refused client-side too", () => {
+    assert.strictEqual(checkField(false, secret("a\u0000")), "invalid_characters")
+    assert.strictEqual(checkField(true, secret(`${"x".repeat(9)}\uD800`)), "invalid_characters")
+    assert.isUndefined(checkField(true, secret("\u{1F511}".repeat(8))))
+  })
 
   it.effect("I2: only declared fields can be set; a change to any other name is dropped", () =>
     Effect.gen(function* () {
@@ -106,9 +123,9 @@ describe("IntakeForm secrets stay Redacted (Story)", () => {
       const canary = makeCanary()
       const s = yield* Story.make(IntakeForm, token)
       s.send(changed("value", canary)).send(IntakeFormMessage.SubmittedForm())
-      const args = s.pending[0]!.command.args as { fields: Record<string, unknown> }
-      assert.isTrue(Redacted.isRedacted(args.fields.value))
-      assert.strictEqual(Redacted.value(args.fields.value as Redacted.Redacted<string>), canary)
+      const args = s.pending[0]!.command.args as { fields: SubmitFields }
+      assert.isTrue(Redacted.isRedacted(args.fields.value!.value))
+      assert.strictEqual(Redacted.value(args.fields.value!.value), canary)
       for (const rendering of [
         JSON.stringify(s.model),
         String(s.model.values.value),
@@ -129,7 +146,8 @@ describe("IntakeForm outcomes (Story)", () => {
   const submitted = (canary: string) =>
     Effect.gen(function* () {
       const s = yield* Story.make(IntakeForm, login)
-      s.send(changed("username", "alice"))
+      s.send(untick("username"))
+        .send(changed("username", "alice"))
         .send(changed("password", canary))
         .send(IntakeFormMessage.SubmittedForm())
         .expectExact(SubmitSecret)
@@ -154,6 +172,7 @@ describe("IntakeForm outcomes (Story)", () => {
   for (const [tag, made, phase] of [
     ["Gone", cases.Gone.make({}), "gone"],
     ["Exists", cases.Exists.make({}), "exists"],
+    ["NotRunning", cases.NotRunning.make({}), "notRunning"],
   ] as const) {
     it.effect(`I5/I6: ${tag} is final and clears the values`, () =>
       Effect.gen(function* () {
@@ -167,7 +186,7 @@ describe("IntakeForm outcomes (Story)", () => {
 
   for (const [tag, made, notice] of [
     ["Unavailable", cases.Unavailable.make({}), "unavailable"],
-    ["Failed", cases.Failed.make({}), "failed"],
+    ["Unconfirmed", cases.Unconfirmed.make({}), "unconfirmed"],
   ] as const) {
     it.effect(`I2: ${tag} keeps the values for a retry and shows a notice`, () =>
       Effect.gen(function* () {
@@ -220,15 +239,39 @@ describe("IntakeForm outcomes (Story)", () => {
     }),
   )
 
-  it.effect("I2: cancel clears the values and tells the host", () =>
+  it.effect(
+    "I1/I2: cancel clears the values, ends the session through the host, then tells it",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, login)
+        s.send(changed("password", makeCanary()))
+          .send(IntakeFormMessage.ClickedCancel())
+          .expectExact(CancelSecret)
+        assert.strictEqual(s.model.phase, "cancelling")
+        assert.deepStrictEqual(values(s.model), { username: "", password: "" })
+        s.keepPending(CancelSecret).send(IntakeFormMessage.SubmittedForm())
+        assert.strictEqual(s.pending.length, 1)
+        s.resolve(CancelSecret, IntakeFormMessage.FinishedCancel())
+          .emitted(IntakeFormEvents.Cancelled())
+          .resolve(HtmlCommand.Focus, focused)
+        assert.strictEqual(s.model.phase, "cancelled")
+      }),
+  )
+
+  it.effect("I10: after an unconfirmed submit, no later outcome claims nothing was stored", () =>
     Effect.gen(function* () {
-      const s = yield* Story.make(IntakeForm, login)
-      s.send(changed("password", makeCanary()))
-        .send(IntakeFormMessage.ClickedCancel())
-        .emitted(IntakeFormEvents.Cancelled())
+      const s = yield* submitted(makeCanary())
+      s.resolve(SubmitSecret, outcome(cases.Unconfirmed.make({}))).resolve(
+        HtmlCommand.Focus,
+        focused,
+      )
+      assert.isTrue(s.model.uncertain)
+      s.send(IntakeFormMessage.SubmittedForm())
+        .expectExact(SubmitSecret)
+        .resolve(SubmitSecret, outcome(cases.Gone.make({})))
         .resolve(HtmlCommand.Focus, focused)
-      assert.strictEqual(s.model.phase, "cancelled")
-      assert.deepStrictEqual(values(s.model), { username: "", password: "" })
+      assert.strictEqual(s.model.phase, "gone")
+      assert.isTrue(s.model.uncertain)
     }),
   )
 
@@ -259,11 +302,14 @@ describe("IntakeForm view (Scene)", () => {
   const field = (name: string) => HtmlLocator.label(name, { exact: true })
 
   it.effect(
-    "S5: sensitive fields are password inputs with a show/hide toggle; others are text",
+    "S5: fields are password inputs with a show/hide toggle until the user unticks Secret",
     () =>
       Effect.gen(function* () {
         const s = yield* HtmlScene.make(IntakeForm, login)
-        s.expect(field("password"))
+        s.expect(field("username"))
+          .toHaveAttribute("type", "password")
+          .click(HtmlLocator.role("checkbox", { name: "Secret (username)" }))
+          .expect(field("password"))
           .toHaveAttributes({
             type: "password",
             autocomplete: "new-password",
@@ -285,6 +331,7 @@ describe("IntakeForm view (Scene)", () => {
   it.effect("S5: errors show after a tried submit and are tied to their field", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(IntakeForm, login)
+      s.click(HtmlLocator.role("checkbox", { name: "Secret (username)" }))
       s.type(field("password"), "short")
         .expect(Locator.className("error"))
         .toBeAbsent()
@@ -297,11 +344,14 @@ describe("IntakeForm view (Scene)", () => {
       assert.strictEqual(errors.length, 2)
       for (const error of errors) {
         assert.include(
-          describedBy.split(" ").concat(s.get(field("username")).attrs?.["aria-describedby"] ?? ""),
+          describedBy
+            .split(" ")
+            .concat((s.get(field("username")).attrs?.["aria-describedby"] ?? "").split(" ")),
           error.attrs?.id,
         )
       }
       assert.include(Locator.textOf(errors[1]!), "at least 8 characters")
+      assert.include(Locator.textOf(errors[1]!), "untick Secret")
     }),
   )
 
@@ -337,8 +387,9 @@ describe("IntakeForm view (Scene)", () => {
   for (const [tag, made, heading] of [
     ["Gone", cases.Gone.make({}), "This request is no longer valid"],
     ["Exists", cases.Exists.make({}), "A secret with this name already exists"],
+    ["NotRunning", cases.NotRunning.make({}), "secrets is no longer running"],
   ] as const) {
-    it.effect(`I5/I6: ${tag} shows its own final state`, () =>
+    it.effect(`I5/I6/I10: ${tag} shows its own final state`, () =>
       Effect.gen(function* () {
         const s = yield* HtmlScene.make(IntakeForm, token)
         s.type(field("value"), "long enough value")
@@ -355,7 +406,11 @@ describe("IntakeForm view (Scene)", () => {
 
   for (const [tag, made, text] of [
     ["Unavailable", cases.Unavailable.make({}), /couldn't take the secret/],
-    ["Failed", cases.Failed.make({}), /Couldn't reach secrets/],
+    [
+      "Unconfirmed",
+      cases.Unconfirmed.make({}),
+      /Your values were sent, but secrets didn't confirm/,
+    ],
     [
       "Rejected",
       cases.Rejected.make({ fields: { value: "too_long" } }),
@@ -384,11 +439,14 @@ describe("IntakeForm renders hostile text inert", () => {
     '<img src=x onerror="alert(1)">',
     "javascript:alert(1)",
     '"><svg onload=alert(1)>',
-    "‮gnp.exe‬ and ⁦isolate⁩ ‏",
+    "\u202Egnp.exe\u202C and \u2066isolate\u2069 \u200F",
     "&lt;b&gt; &amp; </blockquote><b>x</b>",
   ].join(" ")
 
-  const stub = submitSecretLayer(Effect.succeed(() => Effect.succeed(cases.Failed.make({}))))
+  const stub = hostLayer({
+    submit: () => Effect.succeed(cases.Unconfirmed.make({})),
+    cancel: () => Effect.void,
+  })
 
   it.effect("I2: reason with markup, URLs and bidi overrides becomes text only (server HTML)", () =>
     Effect.gen(function* () {
@@ -405,9 +463,9 @@ describe("IntakeForm renders hostile text inert", () => {
       // an event handler or a URL attribute.
       assert.notMatch(html, /<[^>]*\son[a-z]+=/i)
       assert.notMatch(html, /<[^>]*\s(href|src|action|formaction)=/i)
-      assert.notMatch(html, /[‪-‮⁦-⁩‎‏]/)
+      assert.notMatch(html, /[\u202A-\u202E\u2066-\u2069\u200E\u200F]/)
       assert.include(html, "&lt;script&gt;alert(1)&lt;/script&gt;")
-      assert.include(html, "�gnp.exe�")
+      assert.include(html, "\uFFFDgnp.exe\uFFFD")
     }),
   )
 
@@ -438,20 +496,20 @@ describe("IntakeForm message log (Play on TestHost)", () => {
   it.effect("I2: typed values are absent from the message log, raw and wire-encoded", () =>
     Effect.gen(function* () {
       const canary = makeCanary()
-      const seen: Array<Readonly<Record<string, Redacted.Redacted<string>>>> = []
-      const submit = submitSecretLayer(
-        Effect.succeed((fields: Readonly<Record<string, Redacted.Redacted<string>>>) =>
+      const seen: Array<SubmitFields> = []
+      const submit = hostLayer({
+        submit: (fields) =>
           Effect.sync(() => {
             seen.push(fields)
             return cases.Stored.make({})
           }),
-        ),
-      )
+        cancel: () => Effect.void,
+      })
       const play = yield* HtmlPlay.make(IntakeForm.pipe(Component.provide(submit)), token)
       yield* play.type(HtmlLocator.label("value", { exact: true }), canary)
       yield* play.click(HtmlLocator.role("button", { name: "Store secret" }))
       yield* play.expect(HtmlLocator.role("heading", { name: "Stored" })).toExist()
-      assert.strictEqual(Redacted.value(seen[0]!.value!), canary)
+      assert.strictEqual(Redacted.value(seen[0]!.value!.value), canary)
       const log = play.root.log()
       assert.isAbove(log.length, 3)
       const encoder = MessageLog.makeEncoder()

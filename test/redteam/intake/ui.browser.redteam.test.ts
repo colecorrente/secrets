@@ -14,7 +14,7 @@ import { type RealIntake, startAttackerSite, startRealIntake } from "./support.t
 
 afterAll(closeBrowser)
 
-const ONE = { name: "RT_TOKEN", fields: [{ name: "value", sensitive: true }] }
+const ONE = { name: "RT_TOKEN", fields: [{ name: "value" }] }
 
 let intake: RealIntake
 beforeEach(() => {
@@ -148,7 +148,7 @@ describe("red team: agent-controlled session data in the real page", { timeout: 
       "</script><script>window.__pwned=1</script>",
       "<!--<script>window.__pwned=2</script>",
       "</SCRIPT ><img src=x onerror=window.__pwned=3>",
-      "  ",
+      "\u2028\u2029",
       '"};window.__pwned=4;//',
       "]]>",
       "\ud800 lone",
@@ -225,11 +225,22 @@ describe("red team: agent-controlled session data in the real page", { timeout: 
       await recorded.page.getByRole("button", { name: "Store secret" }).click()
       await recorded.page.getByRole("heading", { name: "Stored" }).waitFor()
       expect(intake.stored()).toHaveLength(1)
-      expect(scanForLeaks(JSON.stringify(await frameSurfaces(recorded.page)))).toEqual([])
+      const surfaces = await frameSurfaces(recorded.page)
+      expect(scanForLeaks(JSON.stringify(surfaces))).toEqual([])
+      // window.name and history.state are surfaces too (I9).
+      expect(surfaces.windowName).toBe("")
+      expect(surfaces.historyState).toBe("null")
       expect(scanForLeaks(recorded.console.join("\n"))).toEqual([])
       expect(await recorded.violations()).toEqual([])
-      // The server stopped (I7): reloading the dead link reaches nothing.
-      await expect(recorded.page.reload()).rejects.toThrow(/ERR_CONNECTION_REFUSED/)
+      // Runtime guards: no storage, cookie, history, window.name, eval/Function use.
+      expect(await recorded.touches()).toEqual([])
+      // Contract change (I7): the server stays bound until the link expires, so
+      // reloading the used link reaches our own "no longer valid" page, never
+      // whatever might bind a freed port.
+      const reloaded = await recorded.page.reload()
+      expect(reloaded?.status()).toBe(404)
+      await recorded.page.getByText("This link has expired or was already used").waitFor()
+      expect(await recorded.page.locator("input").count()).toBe(0)
     } finally {
       await recorded.close()
     }
@@ -246,9 +257,12 @@ describe("red team: the page outliving its server", { timeout: 60_000 }, () => {
     try {
       await recorded.page.goto(s.url)
       await recorded.page.getByRole("heading", { level: 1 }).waitFor()
-      // The MCP side ends the session (tool call cancelled, chat closed, server restarted).
-      await Effect.runPromise(s.session.cancel)
-      // I7: the server stops and frees the port...
+      // Contract change (I7): ending the session no longer frees the port (the
+      // listener answers gone until the link expires), so the scenario is now
+      // the secrets process going away (chat closed, server restarted): the
+      // intake runtime is shut down and the port freed.
+      await intake.dispose()
+      // ...the port is freed...
       for (let i = 0; i < 50 && thief === undefined; i++) {
         const candidate = createServer((request, response) => {
           let body = ""
@@ -278,6 +292,15 @@ describe("red team: the page outliving its server", { timeout: 60_000 }, () => {
         received.filter((r) => scanForLeaks(r).length > 0),
         `page showed: ${shown}`,
       ).toEqual([])
+      // Stronger: nothing but the page's unauthenticated hello reached the
+      // thief, and the page says plainly that nothing was sent.
+      expect(
+        received.filter((r) => !r.startsWith(`POST ${new URL(s.url).pathname}/hello `)),
+      ).toEqual([])
+      await recorded.page.getByRole("heading", { name: "secrets is no longer running" }).waitFor()
+      const finalText = (await recorded.page.locator("main").textContent()) ?? ""
+      expect(finalText).toContain("Nothing was sent.")
+      expect(finalText).not.toContain("Stored")
     } finally {
       await recorded.close()
       if (thief !== undefined) {

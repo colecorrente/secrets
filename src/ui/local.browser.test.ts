@@ -1,42 +1,44 @@
 /**
  * The built localhost page in headless Chromium, served with the real
- * headers (CSP nonce per response). Every test fails on any CSP violation
- * and on any console output, in any frame.
+ * headers (CSP nonce per response) by a scripted stand-in server
+ * (`test/support/ui/local-server.ts`). Every test fails on any CSP
+ * violation, any console output, any use of a guarded API (storage,
+ * cookies, history state, window.name writes, eval/Function, other network
+ * APIs) and any request but the page's own GET, hello, submit and cancel.
+ *
+ * The real intake server is covered in real browsers by
+ * `src/ui/real-server.browser.test.ts` (Node and Bun).
  */
 import type { Page } from "playwright-core"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import { closeBrowser, frameSurfaces, openPage } from "../../test/support/ui/browser.ts"
-import { type LocalTestServer, startLocalServer } from "../../test/support/ui/local-server.ts"
-import type { LocalPageInput } from "./index.ts"
+import {
+  type LocalTestServer,
+  type PageSpec,
+  startLocalServer,
+} from "../../test/support/ui/local-server.ts"
 
 afterAll(closeBrowser)
 
 const inTenMinutes = () => Date.now() + 10 * 60_000
 
-const tokenPage = (overrides: Partial<Omit<LocalPageInput, "nonce">> = {}) => ({
+const tokenPage = (overrides: Partial<PageSpec> = {}): PageSpec => ({
   name: "GITHUB_TOKEN",
-  fields: [{ name: "value", sensitive: true }],
+  fields: ["value"],
   reason: "Deploy the site",
   expiresAt: inTenMinutes(),
   overwrite: false,
   ...overrides,
 })
 
-const loginPage = (overrides: Partial<Omit<LocalPageInput, "nonce">> = {}) =>
-  tokenPage({
-    name: "STRIPE_LOGIN",
-    fields: [
-      { name: "username", sensitive: false },
-      { name: "password", sensitive: true },
-    ],
-    ...overrides,
-  })
+const loginPage = (overrides: Partial<PageSpec> = {}) =>
+  tokenPage({ name: "STRIPE_LOGIN", fields: ["username", "password"], ...overrides })
 
-/** Opens `page` of a fresh server; asserts no CSP violation and no console output after `body`. */
+/** Opens `page` of a fresh server; asserts the page stayed clean after `body`. */
 const withPage = async (
-  page: Omit<LocalPageInput, "nonce">,
+  page: PageSpec,
   body: (page: Page, server: LocalTestServer) => Promise<void>,
 ) => {
   const server = await startLocalServer({ tok1: page })
@@ -56,13 +58,25 @@ const withPage = async (
     expect(
       recorded.console.filter(
         (line) =>
-          !/^error: Failed to load resource: the server responded with a status of (400|404|409|503) /.test(
+          !/^error: Failed to load resource: (the server responded with a status of (400|404|409|500|503) |net::ERR_)/.test(
             line,
           ),
       ),
     ).toEqual([])
     expect(dialogs).toEqual([])
     expect(server.other.filter((request) => !request.endsWith("/favicon.ico"))).toEqual([])
+    // I9 at runtime: no guarded API was touched, and only the page's own requests were made.
+    if (!recorded.page.isClosed()) expect(await recorded.touches()).toEqual([])
+    const base = server.url("tok1")
+    const allowed = new Set([
+      `GET ${base}`,
+      `POST ${base}`,
+      `POST ${base}/hello`,
+      `POST ${base}/cancel`,
+    ])
+    expect(recorded.requests.filter((r) => !allowed.has(r) && !r.endsWith("/favicon.ico"))).toEqual(
+      [],
+    )
   } finally {
     await recorded.close()
     await server.close()
@@ -70,52 +84,183 @@ const withPage = async (
 }
 
 const field = (page: Page, name: string) => page.getByLabel(name, { exact: true })
+const secretBox = (page: Page, name: string) =>
+  page.getByRole("checkbox", { name: `Secret (${name})` })
 const store = (page: Page) => page.getByRole("button", { name: /^(Store|Replace) secret$/ })
+const alert = (page: Page) => page.getByRole("alert")
 
 describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, () => {
-  it("I2/I4: submits {fields} as JSON to its own URL and leaves no value on any surface", async () => {
+  it("I2/I10: authenticates the server, then submits {challenge, fields} to its own URL and leaves no value on any surface", async () => {
     const canary = makeCanary()
     const username = makeCanary("user")
     await withPage(loginPage(), async (page, server) => {
       const before = await frameSurfaces(page)
+      expect(before.html).not.toContain(server.keyOf("tok1"))
+      await secretBox(page, "username").click()
       await field(page, "username").fill(username)
       await field(page, "password").fill(canary)
       await store(page).click()
       await page.getByRole("heading", { name: "Stored" }).waitFor()
       expect(await page.getByText("You can close this page.").isVisible()).toBe(true)
+      expect(server.hellos).toHaveLength(1)
+      expect(server.hellos[0]!.url).toBe("/s/tok1/hello")
+      expect(scanForLeaks(server.hellos[0]!.body)).toEqual([])
+      const hello = JSON.parse(server.hellos[0]!.body) as { challenge: string }
+      expect(Object.keys(hello)).toEqual(["challenge"])
+      expect(hello.challenge).toMatch(/^[A-Za-z0-9_-]{43}$/)
       expect(server.posts).toHaveLength(1)
       expect(server.posts[0]!.url).toBe("/s/tok1")
       expect(server.posts[0]!.contentType).toBe("application/json")
-      expect(JSON.parse(server.posts[0]!.body)).toEqual({
-        fields: { username, password: canary },
+      const sent = JSON.parse(server.posts[0]!.body) as { challenge: string; fields: unknown }
+      expect(sent.challenge).toMatch(/^[A-Za-z0-9_-]{43}$/)
+      expect(sent.challenge).not.toBe(hello.challenge)
+      expect(sent.fields).toEqual({
+        username: { value: username, sensitive: false },
+        password: { value: canary, sensitive: true },
       })
+      // The user's "not secret" choice is reflected in the final text.
+      await page.getByText("You marked username as not secret").waitFor()
       const after = await frameSurfaces(page)
       expect(after.url).toBe(before.url)
       expect(after.historyLength).toBe(before.historyLength)
       expect(after.historyState).toBe("null")
+      expect(after.windowName).toBe("")
       expect(after.localStorage).toBe("{}")
       expect(after.sessionStorage).toBe("{}")
       expect(after.cookie).toBe("")
       expect(after.inputValues).toEqual([])
+      expect(after.html).not.toContain(server.keyOf("tok1"))
       expect(scanForLeaks(JSON.stringify(after))).toEqual([])
     })
   })
 
-  it("S5: a short sensitive value is refused in the page; nothing is posted", async () => {
+  it("I10: http://127.0.0.1 is a secure context with WebCrypto", async () => {
+    await withPage(tokenPage(), async (page) => {
+      expect(
+        await page.evaluate(() => ({
+          secure: window.isSecureContext,
+          subtle: typeof crypto.subtle?.verify,
+        })),
+      ).toEqual({ secure: true, subtle: "function" })
+    })
+  })
+
+  for (const [label, hello] of [
+    ["a wrong proof", { status: 200, body: { status: "ready" }, proof: "wrong" }],
+    ["no proof", { status: 200, body: { status: "ready" }, proof: "none" }],
+    ["a stored claim instead of ready", { status: 200, body: { status: "stored" } }],
+    ["a non-JSON reply", { status: 200, raw: "<html>something else</html>" }],
+    ["a server error", { status: 500, body: { error: "boom" } }],
+    ["a dropped connection", { status: 0, drop: true }],
+  ] as const) {
+    it(`I10: when hello gets ${label}, nothing is sent and the page says secrets is not running`, async () => {
+      const canary = makeCanary()
+      await withPage(tokenPage(), async (page, server) => {
+        // Twice: Chrome may retry a request whose reused connection closed.
+        server.helloWith(hello, hello)
+        await field(page, "value").fill(canary)
+        await store(page).click()
+        await page.getByRole("heading", { name: "secrets is no longer running" }).waitFor()
+        await page.getByText("Nothing was sent.", { exact: false }).waitFor()
+        expect(server.posts).toEqual([])
+        expect(scanForLeaks(JSON.stringify(server.hellos))).toEqual([])
+        expect(await page.locator("input").count()).toBe(0)
+        expect(scanForLeaks(JSON.stringify(await frameSurfaces(page)))).toEqual([])
+      })
+    })
+  }
+
+  it("I10: a hello answered gone sends nothing and says the request is no longer valid", async () => {
     await withPage(tokenPage(), async (page, server) => {
-      await field(page, "value").fill("1234567")
+      server.helloWith({ status: 404, body: { error: "gone" } })
+      await field(page, "value").fill("long enough value")
       await store(page).click()
-      await page.getByText("Use at least 8 characters.", { exact: false }).waitFor()
-      expect(await field(page, "value").getAttribute("aria-invalid")).toBe("true")
+      await page.getByRole("heading", { name: "This request is no longer valid" }).waitFor()
       expect(server.posts).toEqual([])
     })
   })
 
-  it("S5: sensitive fields are masked with a working show/hide toggle", async () => {
+  for (const [label, reply] of [
+    [
+      "a stored claim with a wrong proof",
+      { status: 200, body: { status: "stored" }, proof: "wrong" },
+    ],
+    ["a stored claim without a proof", { status: 200, body: { status: "stored" }, proof: "none" }],
+    ["a dropped connection", { status: 0, drop: true }],
+    ["a malformed reply", { status: 200, raw: "<html>proxy error</html>" }],
+    ["a status that disagrees with the body", { status: 503, body: { status: "stored" } }],
+  ] as const) {
+    it(`I10: after the values are sent, ${label} is never shown as stored or as nothing stored`, async () => {
+      await withPage(tokenPage(), async (page, server) => {
+        // Chrome retries a request once when a reused connection closes before
+        // any answer, so a dropped connection is scripted twice.
+        const drop = "drop" in reply
+        server.respondWith(...(drop ? [reply, reply] : [reply]), {
+          status: 404,
+          body: { error: "gone" },
+        })
+        await field(page, "value").fill("long enough value")
+        await store(page).click()
+        await alert(page).getByText("Your values were sent, but secrets didn't confirm").waitFor()
+        expect(await page.getByRole("heading", { name: "Stored" }).count()).toBe(0)
+        expect(await alert(page).textContent()).not.toContain("Nothing was stored")
+        expect(await field(page, "value").inputValue()).toBe("long enough value")
+        // A retry finds the session gone: the page must not claim nothing was stored.
+        await store(page).click()
+        await page.getByRole("heading", { name: "This request is no longer valid" }).waitFor()
+        const text = (await page.locator("main").textContent()) ?? ""
+        expect(text).toContain("may have reached secrets")
+        expect(text).not.toContain("Nothing from this page was stored")
+        expect(server.posts).toHaveLength(drop ? 3 : 2)
+      })
+    })
+  }
+
+  it("S5: every field starts secret: masked, 8+ characters; the error says how to mark a non-secret", async () => {
+    await withPage(loginPage(), async (page, server) => {
+      for (const name of ["username", "password"]) {
+        expect(await field(page, name).getAttribute("type")).toBe("password")
+        expect(await secretBox(page, name).isChecked()).toBe(true)
+      }
+      await field(page, "username").fill("me")
+      await field(page, "password").fill("1234567")
+      await store(page).click()
+      await page.getByText("Use at least 8 characters", { exact: false }).first().waitFor()
+      await page.getByText("untick Secret", { exact: false }).first().waitFor()
+      expect(await field(page, "password").getAttribute("aria-invalid")).toBe("true")
+      expect(server.hellos).toEqual([])
+      expect(server.posts).toEqual([])
+    })
+  })
+
+  it("S5: unticking Secret makes a plain text field that may be short, and says what that means", async () => {
+    await withPage(loginPage(), async (page, server) => {
+      await secretBox(page, "username").click()
+      expect(await secretBox(page, "username").isChecked()).toBe(false)
+      expect(await field(page, "username").getAttribute("type")).toBe("text")
+      await page
+        .getByText(
+          "if a command prints it and it is shorter than 8 characters, the agent can read it",
+          {
+            exact: false,
+          },
+        )
+        .waitFor()
+      await field(page, "username").fill("me")
+      await field(page, "password").fill("long enough value")
+      await store(page).click()
+      await page.getByRole("heading", { name: "Stored" }).waitFor()
+      expect(JSON.parse(server.posts[0]!.body).fields.username).toEqual({
+        value: "me",
+        sensitive: false,
+      })
+    })
+  })
+
+  it("S5: secret fields are masked with a working show/hide toggle", async () => {
     await withPage(loginPage(), async (page) => {
       const password = field(page, "password")
       expect(await password.getAttribute("type")).toBe("password")
-      expect(await field(page, "username").getAttribute("type")).toBe("text")
       await password.fill("long enough value")
       await page.getByRole("button", { name: "Show password" }).click()
       expect(await password.getAttribute("type")).toBe("text")
@@ -127,6 +272,10 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
 
   it("I2: works with the keyboard alone: Tab through the form, Enter submits", async () => {
     await withPage(tokenPage(), async (page, server) => {
+      await page.keyboard.press("Tab")
+      expect(await page.evaluate(() => document.activeElement?.getAttribute("type"))).toBe(
+        "checkbox",
+      )
       await page.keyboard.press("Tab")
       expect(await page.evaluate(() => document.activeElement?.getAttribute("type"))).toBe(
         "password",
@@ -141,33 +290,45 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       await page.keyboard.press("Enter")
       await page.getByRole("heading", { name: "Stored" }).waitFor()
       expect(await page.evaluate(() => document.activeElement?.textContent)).toBe("Stored")
-      expect(JSON.parse(server.posts[0]!.body)).toEqual({
-        fields: { value: "typed with keys only" },
+      expect(JSON.parse(server.posts[0]!.body).fields).toEqual({
+        value: { value: "typed with keys only", sensitive: true },
       })
     })
   })
 
-  it("I2: 400 marks the field, 503 keeps the values for a retry, a malformed reply fails safe", async () => {
+  it("I2: 400 marks the field, 503 keeps the values for a retry; both authenticated", async () => {
     await withPage(tokenPage(), async (page, server) => {
       server.respondWith(
         { status: 400, body: { error: "invalid", fields: { value: "too_long" } } },
         { status: 503, body: { error: "unavailable" } },
-        { status: 200, body: undefined, raw: "<html>proxy error</html>" },
         { status: 200, body: { status: "stored" } },
       )
       await field(page, "value").fill("long enough value")
       await store(page).click()
-      await page.getByRole("alert").getByText("Some values weren't accepted").waitFor()
+      await alert(page).getByText("Some values weren't accepted").waitFor()
       await page.getByText("This value is too long.").waitFor()
       await field(page, "value").fill("a shorter value")
       await store(page).click()
-      await page.getByRole("alert").getByText("couldn't take the secret").waitFor()
+      await alert(page).getByText("couldn't take the secret").waitFor()
       expect(await field(page, "value").inputValue()).toBe("a shorter value")
       await store(page).click()
-      await page.getByRole("alert").getByText("Couldn't reach secrets").waitFor()
-      await store(page).click()
       await page.getByRole("heading", { name: "Stored" }).waitFor()
-      expect(server.posts).toHaveLength(4)
+      expect(server.posts).toHaveLength(3)
+      expect(server.hellos).toHaveLength(3)
+    })
+  })
+
+  it("I10: an unauthenticated rejection is not trusted (could be a different server)", async () => {
+    await withPage(tokenPage(), async (page, server) => {
+      server.respondWith({
+        status: 400,
+        body: { error: "invalid", fields: { value: "too_long" } },
+        proof: "wrong",
+      })
+      await field(page, "value").fill("long enough value")
+      await store(page).click()
+      await alert(page).getByText("Your values were sent, but secrets didn't confirm").waitFor()
+      expect(await page.getByText("This value is too long.").count()).toBe(0)
     })
   })
 
@@ -177,6 +338,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       await field(page, "value").fill("long enough value")
       await store(page).click()
       await page.getByRole("heading", { name: "This request is no longer valid" }).waitFor()
+      await page.getByText("Nothing from this page was stored", { exact: false }).waitFor()
       expect(await page.locator("input").count()).toBe(0)
     })
   })
@@ -196,7 +358,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       "<script>alert(1)</script>",
       '<img src=x onerror="alert(1)">',
       "javascript:alert(1)",
-      "‮evil‬",
+      "\u202Eevil\u202C",
       "y".repeat(100_000),
     ].join(" ")
     await withPage(tokenPage({ reason }), async (page) => {
@@ -204,8 +366,8 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       const text = (await quote.textContent()) ?? ""
       expect(text.startsWith('<script>alert(1)</script> <img src=x onerror="alert(1)">')).toBe(true)
       expect(text).toContain("javascript:alert(1)")
-      expect(text).toContain("�evil�")
-      expect(text).not.toMatch(/[‪-‮]/)
+      expect(text).toContain("\uFFFDevil\uFFFD")
+      expect(text).not.toMatch(/[\u202A-\u202E]/)
       expect(text.length).toBeLessThan(1100)
       expect(await page.getByText("(Shortened for display.)").isVisible()).toBe(true)
       expect(await page.locator("#app img, #app a, #app iframe").count()).toBe(0)
@@ -222,7 +384,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
     })
   })
 
-  it("I2: pagehide drops typed values from the form", async () => {
+  it("I9: pagehide drops typed values from the form", async () => {
     const canary = makeCanary()
     await withPage(tokenPage(), async (page) => {
       await field(page, "value").fill(canary)
@@ -234,12 +396,29 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
     })
   })
 
-  it("I2: cancel stores nothing", async () => {
-    await withPage(tokenPage(), async (page, server) => {
+  it("I9: switching away (visibilitychange) keeps the values, so the user can copy from their password manager", async () => {
+    await withPage(tokenPage(), async (page) => {
       await field(page, "value").fill("long enough value")
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" })
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+      expect(await field(page, "value").inputValue()).toBe("long enough value")
+    })
+  })
+
+  it("I1: cancel ends the session on the server and sends no value", async () => {
+    await withPage(tokenPage(), async (page, server) => {
+      const canary = makeCanary()
+      await field(page, "value").fill(canary)
       await page.getByRole("button", { name: "Cancel" }).click()
       await page.getByRole("heading", { name: "Cancelled" }).waitFor()
       expect(server.posts).toEqual([])
+      expect(server.hellos).toEqual([])
+      expect(server.cancels).toHaveLength(1)
+      expect(server.cancels[0]!.url).toBe("/s/tok1/cancel")
+      expect(Object.keys(JSON.parse(server.cancels[0]!.body))).toEqual(["challenge"])
+      expect(scanForLeaks(server.cancels[0]!.body)).toEqual([])
     })
   })
 

@@ -1,11 +1,11 @@
 import { Option } from "effect"
 import { describe, expect, it } from "vitest"
 import { INTAKE_META_KEY, sessionFromToolResult } from "./mcp/contract.ts"
-import { decodeSession, outcomeFromBody, outcomeFromHttp } from "./session.ts"
+import { decodeSession, outcomeFromBody } from "./session.ts"
 
 const session = {
   name: "GITHUB_TOKEN",
-  fields: [{ name: "value", sensitive: true }],
+  fields: ["value"],
   reason: "r",
   expiresAt: 1,
   overwrite: false,
@@ -17,12 +17,11 @@ describe("session decoding", () => {
     for (const bad of [
       { ...session, name: "1abc" },
       { ...session, name: "a b" },
-      { ...session, fields: [{ name: "Value", sensitive: true }] },
+      { ...session, fields: ["Value"] },
+      // S5: the agent cannot say whether a field is sensitive.
+      { ...session, fields: [{ name: "value", sensitive: false }] },
       { ...session, fields: [] },
-      {
-        ...session,
-        fields: Array.from({ length: 17 }, (_, i) => ({ name: `f${i}`, sensitive: true })),
-      },
+      { ...session, fields: Array.from({ length: 17 }, (_, i) => `f${i}`) },
       { ...session, fields: [session.fields[0], session.fields[0]] },
       { ...session, expiresAt: Number.NaN },
       { ...session, overwrite: "yes" },
@@ -51,26 +50,27 @@ describe("session decoding", () => {
   })
 })
 
-describe("submit outcomes", () => {
-  it("maps every documented localhost response", () => {
-    expect(outcomeFromHttp(200, { status: "stored" })._tag).toBe("Stored")
-    expect(outcomeFromHttp(400, { error: "invalid", fields: { value: "too_short" } })).toEqual({
+describe("submit outcomes (MCP App structuredContent)", () => {
+  it("maps every documented secret_submit result", () => {
+    expect(outcomeFromBody({ status: "stored" })._tag).toBe("Stored")
+    expect(outcomeFromBody({ error: "invalid", fields: { value: "too_short" } })).toEqual({
       _tag: "Rejected",
       fields: { value: "too_short" },
     })
-    expect(outcomeFromHttp(404, { error: "gone" })._tag).toBe("Gone")
-    expect(outcomeFromHttp(409, { error: "exists" })._tag).toBe("Exists")
-    expect(outcomeFromHttp(503, { error: "unavailable" })._tag).toBe("Unavailable")
+    expect(
+      outcomeFromBody({ error: "invalid", fields: { value: "invalid_characters" } })._tag,
+    ).toBe("Rejected")
+    expect(outcomeFromBody({ error: "gone" })._tag).toBe("Gone")
+    expect(outcomeFromBody({ error: "exists" })._tag).toBe("Exists")
+    expect(outcomeFromBody({ error: "unavailable" })._tag).toBe("Unavailable")
   })
 
-  it("anything else is Failed: mismatched status, unknown shapes, unknown problems", () => {
-    expect(outcomeFromHttp(200, { error: "gone" })._tag).toBe("Failed")
-    expect(outcomeFromHttp(500, { status: "stored" })._tag).toBe("Failed")
-    expect(outcomeFromHttp(200, "stored")._tag).toBe("Failed")
-    expect(outcomeFromHttp(400, { error: "invalid", fields: { value: "weird" } })._tag).toBe(
-      "Failed",
+  it("anything else is Unconfirmed: the values reached the host and may be stored", () => {
+    expect(outcomeFromBody("stored")._tag).toBe("Unconfirmed")
+    expect(outcomeFromBody({ error: "invalid", fields: { value: "weird" } })._tag).toBe(
+      "Unconfirmed",
     )
-    expect(outcomeFromBody(undefined)._tag).toBe("Failed")
-    expect(outcomeFromBody({ status: "stored" })._tag).toBe("Stored")
+    expect(outcomeFromBody(undefined)._tag).toBe("Unconfirmed")
+    expect(outcomeFromBody({ status: "ok" })._tag).toBe("Unconfirmed")
   })
 })

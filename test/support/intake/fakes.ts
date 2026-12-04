@@ -6,7 +6,8 @@
  *   SHA-256 digests (`storedDigests`), so a test that prints its state cannot
  *   leak a canary.
  * - `testPage`: a minimal `IntakePage` that escapes what it interpolates and
- *   uses the CSP nonce on its inline style and script.
+ *   uses the CSP nonce on its inline style and script. It does not submit;
+ *   the black-box suite drives the HTTP contract with raw requests.
  */
 import { createHash } from "node:crypto"
 import { Effect, Layer, Redacted } from "effect"
@@ -101,18 +102,17 @@ export const renderTestPage = (input: IntakePageInput): string => {
   const fields = input.fields
     .map(
       (f) =>
-        `<label>${escapeHtml(f.name)} <input name="${escapeHtml(f.name)}" type="${
-          f.sensitive ? "password" : "text"
-        }"></label>`,
+        `<label>${escapeHtml(f)} <input type="password"></label> <label><input type="checkbox" checked> Secret</label>`,
     )
     .join("\n")
+  // Not the real page (see src/ui): no submit logic, and the page key is not embedded.
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Store ${escapeHtml(input.name)}</title>
 <style nonce="${input.nonce}">body{font-family:sans-serif}</style></head>
 <body><h1>${escapeHtml(input.name)}</h1><p class="reason">${escapeHtml(input.reason)}</p>
 <p>overwrite: ${input.overwrite ? "yes" : "no"}; expires: ${input.expiresAt}</p>
 <form id="f">${fields}<button>Save</button></form>
-<script nonce="${input.nonce}">document.getElementById("f").addEventListener("submit",async(e)=>{e.preventDefault();const fields=Object.fromEntries(new FormData(e.target));await fetch(location.pathname,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({fields})})})</script>
+<script nonce="${input.nonce}">document.getElementById("f").addEventListener("submit",(e)=>e.preventDefault())</script>
 </body></html>`
 }
 

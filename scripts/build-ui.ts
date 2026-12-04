@@ -6,8 +6,17 @@
  *
  * `bun run build`, `check`, `test` and `test:e2e` run it first, so the
  * compiled binary embeds the current documents (it imports the module; there
- * is no file read at runtime) and stale output cannot ship. The module also
- * records a hash of its inputs, which `src/ui/assets.test.ts` checks.
+ * is no file read at runtime). The module also records every file the
+ * bundler read, the Bun version and a hash over all of it (see
+ * `ui-source-hash.ts`), which `src/ui/assets.test.ts` checks, so stale output
+ * fails the unit suite.
+ *
+ * Safety checks here are string matching over the minified bundles: a cheap
+ * first line that catches the obvious spellings (including string literals
+ * split with `+`), not a guarantee. The guarantee is at runtime: the
+ * real-browser tests (`test/support/ui/browser.ts`) fail on any use of
+ * storage, cookies, history state, `window.name` writes, eval/Function or an
+ * unexpected request, and the CSP forbids eval and foreign connections.
  *
  * Output:
  * - LOCAL_SCRIPT / STYLES: inlined by `renderLocalPage` under the server's
@@ -17,12 +26,18 @@
  */
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { join, relative, resolve } from "node:path"
 import { repoRoot, uiSourceHash } from "./ui-source-hash.ts"
 
 const out = join(repoRoot, "src/ui/generated")
 
-const bundle = async (entry: string): Promise<string> => {
+interface Bundle {
+  readonly code: string
+  /** Repo-relative paths of every file the bundler read. */
+  readonly inputs: ReadonlyArray<string>
+}
+
+const bundle = async (entry: string): Promise<Bundle> => {
   const result = await Bun.build({
     entrypoints: [join(repoRoot, entry)],
     target: "browser",
@@ -34,13 +49,25 @@ const bundle = async (entry: string): Promise<string> => {
     minify: true,
     sourcemap: "none",
     define: { "process.env.NODE_ENV": '"production"' },
+    metafile: true,
   })
   if (!result.success || result.outputs.length !== 1) {
     for (const log of result.logs) console.error(log)
     throw new Error(`build-ui: bundling ${entry} failed`)
   }
   const [output] = result.outputs
-  return (await output!.text()).trim()
+  // Typed as a JSON string; Bun 1.4 returns the parsed object.
+  const raw: unknown = result.metafile
+  const meta = (typeof raw === "string" ? JSON.parse(raw) : (raw ?? {})) as {
+    inputs?: Record<string, unknown>
+  }
+  const inputs = Object.keys(meta.inputs ?? {}).map((path) =>
+    relative(repoRoot, resolve(repoRoot, path)),
+  )
+  if (inputs.length === 0 || inputs.some((path) => path.startsWith(".."))) {
+    throw new Error(`build-ui: unexpected bundle inputs for ${entry}`)
+  }
+  return { code: (await output!.text()).trim(), inputs }
 }
 
 /** Inline `<script>`/`<style>` text must not be able to close its element early. */
@@ -50,16 +77,27 @@ const assertInlineSafe = (label: string, text: string, tag: "script" | "style") 
   }
 }
 
-/** Patterns that would need 'unsafe-eval' or that suggest network use. */
+/**
+ * Patterns that would need 'unsafe-eval', touch storage or navigation state,
+ * or write `window.name`. String literals joined with `+` are joined first,
+ * so `"ev"+"al"` counts as `eval`. Self-contained, plain JS in the body
+ * (the red-team suite extracts and runs it).
+ */
 const assertNoEval = (label: string, text: string) => {
-  for (const pattern of [
-    /\beval\(/,
-    /\bnew Function\(/,
-    /\bimportScripts\(/,
-    /sessionStorage|localStorage|indexedDB|document\.cookie/,
+  const joined = text.replace(/(["'`])\s*\+\s*\1/g, "")
+  const patterns = [
+    /\beval\b/,
+    /\bFunction\s*\(/,
+    /\bimportScripts\b/,
+    /\b(localStorage|sessionStorage|indexedDB|openDatabase|caches|cookieStore)\b/,
+    /\bcookie\b/i,
+    /\bnavigator\s*\.\s*storage\b/,
+    /\b(pushState|replaceState)\b/,
+    /\b(window|self|globalThis|top|parent|frames)\s*(\.\s*name|\[\s*["'`]name["'`]\s*\])\s*=(?!=)/,
     /effect\/ui\/devtools|effect\/ui\/hot/,
-  ]) {
-    if (pattern.test(text)) throw new Error(`build-ui: ${label} contains ${pattern}`)
+  ]
+  for (const pattern of patterns) {
+    if (pattern.test(joined)) throw new Error(`build-ui: ${label} contains ${pattern}`)
   }
 }
 
@@ -75,13 +113,18 @@ const main = async () => {
     .trim()
   assertInlineSafe("styles.css", styles, "style")
 
-  const local = await bundle("src/ui/local/main.ts")
+  const localBundle = await bundle("src/ui/local/main.ts")
+  const local = localBundle.code
   assertInlineSafe("local bundle", local, "script")
   assertNoEval("local bundle", local)
 
-  const app = await bundle("src/ui/mcp/main.ts")
+  const appBundle = await bundle("src/ui/mcp/main.ts")
+  const app = appBundle.code
   assertInlineSafe("MCP App bundle", app, "script")
   assertNoEval("MCP App bundle", app)
+  if (/\bfetch\b|\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b|\bsendBeacon\b/.test(app)) {
+    throw new Error("build-ui: the MCP App bundle must not make requests of its own")
+  }
 
   // The host applies its own CSP (SEP-1865); this one only narrows it.
   const appCsp = [
@@ -110,7 +153,7 @@ const main = async () => {
     "</head>",
     "<body>",
     '<div id="app"><main class="intake"><section class="outcome outcome-neutral" role="status">',
-    "<h2>Waiting for the request…</h2>",
+    "<h2>Waiting for the request\u2026</h2>",
     "<p>The form appears once the agent's request arrives.</p>",
     "</section></main></div>",
     `<script>${app}</script>`,
@@ -119,10 +162,13 @@ const main = async () => {
     "",
   ].join("\n")
 
-  const hash = uiSourceHash()
+  const bundled = [...new Set([...localBundle.inputs, ...appBundle.inputs])].sort()
+  const hash = uiSourceHash(bundled, Bun.version)
   const module = [
     "// GENERATED by scripts/build-ui.ts. Do not edit; do not commit.",
     `export const SOURCE_HASH = ${JSON.stringify(hash)}`,
+    `export const BUN_VERSION = ${JSON.stringify(Bun.version)}`,
+    `export const BUNDLED_FILES: ReadonlyArray<string> = ${JSON.stringify(bundled)}`,
     `export const STYLES = ${JSON.stringify(styles)}`,
     `export const LOCAL_SCRIPT = ${JSON.stringify(local)}`,
     `export const MCP_APP_HTML = ${JSON.stringify(appHtml)}`,

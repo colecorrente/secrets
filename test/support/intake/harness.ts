@@ -4,9 +4,12 @@
  * for the leak scan.
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
+import { Redacted } from "effect"
+import { type ProofPurpose, type ProofResult, prove } from "../../../src/intake/proof.ts"
 import { bunExecutable } from "../e2e/harness.ts"
 import type { SinkMode, StoredDigest } from "./fakes.ts"
 
@@ -17,7 +20,12 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", ".."
 
 export interface SessionSpec {
   readonly name: string
-  readonly fields: ReadonlyArray<{ readonly name: string; readonly sensitive: boolean }>
+  /**
+   * The agent sends the names only. `sensitive` is what the simulated user
+   * chooses in the form ("Secret" ticked or not); `submitBody` sends it with
+   * each value. Default: secret.
+   */
+  readonly fields: ReadonlyArray<{ readonly name: string; readonly sensitive?: boolean }>
   readonly reason?: string
   readonly overwrite?: boolean
   readonly ttlMs?: number
@@ -30,11 +38,54 @@ export interface CreatedSession {
   readonly port: number
   /** `/s/<token>` */
   readonly path: string
+  /** The page key the real page would embed (base64url), to verify proofs (I10). */
+  readonly pageKey: string
+  /** The simulated user's "Secret" choice per field (from the spec). */
+  readonly choices: Readonly<Record<string, boolean>>
 }
+
+/** A fresh page challenge: 32 random bytes, unpadded base64url. */
+export const challenge = (): string => randomBytes(32).toString("base64url")
+
+/**
+ * A submit body. A string value becomes `{ value, sensitive: <user's choice> }`;
+ * anything else is sent as given (to test malformed entries).
+ */
+export const submitBody = (
+  s: Pick<CreatedSession, "choices">,
+  fields: Record<string, unknown>,
+  withChallenge: string = challenge(),
+): string =>
+  JSON.stringify({
+    challenge: withChallenge,
+    fields: Object.fromEntries(
+      Object.entries(fields).map(([name, value]) => [
+        name,
+        typeof value === "string" ? { value, sensitive: s.choices[name] ?? true } : value,
+      ]),
+    ),
+  })
+
+/** Whether `proof` is the server's proof for this purpose, challenge and result (I10). */
+export const verifyProof = (
+  s: Pick<CreatedSession, "pageKey">,
+  purpose: ProofPurpose,
+  withChallenge: string,
+  result: ProofResult,
+  proof: unknown,
+): boolean =>
+  typeof proof === "string" &&
+  proof ===
+    prove(
+      Redacted.make(new Uint8Array(Buffer.from(s.pageKey, "base64url"))),
+      purpose,
+      withChallenge,
+      result,
+    )
 
 export type ServerStatus =
   | { readonly running: false }
-  | { readonly running: true; readonly port: number; readonly sessions: number }
+  | { readonly running: true; readonly port: number; readonly until: number }
 
 export interface IntakeTarget {
   readonly runtime: Runtime
@@ -50,12 +101,23 @@ export interface IntakeTarget {
   close(): Promise<void>
 }
 
-export const startTarget = async (runtime: Runtime): Promise<IntakeTarget> => {
+/**
+ * Starts the launcher. `page: "real"` serves the real page (`renderLocalPage`)
+ * instead of the minimal test page, for real-browser tests.
+ */
+export const startTarget = async (
+  runtime: Runtime,
+  options: { readonly page?: "test" | "real" } = {},
+): Promise<IntakeTarget> => {
   const command = runtime === "bun" ? bunExecutable() : process.execPath
   const child: ChildProcessWithoutNullStreams = spawn(command, [LAUNCHER], {
     cwd: REPO_ROOT,
     stdio: ["pipe", "pipe", "pipe"],
-    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: process.env.HOME ?? "",
+      ...(options.page === "real" ? { INTAKE_LAUNCHER_PAGE: "real" } : {}),
+    },
   })
   const stderr: Array<Buffer> = []
   child.stderr.on("data", (d: Buffer) => stderr.push(d))
@@ -87,7 +149,11 @@ export const startTarget = async (runtime: Runtime): Promise<IntakeTarget> => {
   return {
     runtime,
     create: async (spec) => {
-      const reply = await call("create", { reason: "test", ...spec })
+      const reply = await call("create", {
+        reason: "test",
+        ...spec,
+        fields: spec.fields.map((f) => f.name),
+      })
       const url = new URL(reply.url as string)
       return {
         session: reply.session as number,
@@ -95,6 +161,8 @@ export const startTarget = async (runtime: Runtime): Promise<IntakeTarget> => {
         token: reply.token as string,
         port: Number(url.port),
         path: url.pathname,
+        pageKey: reply.pageKey as string,
+        choices: Object.fromEntries(spec.fields.map((f) => [f.name, f.sensitive ?? true])),
       }
     },
     outcome: async (session) => (await call("outcome", { session })).outcome as string,

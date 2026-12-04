@@ -1,5 +1,5 @@
 /**
- * Session tokens and CSP nonces (I1).
+ * Session tokens, page keys and CSP nonces (I1, I10).
  *
  * A token is 32 bytes (256 bits) from the platform CSPRNG
  * (`crypto.getRandomValues` via `SecureRandom.layerWebCrypto`, which is wired
@@ -12,7 +12,7 @@
  * token the candidate shares; the final check is `timingSafeEqual` on digests.
  */
 import { createHash, timingSafeEqual } from "node:crypto"
-import { Effect } from "effect"
+import { Effect, Redacted } from "effect"
 import { SecureRandom } from "effect/crypto"
 
 export const TOKEN_BYTES = 32
@@ -33,6 +33,12 @@ export const makeToken: Effect.Effect<string> = Effect.map(randomBytes(TOKEN_BYT
 
 /** A fresh CSP nonce (128 bits), for one response. */
 export const makeNonce: Effect.Effect<string> = Effect.map(randomBytes(16), base64url)
+
+/** A fresh page key (256 bits) for one session's page authentication (see `proof.ts`). */
+export const makePageKey: Effect.Effect<Redacted.Redacted<Uint8Array>> = Effect.map(
+  randomBytes(32),
+  (bytes) => Redacted.make(bytes, { label: "intake-page-key" }),
+)
 
 /** SHA-256 of a candidate token. Non-strings and oversized input hash a fixed dummy. */
 export const digestToken = (candidate: unknown): Buffer => {

@@ -4,11 +4,13 @@ import { jsonForHtml, LocalPageError } from "./page.ts"
 import { decodeSession } from "./session.ts"
 
 const NONCE = "q0m1T3Z2bW9yZXJhbmRvbWJ5dGVz"
+const KEY = "k".repeat(42) + "Q"
 
 const input = {
   nonce: NONCE,
+  pageKey: KEY,
   name: "GITHUB_TOKEN",
-  fields: [{ name: "value", sensitive: true }],
+  fields: ["value"],
   reason: "Deploy",
   expiresAt: 1_800_000_000_000,
   overwrite: false,
@@ -47,15 +49,10 @@ describe("renderLocalPage", () => {
     }
     expect(() => renderLocalPage({ ...input, name: "<script>" })).toThrow(LocalPageError)
     expect(() => renderLocalPage({ ...input, fields: [] })).toThrow(LocalPageError)
-    expect(() =>
-      renderLocalPage({
-        ...input,
-        fields: [
-          { name: "a", sensitive: true },
-          { name: "a", sensitive: false },
-        ],
-      }),
-    ).toThrow(LocalPageError)
+    expect(() => renderLocalPage({ ...input, fields: ["a", "a"] })).toThrow(LocalPageError)
+    for (const pageKey of ["", "short", `${KEY}=`, `${KEY.slice(1)}"`, `${KEY}x`]) {
+      expect(() => renderLocalPage({ ...input, pageKey })).toThrow(LocalPageError)
+    }
     try {
       renderLocalPage({ ...input, name: "<script>secret" })
     } catch (error) {
@@ -66,6 +63,14 @@ describe("renderLocalPage", () => {
   it("I5: the page holds no token and posts to its own URL", () => {
     const html = renderLocalPage(input)
     expect(html).not.toMatch(/\/s\//)
+  })
+
+  it("I10: the page key is only in the JSON data block (which the script removes after reading)", () => {
+    const html = renderLocalPage(input)
+    expect(html.split(KEY)).toHaveLength(2)
+    expect(sessionJson(html)).toMatchObject({ pageKey: KEY })
+    const withoutBlock = html.replace(/<script type="application\/json"[^>]*>[^<]*<\/script>/, "")
+    expect(withoutBlock).not.toContain(KEY)
   })
 
   it("I2: a hostile reason stays inside the JSON data block and round-trips exactly", () => {
@@ -81,7 +86,8 @@ describe("renderLocalPage", () => {
       expect([...html.matchAll(/<script\b/g)].length).toBe(2)
       expect(html).not.toContain("<img")
       expect(html).not.toContain("<!--")
-      const parsed = sessionJson(html)
+      const { pageKey, ...parsed } = sessionJson(html) as Record<string, unknown>
+      expect(pageKey).toBe(KEY)
       expect(decodeSession(parsed)).toMatchObject({ _tag: "Some", value: { reason } })
     }
   })

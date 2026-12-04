@@ -1,7 +1,16 @@
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { describe, expect, it } from "vitest"
 import { uiSourceHash } from "../../scripts/ui-source-hash.ts"
-import { LOCAL_SCRIPT, MCP_APP_HTML, SOURCE_HASH, STYLES } from "./generated/assets.ts"
+import { bunExecutable } from "../../test/support/e2e/harness.ts"
+import {
+  BUN_VERSION,
+  BUNDLED_FILES,
+  LOCAL_SCRIPT,
+  MCP_APP_HTML,
+  SOURCE_HASH,
+  STYLES,
+} from "./generated/assets.ts"
 import {
   INTAKE_APP_MIME_TYPE,
   INTAKE_APP_URI,
@@ -14,8 +23,15 @@ import {
 const sha256 = (text: string) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`
 
 describe("built UI documents", () => {
-  it("are fresh: built from the current sources (run `bun run build:ui`)", () => {
-    expect(SOURCE_HASH).toBe(uiSourceHash())
+  it("are fresh: built from the current sources, dependencies and Bun (run `bun run build:ui`)", () => {
+    // Every file the bundler read, including each node_modules file, plus all
+    // of src/ui and src/domain, the build scripts, package.json and bun.lock.
+    expect(BUNDLED_FILES.some((f) => f.startsWith("node_modules/effect/"))).toBe(true)
+    expect(BUNDLED_FILES).toContain("src/ui/local/main.ts")
+    expect(BUNDLED_FILES).toContain("src/ui/mcp/main.ts")
+    expect(SOURCE_HASH).toBe(uiSourceHash(BUNDLED_FILES, BUN_VERSION))
+    const bun = execFileSync(bunExecutable(), ["--version"], { encoding: "utf8" }).trim()
+    expect(BUN_VERSION).toBe(bun)
   })
 
   it("I4: the MCP App's own CSP allows exactly its one script and one style, and no network", () => {
@@ -47,13 +63,16 @@ describe("built UI documents", () => {
     expect(secretSubmitToolMeta.ui.visibility).toEqual(["app"])
   })
 
-  it("the bundles use no eval and make no request but the page's own submit", () => {
+  it("the bundles use no eval and make no request but the page's own (a first line; the browser tests are the guarantee)", () => {
     for (const code of [LOCAL_SCRIPT, MCP_APP_HTML]) {
-      expect(code).not.toMatch(/\beval\(|new Function\(/)
-      expect(code).not.toMatch(/localStorage|sessionStorage|document\.cookie|indexedDB/)
-      expect(code).not.toMatch(/history\.(push|replace)State/)
-      expect(code).not.toMatch(/sendBeacon|XMLHttpRequest|WebSocket|EventSource/)
+      const joined = code.replace(/(["'`])\s*\+\s*\1/g, "")
+      expect(joined).not.toMatch(/\beval\b|\bFunction\s*\(/)
+      expect(joined).not.toMatch(
+        /localStorage|sessionStorage|\bcookie|indexedDB|\bcaches\b|navigator\.storage|openDatabase/,
+      )
+      expect(joined).not.toMatch(/pushState|replaceState|window\.name\s*=/)
+      expect(joined).not.toMatch(/sendBeacon|XMLHttpRequest|WebSocket|EventSource|importScripts/)
     }
-    expect(MCP_APP_HTML).not.toMatch(/\bfetch\(/)
+    expect(MCP_APP_HTML).not.toMatch(/\bfetch\b/)
   })
 })
