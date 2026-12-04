@@ -112,7 +112,7 @@ export interface RunInput {
 export interface FreezeOptions {
   /** Used when the agent gives no `cwd`. Must be absolute. */
   readonly defaultCwd: string
-  /** The provider's credential variables (X3); refused as targets. */
+  /** The provider's reserved variables (X3, all of `OP_*`); refused as targets. */
   readonly providerEnvDenylist: ReadonlyArray<EnvNamePattern>
   /**
    * X7: the user's extra pass-through names that are set in the server's

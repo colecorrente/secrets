@@ -4,7 +4,7 @@ How `secrets` works, end to end, and why it is built the way it is. This is
 the reference for finding a behaviour in the code and predicting what happens
 for a given request.
 
-It complements two other documents and does not repeat them:
+It complements the other documents and does not repeat them:
 
 - [`README.md`](../README.md): install, setup, usage, configuration and the
   user-facing limits.
@@ -12,6 +12,10 @@ It complements two other documents and does not repeat them:
   numbered invariants (S\*, C\*, X\*, P\*, I\*) with their proofs. This
   document refers to invariants by ID where a design choice exists to uphold
   one.
+- [`docs/testing.md`](testing.md): the test projects, harnesses and how to
+  write a test.
+- [`docs/effect-notes.md`](effect-notes.md): verified facts about the Effect
+  and Bun APIs the code relies on.
 
 Code is cited as `src/path/file.ts` plus a symbol name. Line numbers are
 deliberately not used.
@@ -113,7 +117,7 @@ tool result or error (S7), any subprocess's argv (S6), any file the server
 writes (S6), the approval prompt (C3), or the model's context. The approved
 command's *output* is masked before it leaves the process (S2), which is a
 safety net for accidents and not a boundary: see
-[What this does not protect](security.md#what-this-does-not-protect-state-these-plainly-in-user-docs).
+[What this does not protect](security.md#what-this-does-not-protect).
 
 ## 2. Architecture
 
@@ -418,7 +422,14 @@ and the guard's post-run sweep runs (it is uninterruptible); pending intake
 sessions end as `cancelled`; the localhost listener closes. `startup.ts`
 forces an exit 10 seconds after a fatal shutdown starts in case a finalizer
 hangs. `SIGKILL` cannot be handled: children then survive, as security.md
-states.
+states. `PR_SET_PDEATHSIG` would not help: it must be set in the child between
+fork and exec, which Bun's spawn cannot do, and it would cover only the direct
+child, not what that child forks.
+
+Signals deliberately not handled are listed at `SHUTDOWN_SIGNALS` in
+`startup.ts`. In particular, Bun on Linux installs its own handlers for
+`SIGPWR` and `SIGSYS` (visible in `SigCgt` of `/proc/<pid>/status`), so the
+server must never register for them.
 
 ## 4. `run`, step by step
 
@@ -574,6 +585,16 @@ construction is what makes it hard to forge from inside a request:
   names that will pass through, with the warning that they are not masked.
 - **No value, ever.** Only names and references.
 
+`SECRETS_PASS_ENV` names appear in the prose, not in the fence. They are the
+user's own validated names (`[A-Za-z0-9_]`); one with a leading `_` may render
+as emphasis in a Markdown client.
+
+When changing the prompt, put nothing new inside the fence: the e2e and
+red-team parsers (`test/support/e2e/prompt.ts`) fix its structure (`COMMAND`,
+the arguments, `WORKING DIRECTORY`, `SECRETS`, `TIMEOUT`), and an e2e test
+asserts that the only backticks in the prompt are the two fence lines, so the
+fixed text uses none.
+
 The reply is decided by `decide` in `src/approval/Approval.ts`. The form has
 one boolean, `approve`, with `default: false`, so a client that auto-accepts
 with defaults cannot approve. Only `action: "accept"` with content exactly
@@ -662,7 +683,7 @@ injected value in a command's output with `[secret:LABEL]`, where the label
 is the reference (`NAME` or `NAME.field`). It is a safety net against
 accidental prints, not a defence against a command that wants to leak: the
 list of what it misses is in
-[security.md](security.md#what-this-does-not-protect-state-these-plainly-in-user-docs).
+[security.md](security.md#what-this-does-not-protect).
 
 ### 5.1 Which forms are searched
 
@@ -807,6 +828,16 @@ for the yes/no overwrite approval.
    approved.
 6. Present the session: `presentApp` or `presentUrl` (below).
 
+The result's `status` is one of `stored`, `pending`, `declined`, `cancelled`,
+`expired` or `exists`, with the name and field names and, while pending,
+`expiresAt`. A refused overwrite (step 4) is a non-error result that creates
+nothing: `declined` for a decline or `approve: false`, `cancelled`, `expired`
+for the approval timeout, and `exists` for an invalid reply or a failure; a
+client without form elicitation gets an error saying the secret exists and
+this client cannot ask to replace it. Every text the model gets
+(`src/mcp/intake/messages.ts`) says whether anything was stored and that it
+must never ask for a value in chat.
+
 ### 6.2 MCP App channel
 
 ```mermaid
@@ -853,7 +884,11 @@ sequenceDiagram
   hide it from the model. It also requires the token, since a host might not
   enforce visibility. Its arguments are parsed by hand (`parseSubmitArgs`);
   every malformed shape gets one fixed answer, and unknown, used, expired and
-  cancelled tokens are indistinguishable (I5).
+  cancelled tokens are indistinguishable (I5). Its `structuredContent` is
+  `{status: "stored"}`, `{status: "cancelled"}`, `{error: "invalid", fields}`
+  or `{error: "gone" | "exists" | "unavailable"}`: the localhost answers
+  without a proof, since the App talks through the host, not HTTP. The form
+  shows anything else, and any transport error, as sent but not confirmed.
 - The App never makes requests of its own; everything goes through the host
   by `postMessage`. Its document carries a `<meta>` CSP that allows exactly
   its one script and one style by hash and `connect-src 'none'`
@@ -1104,9 +1139,13 @@ compiled binary embeds both documents and reads no file at runtime. The build
 refuses bundles that could close their inline element early, that mention
 `eval`, storage, cookies, history state or `window.name` writes, or (for the
 App) that make requests of their own. It also records a hash over every input
-file and the Bun version (`scripts/ui-source-hash.ts`); the unit suite
-(`src/ui/assets.test.ts`) and the release build fail on stale output. Every
-package script that needs the documents runs `build:ui` first.
+file and the Bun version (`scripts/ui-source-hash.ts`: every bundled file,
+`node_modules` included, all of `src/ui` and `src/domain`, the build scripts,
+`package.json` and `bun.lock`); the integration test
+`src/ui/assets.bun.test.ts` and the release build fail on stale output. Every
+package script that needs the documents runs `build:ui` first. The build's
+string checks are a cheap first line; the guarantee is the browser tests'
+runtime guards (I9).
 
 ## 7. The provider abstraction
 
@@ -1124,7 +1163,10 @@ package script that needs the documents runs `build:ui` first.
 
 Every provider re-validates its inputs at the boundary (`checkName`,
 `checkRef`, `checkPutFields`), because a branded type can be forged with a
-cast (P2, P3). Errors carry fixed text and validated names only.
+cast (P2, P3), and fails with `InvalidInput` before touching its backend.
+`put` also refuses no fields, duplicate field names and empty values. It does
+not enforce S5's minimum length; intake and `run` do. Errors carry fixed text
+and validated names only.
 
 The contract every provider must meet is executable: `test/support/provider-contract.ts`
 is one suite run against the in-memory provider, 1Password through a fake
@@ -1143,9 +1185,13 @@ hostile input is rejected before any call (P2, P3).
   title make the name unusable: `resolve` and `put` fail with
   `SecretAmbiguous` (P5); `list` shows the first and logs a warning.
 - **A field is a field label.** `NAME.field` looks up the field labelled
-  exactly `field`. `NAME` means the field `value`; on an API Credential or
-  Password item without a `value` field it falls back to the category's
-  primary secret (`credential`, `password`; `labelsToTry`).
+  exactly `field` (case-sensitive). Empty fields do not count; no match is
+  `FieldNotFound`, two non-empty matches are `SecretAmbiguous`. `NAME` means
+  the field `value`; on an API Credential or Password item without a `value`
+  field it falls back to the category's primary secret (`credential`,
+  `password`; `labelsToTry`). A Login has no primary: `NAME` alone is
+  `FieldNotFound`, so use `NAME.password`. Fields whose label is not a valid
+  field name (such as the built-in `notesPlain`) cannot be referenced.
 - **Sensitivity** comes from the field type: `STRING`, `EMAIL`, `URL`,
   `PHONE`, `DATE`, `MONTH_YEAR`, `MENU`, `ADDRESS` and `REFERENCE` are not
   sensitive; every other type, including unknown ones, is (fail closed).
@@ -1158,12 +1204,19 @@ hostile input is rejected before any call (P2, P3).
 - **Creating.** `categoryForShape` picks the category: `username` (text) plus
   `password` (concealed) is a Login; a single concealed `value` is an API
   Credential using its built-in `credential` field; anything else is a Secure
-  Note with custom fields. The item is sent as a JSON template on stdin to
-  `op item create -`, with the tags in `--tags`.
+  Note with custom fields labelled by name (its only built-in, `notesPlain`,
+  is not a valid field name, so labels cannot collide). A field uses a
+  category's built-in only when its sensitivity matches the built-in's native
+  type. Field types are `CONCEALED` when sensitive, else `STRING`. The item is
+  sent as a JSON template on stdin to `op item create -`, with one hint tag
+  per field in `--tags`.
 - **Overwriting** (I6) edits the existing item in place
-  (`op item edit <id>` with the template on stdin), so 1Password keeps the
-  previous version in its history. The template replaces the item's fields,
-  so fields the form did not ask for are removed; non-hint tags are kept.
+  (`op item edit <id>` with a full template on stdin), so the item keeps its
+  ID and category and 1Password keeps the previous version in its history.
+  The template replaces the item's fields, so fields the form did not ask for
+  are removed; on a Login overwritten with a single `value`, the username and
+  password built-ins remain, empty. The user's own tags are kept, except tags
+  containing a comma, which cannot go through `--tags` and are dropped.
 
 Which `op` calls are made:
 
@@ -1200,6 +1253,12 @@ template (S6).
   (`decodeJson` maps any failure to "unexpected output from the 1Password
   CLI"), because a `SchemaError` can quote its input.
 
+The flags and JSON shapes were taken from the 1Password CLI reference
+(`op item`) and the types of the official `@1password/op-js` package (`Item`,
+`Field`, `ListAccount`, `OutputCategory`, `ResponseFieldType`); the reference
+pages do not document output shapes. The fake `op` the tests use follows the
+same sources ([testing.md](testing.md#the-fake-op)).
+
 ### 7.3 Adding another password manager
 
 What a new provider needs, judging from the seams in the code:
@@ -1221,6 +1280,31 @@ What a new provider needs, judging from the seams in the code:
 
 Since there is deliberately no setting that selects the provider (P4), adding
 a second one also means deciding how a user chooses it.
+
+### 7.4 Unverified against a real `op`
+
+Nothing here has run against a real `op` yet ([security.md, Known
+gaps](security.md#known-gaps-in-the-proof)). These are the assumptions to
+check first with the live run ([testing.md](testing.md#the-live-run-against-a-real-op)):
+
+- `--` before positionals, including `op item create ... -- -`. The CLI
+  reference gives `op item create [ - ] [ <assignment>... ]` (the piped
+  template with `-` as the first argument) and
+  `op item edit { <itemName> | <itemID> | <shareLink> } [ <assignment> ... ]`,
+  which takes no `-` and reads piped input directly
+  (`cat x.json | op item edit item`). The provider and the fake match: the
+  fake refuses `item edit <id> -` as an assignment.
+- `op item edit <id>` reading a JSON template from piped stdin, replacing the
+  item's fields with the template's, and keeping the category as given.
+- `op item create` and `op item edit` accepting a template that omits some
+  built-in fields, and custom fields without an `id`; and whether `op` re-adds
+  omitted built-ins (the fake assumes it does, empty).
+- `--fields label=X --format json` including `value` for concealed fields
+  (`--reveal` is passed to be safe), returning an array for several matches,
+  matching labels exactly (case-sensitive), and the missing-field error text
+  (`isn't a field`, from user reports; older versions printed nothing, which
+  is also handled).
+- The stderr wording `classifyStderr` relies on.
 
 ## 8. Cross-cutting concerns
 
@@ -1307,32 +1391,37 @@ differs by runtime is kept behind seams:
 
 ## 9. Testing and verification
 
-`bun run verify` runs, in order: a frozen-lockfile install; `check` (UI
-build, `tsc`, `oxlint`, `oxfmt`); the unit suite; the e2e suite against the
-source entrypoint; the e2e suite against the compiled binary; the release
-tooling tests; the red-team suites, the process ones also against the binary.
+How to run and write tests is in [testing.md](testing.md); this section is the
+overview.
+
+`bun run verify` runs, in order: a frozen-lockfile install; `check` (UI build,
+`tsc`, `oxlint`, `oxfmt`); `bun run build` (the binary); every Vitest project
+(`vitest run`: unit, integration, e2e, the four red-team projects and
+release, the red-team process suite last); and finally the e2e, MCP red-team
+and process red-team projects again against the compiled binary
+(`SECRETS_BIN=dist/secrets`). The projects are defined in `vitest.config.ts`.
 
 | Layer | Where | What it shows |
 |---|---|---|
-| Unit and property | `src/**/*.test.ts` (next to the code), with `fast-check` | Each module's rules: masking against an independent leak scanner as oracle and for every chunking (S2, S3), prompt quoting round trips (C3), session lifecycles under `TestClock` (I1, I7), the dependency rule (`src/layering.test.ts`). |
+| Unit and property | `src/**/*.test.ts` next to the code (project `unit`), with `fast-check` | Each module's rules: masking against an independent leak scanner as oracle and for every chunking (S2, S3), prompt quoting round trips (C3), session lifecycles under `TestClock` (I1, I7), the dependency rule (`src/layering.test.ts`). |
 | Provider contract | `test/support/provider-contract.ts` | One suite for every provider (see [7.1](#71-the-interface)). |
-| End to end | `test/e2e/` with `test/support/e2e/harness.ts` | The real `secrets mcp` (source, or the binary with `SECRETS_BIN`) driven by the official `@modelcontextprotocol/sdk` client over stdio, with a fake `op` first on `PATH`. After every test: no canary in any known encoding on stdout or stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, every scripted elicitation answer was used, and every form-mode elicitation asked only for `approve` (I8). Fixtures that leak on purpose prove the checks can fail. |
-| Real browser | `test/e2e/intake.browser.test.ts`, `test/support/ui/` | Headless Chromium (playwright-core) against the real pages, with runtime guards that fail on storage, cookies, history state, `window.name`, `eval` or any foreign request (I9), and an echoing listener on the freed port (I10). |
-| Red team | `test/redteam/{core,intake,mcp,process}` | Tests written by reviewers who did not write the code: each finding's reproduction plus attacks the code withstood. |
-| Release | `test/release/`, `scripts/release-smoke.sh` | The install script and release tools; each built binary ignores `.env` and `bunfig.toml` (P6) and speaks MCP. |
+| Integration | `src/**/*.{browser,blackbox,bun,live}.test.ts` (project `integration`) | Real headless Chromium against the intake page and the MCP App; black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock and the subreaper sweep under Bun; the UI asset freshness check; the live-provider wiring. |
+| End to end | `test/e2e/` with `test/support/e2e/harness.ts` (project `e2e`) | The real `secrets mcp` (source, or the binary with `SECRETS_BIN`) driven by the official `@modelcontextprotocol/sdk` client over stdio, with a fake `op` first on `PATH`. After every test: no canary in any known encoding on stdout or stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, every scripted elicitation answer was used, and every form-mode elicitation asked only for `approve` (I8). Fixtures that leak on purpose prove the checks can fail. `test/e2e/intake.browser.test.ts` drives the real page in Chromium. |
+| Red team | `test/redteam/{core,intake,mcp,process}` (projects `redteam-*`) | Attacks on each area by a reviewer who did not write the code, organised by invariant and titled by what holds. |
+| Release | `test/release/` (project `release`), `scripts/release-smoke.sh` | The install script and release tools; each built binary ignores `.env` and `bunfig.toml` (P6) and speaks MCP. |
 
 **From an invariant to its test.** Test titles start with the invariant IDs
 they cover (`it("S7: secrets_list returns names, ...")`), so
-`grep -rn "S7" src test` finds the proof. security.md's Proof column says
-which layer must show it.
+`grep -rn "S7" src test` finds the proof. security.md's **Proof** lines name
+the projects and files.
 
 **What is not proven yet** (details in
 [Known gaps in the proof](security.md#known-gaps-in-the-proof)): nothing has
 run against a real `op` or 1Password account; no real MCP client, MCP Apps
 host or URL-elicitation client has been used, so how hosts render the prompt
-and treat `_meta` is unverified; all tests ran on Linux, so the macOS
-hardening and stdout-guard paths have never executed; neither CI workflow has
-run.
+and treat `_meta` is unverified; the macOS hardening and stdout-guard paths
+have run in one CI run only, and no CI run has passed in full; the release
+workflow has never run.
 
 ## 10. Build and release
 
@@ -1354,8 +1443,11 @@ flowchart TD
   draft --> install["install.sh:<br/>checksum, --version"]
 ```
 
-- **Local build.** `bun run build` runs `build:ui` and then
-  `bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-tsconfig --no-compile-autoload-package-json src/bin.ts --outfile dist/secrets`.
+- **Local build.** `bun run build` is `bun scripts/build.ts`: it runs
+  `scripts/build-ui.ts`, then `bun build` with `COMPILE_FLAGS`
+  (`scripts/release-targets.ts`: `--compile --no-compile-autoload-dotenv
+  --no-compile-autoload-bunfig --no-compile-autoload-tsconfig
+  --no-compile-autoload-package-json`) on `src/bin.ts` into `dist/secrets`.
   Without those flags a compiled Bun executable loads `.env` and `bunfig.toml`
   from its working directory at startup: a `.env` could switch the vault and
   a `bunfig.toml` `preload` would run code inside the server before hardening
@@ -1365,7 +1457,7 @@ flowchart TD
   the UI and checks its source hash before and after compiling; requires the
   running Bun to be the pinned build (fatal with `--tag`); compiles four
   targets (`linux-x64`, `linux-arm64`, `darwin-arm64`, `darwin-x64`) with the
-  same flags as `bun run build` (checked against `package.json`), each
+  same `COMPILE_FLAGS` as `bun run build`, each
   against a Bun runtime downloaded from the official release and verified
   against `scripts/bun-runtimes.sha256` (`scripts/bun-runtimes.ts`), never one
   the compiler downloads itself. On Linux a stale darwin signature (the Bun
@@ -1373,10 +1465,20 @@ flowchart TD
   (`scripts/macho.ts`) and an `UNSIGNED` file is written instead of
   `SHA256SUMS`. The binary for the build machine's own platform must report
   the version.
-- **Signing** (`scripts/release-sign.ts`, macOS). Each darwin binary is signed
-  ad hoc with the hardened runtime and `scripts/entitlements.plist`, verified
-  with `codesign --verify --strict` and by `scripts/macho.ts`; only then is
-  `SHA256SUMS` written over the final files. The binaries are not notarized.
+- **Signing** (`scripts/release-sign.ts`, macOS). Bun leaves
+  `secrets-darwin-x64` with the runtime's own Developer ID signature, which
+  does not cover our code (darwin-arm64 gets a valid ad hoc signature from
+  Bun). Each darwin binary is signed ad hoc with the hardened runtime and
+  `scripts/entitlements.plist` (`allow-jit` and
+  `allow-unsigned-executable-memory` only: no `get-task-allow`, no `DYLD_`
+  variables), verified with `codesign --verify --strict` and by
+  `scripts/macho.ts`; only then is `SHA256SUMS` written over the final files
+  (`writeSums` refuses unless every darwin binary is validly signed). The
+  binaries are not notarized. Whether Bun's JIT runs under the hardened
+  runtime with only these entitlements is unverified until the first macOS
+  smoke run; if it crashes, add the entitlement it needs (likely
+  `com.apple.security.cs.disable-executable-page-protection`), never
+  `get-task-allow`.
 - **Release workflow** (`.github/workflows/release.yml`): `verify` (the CI
   workflow) → `build` (Linux, also checks the build changed no tracked file)
   → `sign` (macOS) → `smoke` (each binary on its own platform:
@@ -1388,8 +1490,14 @@ flowchart TD
   downloads it and `SHA256SUMS`, refuses on a mismatch or when no checksum
   tool exists, runs the binary with `--version`, and moves it to
   `~/.local/bin/secrets` without sudo, replacing only an earlier `secrets`
-  binary. The script body is one function called on the last line, so a
-  truncated download runs nothing.
+  binary (`SECRETS_OVERWRITE=1` replaces another file; a symbolic link at the
+  destination is refused even then, and after the final move the destination
+  must be a regular file). The script body is one function called on the
+  last line as `{ main "$@"; }`, so a truncated download runs nothing.
+  `SECRETS_DOWNLOAD_BASE`, its only test hook, is parsed strictly
+  (characters `[A-Za-z0-9._~/:%-]` only, so no userinfo, query or fragment;
+  a digits-only port; `http` only to exactly `127.0.0.1` or `localhost`).
+  The repository is the `SECRETS_REPO` constant at its top.
 
 Supply-chain measures: exact dependency versions and a 14-day minimum
 release age for packages (`bunfig.toml`, with a dated, per-version exception
@@ -1399,7 +1507,10 @@ installed in CI from a pinned, hash-verified download
 (`scripts/ci-install-bun.sh`) rather than `oven-sh/setup-bun`; least-privilege
 job permissions; untrusted values (the tag name) passed through `env`, never
 interpolated into `run:`; the generated UI documents tied to their sources by
-hash. Bun's checksum file itself is not GPG-verified (security.md).
+hash. The trust roots are the hashes in `scripts/bun-runtimes.sha256` (taken
+from the oven-sh/bun release's `SHASUMS256.txt`; its GPG signature was not
+checked, security.md), GitHub's action pins, and npm packages through
+`bun.lock` and the minimum release age.
 
 ## 11. Decisions and trade-offs
 
@@ -1416,6 +1527,7 @@ hash. Bun's checksum file itself is not GPG-verified (security.md).
 | A layering test (`src/layering.test.ts`). | A lint rule or path aliases. | It also checks two security closures (nothing but builtins before hardening; no server policy in the browser bundles), which a generic import rule cannot express. |
 | Refuse to start when hardening, the lock or `SECRETS_PASS_ENV` is not right. | Warn and continue. | Without hardening or the lock, approved commands could read the provider token; a silently dropped `SECRETS_PASS_ENV` name would change what commands get without the user noticing. Only protections whose absence exposes nothing (macOS `PT_DENY_ATTACH`) are warnings. |
 | One per-user lock across all servers (X6). | Per-server locking. | Children are not covered by the non-dumpable flag, so a command approved in one chat could otherwise read the `op` token of another chat's server. Cost: commands from different sessions take turns (60-second bound). |
+| An approved command can stop its server (SIGSTOP) and outlive its timeout. | A watchdog process that enforces the timeout. | Nothing of the same user can enforce it: a command that can stop the server can stop or kill any watchdog too (`kill(-1, SIGSTOP)` stops every process of the user but the caller), and can SIGKILL the server outright. What holds: the stopped server keeps the per-user lock, so no `op` of any server overlaps the command; when the server runs again it kills the command at once and sweeps before releasing the lock. |
 | Localhost listener kept until the latest URL expiry (I7). | Stopping when the last session ends. | A page left open would talk to whatever bound the freed port next. The HMAC proof (I10) is the second line. |
 | The user, not the agent, decides sensitivity (S5). | A `sensitive` argument on `secret_request`. | A non-sensitive value may be shorter than 8 characters, and a value that short is never masked; letting the agent choose would let it downgrade a password. The form starts every field as secret. |
 
@@ -1439,4 +1551,4 @@ hash. Bun's checksum file itself is not GPG-verified (security.md).
   unsandboxed shell, what an approved command does with its secrets, transformed
   leaks through output, look-alike intake pages, persuasion, a malicious host
   and same-user malware. The full list is in
-  [security.md](security.md#what-this-does-not-protect-state-these-plainly-in-user-docs).
+  [security.md](security.md#what-this-does-not-protect).

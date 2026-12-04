@@ -386,7 +386,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
     },
   )
 
-  it.effect("fail closed: empty, missing, invalidly labelled and duplicate fields", () => {
+  it.effect("P5: fail closed: empty, missing, invalidly labelled and duplicate fields", () => {
     const fake = fakeOp(seed())
     return Effect.gen(function* () {
       const provider = yield* SecretProvider
@@ -402,7 +402,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
   })
 
   it.effect(
-    "fail closed: two items with one title list once but cannot be resolved or replaced",
+    "P5: fail closed: two items with one title list once but cannot be resolved or replaced",
     () => {
       const fake = fakeOp([
         { title: "TWICE", fields: { value: makeCanary() } },

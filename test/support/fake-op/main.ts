@@ -1,5 +1,6 @@
 /**
- * Fake 1Password CLI (`op`) for tests. See AGENTS.md "Fake op" for the contract.
+ * Fake 1Password CLI (`op`) for tests. See docs/testing.md, "The fake `op`",
+ * for the contract.
  *
  *   FAKE_OP_STATE  JSON state file (vaults, items, sign-in), read and written
  *   FAKE_OP_LOG    JSONL file; one record per invocation: argv, stdin, OP_* env names

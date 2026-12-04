@@ -20,7 +20,7 @@
 #
 # SHA256SUMS comes from the same release as the binary, so the check catches
 # corrupted and truncated downloads; authenticity rests on HTTPS to GitHub.
-# To also check who built the binary, see "Verify a download" in the README
+# To also check who built the binary, see "Manual download" in the README
 # (`gh attestation verify`).
 #
 # Settings (environment):

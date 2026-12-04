@@ -222,7 +222,7 @@ describe("assertNoLeaks", () => {
   })
 })
 
-describe("leak scanner: red-team fixes", () => {
+describe("leak scanner: byte windows, lone surrogates and percent subsets", () => {
   it("S2: a 16-byte window of a non-BMP canary is detected (windows are UTF-8 bytes, not UTF-16 units)", () => {
     const value = registerCanary("🔑🔐🗝️🔒🔓🛡️⚿-cnry-🔑🔐🗝️🔒🔓")
     const bytes = Buffer.from(value)

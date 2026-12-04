@@ -1,7 +1,8 @@
 /**
  * How secrets map onto 1Password items. Pure functions, no `op` calls.
  *
- * See AGENTS.md "1Password mapping" for the prose version. In short:
+ * See docs/design.md, "How 1Password maps onto it", for the prose version.
+ * In short:
  *
  * - Listing (S8) never reads fields. Field hints come from tags that `put`
  *   writes (`secrets/field/<name>/<concealed|text>`), or, for items without

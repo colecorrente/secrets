@@ -48,9 +48,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      # The intake UI browser tests (AGENTS.md, "UI"): headless Chromium at the
-      # revision the pinned playwright-core expects, plus its system libraries
-      # on Linux.
+      # The intake UI browser tests (docs/testing.md, "Browser tests"):
+      # headless Chromium at the revision the pinned playwright-core expects,
+      # plus its system libraries on Linux.
       - name: Install headless Chromium
         run: bun x playwright-core install chromium-headless-shell
 

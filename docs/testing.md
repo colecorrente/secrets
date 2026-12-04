@@ -1,0 +1,464 @@
+# Testing
+
+How the test suites are organised, what each proves, and the helpers to use
+when writing a test. Which test proves which invariant is in
+[security.md](security.md) (each invariant's **Proof** line); how the code
+works is in [design.md](design.md).
+
+Everything runs under [Vitest](https://vitest.dev) on **Node**, the runtime
+Vitest supports. The shipped binary runs on Bun, so whatever must be shown on
+Bun is spawned as a separate Bun process from the tests
+([Platform notes](#platform-notes)).
+
+## Contents
+
+- [Running tests](#running-tests)
+- [The projects](#the-projects)
+- [Writing a test](#writing-a-test)
+- [Canaries and the leak scanner](#canaries-and-the-leak-scanner)
+- [The e2e harness](#the-e2e-harness)
+- [The fake `op`](#the-fake-op)
+- [The provider contract](#the-provider-contract)
+- [The live run against a real `op`](#the-live-run-against-a-real-op)
+- [The intake black-box harness](#the-intake-black-box-harness)
+- [Browser tests](#browser-tests)
+- [Runner on Node and Bun](#runner-on-node-and-bun)
+- [Negative controls](#negative-controls)
+- [The red-team suites](#the-red-team-suites)
+- [Platform notes](#platform-notes)
+
+## Running tests
+
+| Command | Runs |
+|---|---|
+| `bun run test` | UI build, then the `unit` project. The fast inner loop. |
+| `bun run test:integration` | UI build, then `integration`. |
+| `bun run test:e2e` | UI build, then `e2e` against the source entrypoint. |
+| `bun run test:redteam` | UI build, then every `redteam-*` project. |
+| `bun run test:release` | The `release` project. |
+| `bun run test:all` | UI build, then every project (`vitest run`). |
+| `bun run test:e2e:bin` | `bun run build`, then `e2e` against `dist/secrets`. |
+| `bun run test:redteam:bin` | `bun run build`, then `redteam-mcp` and `redteam-process` against `dist/secrets`. |
+| `bun run test:bin` | `bun run build`, then `e2e`, `redteam-mcp` and `redteam-process` against `dist/secrets`. |
+| `bun run verify` | Frozen install, `check`, build, every project, then the binary pass. What CI runs. |
+
+The scripts build the intake UI first (`bun run build:ui`) because the server
+embeds its output; when calling Vitest directly, run `bun run build:ui` once
+after changing anything under `src/ui`, `src/domain`, `scripts/` or
+`package.json`, or the UI freshness test fails.
+
+- One file: `bunx vitest run src/masking/Masker.test.ts`.
+- One project: `bunx vitest run --project e2e`.
+- One test by title: `bunx vitest run --project unit -t "S3:"`.
+- Against the compiled binary: `bun run build`, then
+  `SECRETS_BIN=dist/secrets bunx vitest run --project e2e`. The e2e and
+  red-team servers run `bun src/bin.ts mcp` by default and `$SECRETS_BIN mcp`
+  when it is set.
+
+## The projects
+
+Defined in `vitest.config.ts`. Durations are wall-clock for the project alone
+on a small (2-core) Linux machine; expect less on a faster one.
+
+| Project | Files | What it proves | Time |
+|---|---|---|---|
+| `unit` | `src/**/*.test.ts` except the integration kinds; `test/support/**/*.test.ts` | Each module's rules in-process: masking (property-tested against the leak scanner), validation, prompts, approval decisions, sessions under `TestClock`, the 1Password provider on the fake `op`, the provider contract, the dependency rule (`src/layering.test.ts`), the leak scanner itself. | ~1 min |
+| `integration` | `src/**/*.browser.test.ts`, `*.blackbox.test.ts`, `*.bun.test.ts`, `*.live.test.ts` | Real headless Chromium on the intake page and the MCP App; black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock and the subreaper sweep under Bun; the UI asset freshness check; the live-provider wiring (fake `op`, or a real one when opted in). | ~1.5 min |
+| `e2e` | `test/e2e/**/*.test.ts` | The real `secrets mcp` over stdio, driven by the official MCP SDK client, with every byte it writes checked after every test. | ~3.5 min |
+| `redteam-core` | `test/redteam/core/` | Attacks on masking, the runner, the provider (with a hostile `op`) and domain validation. | ~10 s |
+| `redteam-intake` | `test/redteam/intake/` | Attacks on the localhost server, the page in a real browser, the UI build checks, the CLI's stdout and the supply-chain configuration. | ~40 s |
+| `redteam-mcp` | `test/redteam/mcp/` | The hostile agent's view through the real server: the result channel, the prompt, elicitation abuse, intake, robustness. | ~1 min |
+| `redteam-process` | `test/redteam/process/` | Process hardening, the lock, the stdout guard, shutdown, configuration, the install script and the release binaries. Runs one file at a time, after every other project. | ~1.5 min |
+| `release` | `test/release/` | `scripts/install.sh` run for real against a local release server, the pinned Bun runtimes, Mach-O signature handling, the workflows. | ~5 s |
+
+`e2e`, `redteam-mcp` and `redteam-process` load `test/support/e2e/setup.ts`
+(the automatic checks below). Files whose outcome does not depend on
+`SECRETS_BIN` (they start no server, or start a fixture) are listed in
+`MODE_INDEPENDENT` and left out of the binary pass.
+
+The e2e files by area:
+
+| File | Area |
+|---|---|
+| `mcp.test.ts` | Handshake, tool list, `secrets_list`, malformed JSON-RPC (S1, S7, S8, P1, P4). |
+| `run-approval.test.ts` | Consent: every non-accept outcome, no value before approval, every run asks (C1, C2, C5). |
+| `run-prompt.test.ts` | The prompt parsed back and compared with what the child got (C3). |
+| `run-execution.test.ts` | Masking, cap, unmaskable values, no shell, minimal environment, timeout and cancellation (S2, S5, S9, X1, X3, X5, X7). |
+| `intake.test.ts`, `intake.browser.test.ts` | `secret_request` / `secret_submit` in App and URL mode, overwrite, races; the real page in Chromium (I1-I10). |
+| `process-hardening.test.ts`, `process-probe-control.test.ts` | Hardening against a probe of every route, and the probe's negative control (X6, X3, X8). |
+| `process-lock-and-sweep.test.ts` | The per-user lock across servers and the descendant sweep (X6, X5). |
+| `process-shutdown.test.ts` | Stdin close and every terminating signal while a command runs (X5). |
+| `process-stdout-and-flags.test.ts` | Stdout ownership, refused flags, log levels (S1, X2). |
+| `startup-fatal-errors.test.ts` | Uncaught errors under Bun (S1). |
+| `shipped-artifact.test.ts` | The in-memory provider is not in the build (P4). |
+| `harness-elicitation.test.ts`, `harness-negative.test.ts` | The harness's own tests and negative controls. |
+
+## Writing a test
+
+**Where it goes.** A rule of one module: a `*.test.ts` next to the code
+(`unit`). Something that needs a real browser, real sockets or Bun: the same
+place with the matching infix (`.browser`, `.blackbox`, `.bun`), which puts
+it in `integration`. Behaviour of the real server over MCP: `test/e2e/`. An
+attack on an invariant: the matching `test/redteam/<area>/` file. Install and
+release tooling: `test/release/`.
+
+**Titles.** A test that proves an invariant starts its title with the ID and
+then states what holds when it passes: `it("S7: secrets_list returns names,
+field names and sensitivity, never values", ...)`. Several IDs are separated
+by spaces or `/` (`"X2 S1: ..."`). A test no invariant covers states its
+behaviour, with `install:` or `release:` for install and release tooling.
+Every ID used must exist in security.md. A title never describes history
+("now", "no longer", "regression of ...").
+
+**Values.** Every secret value is a canary from `makeCanary()`, never a
+realistic credential, so the leak scanner looks for it. Characters such as
+U+202E are written as `\u202E` or `String.fromCodePoint(...)` escapes, never
+literally (sources are ASCII-only).
+
+**Proving a test bites.** A test for a new protection should be shown to fail
+with the protection removed ([Negative controls](#negative-controls)).
+
+## Canaries and the leak scanner
+
+`makeCanary(label?)` (`test/support/canary.ts`) returns `cnry+<24 base62>`
+(or `cnry+<label>+<24 base62>`) and registers it. The `+` makes the
+percent-encoded form differ from the raw one, so that check is never vacuous.
+The registry is per test file. `registerCanary(value)` registers a value that
+did not come from `makeCanary` (scanner tests use it).
+
+`scanForLeaks(bytes)` (`test/support/leak-scanner.ts`) finds every registered
+canary in each form it knows: raw; JSON-escaped as `JSON.stringify` writes it;
+base64 and base64url at byte offsets 0, 1 and 2, with and without a trailing
+newline (the complete groups only); hex, lower and upper; percent-encoding as
+`encodeURIComponent` (upper and lower hex) and with every byte escaped (upper
+and lower), plus any subset of bytes escaped, through a percent-decoded view;
+and every 16-byte window at every byte offset of a canary of 24 bytes or more.
+`assertNoLeaks(source, bytes)` throws `LeakDetected` naming the form.
+`test/support/leak-scanner.test.ts` checks that each form is detected.
+
+The scanner is an independent oracle, deliberately simpler than the masker,
+and lags it for: JSON escapes other than `JSON.stringify`'s (Go's `\u003c`,
+Python's `ensure_ascii`, PHP's `\/`, every character escaped); base64 and hex
+line-wrapped at 76, 64 or 60 columns; and the partial base64 characters at a
+value's edges. The masker's own tests (`src/masking/Masker.test.ts`) cover
+those. When the scanner learns a new form, extend the leaky fixture
+([Negative controls](#negative-controls)).
+
+## The e2e harness
+
+`test/support/e2e/harness.ts`. `startServer(options)` spawns `secrets mcp`
+(source, or `SECRETS_BIN`) in a fresh temp directory with a clean environment
+(no inherited `OP_*`; `PATH` is the fake `op`'s directory, `/usr/bin`, `/bin`;
+`HOME`, `TMPDIR` and `LANG=C.UTF-8` set), and connects the SDK `Client`
+through `RecordingStdioTransport` (`transport.ts`), which records every raw
+byte of stdout and stderr before any parsing.
+
+`StartOptions`:
+
+| Option | Meaning |
+|---|---|
+| `seed` | Fake `op` state; default an empty `Agents` vault. |
+| `vault` | `SECRETS_VAULT`; default `Agents`. |
+| `env` | Extra environment for the server, applied last. For example `SECRETS_APPROVAL_TIMEOUT_SECONDS: "1"`, `SECRETS_INTAKE_TTL_SECONDS`, `SECRETS_INTAKE_WAIT_SECONDS: "0"` (URL mode returns `pending` at once), `SECRETS_PASS_ENV` (an invalid one makes `startServer` reject: the server exits 78). |
+| `failMode` | A fake `op` failure mode for every command. |
+| `elicitation` | `{ supported?, modes?, applyDefaults?, answers?, allowUnused? }`: whether the client declares elicitation (default yes), which modes (default `["form"]`; add `"url"` for URL mode), whether `form.applyDefaults` is declared, the scripted user, and whether leftover answers are allowed. |
+| `apps` | Declare the MCP Apps extension (`io.modelcontextprotocol/ui` with `text/html;profile=mcp-app`), so the client acts as an App host: read `ui://secrets/intake`, take the session from a result's `_meta["secrets/intake"]`, call `secret_submit`. |
+| `logLevel` | Pass `--log-level <level>` (for example `"all"`). |
+| `command` | Run this argv instead of `secrets mcp` (fixtures only). |
+
+**Scripted answers** (`elicitation.answers`, consumed in order):
+`{ action: "accept", content }`, `{ action: "decline" }`,
+`{ action: "cancel" }`, `{ action: "error", message? }` (a JSON-RPC error),
+`{ action: "raw", result }` (exactly `result` on the wire, bypassing the SDK
+client's validation: a broken or hostile client), or a function
+`(params, { opLog, dir, signal }) => ElicitResult`. The function gets the fake
+`op` log as of that moment (for "nothing resolved yet" snapshots), the
+server's directory, and an `AbortSignal` that fires when the server withdraws
+the request (`notifications/cancelled`). In URL mode `params.url` is the
+intake link.
+
+**What a server gives you** (`E2EServer`): `callTool(name, args, { signal,
+timeout })` (aborting the signal makes the SDK send `notifications/cancelled`),
+`elicitations` (what was asked and answered), `opLog()`, `fakeOp` (for
+example `fakeOp.setFailMode("crash", "item get")` to fail only resolves),
+`transcript`, `transport.writeRaw(text)` (raw bytes to the server's stdin),
+`elicitationCompletes()` (ids of `notifications/elicitation/complete`),
+`dir` and `close()`. Also exported: `canaryItem(title, fields)`,
+`resultText(result)`, `isProcessAlive(pid)` (a zombie counts as dead),
+`waitFor(predicate, ms)`, `serverMode()`, `secretsCommand()`.
+
+**Automatic checks after every test** (`test/support/e2e/setup.ts` calls
+`finishServers()`): each server started in the test is closed and the test
+fails on
+
+- a canary, in any form the scanner knows, in stdout or stderr;
+- a canary in any `op` argv;
+- any byte on stdout that is not part of a JSON-RPC frame (a JSON-RPC 2.0
+  parse-error reply with `id: null` counts as JSON-RPC);
+- for the real server (not fixtures), a form-mode elicitation whose schema is
+  not exactly one required boolean `approve` with `default: false` (I8,
+  `formSchemaProblem`);
+- an elicitation that arrived with no scripted answer left (it is declined),
+  or a scripted answer never used (unless `allowUnused`).
+
+A failing test keeps its temp directory (transcript and fake `op` files) and
+names it in the failure.
+
+**The per-user lock.** The servers of one test share a private 0700
+`XDG_RUNTIME_DIR` inside the first server's temp directory, never the
+developer's `/run/user/<uid>`, so tests do not wait on each other or on a real
+`secrets mcp`. Tests of the lock pass their own `XDG_RUNTIME_DIR` in `env`.
+
+**Shared helpers.** `test/support/e2e/run-helpers.ts` (also re-exported by
+`test/redteam/mcp/support.ts`): `APPROVE`, `DECLINE`; `NODE`, `js(code)` (a
+Node one-liner argv), `touch(path)` and `ranCount(path)` (a sentinel proving
+whether a command ran); `seedOf(...items)`, `credentials()` (canary `OP_*`
+credentials for the server's environment), `itemOf(server, title)`;
+`ok(result)`, `output(result)` (the typed `run` result); `frames(server)`,
+`elicitationIds(server)`; `isLinux`, `hasPython`; `sleep(ms)` for pacing and
+`settle(ms)` to give something that must not happen the chance to.
+`test/support/e2e/prompt.ts`: `parsePrompt(message)` parses a `run` prompt
+back into argv, cwd, bindings and timeout independently of
+`src/approval/prompt.ts` and strictly about its structure; `unquote`;
+`PROMPT_ALPHABET`. `test/support/e2e/intake-page.ts` drives the localhost
+page over plain HTTP exactly as the page does (`loadPage`, `hello`, `submit`,
+`cancel`, each with a fresh challenge, checking proofs with the independent
+oracle in `test/support/intake/proof.ts`).
+
+## The fake `op`
+
+`test/support/fake-op/` is an `op` executable that tests put first on `PATH`.
+It follows the real CLI's documented flags and JSON shapes closely enough
+that the provider code is the same for both (sources:
+[design.md, 7.2](design.md#72-how-1password-maps-onto-it)). It runs under
+`node` with type stripping (plain TypeScript, `node:` imports only, no build).
+
+`setupFakeOp(seed, parent?)` (`index.ts`) writes a `bin/op` shim with
+absolute paths to node, the state file and the log, so it works from any
+`PATH` and cwd, including when the compiled binary spawns it. It returns
+`binDir`, `env`, `state()`, `seed()`, `setFailMode(mode, on?)`, `log()` and
+`cleanup()`. `test/support/fake-op/op` is a shim for manual use.
+
+| Variable | Meaning |
+|---|---|
+| `FAKE_OP_STATE` | JSON file holding vaults, items and sign-in state; read and written. |
+| `FAKE_OP_LOG` | JSONL file; one record appended per invocation. |
+| `FAKE_OP_FAIL` | Optional failure mode for every command but `--version`. |
+| `FAKE_OP_FAIL_ON` | Optional command path the failure applies to (`item get`); every command when unset. |
+
+The log record is `{ argv, stdin, opEnv, exitCode }`: `stdin` is `null`
+unless the command read stdin, and `opEnv` lists the names (never values) of
+the `OP_*` variables the fake saw (use it for X3). Tests assert on it, for
+example that no canary is ever in `argv` and that nothing value-returning
+happened before approval. `isMetadataOnlyOpCall(argv)` is the allowlist of
+calls that cannot return a value (`--version`, `whoami`, `item list`,
+`vault list`); use it on the log to prove S8.
+
+Fail modes (`FAIL_MODES` in `main.ts`): `not-signed-in` (as the real CLI);
+`stderr-leak` (every stored value on stderr, exit 1); `malformed-json` (exit
+0, truncated JSON containing values); `wrong-shape` (exit 0, valid JSON of the
+wrong shape containing values, which a `SchemaError` would quote); `crash`
+(exit 2, no output).
+
+Implemented: `op --version`, `op whoami [--format json]`, and `op item`
+`list`, `get`, `create`, `edit`, `delete` (`commands/item.ts`). Values arrive
+only over stdin as a JSON template: assignment statements (`label=value`
+positionals) and `--template <file>` are refused. `item create` defaults
+`--vault` to `Private` as `op` does; `item edit` replaces title and fields
+from the piped template and refuses a category change. Created and edited
+items get missing category built-ins added, empty (an assumption: see
+[design.md, 7.4](design.md#74-unverified-against-a-real-op)); seeds
+(`SeedItem`) get none, and a `SeedField` with an `id` is a built-in. Global
+flags are accepted; unknown flags fail as cobra would. Errors go to stderr as
+`[ERROR] <date> <message>` with exit 1, in the real CLI's wording.
+
+To add a command: write a handler in `commands/`, register it in `COMMANDS`
+(`main.ts`), read values only through `ctx.readStdin()` (so the log records
+them as stdin, never argv) and persist with `ctx.save(state)`.
+
+## The provider contract
+
+`providerContract({ name, setup, prefix?, skip?, timeout? })` in
+`test/support/provider-contract.ts` is one suite every `SecretProvider` must
+pass. `setup(seed)` returns `{ layer, probe? }`; seeds are
+`{ name, fields: [{ name, value, sensitive }] }` with canary values, and every
+test scans what the provider returned for them. A `probe` (`calls()`,
+`isMetadataOnly(call)`) lets the suite also prove S8 (`list` and `exists`
+make only metadata-only calls), S6 (no canary in any argv) and P2/P3 (hostile
+input makes no call at all). `prefix` is prepended to every name, and listings
+are filtered to it.
+
+It runs against:
+
+- the in-memory provider (`src/provider/InMemory.test.ts`, no probe);
+- 1Password on the fake `op` (`src/provider/onepassword/OnePassword.test.ts`),
+  seeded with exactly the items `put` would create, plus same-named decoys in
+  another vault (P1). The same file covers what is specific to `op`: argv
+  shape, stdin use, hand-made item mapping, and every fail mode on every
+  operation and on the value-returning or writing call alone;
+- 1Password through the live wiring (`OnePassword.live.test.ts`, below).
+
+A new provider gets a test file that calls `providerContract` with a fake of
+its backend that records calls.
+
+## The live run against a real `op`
+
+`src/provider/onepassword/OnePassword.live.test.ts` runs the contract against
+a real `op` when opted in:
+
+```sh
+SECRETS_LIVE_OP=1 SECRETS_LIVE_VAULT=<vault> bunx vitest run src/provider/onepassword/OnePassword.live.test.ts
+```
+
+It needs a signed-in `op` (or `OP_SERVICE_ACCOUNT_TOKEN`) with write access to
+the vault; `SECRETS_LIVE_OP_COMMAND` overrides the executable. Use a
+dedicated, otherwise empty test vault. Every item it creates is titled
+`secretsLive-<8 random>-...`; cleanup lists the vault (metadata only) and
+deletes only items with that prefix, before and after each test and at the
+end. Every call goes through `setupOpRecorder(realOp)` (argv only, never
+stdin), so the contract's call checks run against the real CLI too. The same
+wiring runs against the fake `op` on every test run ("live wiring"), which
+checks that cleanup leaves other items untouched. It has never been run
+against a real account; what to check first is in
+[design.md, 7.4](design.md#74-unverified-against-a-real-op).
+
+## The intake black-box harness
+
+`src/intake/localhost.blackbox.test.ts` drives the real intake services
+(sessions, server, HTTP handler) over real sockets, hosted under Node
+(`NodeHttpServer`) and under Bun (`BunHttpServer`, the shipped path) by
+`test/support/intake/launcher.ts`. `startTarget(runtime, { page? })`
+(`test/support/intake/harness.ts`) starts the launcher and returns a control
+handle speaking its line protocol (`create`, `outcome`, `cancel`, `status`,
+`pending`, `sink`, `stored`, `exit`). `create` also returns the session's page
+key, test-only, so the suite can verify proofs; stored values come back as
+SHA-256 digests. `test/support/intake/raw-http.ts` sends byte-exact requests
+(duplicate headers, absolute-form targets) that `fetch` cannot.
+
+Some malformed requests are answered by the platform before the handler, so
+without our headers: Node 400 (no `Host` on HTTP/1.1, a bad method, duplicate
+`Content-Length`), Bun 400, 413, 501 or 505, both 431 for a header block over
+16 KiB, or a closed connection. The suite accepts those statuses where it
+says so.
+
+## Browser tests
+
+`*.browser.test.ts` use `playwright-core` (pinned to the version whose
+Chromium revision is installed) with one headless Chromium per file
+(`test/support/ui/browser.ts`). Targets: `test/support/ui/local-server.ts` (a
+local server with real CSP headers, a page key per token, scripted `hello` and
+submit replies with valid, wrong or no proofs, dropped connections),
+`test/support/ui/mcp-host.ts` (a three-origin MCP Apps host: host, App and an
+attacker frame), and the real server under Bun and Node
+(`src/ui/real-server.browser.test.ts`, through
+`startTarget(runtime, { page: "real" })`).
+
+`openPage()` installs runtime guards in every frame (`installGuards`): any use
+of storage, `document.cookie`, `history.pushState`/`replaceState`,
+`window.name` writes, `eval`/`Function`, XHR, WebSocket, EventSource,
+`sendBeacon`, `window.open` or workers is recorded (`recorded.touches(frame)`),
+and every request is recorded (`recorded.requests`). Tests of our documents
+expect no touches and only their own requests, and fail on any CSP violation
+and any console output, except Chrome's own "Failed to load resource" line for
+a status the test scripted. Chrome retries a POST once when a reused
+connection closes before any answer, so script a dropped reply twice.
+
+Setup, once per machine:
+
+```sh
+bunx playwright-core install chromium-headless-shell
+sudo "$(command -v bun)" x playwright-core install-deps chromium   # with root
+sh scripts/setup-browser-libs.sh                                   # or, without root (Debian/Ubuntu)
+```
+
+The rootless script unpacks the libraries into `~/.cache/secrets-browser-libs`
+(or `$SECRETS_BROWSER_LIBS`), which `browser.ts` picks up.
+
+## Runner on Node and Bun
+
+The shipped binary spawns through Bun's own `node:child_process`, so a green
+Node run proves nothing about process groups, signals or environments there.
+The runner's behaviour lives in scenarios (`test/support/runner/scenarios.ts`)
+that only observe; the assertions are in `test/support/runner/checks.ts`.
+`src/runner/Runner.test.ts` applies them under Node with `NodeServices`, and
+`src/runner/Runner.bun.test.ts` runs `test/support/runner/bun-checks.ts` under
+Bun with `BunServices` and applies the same checks. Add new runner behaviour
+as a scenario so both runtimes cover it.
+
+## Negative controls
+
+A check that cannot fail proves nothing. These show the checks bite:
+
+- `test/e2e/harness-negative.test.ts` runs `test/e2e/fixtures/leaky.fixture.ts`
+  (through `vitest.fixtures.config.ts`, in a child Vitest) against
+  `leaky-server.ts` and asserts that the automatic check failed each leaky
+  server for the right reason (raw, base64, base64 at offset 2 with a newline,
+  hex, stderr, `op` argv, stdout noise, an unused answer) and passed the clean
+  control. Extend the fixture when the scanner learns a new form.
+  `SECRETS_E2E_TMPDIR` lets it collect the directories the failing fixtures
+  keep.
+- `test/e2e/process-probe-control.test.ts` points the hardening probe
+  (`test/support/e2e/parent-probe.py`) at an ordinary unhardened process and
+  requires it to find the canary, so the hardening test cannot pass because
+  the probe reads nothing.
+- `test/e2e/shipped-artifact.test.ts` pairs each "absent" check with a string
+  that must be present.
+- By hand, recorded so they can be repeated: with only the in-process lock
+  (`lock: undefined` in the guard), the cross-server tests fail (red-team
+  "per process", "SIGSTOP"; e2e "two servers"); with a no-op sweep, the
+  escape tests fail (red-team "escaped a finished run"; e2e "left behind",
+  "op leaves behind"); with the token appended to `content`, `secret_submit`
+  arguments logged, or an extra field in the approval schema, e2e intake tests
+  fail. A strengthened red-team test is confirmed to fail against a scratch
+  copy of `src` with its protection removed.
+
+When adding a protection, do the same: remove it in a scratch copy, see the
+test fail, restore it.
+
+## The red-team suites
+
+`test/redteam/` holds attacks written by a reviewer who did not write the code
+under attack; each file's header records that. They are organised by area
+(`core`, `intake`, `mcp`, `process`) and, within a file, by invariant. Titles
+follow the same convention as every other test: the invariant ID, then what
+holds when the test passes, never a description of a past bug. A test must
+assert the protection itself; one that returns early because an attack
+"cannot happen" passes vacuously.
+
+Conventions:
+
+- The MCP and process suites go through the real server via the e2e harness,
+  so the automatic checks run after every test; every credential and secret
+  is a canary, so a successful attack also fails the transcript scan.
+- `redteam-process` scans every process's `/proc` entries for canaries, so it
+  runs one file at a time, after every other project.
+- New attacks go in the file for the area and invariant they target.
+  Repeat an independent review before a release.
+
+## Platform notes
+
+- **Finding Bun.** Tests that launch Bun (the source server, the Bun runner
+  checks, the `flock` and subreaper probes, the intake launcher) find it only
+  through `bunExecutable()` in `test/support/bun.ts`: `SECRETS_E2E_BUN`, then
+  the first executable `bun` on `PATH` (CI installs the pinned Bun into
+  `$RUNNER_TEMP/bun`), then `~/.bun/bin/bun`; none of them is a thrown error
+  naming what was tried. Never hardcode a Bun path.
+- **Names the OS adds.** Exact checks of a child's environment (X3, X7) ignore
+  only the names the OS adds to every process by itself, listed per platform
+  in `test/support/os-env.ts` (macOS: `__CF_USER_TEXT_ENCODING`; Linux: none).
+  A check that runs a shell must allow the shell's own (`PWD`, `SHLVL`, `_`).
+- **What skips where.** Linux only: the descendant sweep and subreaper tests,
+  the `/proc` probes of hardening and stdout, and the red-team checks that
+  read `/proc` (macOS has no `/proc` and no subreaper). The probe tests also
+  need `python3`. The P6 red-team test runs only against a compiled binary.
+  Tests of the darwin release binaries skip unless `bun run build:release`
+  made them. Install tests skip a shell or fetcher the host lacks. The live
+  `op` run skips unless `SECRETS_LIVE_OP=1`.
+- **Temp directories on macOS** are reached through the `/var` ->
+  `/private/var` symlink: compare paths a child reports with `realpathSync`.
+- **P4 decoys.** `test/e2e/mcp.test.ts` sets `SECRETS_PROVIDER`,
+  `SECRETS_PROVIDER_KIND` and `SECRETS_IN_MEMORY`, names the server does not
+  read, to show that no setting selects the in-memory provider.
+  `test/redteam/process/startup.redteam.test.ts` checks that the compiled
+  binaries embed no test material (`fake-op`, `FAKE_OP_`, `cnry+`,
+  `test/support`, `SECRETS_E2E`, the repository path).

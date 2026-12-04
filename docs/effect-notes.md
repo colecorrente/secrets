@@ -1,0 +1,190 @@
+# Effect notes (4.2, verified)
+
+Non-obvious facts about the Effect 4.2 and Bun APIs this project uses, each
+checked against the installed packages or by running it. Most of what is used
+here (`effect/ai`, `effect/ui`, `effect/cli`, `effect/process`, `effect/http`)
+is marked unstable and is newer than most training data: check
+`node_modules/effect/dist/*.d.ts` and `node_modules/effect/ai-docs/` before
+relying on anything not listed.
+
+Where the code depends on one of these facts, the source comment says so; this
+page collects them so they are not rediscovered.
+
+## Imports and services
+
+- Imports: `effect` (core), `effect/ai` (`McpServer`, `McpProtocol`,
+  `McpSchema`, `McpTest`, `Tool`, `Toolkit`), `effect/cli` (`Command`,
+  `Flag`, `Argument`), `effect/process` (`ChildProcess`,
+  `ChildProcessSpawner`), `effect/http`, `effect/ui` and `effect/ui/html`
+  (the intake form), `@effect/platform-bun` (`BunRuntime`, `BunServices`,
+  `BunHttpServer`), `@effect/platform-node` (`NodeServices`, tests only).
+- The shipped code imports `@effect/platform-bun` only in `src/cli/`;
+  everything below the CLI depends on platform-neutral services
+  (`ChildProcessSpawner`, `FileSystem`, `Stdio`, `IntakeListener`). Tests run
+  under Node and provide `NodeServices.layer`.
+- Services: `class X extends Context.Service<X, Shape>()("id") {}`, built with
+  `Layer.effect(X, Effect.gen(...))` and `X.of({...})`.
+- Errors: `Schema.TaggedError<E>()("Tag", fields)`. Do not name an error field
+  `name` (it shadows `Error.name`); override `get message()` for a safe
+  message.
+- A `Result` is not an `Effect`. `yield*` of a `Result` inside `Effect.gen`
+  dies with "Not a valid effect" (its iterator is for `Result.gen`). Lift it
+  first: `yield* Effect.fromResult(result)`.
+
+## Schema
+
+- `Schema.String.check(Schema.isPattern(re)).pipe(Schema.brand("B"))`;
+  `Schema.decodeUnknownResult(schema)(u)` returns a `Result`.
+- A `SchemaError` message can quote the input it failed on. Never surface one
+  for data that may hold a value (`op` output, elicitation content, tool
+  arguments of `secret_submit`). The code parses such data by hand or maps
+  every decode failure to one fixed message ([design.md, 8.1](design.md#81-errors)).
+
+## MCP server (`effect/ai`)
+
+- Toolkit tools: `Tool.make("name", { description, parameters?, success, failure })`
+  (plus `.annotate(Tool.Readonly, true)` and the like), `Toolkit.make(...)`,
+  `Toolkit.toLayer(Effect.gen(... Toolkit.of({ name: handler })))`, then
+  `McpServer.toolkit(kit).pipe(Layer.provide(handlers))` as a registration of
+  `McpServer.layerStdio({ name, version, protocols, registrations, onStdinEnd: "interrupt" })`
+  (`src/mcp/server.ts`). With `onStdinEnd: "interrupt"`, `Layer.launch`
+  returns when the client closes stdin and the process exits 0.
+- A declared failure that is an `Error` with a message becomes
+  `{ isError: true, content: [{ type: "text", text: message }] }`. Any other
+  cause (a defect) is logged with `Effect.logError(cause)` and replaced by a
+  generic message. So: map provider errors to a safe declared failure, and
+  never let a defect carry a value (it would reach stderr).
+- A Toolkit tool's parameter decode failure becomes a JSON-RPC
+  `InvalidParams` error whose message quotes the agent's own input. Handlers
+  re-validate anyway.
+- Request-level services: declare `dependencies: [McpSchema.McpServerClient]`
+  on `Tool.make`; the stdio transport supplies it per call.
+- The `McpServer` service (`const registry = yield* McpServer.McpServer`) has
+  `addTool({ tool: new McpSchema.Tool({...}), annotations, handle })`, which
+  registers a tool with a hand-written JSON input schema and full control of
+  the `CallToolResult`, `_meta` included; `handle` gets the raw `arguments`
+  record. Inside it, `McpServerClient` is available through
+  `Effect.serviceOption` on stateful transports. `registry.addResource` does
+  the same for resources (`McpServer.resource` cannot set `_meta`). The intake
+  tools use these (`src/mcp/intake/index.ts`).
+- `registry.notifyElicitationComplete({ clientId, elicitationId })` sends
+  `notifications/elicitation/complete`. `ClientCapabilities` keeps
+  `extensions` (keys must look like `vendor/name`).
+- Protocols: `[McpProtocol.v2025_11_25, v2025_06_18, v2025_03_26]` (the SDK
+  client's latest is 2025-11-25). Do not add `v2026_07_28`: it is sessionless,
+  so handlers lose `McpServerClient` and elicitation is unavailable.
+- `McpTest.makeClient` exists for in-process MCP tests but rejects
+  server-to-client requests (no elicitation), so approval and intake tests
+  belong in e2e.
+
+## Elicitation outcomes
+
+Verified against the official SDK client over stdio.
+`McpServer.elicit({ message, schema })`:
+
+| Client does | `McpServer.elicit` |
+|---|---|
+| accept, content matches the schema | returns the decoded content |
+| accept, content does not match | **dies** with a `SchemaError` that quotes the content |
+| decline | fails with `ElicitationDeclined` |
+| did not declare elicitation | fails with `ElicitationDeclined` (`cause._tag: "McpReverseOperationUnsupported"`) |
+| cancel | **interrupts** the handler |
+
+`src/approval` therefore does not use `McpServer.elicit`. It calls
+`(yield* McpSchema.McpServerClient).getClient` and
+`client.elicit(new McpSchema.ElicitRequestFormParams(...))` (scoped;
+`src/approval/elicit.ts`) and inspects the raw `ElicitResult` itself. A reply
+that fails Effect's own `ElicitResult` decode arrives as a failure of that call
+and is not logged. Interrupting the call (the approval timeout, or the tool call
+being cancelled) sends the client `notifications/cancelled` for the
+elicitation. `McpServer.clientCapabilities` reads the client's declared
+capabilities.
+
+## JSON-RPC quirks of Effect's RPC layer
+
+In 4.2.0 (`rejectRequest` in `effect/dist/rpc/RpcServer.js`), not reachable
+for a fix from `McpServer.layerStdio`, so left as is:
+
+- A request whose `id` is an object or an array is answered with an error
+  whose `id` is `-32603` (the error code, not `null`) and whose `data` is
+  `Invalid request id: ${String(id)}` (the client's own id echoed back, never
+  logged). A client with an outstanding request numbered `-32603` could
+  mis-correlate the error.
+- The `jsonrpc` member is not checked: `"1.0"` or a missing member is served
+  like `"2.0"`.
+- Non-object `arguments` get a generic `-32602 Invalid method parameters`, and
+  an unparseable line `-32700 Parse error` with `id: null`. Neither quotes nor
+  logs the input, at any log level.
+
+None of these carries server data. `test/e2e/mcp.test.ts` pins the safe part:
+nothing is logged, every frame is valid, and the server keeps working.
+
+## Logging and layers
+
+- The default logger writes to **stdout** unless `References.LogToStderr` is
+  `true` (set in `src/cli/main.ts`). A test server built without it fails the
+  e2e harness's stdout check.
+- Providing a `References.*` value with `ManagedRuntime` or `Layer.provide`
+  only affects layer construction. To make a logger reference apply to the
+  running program, use `Layer.provideMerge` (or provide it to the program
+  effect, as `main.ts` does).
+
+## Child processes (`effect/process`)
+
+- `ChildProcess.make(cmd, args, { extendEnv, env, stdin, stdout, stderr, detached, killSignal, forceKillAfter })`.
+  `env` values may be `Redacted` (unwrapped only for the child); `stdin` may
+  be `"ignore"` or a `Stream<Uint8Array>`. Without `extendEnv: true`, `env`
+  replaces the environment (no `PATH`).
+- `spawner.spawn(cmd)` needs a `Scope` and gives `stdout`/`stderr` streams and
+  `exitCode`. Spawn failures are `PlatformError` with `reason._tag`
+  (`"NotFound"` for a missing executable); their message quotes the command
+  line, so the runner maps them to fixed text.
+- `detached: true` makes the child a process-group leader; the spawner then
+  signals `-pid` on `kill` and on scope release, escalating to SIGKILL after
+  `forceKillAfter`. Without `forceKillAfter`, release waits for the leader to
+  exit (forever, if it ignores SIGTERM) and never escalates.
+- `@effect/platform-bun`'s `BunChildProcessSpawner` (4.2.0) re-exports the
+  shared Node spawner, so differences come from Bun's own
+  `node:child_process`. The runner's behaviour is therefore tested under both
+  runtimes ([testing.md](testing.md#runner-on-node-and-bun)).
+- `Redacted.make(v, { label })` prints as `<redacted:label>` in `String`, JSON
+  and inspect.
+
+## CLI (`effect/cli`)
+
+`Command.make("name", { flags }, handler)`, `Command.withSubcommands`,
+`Command.run({ version })`, provided `BunServices.layer`, run with
+`BunRuntime.runMain`. The root command also gets `--log-level`,
+`--completions` and `--wizard` for free; the last two use stdin and stdout, so
+`src/cli/startup.ts` refuses them under `secrets mcp`.
+
+## HTTP on Bun
+
+`BunHttpServer.make` defaults `idleTimeout` to 0 (none) and Bun's
+`maxRequestBodySize` to 128 MiB; `intakeListenerBun` in `src/cli/layers.ts`
+sets both. Bun has no per-server header limit: its process-wide
+`--max-http-header-size` defaults to 16 KiB, which is the intake limit, and the
+black-box suite asserts the 431 above it. How Node and Bun differ in what the
+handler sees is described at `rawFacts` in `src/intake/http.ts`.
+
+## Effect UI in the browser bundles
+
+- `scripts/build-ui.ts` must keep `conditions: ["production"]`. Without it,
+  effect's default `#ui/dev` and `#ui/hot` modules add hot reload (state in
+  `sessionStorage`) and a devtools hook on
+  `window[Symbol.for("effect/ui/devtools")]` that receives the message log,
+  typed values included.
+- Submit is the button's `click` and Enter in a field, never only the form's
+  `submit` event: a sandboxed iframe without `allow-forms` (MCP Apps hosts
+  grant only `allow-scripts allow-same-origin`) blocks form submission before
+  the event fires (`src/ui/form/view.ts`). Do not change it back to
+  `type="submit"`.
+- The browser entries use `/// <reference lib="dom" />`, which adds DOM types
+  to the whole `tsc` program (the root `tsconfig.json` has no DOM lib). Do not
+  use DOM globals outside `src/ui`.
+
+## Testing with Effect
+
+`it.effect` from `@effect/vitest`, `it.effect.each`, layers through
+`Effect.provide(layer)`, `TestClock` for anything time-dependent. Property
+tests use fast-check inside `it` (`fc.assert(fc.property(...))`).

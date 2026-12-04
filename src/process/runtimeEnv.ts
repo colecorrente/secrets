@@ -1,6 +1,6 @@
 /**
- * Bun runtime variables that must not be set when the server starts (X6,
- * P6). Each of these is read by the Bun runtime itself, in the compiled
+ * Bun runtime variables that must not be set when the server starts (X8).
+ * Each of these is read by the Bun runtime itself, in the compiled
  * binary too, before or outside our code:
  *
  * - `BUN_OPTIONS`: extra command-line options for the runtime. `--preload`

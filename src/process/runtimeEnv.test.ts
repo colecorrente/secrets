@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { refusalMessage, refusedRuntimeVariables } from "./runtimeEnv.ts"
 
-describe("Bun runtime variables (X6 startup refusal)", () => {
+describe("Bun runtime variables (X8 startup refusal)", () => {
   it.each([
     ["BUN_OPTIONS", "--preload=/tmp/x.js", "BUN_OPTIONS"],
     ["BUN_INSPECT", "ws://127.0.0.1:9229/x", "BUN_INSPECT*"],
@@ -11,7 +11,7 @@ describe("Bun runtime variables (X6 startup refusal)", () => {
     ["BUN_JSC_useDollarVM", "1", "BUN_JSC_*"],
     ["BUN_RUNTIME_TRANSPILER_CACHE_PATH", "/tmp/c", "BUN_RUNTIME_TRANSPILER_CACHE_PATH"],
     ["NODE_PATH", "/tmp/mods", "NODE_PATH"],
-  ])("X6: %s is refused", (name, value, label) => {
+  ])("X8: %s is refused", (name, value, label) => {
     expect(refusedRuntimeVariables({ [name]: value })).toEqual([label])
   })
 
@@ -25,15 +25,15 @@ describe("Bun runtime variables (X6 startup refusal)", () => {
     "XBUN_OPTIONS",
     "bun_options",
     "OP_SERVICE_ACCOUNT_TOKEN",
-  ])("X6: %s is not refused (ignored by the binary, or not code)", (name) => {
+  ])("X8: %s is not refused (ignored by the binary, or not code)", (name) => {
     expect(refusedRuntimeVariables({ [name]: "x" })).toEqual([])
   })
 
-  it("X6: an empty value is allowed, so a client config can clear an inherited one", () => {
+  it("X8: an empty value is allowed, so a client config can clear an inherited one", () => {
     expect(refusedRuntimeVariables({ BUN_OPTIONS: "", NODE_PATH: "", BUN_INSPECT: "" })).toEqual([])
   })
 
-  it("X6 S1: reports fixed labels only, never the variable's own name or value", () => {
+  it("X8 S1: reports fixed labels only, never the variable's own name or value", () => {
     const labels = refusedRuntimeVariables({
       "BUN_JSC_\u001b[31mevil": "v",
       BUN_INSPECT_X: "cnry+secretvalue",

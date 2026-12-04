@@ -2,8 +2,8 @@
  * 1Password provider, backed by the `op` CLI.
  *
  * A secret is an item titled NAME in the one configured vault. See
- * ./mapping.ts and AGENTS.md "1Password mapping" for categories, fields and
- * tags.
+ * ./mapping.ts and docs/design.md, "How 1Password maps onto it", for
+ * categories, fields and tags.
  *
  * P1: every `op item` call goes through `itemCommand`, which always appends
  * `--vault <configured vault>`. Nothing the agent sends can name a vault.

@@ -13,7 +13,8 @@ never into the model's context or the chat.
 > **Status: early.** It has not yet been used with a real 1Password account
 > or a real MCP client, and it has only been tested on Linux. Read
 > [What it protects, and what it does not](#what-it-protects-and-what-it-does-not)
-> before you rely on it. See [Status](#status).
+> before you rely on it. See [Status](#status). How it works in detail is in
+> [docs/design.md](docs/design.md).
 
 ## How it works
 
@@ -24,6 +25,10 @@ never into the model's context or the chat.
 | `secrets_list` | Names of the secrets in one vault, their field names, whether each field is sensitive, and when they last changed. Never values. |
 | `run` | Runs one command with the secrets you approve as environment variables, in a minimal environment. You see the exact command first and must approve it. The output comes back with each injected secret value, and its common encodings, replaced by `[secret:NAME]` (a safety net, not a guarantee: see [what masking misses](#what-it-protects-and-what-it-does-not)). |
 | `secret_request` | Asks you to type a new secret into a form. The value goes straight to 1Password; the agent learns only whether it was stored. |
+
+A fourth tool, `secret_submit`, is how the in-chat form sends what you typed.
+Clients hide it from the agent, and it works only with the form's one-time
+token.
 
 ### Approving a command
 
@@ -76,11 +81,13 @@ What to know about it:
   `SSH_AUTH_SOCK` (your SSH agent can sign with your keys). To pass more,
   list the names in `SECRETS_PASS_ENV` (see [Configuration](#configuration));
   the prompt then names them. Their values are not secrets of this tool and
-  are **not masked** in the output the agent sees. 1Password's own credential
-  variables are never passed.
+  are **not masked** in the output the agent sees. No `OP_*` variable
+  (1Password's credentials and settings) is ever passed.
 - Declining, cancelling, closing the prompt, ticking nothing, or not
   answering within 10 minutes all mean the command does not run.
 - Only the secrets listed under SECRETS are read, and only after you accept.
+- The working directory is shown as the agent wrote it. If that path is, or
+  goes through, a symbolic link, the command runs where the link points.
 - Output is capped at 16 KiB per stream; the command is killed after its
   timeout (120 seconds by default, at most 30 minutes) together with any
   processes it started in its process group.
@@ -127,7 +134,9 @@ is not an earlier `secrets` binary. Options:
 
 ```sh
 curl -fsSL "https://raw.githubusercontent.com/$REPO/main/scripts/install.sh" | sh -s -- v0.1.0   # a specific version
+curl -fsSL ... | SECRETS_VERSION=v0.1.0 sh                                                    # the same, as a variable
 curl -fsSL ... | SECRETS_INSTALL_DIR="$HOME/bin" sh                                           # another directory
+curl -fsSL ... | SECRETS_OVERWRITE=1 sh                                                       # replace a file that is not secrets
 ```
 
 The checksum file comes from the same release as the binary, so it catches
@@ -184,11 +193,11 @@ Install the [1Password CLI](https://developer.1password.com/docs/cli/get-started
   documentation, not tested), and reach every vault you can.
 
 Commands `secrets` runs get a minimal environment (see
-[Approving a command](#approving-a-command)), never 1Password's credential
-variables (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_SESSION*`, `OP_CONNECT_*` and other
-`OP_*` settings), even if `SECRETS_PASS_ENV` names them. `secrets` also makes
-its own memory and environment unreadable to other processes (Linux; macOS is
-best effort).
+[Approving a command](#approving-a-command)) and never any `OP_*` variable:
+not `OP_SERVICE_ACCOUNT_TOKEN`, `OP_SESSION*` or `OP_CONNECT_*`, and not
+1Password's other settings either. `SECRETS_PASS_ENV` cannot name one.
+`secrets` also makes its own memory and environment unreadable to other
+processes (Linux; macOS is best effort).
 
 ### 3. Add the server to your MCP client
 
@@ -339,6 +348,9 @@ Password: `value`). The guess can be wrong; `run` checks the real item.
   a look-alike page on the old port, and an agent with a shell can serve one
   anywhere and post the link. Only open intake links from your MCP client's
   own prompt, never from a link in the agent's messages.
+- **A symbolic link as the working directory.** The prompt shows the
+  directory the agent asked for, not where it leads. If the path is a link,
+  or goes through one, the command runs wherever the link points.
 - **Persuasion.** The agent writes the secret's name, field names and the
   reason shown in the form. It can use them to talk you into unticking
   "Secret" or approving a command. The form and the prompt warn you; they
@@ -351,7 +363,8 @@ Password: `value`). The guess can be wrong; `run` checks the real item.
   pages.
 
 The full model, with every invariant and the test that checks it, is in
-[docs/security.md](docs/security.md).
+[docs/security.md](docs/security.md). How it all works is in
+[docs/design.md](docs/design.md).
 
 ## Status
 
@@ -360,8 +373,8 @@ The full model, with every invariant and the test that checks it, is in
   against a fake `op` that follows the CLI's documented behaviour.
 - Not yet used with a real MCP client: how clients display the approval prompt
   and the intake form is unverified.
-- Tested on Linux only. On macOS, the process hardening and the code that
-  keeps stdout reserved for MCP have not run yet; treat macOS as best effort.
+- Tested mainly on Linux. On macOS the automated tests have started to run
+  but have not yet passed in full; treat macOS as best effort.
 - 1Password only.
 
 ## Configuration
@@ -374,10 +387,12 @@ Environment variables read by `secrets mcp`:
 | `SECRETS_APPROVAL_TIMEOUT_SECONDS` | `600` | How long an approval prompt waits before the command is refused (1 to 3600). Waiting longer never approves. |
 | `SECRETS_INTAKE_TTL_SECONDS` | `600` | How long a `secret_request` form stays valid (1 to 1800). |
 | `SECRETS_INTAKE_WAIT_SECONDS` | `45` | With the local-page form: how long `secret_request` waits for you before telling the agent the form is still open (0 to 50). |
-| `SECRETS_PASS_ENV` | (none) | Extra environment variables an approved command gets on top of the minimal environment: comma-separated exact names, e.g. `AWS_PROFILE,SSH_AUTH_SOCK`. Only names, never values; set it in your MCP client's configuration (the agent cannot change it). Every prompt names the ones that are set. Their values are **not masked** in output. At most 32 names; an invalid name, or a 1Password credential name (`OP_*`), stops the server from starting (exit code 78). |
+| `SECRETS_PASS_ENV` | (none) | Extra environment variables an approved command gets on top of the minimal environment: comma-separated exact names, e.g. `AWS_PROFILE,SSH_AUTH_SOCK`. Only names, never values; set it in your MCP client's configuration (the agent cannot change it). Every prompt names the ones that are set. Their values are **not masked** in output. At most 32 names; an invalid name, or any `OP_*` name, stops the server from starting (exit code 78). |
 
 `op` reads its own variables (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_ACCOUNT`, ...).
-`secrets` ignores `.env` and `bunfig.toml` files in its working directory.
+`secrets` ignores `.env`, `bunfig.toml`, `tsconfig.json` and `package.json`
+files in its working directory: it takes its configuration only from its
+environment and its arguments.
 
 ## Troubleshooting
 
@@ -388,11 +403,12 @@ refuses to run rather than expose your credentials. Some containers and
 sandboxes block this. Please report it with the message; there is no switch to
 turn the check off.
 
-**`refusing to start: BUN_OPTIONS ... is set`** (or `BUN_INSPECT`,
-`BUN_JSC_*`, `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, `NODE_PATH`). These runtime
-variables can open a debugger or load code into `secrets`. Remove them from
-the environment that starts it, or clear them in your MCP client's server
-configuration, for example `"env": { "NODE_PATH": "" }`.
+**`refusing to start: BUN_OPTIONS is set`** (or `BUN_INSPECT*`, `BUN_JSC_*`,
+`BUN_RUNTIME_TRANSPILER_CACHE_PATH`, `NODE_PATH`; several are listed together
+as `... are set`). These runtime variables can open a debugger or load code
+into `secrets`. Remove them from the environment that starts it, or clear
+them in your MCP client's server configuration, for example
+`"env": { "NODE_PATH": "" }`.
 
 **`refusing to start: no private per-user directory for the provider lock`.**
 `secrets` needs `$XDG_RUNTIME_DIR` or `/run/user/<uid>` owned by you with mode
@@ -433,8 +449,8 @@ bind it with `run` instead, so it is masked. Think twice before passing
 
 **`SECRETS_PASS_ENV: ...` and the server exits (exit code 78).** The setting
 must be a comma-separated list of variable names (letters, digits and `_`,
-not starting with a digit), at most 32, without values and without
-1Password's `OP_*` credential names.
+not starting with a digit), at most 32, without values and without any
+`OP_*` name.
 
 **A secret is missing from `secrets_list`.** Check that it is in the
 configured vault and that its title is a valid name (letters, digits, `_`,
@@ -444,5 +460,5 @@ configured vault and that its title is a valid name (letters, digits, `_`,
 least 8 characters to be masked in output. Store it as a plain-text field if
 it is not secret (a username), or use a longer value.
 
-**`--wizard and --completions cannot be used with secrets mcp`.** Those
-options use stdin and stdout, which carry the MCP connection.
+**``--wizard and --completions cannot be used with `secrets mcp` ``** (exit code
+64). Those options use stdin and stdout, which carry the MCP connection.

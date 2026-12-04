@@ -146,7 +146,7 @@ describe(`secrets mcp (${serverMode()})`, () => {
     }
   })
 
-  it("S1: a request id that is an object or an array, and a jsonrpc 1.0 frame, are answered without logging and the server keeps working (Effect quirks, see AGENTS.md)", async () => {
+  it("S1: a request id that is an object or an array, and a jsonrpc 1.0 frame, are answered without logging and the server keeps working (Effect quirks, see docs/effect-notes.md)", async () => {
     const server = await startServer({ logLevel: "all" })
     await server.transport.writeRaw(
       `${JSON.stringify({ jsonrpc: "2.0", id: { marker: "objectid-marker" }, method: "ping" })}\n`,
