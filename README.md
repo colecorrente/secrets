@@ -22,7 +22,7 @@ never into the model's context or the chat.
 | Tool | What it does |
 |---|---|
 | `secrets_list` | Names of the secrets in one vault, their field names, whether each field is sensitive, and when they last changed. Never values. |
-| `run` | Runs one command with the secrets you approve as environment variables. You see the exact command first and must approve it. The output comes back with every secret value replaced by `[secret:NAME]`. |
+| `run` | Runs one command with the secrets you approve as environment variables, in a minimal environment. You see the exact command first and must approve it. The output comes back with each injected secret value, and its common encodings, replaced by `[secret:NAME]` (a safety net, not a guarantee: see [what masking misses](#what-it-protects-and-what-it-does-not)). |
 | `secret_request` | Asks you to type a new secret into a form. The value goes straight to 1Password; the agent learns only whether it was stored. |
 
 ### Approving a command
@@ -34,7 +34,9 @@ call asks again. A request for `npm publish` with an npm token looks like this:
 ````
 Run this command with your secrets?
 
-The agent asked to run the command below. It runs exactly as listed, without a shell. Each argument is in double quotes; \" is a quote, \\ a backslash, \n a newline, and \u{...} any other character outside printable ASCII.
+The agent asked to run the command below. It runs exactly as listed, without a shell, in a minimal environment: it gets the 1 secret listed under SECRETS and only these variables of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE and the LC_ locale variables.
+
+Each argument is in double quotes; \" is a quote, \\ a backslash, \n a newline, \t a tab, \s{N} N spaces in a row, and \u{...} any other character outside printable ASCII.
 
 ```
 COMMAND (4 arguments)
@@ -59,16 +61,31 @@ What to know about it:
 - The command runs without a shell, exactly as listed. If the agent needs
   pipes or `$VARIABLES`, it has to ask for `sh -c "..."`, and you see the
   whole script.
-- Every character that could disguise an argument (newlines, invisible or
+- Every character outside printable ASCII (newlines, tabs, invisible or
   look-alike Unicode, terminal escapes) is shown as an escape such as
-  `\u{202E}`. A request too long to show in full is refused, not cut.
+  `\u{202E}`, and a run of three or more spaces as `\s{N}`, so padding cannot
+  push the rest of an argument out of view. An argument longer than 100
+  characters as shown is named, with its length, above the command: read it
+  to its closing quote. A request too long to show in full is refused, not
+  cut. What the escapes cannot show is look-alike ASCII (`rn` and `m`).
+- The command gets a **minimal environment**: the secrets listed under
+  SECRETS, plus `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TERM`,
+  `TZ` and the locale variables (`LANG`, `LANGUAGE`, `LC_ALL`, `LC_CTYPE`,
+  ...) from the environment your MCP client gave `secrets`. Nothing else: not
+  `AWS_SECRET_ACCESS_KEY` or `GITHUB_TOKEN` from your shell, and not
+  `SSH_AUTH_SOCK` (your SSH agent can sign with your keys). To pass more,
+  list the names in `SECRETS_PASS_ENV` (see [Configuration](#configuration));
+  the prompt then names them. Their values are not secrets of this tool and
+  are **not masked** in the output the agent sees. 1Password's own credential
+  variables are never passed.
 - Declining, cancelling, closing the prompt, ticking nothing, or not
   answering within 10 minutes all mean the command does not run.
 - Only the secrets listed under SECRETS are read, and only after you accept.
 - Output is capped at 16 KiB per stream; the command is killed after its
   timeout (120 seconds by default, at most 30 minutes) together with any
   processes it started in its process group.
-- One command runs at a time.
+- One command runs at a time, across all your `secrets` servers (every chat
+  or agent session). A second one waits up to 60 seconds, then is refused.
 
 ### Adding a secret
 
@@ -78,8 +95,13 @@ When the agent needs a credential you have not stored yet, it calls
 what your MCP client supports, you get either a form inside the chat or a link
 to a page served by `secrets` on `127.0.0.1`. You type the value there; it is
 stored in your vault. If a secret with that name already exists, you are asked
-first whether to replace it (1Password keeps the old version in the item's
-history).
+first whether to replace it. Replacing replaces the **whole item**: afterwards
+it holds only the fields the form asked for, and every other field is removed.
+The prompt and the form list the fields `secrets` knows will be removed, but it
+learns them from the item's metadata, without reading the item, so for an item
+you made by hand the list can miss fields (a custom `recovery_codes` field,
+say). 1Password keeps the previous version in the item's history, where you can
+restore it.
 
 Every field starts as **Secret** (masked, at least 8 characters). You can
 untick it for something like a username. Do not untick it because the agent's
@@ -92,7 +114,7 @@ told to ask you to add the item in 1Password yourself (see
 Linux (x64, arm64; glibc, not musl/Alpine) and macOS (Apple Silicon, Intel).
 
 ```sh
-REPO=OWNER/secrets   # placeholder until the repository is published
+REPO=colecorrente/secrets
 curl -fsSL "https://raw.githubusercontent.com/$REPO/main/scripts/install.sh" | sh
 ```
 
@@ -161,10 +183,12 @@ Install the [1Password CLI](https://developer.1password.com/docs/cli/get-started
   authorization for up to ten minutes (inferred from 1Password's
   documentation, not tested), and reach every vault you can.
 
-`secrets` removes 1Password's credential variables (`OP_SERVICE_ACCOUNT_TOKEN`,
-`OP_SESSION*`, `OP_CONNECT_*` and other `OP_*` settings) from the environment
-of every command it runs, and makes its own memory and environment
-unreadable to other processes (Linux; macOS is best effort).
+Commands `secrets` runs get a minimal environment (see
+[Approving a command](#approving-a-command)), never 1Password's credential
+variables (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_SESSION*`, `OP_CONNECT_*` and other
+`OP_*` settings), even if `SECRETS_PASS_ENV` names them. `secrets` also makes
+its own memory and environment unreadable to other processes (Linux; macOS is
+best effort).
 
 ### 3. Add the server to your MCP client
 
@@ -221,8 +245,9 @@ The agent refers to a secret as `NAME` or `NAME.field`:
   `DATABASE.password` or `DATABASE.username`. A **Login** has no default
   field: use `NAME.username` / `NAME.password`.
 
-In command output, each secret value shows up as `[secret:NAME]` or
-`[secret:NAME.field]`. Read the approval prompt every time.
+In command output, each injected secret value (and the encodings the masker
+knows) shows up as `[secret:NAME]` or `[secret:NAME.field]`. Read the approval
+prompt every time.
 
 ### Adding a secret by hand
 
@@ -254,7 +279,8 @@ Password: `value`). The guess can be wrong; `run` checks the real item.
 **It does protect against:**
 
 - Secret values reaching the model, the chat transcript or logs. No tool
-  returns a value, and there is no way to ask for one.
+  returns a value, and there is no way to ask for one. (A command you approve
+  can still print one in a form masking does not catch; see below.)
 - A command running, or a secret being read, without you approving that exact
   command.
 - The agent reaching, through this tool, any vault other than the configured
@@ -287,13 +313,28 @@ Password: `value`). The guess can be wrong; `run` checks the real item.
   base32 or other encodings, reversed, compressed or otherwise transformed
   values, hex with separators, encodings stacked on each other, and pieces
   shorter than 16 bytes.
+- **What one approved run reveals without printing a value.** Output is
+  masked, but the command chooses its exit code, how long it runs and what it
+  prints, so it can signal anything it computes from its secrets: exit with 1
+  when a key starts with `a`, sleep for as many seconds as the key's first
+  byte, print the key reversed.
+  Masking itself also tells the agent a few things: that two secrets bound in
+  one run share a value (the masked text shows two labels side by side), and
+  that a non-sensitive value (a username) is shorter than 8 characters (it is
+  reported as not masked, and printed as is). A run refused because a secret
+  value is too short to mask names that secret. Approve a run only if you
+  would be fine with the command learning its secrets.
 - **Every dangerous environment variable name.** `secrets` refuses names
   that programs treat as code or paths (`PATH`, `LD_PRELOAD`, `NODE_OPTIONS`,
   `GIT_*` and many more), but no such list is complete. The prompt shows every
   variable name; read it.
-- **Processes that escape.** A process that leaves its process group
-  (`setsid`) can outlive the command, and so can every child if `secrets` is
-  killed with `kill -9`.
+- **Processes that escape.** On Linux, `secrets` kills everything a command
+  started when the run ends, including processes that detached themselves. It
+  cannot catch a process started through another service (`systemd-run
+  --user`, a tmux server), any detached process on macOS, or anything at all
+  if `secrets` itself is killed with `kill -9`, which an approved command can
+  do. A survivor can read the environment of later `op` calls, including a
+  service-account token.
 - **Fake intake pages.** Once `secrets` has exited, another program can serve
   a look-alike page on the old port, and an agent with a shell can serve one
   anywhere and post the link. Only open intake links from your MCP client's
@@ -333,6 +374,7 @@ Environment variables read by `secrets mcp`:
 | `SECRETS_APPROVAL_TIMEOUT_SECONDS` | `600` | How long an approval prompt waits before the command is refused (1 to 3600). Waiting longer never approves. |
 | `SECRETS_INTAKE_TTL_SECONDS` | `600` | How long a `secret_request` form stays valid (1 to 1800). |
 | `SECRETS_INTAKE_WAIT_SECONDS` | `45` | With the local-page form: how long `secret_request` waits for you before telling the agent the form is still open (0 to 50). |
+| `SECRETS_PASS_ENV` | (none) | Extra environment variables an approved command gets on top of the minimal environment: comma-separated exact names, e.g. `AWS_PROFILE,SSH_AUTH_SOCK`. Only names, never values; set it in your MCP client's configuration (the agent cannot change it). Every prompt names the ones that are set. Their values are **not masked** in output. At most 32 names; an invalid name, or a 1Password credential name (`OP_*`), stops the server from starting (exit code 78). |
 
 `op` reads its own variables (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_ACCOUNT`, ...).
 `secrets` ignores `.env` and `bunfig.toml` files in its working directory.
@@ -345,6 +387,22 @@ unreadable to other processes (Linux: `prctl`, `/proc`; macOS: `ptrace`), and
 refuses to run rather than expose your credentials. Some containers and
 sandboxes block this. Please report it with the message; there is no switch to
 turn the check off.
+
+**`refusing to start: BUN_OPTIONS ... is set`** (or `BUN_INSPECT`,
+`BUN_JSC_*`, `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, `NODE_PATH`). These runtime
+variables can open a debugger or load code into `secrets`. Remove them from
+the environment that starts it, or clear them in your MCP client's server
+configuration, for example `"env": { "NODE_PATH": "" }`.
+
+**`refusing to start: no private per-user directory for the provider lock`.**
+`secrets` needs `$XDG_RUNTIME_DIR` or `/run/user/<uid>` owned by you with mode
+0700, or must be able to create `~/.local/state/secrets` (macOS:
+`~/Library/Application Support/secrets`).
+
+**`Another secrets server of this user ... for over 60 seconds`.** All your
+`secrets` servers take turns, so a command approved in one chat cannot read
+another's 1Password token. Wait for the other command to finish, or restart
+that session's server if it is stuck.
 
 **`the 1Password CLI (op) was not found on PATH`.** MCP clients started from
 a desktop launcher often have a shorter `PATH` than your terminal. Add `op`'s
@@ -362,6 +420,21 @@ service account access to the vault.
 **`run` says `This MCP client cannot show approval prompts (form
 elicitation)`.** Your client does not support elicitation, so no command can
 be approved and none runs. Use a client that supports form elicitation.
+
+**My command cannot find a program, a profile, a socket or a setting it
+finds in my terminal.** Approved commands get a minimal environment, not your
+shell's (see [Approving a command](#approving-a-command)). If it is `PATH`,
+fix `PATH` in the MCP client's configuration for the server. For anything
+else, add the variable's name to `SECRETS_PASS_ENV` in the server's
+configuration, e.g. `-e SECRETS_PASS_ENV=AWS_PROFILE,KUBECONTEXT` with
+`claude mcp add`. If the variable holds a credential, store it in the vault and
+bind it with `run` instead, so it is masked. Think twice before passing
+`SSH_AUTH_SOCK`: every approved command can then sign with your SSH keys.
+
+**`SECRETS_PASS_ENV: ...` and the server exits (exit code 78).** The setting
+must be a comma-separated list of variable names (letters, digits and `_`,
+not starting with a digit), at most 32, without values and without
+1Password's `OP_*` credential names.
 
 **A secret is missing from `secrets_list`.** Check that it is in the
 configured vault and that its title is a valid name (letters, digits, `_`,

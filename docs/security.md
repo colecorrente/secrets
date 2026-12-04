@@ -60,9 +60,22 @@ needs a deliberate edit to this file, not just to the code.
 - **The env-name denylist (X4) cannot be complete.** A program may treat a
   name we do not know as a path, an endpoint or code. The approval prompt,
   which shows every variable name, is the control.
-- **Processes that escape.** A process that leaves its process group
-  (`setsid`) can outlive a `run`; so can any child if the server is killed
-  with SIGKILL.
+- **Processes that escape.** On Linux a process that leaves a command's
+  process group is killed when the run ends (X5). Not covered: a process
+  started outside the server's tree through another daemon (`systemd-run
+  --user`, a tmux or screen server, `at`); on macOS any process that calls
+  `setsid`; and every child once the server itself is killed with SIGKILL,
+  which an approved command can do. A survivor of any of these can read the
+  environment of later `op` calls, including a service-account token. A
+  command that stops its server (SIGSTOP) outlives its timeout until the
+  server runs again.
+- **What one approved run can reveal without printing a value.** The command
+  chooses its exit code, its timing and its output, so it can encode anything
+  it computes from its secrets in forms masking does not know. Masking itself
+  shows that two secrets bound in one run share a value (their tokens appear
+  side by side), and whether a non-sensitive value is shorter than 8
+  characters. A run refused because a sensitive value is too short names that
+  secret. Values passed through by `SECRETS_PASS_ENV` are not masked at all.
 - **Look-alike intake pages.** After `secrets` exits, any process can bind the
   old intake port and serve a page that looks like ours to someone who clicks
   an old link, and an agent with a shell can serve one on any port and post a
@@ -100,7 +113,7 @@ real MCP transport, not only in-process.
 | S2 | Command output is masked before it leaves the process. Masked forms, for the value and for the value with surrounding ASCII whitespace trimmed: raw; JSON string escaping of any style (any mix of `\uXXXX` escapes and the short escapes, as written by JavaScript, Go, Python and PHP); base64 and base64url at all three byte alignments, with and without a trailing newline (the complete groups, the characters whose bits come only from the value, and the final group with padding when the value ends the data); lowercase and uppercase hex; percent-encoding with any subset of bytes escaped. Lines of 16+ bytes of a multi-line value, and every 16-byte window at any byte offset of a value of 24+ bytes, are masked too. A masked region that would cut a UTF-8 character is widened to whole characters. Each match becomes `[secret:NAME]`, which does not reveal length. | unit, property (leak scanner as an independent oracle), red-team |
 | S3 | Masking is correct across chunk boundaries: for any split of the output stream, the result equals masking the whole stream at once. | property |
 | S4 | Masking happens before truncation, so a size cap can never emit a partial secret or a partial character. | unit |
-| S5 | Every field is either sensitive or not. At intake the user says which, per field, in the form: every field starts sensitive and the agent cannot preset it. For existing items the provider's field type says which. A sensitive value shorter than 8 characters (code points) is refused at intake and at `run`, because it cannot be masked safely. A non-sensitive value (a username, say) may be short; it is still never returned by a tool, and is masked in output whenever it is 8 characters or longer. A value that would collide with the mask token, or is larger than 16 KiB (32 KiB in total for one run), refuses the run. | unit; real-browser |
+| S5 | Every field is either sensitive or not. At intake the user says which, per field, in the form: every field starts sensitive and the agent cannot preset it. For existing items the provider's field type says which. A sensitive value shorter than 8 characters (code points) is refused at intake and at `run`, because it cannot be masked safely. A non-sensitive value (a username, say) may be short. No tool returns it as such, but it is masked in `run` output only when it is 8 characters or longer: an approved command can print a shorter one and the agent then sees it (the result lists it as not masked). A value that would collide with the mask token, or is larger than 16 KiB (32 KiB in total for one run), refuses the run. | unit; real-browser |
 | S6 | Secret values live in-process only as `Redacted`. They are never written to disk, never placed in any subprocess's argv, and never interpolated into an error. Provider CLI stderr is sanitized before it is surfaced, provider output is capped while streaming, and output that may echo a value (after a store) is discarded unread. | unit (fake provider CLI records argv); e2e |
 | S7 | No tool returns a secret value. There is no reveal tool. Listing returns names, field names, per-field sensitivity hints and timestamps only. | e2e |
 | S8 | Listing and existence checks use metadata-only provider calls. No provider call that returns a secret value is made except to resolve the secrets of an approved `run`. A parsing bug in a listing path therefore has no value to leak. | unit and e2e (fake provider CLI log) |
@@ -112,7 +125,7 @@ real MCP transport, not only in-process.
 |---|---|---|
 | C1 | `run` executes only after the user accepts an elicitation for that request with an explicit `approve: true` (the form's default is false). Decline, cancel, an error, `approve: false`, any other reply shape, a client without form elicitation, and a timeout (10 minutes by default) all result in **no execution**. | e2e with a side-effect sentinel file |
 | C2 | No provider call that returns a secret value happens before approval, for any secret (see S8). After approval, only the secrets named in that request are resolved. | e2e (fake provider CLI log snapshot at the moment of the prompt) |
-| C3 | The approval prompt shows the exact argv, the working directory, the timeout, and each env var with the secret bound to it. It contains no secret value. Every character outside printable ASCII is shown as a visible escape, and each agent-supplied item sits on its own prefixed line inside a code fence, so hostile text cannot add lines, close the fence, render as Markdown or reorder what is shown. A request too large to show in full is refused, never truncated. | e2e (the prompt is parsed back and compared with the argv the child received) |
+| C3 | The approval prompt shows the exact argv, the working directory, the timeout, and each env var with the secret bound to it, and says which environment the command gets (X7). It contains no secret value. Every character outside printable ASCII is shown as a visible escape, and every run of three or more spaces as `\s{N}`, so padding cannot push part of an argument out of view. Each agent-supplied item sits on its own prefixed line inside a code fence, so hostile text cannot add lines, close the fence, render as Markdown or reorder what is shown. Every argument longer than 100 characters as shown is listed with its length before the command. A request too large to show in full is refused, never truncated. | unit (quoting round-trip property); e2e (the prompt is parsed back and compared with the argv the child received); red-team |
 | C4 | What is approved is what runs: the request is frozen before the prompt and the same object is executed. | unit |
 | C5 | There is no approval caching in v1. Every `run` prompts. | e2e |
 
@@ -122,10 +135,12 @@ real MCP transport, not only in-process.
 |---|---|---|
 | X1 | Commands are argv arrays spawned without a shell. The server never builds a shell string. | unit; e2e with metacharacters in args |
 | X2 | Secrets reach the child only through environment variables. The child inherits no file descriptors beyond stdin (`/dev/null`), stdout and stderr. | unit; e2e |
-| X3 | Provider credentials (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_SESSION`, `OP_SESSION_*`, `OP_CONNECT_*`, and any provider-declared names) are removed from the child's environment, and the child cannot read them from the server (X6). | e2e |
+| X3 | Provider credentials (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_SESSION`, `OP_SESSION_*`, `OP_CONNECT_*`, and any provider-declared names) never reach the child's environment, even when `SECRETS_PASS_ENV` names them (the server then refuses to start), and the child cannot read them from the server (X6). | e2e; unit |
 | X4 | Env var names must match `^[A-Za-z_][A-Za-z0-9_]*$`, be at most 128 characters, be unique ignoring case, and not be refused by the denylist below or the provider's own. | unit (must-allow and must-refuse tables) |
-| X5 | `run` enforces a timeout (default 120 s, maximum 1800 s) and an output cap (16 KiB per stream after masking). The child leads its own process group; on timeout, cancellation, server shutdown (SIGTERM, SIGINT, SIGHUP, stdin close) or after the command exits, the whole group gets SIGTERM and then SIGKILL after a grace period. | unit on Node and Bun; e2e |
-| X6 | Before serving any request the server overwrites every `OP_*` value in its original environment block and, on Linux, makes itself non-dumpable, so processes of the same user cannot read its environment, memory or file descriptors, or attach a debugger. No provider call overlaps a running command and no two commands run at once, because children (including `op` itself) are not covered by that protection. If hardening fails on Linux, or anywhere with credentials present, the server refuses to start. | e2e on source and binary, with a probe that tries each route and a negative control |
+| X5 | `run` enforces a timeout (default 120 s, maximum 1800 s) and an output cap (16 KiB per stream after masking). The child leads its own process group; on timeout, cancellation, server shutdown (stdin close or any catchable terminating signal) or after the command exits, the whole group gets SIGTERM and then SIGKILL after a grace period. On Linux the server is a child subreaper: before and after every provider call and every run it kills and reaps every descendant, including processes that left the group (`setsid`, double fork, daemons); if one cannot be killed, nothing more runs until it is. | unit on Node and Bun; e2e; red-team |
+| X6 | Before serving any request the server overwrites every `OP_*` value in its original environment block and, on Linux, makes itself non-dumpable, so processes of the same user cannot read its environment, memory or file descriptors, or attach a debugger. Children, including `op` itself, are not covered by that protection, so no provider call overlaps a running command and no two commands run at once, in this server or in any other `secrets` server of the same user: one per-user lock (`flock` on the user's private runtime directory), released by the kernel when the holder dies. Waiting for it is bounded (60 s), then the request fails with fixed text. `op` runs with `OP_CACHE=false`. If hardening fails on Linux, or anywhere with credentials present, the server refuses to start. | e2e on source and binary, with a probe that tries each route, two-server tests and negative controls; red-team |
+| X7 | An approved command runs in a minimal environment: the secrets bound in that request; `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, the `LC_` categories by exact name, `TZ`, `TERM` and `TMPDIR` when set; and the exact names the user lists in `SECRETS_PASS_ENV` (server configuration, never the agent's; an invalid name or a provider credential name refuses to start). Nothing else of the server's environment reaches the child. The prompt names every passed-through variable and says its value is not masked. A minimal environment is not a sandbox: the command still runs as the user. | unit (runner on Node and Bun); e2e on source and binary; red-team |
+| X8 | The server refuses to start (fixed text, exit 78) when a Bun runtime variable that opens a debugger, loads code or changes module resolution is set: `BUN_OPTIONS`, `BUN_INSPECT*`, `BUN_JSC_*`, `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, `NODE_PATH`. A debugger would be listening before any of our code runs, so refusing is the only defence. | unit; e2e on source and binary; red-team |
 
 X4 denylist, compared on the upper-cased name. The code and the test tables
 in `src/domain/names.ts` are authoritative:
@@ -166,7 +181,7 @@ because people store exactly those.
 | P3 | Agent-supplied strings are never parsed as provider CLI flags (validated, and passed after `--` or as flag values). | unit; red-team with a hostile `op` |
 | P4 | The in-memory provider cannot be selected in a shipped binary. | e2e |
 | P5 | Two stored items with the same name fail closed: resolving or storing reports the ambiguity and never picks one. | unit |
-| P6 | The binary takes configuration only from its environment and arguments. It does not load `.env` or `bunfig.toml` from its working directory, which an agent with file access could write to switch the vault or run code inside the server before hardening. | release smoke test on every built binary |
+| P6 | The binary takes configuration only from its environment and arguments. It does not load `.env`, `bunfig.toml`, `tsconfig.json` or `package.json` from its working directory, which an agent with file access could write to switch the vault or run code inside the server before hardening. | release smoke test on every built binary; red-team |
 
 ### Intake (the user typing a secret)
 
@@ -177,7 +192,7 @@ because people store exactly those.
 | I3 | The localhost page binds `127.0.0.1` on an ephemeral port. It refuses any request whose `Host` is not exactly `127.0.0.1:<port>` (so `localhost` and rebinding names are refused), any `POST` whose `Origin` is not exactly its own (missing and `null` are refused), and any cross-origin fetch metadata. It sends no CORS headers, accepts `POST` with a JSON content type only, and caps the body at 1 MiB and the header block at 16 KiB. | black-box HTTP on Node and Bun |
 | I4 | Intake responses carry `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, same-origin COOP and CORP, and a CSP of `default-src 'none'` with script and style by per-response nonce, `connect-src 'self'`, `form-action 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`. | black-box HTTP on Node and Bun |
 | I5 | The submit tool is app-only and also requires the session token. The token travels only in the `_meta` of the `secret_request` result (never in `content` or `structuredContent`) or in the localhost URL. Unknown, expired, used and cancelled tokens are indistinguishable on every endpoint: same status, body and headers. `secret_submit` parses its raw arguments itself: every malformed shape gets one fixed answer and no argument is logged at any log level. | e2e (every emitted byte searched for the token); black-box HTTP |
-| I6 | Intake never overwrites an existing secret without an explicit user approval that says so. The approval is the yes/no form (default false) naming the secret, the vault and the fields; every other answer, and a client that cannot show it, leaves the secret untouched. An approved overwrite edits the item in place, so the provider's history keeps the old version. | e2e |
+| I6 | Intake never overwrites an existing secret without an explicit user approval that says so. The approval is the yes/no form (default false) naming the secret, the vault, the fields the form asks for, and the item's other fields as far as its metadata shows them. It says the overwrite replaces the whole item, so every field not asked for is removed, including fields the metadata does not show; the form says the same before anything is submitted. Every other answer, and a client that cannot show the approval, leaves the secret untouched. An approved overwrite edits the item in place, so the provider's history keeps the old version. | unit; e2e; red-team |
 | I7 | The localhost server starts on demand and stays bound until the latest expiry of every URL it handed out, answering `gone` for ended sessions; then it stops. While `secrets` runs it never releases a port that a still-valid URL points to. | unit (TestClock); black-box HTTP on Node and Bun |
 | I8 | A secret value is never collected through form-mode elicitation. Values enter only through the MCP App form or the localhost page. Form-mode elicitation is used for yes/no approvals only, and a malformed reply is handled without logging its content. | e2e (the harness checks every form-mode elicitation of every test) |
 | I9 | The intake documents make no third-party requests and run under a strict CSP. Typed values exist only in the inputs and in `Redacted` state: never in the URL, storage, cookies, `history.state`, `window.name` or the console. They are cleared after a final outcome and on `pagehide`; they are kept while the tab is merely in the background, so the user can copy a value from their password manager. The in-chat form acts only on messages from its parent window. Agent-supplied text (the reason, the name, field names) is rendered as inert text with control and bidi characters neutralized. | real-browser tests whose runtime guards fail on any use of storage, cookies, history state, `window.name`, eval, or any request but the page's own |
@@ -217,5 +232,13 @@ because people store exactly those.
   stdout guard have never executed.
 - The leak scanner lags the masker for JSON escapes in Go, Python and PHP
   style and for byte-offset windows; the masker's own tests cover those.
-- `op`'s background cache daemon may inherit a service-account token and
-  outlive a call.
+- `op` is run with `OP_CACHE=false` on the strength of 1Password's
+  documentation; that this stops its background helper is unchecked.
+- The per-user lock is tamper-proof only on a runtime directory in a
+  root-owned parent (`/run/user/<uid>`). The fallback directory (macOS, or no
+  runtime directory) can be renamed by a same-user process. Any same-user
+  process can hold the lock and deny service.
+- Neither CI workflow has run. macOS release binaries are meant to be signed
+  ad hoc with the hardened runtime; that Bun runs under it is unverified.
+- Bun runtime downloads are pinned by SHA-256 taken from Bun's release
+  checksums file; its GPG signature was not checked.

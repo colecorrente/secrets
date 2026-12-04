@@ -70,7 +70,7 @@ src/
   domain/      SecretName, FieldName, SecretRef, EnvVarName, metadata, errors
   provider/    SecretProvider service + InMemory (tests only) + onepassword/ (op CLI)
   masking/     Masker: streaming, boundary-safe redaction (S2-S4)
-  runner/      spawn argv with injected env, masked and capped output (X1-X5)
+  runner/      spawn argv with injected env in a minimal environment, masked and capped output (X1-X5, X7)
   approval/    elicitation-based consent, fails closed (C1-C5)
   intake/      sessions, localhost page server, submit handling (I1-I7)
   ui/          the intake form (Effect UI), shared by the MCP App and localhost page
@@ -171,7 +171,10 @@ appear inside flag values (`--fields label=<field>`, `--tags=...`).
   full template (same ID, 1Password keeps the old version in item history),
   keeping its category and the user's own tags (tags containing a comma cannot
   go through `--tags` and are dropped). On a Login overwritten with a single
-  `value`, the old username/password built-ins remain empty.
+  `value`, the old username/password built-ins remain empty. Every field the
+  template does not carry is gone (I6): `secret_request` names the ones the
+  listing hints know in the prompt and the form, and says any other field
+  goes too (custom fields of hand-made items are invisible to `item list`).
 - **Duplicates**: two items with one title list once (with a warning),
   `exists` is true, `resolve` and `put` fail with `SecretAmbiguous`.
 - Items whose title is not a valid `SecretName` are invisible. Fields whose
@@ -372,7 +375,8 @@ Runs:
 - `env: { SECRETS_APPROVAL_TIMEOUT_SECONDS: "1" }` shortens the approval
   timeout for timeout tests; `SECRETS_INTAKE_TTL_SECONDS` (1-1800) the intake
   session lifetime; `SECRETS_INTAKE_WAIT_SECONDS: "0"` makes URL mode return
-  `pending` at once.
+  `pending` at once; `SECRETS_PASS_ENV` the extra pass-through names (an
+  invalid one makes `startServer` reject: the server exits 78).
 - `apps: true` declares the MCP Apps extension
   (`capabilities.extensions["io.modelcontextprotocol/ui"] = { mimeTypes:
   ["text/html;profile=mcp-app"] }`): the client then acts as an MCP Apps host
@@ -413,7 +417,10 @@ bun run test         # unit + property + contract (Vitest project "unit")
 bun run test:e2e     # e2e against the source entrypoint (project "e2e")
 bun run build        # compile the standalone binary to dist/secrets
 bun run test:e2e:bin # rebuilds dist/secrets, then e2e against it
-bun run test:redteam # test/redteam/core and test/redteam/intake (both always run)
+bun run test:redteam # test/redteam/{core,intake,mcp,process} (each always runs)
+bun run test:redteam:bin # rebuilds dist/secrets, then test/redteam/process against it
+bun run build:release    # dist/release/ (see "Release and supply chain")
+bun run test:release     # test/release/ (install.sh, release tooling)
 bun run verify       # frozen install, then all of the above, red team last
 ```
 
@@ -481,6 +488,16 @@ on anything else.
   `ElicitResult` decode arrives as a failure of that call (not logged).
   Interrupting the call (our timeout, or the tool call being cancelled) sends
   the client `notifications/cancelled` for the elicitation.
+- JSON-RPC quirks of Effect's RPC layer (4.2.0, `RpcServer.ts`
+  `rejectRequest`; not reachable from `McpServer.layerStdio`, so left as
+  is): a request whose `id` is an object or an array is answered with an
+  error whose `id` is `-32603` (the error code, not `null`) and whose `data`
+  is `Invalid request id: ${String(id)}` (the client's own id echoed back,
+  never logged); and the `jsonrpc` member is not checked, so `"1.0"` or a
+  missing one is served like `"2.0"`. Neither carries server data. A client
+  with an outstanding request numbered `-32603` could mis-correlate the
+  error. `test/e2e/mcp.test.ts` pins the safe part (no log, valid frames, the
+  server keeps working).
 - Logging: the default logger writes to **stdout** unless
   `References.LogToStderr` is `true` (set in `src/cli/main.ts`). Any test
   server built without it fails the harness's stdout check.
@@ -508,7 +525,10 @@ on anything else.
 - `request.ts`: `freezeRunRequest(input, { defaultCwd, providerEnvDenylist })`
   validates the raw tool input and returns one deeply frozen
   `FrozenRunRequest` (`command`, `cwd`, `env: {env, ref, label}[]`,
-  `timeoutSeconds`, `prompt`). The prompt is rendered from the frozen values
+  `timeoutSeconds`, `passEnv`, `prompt`). `options.passEnv` is the user's
+  `SECRETS_PASS_ENV` names that are set (`presentPassEnv`); freezing drops
+  names bound to a secret, provider names and invalid names, sorts them, and
+  the runner passes exactly `request.passEnv` (C4, X7). The prompt is rendered from the frozen values
   at freeze time; the handler passes that same object on (C4). Limits: 64
   arguments, 4096 chars per argument, cwd absolute and at most 1024 chars, 32
   env vars, timeout whole seconds 1-1800 (default 120), prompt at most 8000
@@ -516,14 +536,29 @@ on anything else.
   and unpaired surrogates in argv/cwd (what runs would differ from what is
   shown), X4/X3 names, `__proto__`, env names equal ignoring case, invalid refs.
 - `prompt.ts`: `renderPrompt`, `renderOverwritePrompt` (I6: the secret's
-  name, the vault and the field names, on marked lines in one fence; no agent
-  free text), `quoteForPrompt`. Every agent string is shown
+  name, the vault, the field names asked for and the fields known to be
+  removed (`removedFields`, "none known" when empty), on marked lines in one
+  fence, then fixed text that the whole item is replaced, unknown fields go
+  too and 1Password keeps history (`OVERWRITE_REPLACES_TEXT`); no agent free
+  text), `quoteForPrompt`. Every agent string is shown
   double-quoted with everything outside printable ASCII escaped (`\"`, `\\`,
-  `\n`, `\r`, `\t`, `\u{HEX}`), backtick included, inside a code fence, one
+  `\n`, `\r`, `\t`, `\u{HEX}`), backtick included, and every run of 3+
+  spaces as `\s{N}` (`SPACE_RUN_MIN`; padding would push a payload off
+  screen; `\s` cannot otherwise occur since `\` is always doubled), inside a code fence, one
   line per argument behind a ` ▸ [i] ` marker (U+25B8, which escaped text
   can never contain; a line faked by soft wrapping lacks it). Agent text can never contain a
   newline, a backtick or a non-ASCII character, so it cannot fake lines,
-  close the fence, or carry bidi/zero-width/look-alike/ANSI tricks.
+  close the fence, or carry bidi/zero-width/look-alike/ANSI tricks. Prose
+  before the fence: the minimal environment (X7, `MINIMAL_ENV_TEXT`, kept in
+  step with `DEFAULT_PASS_ENV` by hand), the `SECRETS_PASS_ENV` names that
+  are set (unmasked, said so), the escape legend, and every argument longer
+  than `LONG_ARGUMENT_CHARS` (100) as shown, with its length. Nothing new goes
+  inside the fence: the red-team and e2e parsers fix its structure
+  (`COMMAND`, args, `WORKING DIRECTORY`, `SECRETS`, `TIMEOUT`), and the
+  fixed text uses no backticks (an e2e test asserts the only backticks are
+  the fence lines). Pass-through names in prose are the user's own,
+  validated `[A-Za-z0-9_]`; a name with a leading `_` may render as
+  emphasis in a Markdown client.
 - `Approval.ts`: `Approval.ask(prompt, kind?)` → `{approved: true}` or
   `{approved: false, reason}`; never fails. `kind` (`RUN_APPROVAL`, the
   default, or `OVERWRITE_APPROVAL`) changes only the checkbox's title and
@@ -536,7 +571,10 @@ on anything else.
   `SECRETS_APPROVAL_TIMEOUT_SECONDS`, clamped 1-3600), `failed`. Only the
   reason is logged. No caching.
 
-`src/mcp/run.ts` (`makeRunHandler`): freeze → cwd exists → one `list`
+`src/mcp/run.ts` (`makeRunHandler({ defaultCwd, passEnv, parentEnv })`):
+building it parses `SECRETS_PASS_ENV` (`parsePassEnv`); `InvalidPassEnv`
+(exit code 78) fails the layer, so the server does not start. Per call:
+freeze (with `presentPassEnv`) → cwd exists → one `list`
 (every ref's secret exists, S8) → `Approval.ask` → resolve each distinct
 ref once (C2) → refuse values with NUL/unpaired surrogates (S9) →
 `Runner.run` (masking plan S5, env X3, spawn X1/X5, mask then cap S2-S4).
@@ -549,8 +587,9 @@ approval nothing runs; during the run the runner's scope kills the group.
 
 E2E: `test/e2e/run.test.ts` (one test per non-accept outcome with a
 sentinel file, C2 log snapshots, C3 prompt round-trip of hostile argv/cwd,
-C5, X1, X3, X5 timeout and cancellation, S1/S2, S5, S9, provider fail modes
-during resolve, refusals before any prompt). Unit: `src/approval/*.test.ts`,
+C5, X1, X3, X7 (minimal env, `SECRETS_PASS_ENV`, startup refusal), X5
+timeout and cancellation, S1/S2, S5, S9, provider fail modes during resolve,
+refusals before any prompt). Unit: `src/approval/*.test.ts`,
 `src/mcp/run.test.ts` (C4 and call order with fakes).
 
 Keep source files ASCII. Write test characters such as U+202E as `\u202E`
@@ -564,7 +603,7 @@ tools silently turn `\uXXXX` escapes into literals (check with
 `src/intake/` (used by `src/mcp/intake.ts`; see "Secret intake over MCP"):
 
 - `IntakeSessions` (`IntakeSessions.ts`):
-  - `create({ name, fields: FieldName[], reason, overwrite?, ttl? })` ->
+  - `create({ name, fields: FieldName[], reason, overwrite?, removedFields?, ttl? })` ->
     `IntakeSession` (`id`, `token: Redacted<string>`, `outcome`, `isPending`,
     `cancel`, plus the view fields) or `InvalidIntakeRequest{reason}` |
     `TooManyPendingIntakes{limit}` (at most `MAX_PENDING` = 8 pending per
@@ -679,12 +718,16 @@ shutdown path (stdin close, SIGINT/SIGTERM, SIGHUP, fatal error).
    declared; else an error with fixed guidance (vault, item title = name,
    field labels) and no provider call, no session.
 3. Pending cap (`MAX_PENDING` = 8).
-4. `exists` (metadata only). If it exists: `Approval.ask(renderOverwritePrompt,
+4. `exists` (metadata only). If it exists: one more `list` (metadata only)
+   for the item's field hints; `removedFields` = hints minus the requested
+   fields (at most 64). Then `Approval.ask(renderOverwritePrompt,
    OVERWRITE_APPROVAL)`. Not approved -> a non-error result, nothing created:
    `declined` (declined, `approve: false`), `cancelled`, `expired` (approval
    timeout), `exists` (invalid reply, failure); a client without form
    elicitation -> error "already exists ... cannot ask". Approved -> the
-   session has `overwrite: true` and the store edits the item in place.
+   session has `overwrite: true` and `removedFields`, which the form shows
+   (App: in `_meta`; localhost: in the page's data block), and the store
+   edits the item in place.
 5. `IntakeSessions.create` (TTL `SECRETS_INTAKE_TTL_SECONDS`, default 600).
 6. `app`: return at once, `status: "pending"`, token only in
    `_meta["secrets/intake"]` (`secretRequestResultMeta`). `url`: URL-mode
@@ -730,7 +773,9 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
 
 - `IntakeForm.ts`: the one component both hosts mount. Props are the session
   (`IntakeSession` in `session.ts`: `name`, `fields` (names), `reason`,
-  `expiresAt`, `overwrite`). Hosts differ only in the Layer from
+  `expiresAt`, `overwrite`, optional `removedFields` (I6: the overwrite
+  callout says the whole item is replaced, lists them, and says any other
+  field goes too and 1Password keeps history)). Hosts differ only in the Layer from
   `hostLayer({ submit: fields => Effect<SubmitOutcome>, cancel: () => Effect<void> })`
   (Commands `SubmitSecret`, args `{ fields: { <name>: { value: Redacted,
   sensitive } } }`, and `CancelSecret`). Values are `Schema.Redacted` in the
@@ -910,7 +955,7 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
 - `Runner` service (`Runner.layer`, or `Runner.layerWith({ parentEnv,
   killGrace, drainGrace })`), needs `ChildProcessSpawner | FileSystem` (from
   `BunServices.layer` in the binary). `run(request, injections, {
-  childEnvDenylist })` → `RunResult` or `RunError`; see `Runner.ts` for the
+  childEnvDenylist, passEnv? })` → `RunResult` or `RunError`; see `Runner.ts` for the
   types. Order: validate request, validate injections (runtime X4 re-check,
   no provider-denylisted or duplicate names, no NUL or unpaired surrogate in
   a value, S9; argv and cwd are refused with either too), `planMasking` (S5,
@@ -932,6 +977,22 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
   is returned as is; invalid UTF-8 is decoded with U+FFFD, re-masked and
   re-capped, and `invalidUtf8` is set.
 - Errors carry no cause: a `PlatformError` message quotes the command line.
+- Environment (X3, X7, `env.ts`): `buildChildEnv(parent, denylist,
+  injections, passEnv)` copies only `DEFAULT_PASS_ENV` (exact names: `PATH`,
+  `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LANGUAGE`, the `LC_*`
+  categories by name, `TZ`, `TERM`, `TMPDIR`) and `passEnv` from the parent,
+  skips provider-denylisted names whatever the lists say, then adds the
+  injections (which win). Deliberately not default: `SSH_AUTH_SOCK` (signs
+  with the user's keys), `XDG_RUNTIME_DIR`/`DBUS_SESSION_BUS_ADDRESS`
+  (session bus, desktop keyring), `DISPLAY`/`WAYLAND_DISPLAY`/`XAUTHORITY`
+  (X11 keystroke injection), proxies and CA bundles. `parsePassEnv(raw,
+  providerDenylist)`: comma-separated, trimmed, empty entries skipped,
+  duplicates and defaults dropped, at most 32 (`MAX_PASS_ENV`); invalid names
+  and provider names are refused (`InvalidPassEnv`, which names a position,
+  never quotes an entry, since a user may paste `NAME=value`).
+  Pass-through values are not masked: they are the user's configuration, not
+  secrets of this tool; masking them would refuse runs over unrelated limits
+  (short or huge values) and mask ordinary words. The prompt says so.
 - `buildChildEnv` returns a null-prototype object. The platform spawner
   copies it into a plain object, so `__proto__` would still be dropped there;
   X4 refuses that name (case-insensitively).
@@ -948,54 +1009,213 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
 
 `src/bin.ts` imports `src/cli/startup.ts` before anything else. In order:
 
+0. `runtime-env.ts`: refuse to start (exit 78, fixed text naming only the
+   family) when a Bun runtime variable that can load code, open a debugger or
+   redirect module resolution is set to a non-empty value: `BUN_OPTIONS`
+   (any CLI option: `--preload`, `--inspect`, ...), `BUN_INSPECT*`
+   (`BUN_INSPECT`, `_CONNECT_TO`, `_NOTIFY`, `_PRELOAD`: the debugger is
+   listening before our code runs), `BUN_JSC_*` (VM options; some dump to
+   stdio before the guard), `BUN_RUNTIME_TRANSPILER_CACHE_PATH` (cached
+   transpiled modules, source entrypoint) and `NODE_PATH` (the compiled
+   binary resolves a `require` of a module it does not embed through it;
+   tested). Empty values are allowed so a client config can clear an
+   inherited one. Checked and ignored by the binary, so not refused: `.env*`,
+   `bunfig.toml`, `tsconfig.json`, `package.json`, `node_modules/` (all four
+   `--no-compile-autoload-*` flags are passed), `NODE_OPTIONS`. Not
+   refusable: `BUN_BE_BUN=1` turns the binary into the `bun` CLI, so our code
+   never runs. Bun's own list of variables was taken from the 1.4.4 binary's
+   strings; recheck it when Bun is upgraded.
 1. `uncaughtException`/`unhandledRejection` handlers print fixed text
    (`internal error (<kind>: <ErrorClassName>)`, never the message), interrupt
    the server so finalizers kill running commands, and exit 70 (hard exit
-   after 10 s).
+   after 10 s). Every catchable signal whose default action terminates the
+   process (`SHUTDOWN_SIGNALS`: SIGQUIT, SIGUSR1, SIGUSR2, SIGALRM,
+   SIGVTALRM, SIGPROF, SIGXCPU, and on Linux SIGIO and SIGSTKFLT) does the
+   same through the same hook (`onFatal(reason, code)`), exiting 128+signal.
+   Not handled: SIGPIPE/SIGXFSZ (Bun ignores them), SIGILL/SIGTRAP/SIGABRT/
+   SIGBUS/SIGFPE/SIGSEGV/SIGSYS/SIGPWR (Bun's crash and thread-suspension
+   handlers; Bun on Linux catches SIGPWR and SIGSYS, see `/proc/<pid>/status`
+   SigCgt, so never register for them), real-time signals (no JS handler),
+   SIGKILL/SIGSTOP (cannot be caught).
 2. If `mcp` is among the arguments: `--wizard`/`--completions` are refused
    (exit 64; they would use the protocol's stdin/stdout), then
    `stdout-guard.ts` takes stdout over. Under Bun on Linux/macOS fd 1 is
    duplicated to a private close-on-exec descriptor (Linux
-   `fcntl(F_DUPFD_CLOEXEC)`, macOS `open("/dev/fd/1", O_CLOEXEC)`), then fd 2
-   is `dup2`ed onto fd 1, so every other writer (all `console` methods,
-   `process.stdout`, Effect `Console`/loggers, native code) lands on stderr.
-   `process.stdout.write` is also pointed at stderr (Bun's `process.stdout`
-   keeps its own descriptor if created before the swap). Elsewhere (Node, or
-   if the swap fails) a JS fallback patches `process.stdout.write` and
-   replaces `console` with a stderr-only `Console`. `main.ts` gives the MCP
-   transport a `Stdio` whose stdout is the private writer (`protocolOutput()`,
-   a Bun `FileSink`, which handles non-blocking pipes); `mcp` refuses to start
-   without it. `--help`/`--version` under `mcp` therefore print to stderr.
+   `fcntl(F_DUPFD_CLOEXEC)`, checked with `F_GETFD`; macOS
+   `open("/dev/fd/1", O_CLOEXEC)`, then `ioctl(FIOCLEX)` and checked with
+   `F_GETFD`), then fd 2 is `dup2`ed onto fd 1, so every other writer (all
+   `console` methods, `process.stdout`, Effect `Console`/loggers, native code)
+   lands on stderr. `process.stdout.write` is also pointed at stderr (Bun's
+   `process.stdout` keeps its own descriptor if created before the swap).
+   Elsewhere (Node, or if the swap fails) a JS fallback patches
+   `process.stdout.write` and replaces `console` with a stderr-only
+   `Console`. `main.ts` gives the MCP transport a `Stdio` whose stdout is the
+   private writer (`protocolOutput()`, a Bun `FileSink`, which handles
+   non-blocking pipes); `mcp` refuses to start without it. `--help`/`--version`
+   under `mcp` therefore print to stderr.
 3. `harden.ts` (via `bun:ffi`, `native.ts`): every `OP_*` value in the
    original environment block is overwritten with NULs in place (Linux:
    located via `/proc/self/stat` `env_start` and verified by re-reading
-   `/proc/self/environ`; macOS: walking `_NSGetEnviron()`). Bun's
-   `process.env` is a separate copy, so `op` still gets its credentials.
-   Then Linux `prctl(PR_SET_DUMPABLE, 0)` (verified with `PR_GET_DUMPABLE`):
-   same-user processes can no longer open `/proc/<pid>/{environ,mem,maps,fd,
-   task/*/environ}`, attach with ptrace or use `process_vm_readv`. Note: this
-   also makes the server's own `/proc/self/environ` unreadable to itself, so
-   anything that needs it must run before. macOS: `ptrace(PT_DENY_ATTACH)`.
+   `/proc/self/environ`; macOS: walking `_NSGetEnviron()` byte by byte to the
+   NUL, since a value need not be UTF-8, and verified by reading our own
+   `sysctl(KERN_PROCARGS2)`, which is what `ps eww` shows other processes).
+   Bun's `process.env` is a separate copy, so `op` still gets its
+   credentials. Then Linux `prctl(PR_SET_DUMPABLE, 0)` (verified with
+   `PR_GET_DUMPABLE`): same-user processes can no longer open
+   `/proc/<pid>/{environ,mem,maps,fd, task/*/environ}`, attach with ptrace or
+   use `process_vm_readv`. Note: this also makes the server's own
+   `/proc/self/environ` unreadable to itself, so anything that needs it must
+   run before. Linux also `prctl(PR_SET_CHILD_SUBREAPER, 1)` (verified with
+   `PR_GET_CHILD_SUBREAPER`), see below. macOS: `ptrace(PT_DENY_ATTACH)`.
    Refuses to start (exit 78) when credentials are present and the scrub
-   failed, or on Linux when the dumpable flag could not be cleared. The macOS
-   code paths are not exercised by the test suite (Linux only).
+   failed or could not be verified, or on Linux when the dumpable flag could
+   not be cleared or the subreaper flag not set. The macOS code paths are not
+   exercised by the test suite (Linux only).
+4. For `mcp`: `lock.ts` opens the per-user lock (below); no lock, no start
+   (exit 78).
 
-`exclusive.ts` puts one semaphore around every `SecretProvider` call and
-every `Runner.run`: the dumpable flag resets on exec, so while `op` runs (its
-environment holds the token, its memory and stdout pipe the values) or while
-a command runs (its environment holds that run's secrets), no other approved
-command may be alive. Held only for the call itself, never across approval.
-Cost: `secrets_list` or another `run` waits for a running command.
+### The provider/run lock (`exclusive.ts`, `lock.ts`, `reaper.ts`)
+
+The dumpable flag resets on exec, so while `op` runs (its environment holds
+the token, its memory and stdout pipe the values) or while a command runs
+(its environment holds that run's secrets), no other approved command may be
+alive, in this server or in any other `secrets mcp` of the same user. Every
+`SecretProvider` call and every `Runner.run` goes through one guard:
+
+1. The in-process semaphore, then `flock(LOCK_EX|LOCK_NB)` polled every 50 ms
+   on the per-user anchor directory. Both waits together are bounded by
+   `LOCK_WAIT_MS` (60 s); then the call fails with `BUSY_TEXT` ("Another
+   secrets server of this user ... has been using 1Password or running a
+   command for over 60 seconds ...") and nothing runs. Polling, because a
+   blocking `flock` would stop the event loop; so there is no fairness.
+2. `clearDescendants()` (Linux): every descendant of the server is SIGKILLed
+   and reaped. If that fails, `STUCK_TEXT` and nothing runs.
+3. The operation.
+4. `clearDescendants()` again (also on failure and interruption). If it
+   fails, the `flock` is **kept** (other servers report busy) and this
+   server refuses every operation until a later sweep succeeds. So the lock
+   is only ever released with no descendant of the holder alive.
+
+Errors: `ProviderGuardRefused` (a `ProviderUnavailable` with the text as its
+whole message) and `RunGuardRefused` (a `SpawnFailed` whose message is the
+text plus "Nothing was run."). Never held across an approval prompt or while
+the user types (intake takes it only for the store). Cost: a `secrets_list`
+or `run` in any session waits while another session's command runs.
+
+The anchor (`lock.ts`) is a **directory**, flocked itself: `$XDG_RUNTIME_DIR`,
+then `/run/user/<uid>` (Linux), each only if it is a real directory owned by
+the user with mode 0700; otherwise `~/.local/state/secrets` (Linux) or
+`~/Library/Application Support/secrets` (macOS), created 0700, with `~` from
+`getpwuid(getuid())`, not `$HOME`, so servers started with different
+environments agree. Opened `O_RDONLY|O_DIRECTORY|O_NOFOLLOW`, close-on-exec
+(checked), and re-checked with `fstat` (owner, mode, same inode as the path).
+Not a lock *file*: a file in a user-writable directory can be deleted or
+replaced by any process of the user, including an approved command, after
+which the next server locks a different inode. `/run/user/<uid>` sits in a
+root-owned directory and cannot be renamed or replaced by the user; the
+fallback directory can (known gap, macOS and systems without a runtime
+directory). The kernel drops the lock when the holder dies. A hostile process
+of the user can hold it forever: every server then reports busy after 60 s
+(denial of service only).
+
+The sweep (`reaper.ts`): the server is a child subreaper, so a process that
+escapes a run or `op` (setsid, double fork, a daemon) is re-parented to it
+rather than to init. `clearWith` SIGKILLs the server's **direct** children,
+reaps them (`waitpid(pid, WNOHANG)`), and repeats; the children of a killed
+process are re-parented to the server, so the tree is peeled top down. Only
+direct children are signalled: their PIDs cannot be reused until we reap
+them, so there is no PID-reuse race; a fork during a pass shows up in the
+next. A process with SIGKILL pending (`SigPnd`/`ShdPnd`) counts as gone (it
+never returns to user space). Bounded at 3 s; a set-uid descendant (EPERM)
+or a fork bomb that outruns it makes it fail (fail closed, above). Safe to
+reap anything because the guard runs it only when the server has no
+legitimate child (under the lock, the previous `op`/command already exited
+and was reaped by the spawner). Not covered: processes started outside the
+tree through another daemon (`systemd-run --user`, a tmux/screen server,
+`at`, D-Bus activation), and everything once the server itself is SIGKILLed
+(an approved command can do that: it then survives, and can read the
+environment of a later `op` of any `secrets` server of the user). macOS has
+no subreaper: the spawner kills each command's and each `op`'s process group
+(SIGTERM, then SIGKILL while any member remains), and processes that leave
+the group (`setsid`) survive.
+
+`op` (`OpCli.ts`) runs with `OP_CACHE=false` on top of the inherited
+environment: by default `op` starts a cache daemon on UNIX-like systems
+(1Password CLI reference, "Caching"; `--cache`/`OP_CACHE`) that would outlive
+the call. `op` already leads its own process group and session (the
+spawner's default `detached`). Whatever `op` leaves behind is killed by the
+sweep after the call.
 
 Signals: SIGINT/SIGTERM are handled by `runMain` (interrupt, exit 130);
-SIGHUP fails the main effect with `Shutdown` (exit 129); stdin closing
+SIGHUP fails the main effect with `Shutdown` (exit 129); the other
+terminating signals above with `Shutdown` (exit 128+n); stdin closing
 interrupts and exits 0. In all cases the runner's scope kills the command's
 process group (SIGTERM, then SIGKILL after the grace). SIGKILL of the server
-still leaves children running (known gap).
+still leaves children running (known gap; `PR_SET_PDEATHSIG` would need to
+be set in the child between fork and exec, which Bun's spawn cannot do, and
+would cover only the direct child, not what it forks).
 
-Tests: `test/e2e/process.test.ts` (both entrypoints). The approved command
-is `test/support/e2e/parent-probe.py`, which tries every route against its
-parent; a negative control runs it against an unhardened process and must
-find the canary. The lock test was checked to fail (leak detected) with the
+SIGSTOP (decision): an approved command can stop its server and so outlive
+its timeout. Nothing of the same user can enforce the timeout instead: a
+command that can stop the server can stop or kill any watchdog too
+(`kill(-1, SIGSTOP)` stops every process of the user but the caller), and
+can SIGKILL the server outright. What holds: the stopped server keeps the
+per-user lock, so no `op` of any server overlaps the command; when the
+server runs again it kills the command at once (its timeout has passed) and
+sweeps before releasing the lock.
+
+Tests: `test/e2e/process.test.ts` and `test/e2e/process-guard.test.ts` (both
+entrypoints), `src/cli/*.test.ts` (unit; `lock.test.ts` and
+`reaper.test.ts` also run real `flock`/subreaper checks under Bun). The
+approved command in `process.test.ts` is `test/support/e2e/parent-probe.py`,
+which tries every route against its parent; a negative control runs it
+against an unhardened process and must find the canary. Negative controls
+done by hand: with the in-process lock only (`lock: undefined` in
+`exclusive.layer`) the cross-server tests fail (red-team "per process",
+"SIGSTOP", e2e "two servers"); with a no-op sweep the escape tests fail
+(red-team "escaped a finished run", e2e "left behind" and "op leaves
+behind"). The original single-process lock test was checked to fail with the
 lock removed.
 
+## Release and supply chain
+
+- `bun run build:release` (`scripts/release-build.ts`): all four binaries
+  into `dist/release/`. The Bun running it must be the pinned build for the
+  machine (`scripts/bun-runtimes.sha256`; fatal with `--tag`, else a
+  warning), and every target is compiled against the pinned, verified
+  runtime (`scripts/bun-runtimes.ts`: downloads the official zip, checks the
+  zip's and the binary's SHA-256, caches it under `dist/bun-runtimes/`,
+  passes `--compile-executable-path`), never one the compiler fetches.
+- macOS signatures: Bun leaves `secrets-darwin-x64` with the runtime's own
+  Developer ID signature, which does not cover our code (darwin-arm64 gets a
+  valid ad-hoc signature from Bun itself). Only macOS can sign. On Linux the
+  build strips a stale signature (`scripts/macho.ts`), writes
+  `dist/release/UNSIGNED` and **no** `SHA256SUMS`, and says so. On macOS
+  `scripts/release-sign.ts` signs both darwin binaries ad hoc with the
+  hardened runtime and `scripts/entitlements.plist` (JIT only; no
+  `get-task-allow`, no DYLD variables), checks `codesign --verify --strict`
+  and our own page-hash check, then writes `SHA256SUMS`.
+  `writeSums` refuses unless every darwin binary is validly signed.
+- `.github/workflows/release.yml`: build (Linux) -> sign (macOS, writes
+  SHA256SUMS) -> smoke (each platform; `codesign --verify --strict` on
+  macOS) -> attest -> draft release. Whether Bun's JIT runs under the
+  hardened runtime with only those entitlements is unverified until the
+  first macOS smoke run; if it crashes, add the entitlement it needs
+  (likely `com.apple.security.cs.disable-executable-page-protection`), not
+  `get-task-allow`.
+- CI installs Bun with `scripts/ci-install-bun.sh` (pinned version, zip and
+  binary SHA-256 checked) instead of `oven-sh/setup-bun`, which downloads
+  without a hash. Trusted: the hashes in `bun-runtimes.sha256`, taken from
+  the oven-sh/bun GitHub release's `SHASUMS256.txt` on 2026-12-04 (its GPG
+  signature was not checked), GitHub's action pins (by SHA), npm packages
+  through `bun.lock` and `minimumReleaseAge`.
+- `scripts/install.sh` ends with `{ main "$@"; }`, so a download cut short
+  anywhere is a syntax error or runs nothing (a cut right after `main` used
+  to run it without the pinned version). `SECRETS_DOWNLOAD_BASE` is parsed
+  strictly (characters `[A-Za-z0-9._~/:%-]` only, so no userinfo, query or
+  fragment; digits-only port; `http` only to exactly `127.0.0.1` or
+  `localhost`). A symlink at the destination is refused even with
+  `SECRETS_OVERWRITE=1`, and after the final `mv` the binary must be a
+  regular file at the destination or the install fails.
+- Tests: `bun run test:release` (`test/release/`), and the red-team suite
+  `test/redteam/process` (also against `dist/secrets` in `verify`).
