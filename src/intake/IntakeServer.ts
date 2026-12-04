@@ -138,11 +138,10 @@ export const make = Effect.gen(function* () {
       }),
     )
 
-  const status = Effect.sync(
-    (): IntakeServerStatus =>
-      running === undefined
-        ? { running: false }
-        : { running: true, port: running.port, until: running.until },
+  const status = Effect.sync((): IntakeServerStatus =>
+    running === undefined
+      ? { running: false }
+      : { running: true, port: running.port, until: running.until },
   )
 
   return IntakeServer.of({ urlFor, status })
