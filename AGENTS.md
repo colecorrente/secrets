@@ -35,12 +35,14 @@ under `docs/`.
   `effect/process`) is marked unstable and is newer than most training data.
 - Dependencies are a supply-chain risk for a credentials tool. Add one only
   when needed, pin exact versions, and say why in the commit. `bunfig.toml`
-  refuses versions younger than 14 days (`minimumReleaseAge`); the Effect
-  packages and the `ws`/`undici` releases they require are excluded by name.
-  Do not widen that list casually.
+  refuses versions younger than 14 days (`minimumReleaseAge`); the exact
+  Effect 4.2.0 releases and the `ws`/`undici` releases they require are
+  excluded as `name@version` until the expiry noted there. Never add a bare
+  package name. `verify` starts with `bun install --frozen-lockfile`.
 - Nothing but MCP frames may reach stdout in `secrets mcp`. Logs go to stderr
-  (`References.LogToStderr`), and `console.*` is redirected to stderr. Biome
-  forbids `console` in `src/`.
+  (`References.LogToStderr`), and everything else that writes to stdout is
+  redirected to stderr at the descriptor level (see "Process hardening").
+  Biome forbids `console` in `src/`.
 - Commit with the `commit` skill (`.agents/skills/commit/SKILL.md`).
 
 ## Stack
@@ -172,6 +174,10 @@ appear inside flag values (`--fields label=<field>`, `--tags=...`).
   `exists` is true, `resolve` and `put` fail with `SecretAmbiguous`.
 - Items whose title is not a valid `SecretName` are invisible. Fields whose
   label is not a valid `FieldName` (e.g. `notesPlain`) cannot be referenced.
+- `op` stdout and stderr are capped while they stream (32 MiB / 64 KiB,
+  `OpCli.collect`): the first chunk over a cap fails the call with
+  `output-too-large`, which closes the scope and kills `op` (SIGTERM, SIGKILL
+  after 1 s).
 - `op` stderr is classified into a fixed category (`OpCli.classifyStderr`) and
   dropped. It is never logged or returned (S6). JSON decode failures become
   a fixed "unexpected output" error; no `SchemaError` is surfaced.
@@ -180,7 +186,13 @@ appear inside flag values (`--fields label=<field>`, `--tags=...`).
 
 Check these with the live run (`SECRETS_LIVE_OP=1`, below):
 
-- `--` before positionals, including `item create ... -- -`.
+- `--` before positionals, including `item create ... -- -`. (Checked
+  against the CLI reference: `op item create [ - ] [ <assignment>... ]`
+  takes the piped template with `-` as its first argument;
+  `op item edit { <itemName> | <itemID> | <shareLink> } [ <assignment> ... ]`
+  takes no `-` and reads piped input directly, `cat x.json | op item edit
+  item`. The provider and the fake match: the fake refuses `item edit <id> -`
+  as an assignment.)
 - `op item edit <id>` reading a JSON template from piped stdin (documented
   as `cat x.json | op item edit item`), replacing the fields with the
   template's, and the category staying as given.
@@ -377,8 +389,9 @@ bun run format       # biome check --write
 bun run test         # unit + property + contract (Vitest project "unit")
 bun run test:e2e     # e2e against the source entrypoint (project "e2e")
 bun run build        # compile the standalone binary to dist/secrets
-bun run test:e2e:bin # e2e against dist/secrets
-bun run verify       # all of the above, in order
+bun run test:e2e:bin # rebuilds dist/secrets, then e2e against it
+bun run test:redteam # test/redteam/core and test/redteam/intake (both always run)
+bun run verify       # frozen install, then all of the above, red team last
 ```
 
 Bun is expected at `~/.bun/bin/bun` or on PATH (`SECRETS_E2E_BUN` overrides
@@ -514,26 +527,71 @@ tools silently turn `\uXXXX` escapes into literals (check with
 
 `src/intake/` (owned files only; nothing else imports it yet):
 
-- `IntakeSessions` (`IntakeSessions.ts`): `create(request)` returns an
-  `IntakeSession` (`token: Redacted`, `outcome`, `isPending`, `cancel`);
-  `view(token)` (page data, does not consume); `submit(token, submitted)`
-  returns `stored | gone | invalid{fields} | exists | unavailable`. Transport
-  neutral: the MCP App `secret_submit` tool should call `parseSubmitBody` /
-  build a `Submitted` map of `Redacted` values and call `submit` too.
+- `IntakeSessions` (`IntakeSessions.ts`):
+  - `create({ name, fields: FieldName[], reason, overwrite?, ttl? })` ->
+    `IntakeSession` (`id`, `token: Redacted<string>`, `outcome`, `isPending`,
+    `cancel`, plus the view fields) or `InvalidIntakeRequest{reason}` |
+    `TooManyPendingIntakes{limit}` (at most `MAX_PENDING` = 8 pending per
+    process). The agent gives field **names only**: whether a field is
+    sensitive is the user's choice in the form (S5).
+  - `view(token)` -> `Option<PageView>` (the view plus `pageKey:
+    Redacted<Uint8Array>`, 32 random bytes per session); does not consume.
+  - `submit(token, Submitted)` -> `stored | gone | invalid{fields} | exists |
+    unavailable`. `Submitted` is `Map<name, { value: Redacted<string>,
+    sensitive: boolean } | undefined>` (the user's choice per field).
+  - `cancel(token)` -> `cancelled | gone` (the page's Cancel).
+  - `pendingCount`. `IntakeOutcome` is `stored | expired | cancelled | exists`.
+- `validate.ts`: `parseSubmittedFields(unknown)` (the `fields` object, for
+  `secret_submit` too), `parseSubmitBody` / `parseChallengeBody` (localhost
+  bodies), `validateSubmission(names, submitted)`. Problems: `required`
+  (missing, empty or not exactly `{value: string, sensitive: boolean}`),
+  `too_long`, `invalid_characters` (S9: NUL or unpaired surrogate),
+  `too_short` (S5, against the user's choice), `unexpected`.
+- `proof.ts` (I10): `prove(pageKey, purpose, challenge, result)` =
+  base64url HMAC-SHA-256 over `"secrets-intake/v1" LF purpose LF challenge LF
+  result`. Purposes `hello` (result `ready`), `submit` (`stored`, `exists`,
+  `unavailable`, `invalid:` + sorted `field=problem` joined by `,`), `cancel`
+  (`cancelled`). The page side is `src/ui/proof.ts`; `src/ui/proof.test.ts`
+  checks both agree.
 - `IntakeServer` (`IntakeServer.ts`): `urlFor(session)` starts the localhost
-  server on demand and returns `Redacted` `http://127.0.0.1:<port>/s/<token>`;
-  the server stops when every session it served has ended (I7).
-- Ports: `SecretSink` and `IntakePage` (`ports.ts`), `IntakeListener`
-  (`IntakeListener.ts`; Bun: `src/intake/bun.ts` `layerBun`, not re-exported
-  from `index.ts` so Node never loads `@effect/platform-bun`; Node, tests only:
+  server on demand and returns `Redacted` `http://127.0.0.1:<port>/s/<token>`.
+  The server stays bound until the latest `expiresAt` of every URL it handed
+  out, answering `gone` for ended sessions, then stops (I7); it does not stop
+  when the last session ends, so an open page never talks to whatever binds a
+  freed port. `status` is `{running:false}` or `{running:true, port, until}`.
+- Ports: `SecretSink` and `IntakePage` (`ports.ts`; `IntakePageInput` is
+  `{ nonce, pageKey (base64url), name, fields: FieldName[], reason,
+  expiresAt, overwrite }`), `IntakeListener` (`IntakeListener.ts`; Bun:
+  `src/intake/bun.ts` `layerBun`, not re-exported from `index.ts` so Node
+  never loads `@effect/platform-bun`; Node, tests only:
   `test/support/intake/node-listener.ts`).
-- `http.ts` is one handler, no router; read its header comment for the exact
-  order of checks. It inspects `request.source` (Node `IncomingMessage` raw
-  target/headers, or Bun's `Request`) because the Effect adapters normalize
-  exactly what DNS-rebinding and request-smuggling checks need.
+- `http.ts` is one handler, no router; its header comment has the exact order
+  of checks and the HTTP contract. It inspects `request.source` (Node
+  `IncomingMessage` raw target/headers, or Bun's `Request`) because the
+  Effect adapters normalize exactly what DNS-rebinding and request-smuggling
+  checks need.
+
+HTTP contract (all POSTs: `Origin` exactly ours, `Sec-Fetch-Site` absent or
+`same-origin`, `Content-Type: application/json`, body at most 1 MiB; `C` is a
+43-character base64url challenge the page picks fresh per request; `P` the
+proof):
+
+| Request | Body | Answers |
+|---|---|---|
+| `GET /s/<t>` | | 200 page (embeds the page key) / 404 "no longer valid" page |
+| `POST /s/<t>/hello` | `{"challenge":C}` | 200 `{"status":"ready","proof":P}` |
+| `POST /s/<t>` | `{"challenge":C,"fields":{"<f>":{"value":"..","sensitive":b}}}` | 200 `{"status":"stored","proof":P}`, 400 `{"error":"invalid","fields":{..},"proof":P}`, 409 `{"error":"exists","proof":P}`, 503 `{"error":"unavailable","proof":P}` |
+| `POST /s/<t>/cancel` | `{"challenge":C}` | 200 `{"status":"cancelled","proof":P}` |
+| any of the POSTs, ended/unknown token | | 404 `{"error":"gone"}` (no proof; identical for every such token, I5) |
+| any of the POSTs, malformed body | | 400 `{"error":"invalid","fields":{}}` (no proof) |
+
+Other methods: 405 (`Allow: GET, POST` on `/s/<t>`, `Allow: POST` on
+`/hello` and `/cancel`).
 
 Node vs Bun (both covered by `src/intake/localhost.blackbox.test.ts`, which
-runs `test/support/intake/launcher.ts` under each runtime):
+runs `test/support/intake/launcher.ts` under each runtime; the launcher's
+`create` also returns the page key, test-only, so the suite can verify
+proofs):
 
 - Bun exposes no raw request-target. It resolves dot segments and `%2e`
   before we see the path, and builds the URL from `Host` while ignoring an
@@ -545,10 +603,13 @@ runs `test/support/intake/launcher.ts` under each runtime):
   exact comparisons).
 - Some malformed requests are answered by the platform before our handler, so
   without our headers (all with empty or tiny bodies): Node 400 (no Host on
-  HTTP/1.1, bad method, duplicate Content-Length), Bun 400/413/501/505, or a
-  closed connection.
+  HTTP/1.1, bad method, duplicate Content-Length), Bun 400/413/501/505, both
+  431 for a header block over 16 KiB, or a closed connection.
 - `BunHttpServer.make` defaults `idleTimeout` to 0 and Bun's
-  `maxRequestBodySize` to 128 MiB; `layerBun` sets both.
+  `maxRequestBodySize` to 128 MiB; `layerBun` sets both. Bun has no
+  per-server header limit: its process-wide `--max-http-header-size` defaults
+  to 16 KiB (= `LISTEN.maxHeaderBytes`), and the black-box suite asserts 431
+  above it on both runtimes.
 - `ManagedRuntime`/`Layer.provide` of `References.*` only affects layer
   construction; to make a logger reference apply to the runtime use
   `Layer.provideMerge`.
@@ -559,19 +620,40 @@ runs `test/support/intake/launcher.ts` under each runtime):
 self-contained HTML documents. Server code imports only `src/ui/index.ts`.
 
 - `IntakeForm.ts`: the one component both hosts mount. Props are the session
-  (`IntakeSession` in `session.ts`). Hosts differ only in the
-  `SubmitSecret` Layer (`submitSecretLayer(Effect.succeed(fields => Effect<SubmitOutcome>))`).
-  Values are `Schema.Redacted` in the Model, messages and Command args;
-  inputs have no `name` attribute; terminal outcomes and `HidPage` (sent on
-  `pagehide`) drop the values. Validation is hand-written (S5, code points):
-  `Validation.make` needs field names fixed when the component is defined.
+  (`IntakeSession` in `session.ts`: `name`, `fields` (names), `reason`,
+  `expiresAt`, `overwrite`). Hosts differ only in the Layer from
+  `hostLayer({ submit: fields => Effect<SubmitOutcome>, cancel: () => Effect<void> })`
+  (Commands `SubmitSecret`, args `{ fields: { <name>: { value: Redacted,
+  sensitive } } }`, and `CancelSecret`). Values are `Schema.Redacted` in the
+  Model, messages and Command args; inputs have no `name` attribute; final
+  outcomes and `HidPage` drop the values. Validation is hand-written (S5 by
+  code points, S9): `Validation.make` needs field names fixed when the
+  component is defined.
+- Sensitivity (S5): every field starts **Secret** (password input, masked,
+  8+ characters, show/hide). A per-field "Secret" checkbox (accessible name
+  `Secret (<field>)`) lets the user untick it for a value like a username:
+  it becomes a text field that may be short, with a warning that a value
+  under 8 characters can appear unmasked in command output. The reason note
+  tells the user not to untick because the agent's text asks.
+- Outcomes (`SubmitOutcome`): `Stored`, `Rejected{fields}`, `Gone`, `Exists`,
+  `Unavailable`, `NotRunning` (localhost: the server did not prove itself,
+  nothing was sent; final), `Unconfirmed` (values sent, no trustworthy answer;
+  keeps the form and sets `uncertain`, after which no final screen says
+  "nothing was stored"). Phases add `cancelling` and `notRunning`.
+- Values are dropped on `pagehide` (unload or back/forward cache), not on
+  `visibilitychange`: switching to the password manager to copy a value must
+  not wipe the form.
 - Submit is the button's `click` and Enter in a field, never the form's
   `submit` event: a sandboxed iframe without `allow-forms` (MCP Apps hosts
   only grant `allow-scripts allow-same-origin`) blocks submission before the
   event fires. Don't "fix" this back to `type="submit"`.
-- `local/main.ts` (localhost entry: session from a JSON data block, `fetch`
-  POST to its own URL) and `mcp/main.ts` (MCP App entry) are browser bundles.
-  `page.ts` is `renderLocalPage` (server side). `mcp/bridge.ts` is a
+- `local/main.ts` (localhost entry: session and page key from a JSON data
+  block that is read once and removed; the key is imported as a
+  non-extractable verify-only WebCrypto key) and `mcp/main.ts` (MCP App
+  entry) are browser bundles. `local/protocol.ts` is the page's
+  conversation (hello, verify, then submit; cancel), `fetch`-free for unit
+  tests. `page.ts` is `renderLocalPage({ nonce, pageKey, name, fields,
+  reason, expiresAt, overwrite })` (server side). `mcp/bridge.ts` is a
   hand-written View side of the MCP Apps postMessage protocol (source check,
   origin pinned at the handshake, nothing logged); `mcp/contract.ts` has the
   resource URI, MIME type, tool name and the `_meta` key carrying the session.
@@ -582,21 +664,37 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
   effect's default `#ui/dev`/`#ui/hot` modules add hot reload (state in
   `sessionStorage`) and a devtools hook on
   `window[Symbol.for("effect/ui/devtools")]` that receives the message log.
-  The build refuses bundles containing `</script`, `<!--`, `eval(`,
-  `new Function(`, storage APIs or that hook. `src/ui/assets.test.ts` fails
-  when the generated module is stale (hash of `src/ui`, `src/domain`, the
-  build scripts and the effect version).
+  The build's string checks (after joining `"a"+"b"` literals) refuse
+  `</script`, `<!--`, `eval`, `Function(`, storage, cookie, `caches`,
+  `navigator.storage`, `pushState`/`replaceState`, `window.name =`, that
+  hook, and any request API in the MCP App. They are a cheap first line;
+  the guarantee is the runtime guards below. The module records
+  `BUNDLED_FILES` (the bundler's metafile inputs, `node_modules` included)
+  and `BUN_VERSION`; `src/ui/assets.test.ts` fails when the hash over those,
+  all of `src/ui` and `src/domain`, the build scripts, `package.json` and
+  `bun.lock` changed, or when `bun --version` differs.
 - The MCP App document carries its own `<meta>` CSP (`script-src` and
   `style-src` by sha256 of its one script and one stylesheet, everything else
   `'none'`). It narrows whatever the host applies. A host that injects its
   own script into the App's document would be blocked by it.
 - Browser tests (`*.browser.test.ts`, in the unit project) use
   `playwright-core` (pinned to the version whose Chromium revision is
-  installed) against `test/support/ui/local-server.ts` (real CSP headers)
-  and `test/support/ui/mcp-host.ts` (a three-origin MCP Apps host: host,
-  App, attacker frame). They fail on any CSP violation and any console
-  output, except Chrome's own "Failed to load resource" line for the non-2xx
-  statuses a test scripted. Setup: `bunx playwright-core install
+  installed) against `test/support/ui/local-server.ts` (real CSP headers, a
+  page key per token, scripted hello/submit replies with valid, wrong or no
+  proofs, dropped connections), `test/support/ui/mcp-host.ts` (a three-origin
+  MCP Apps host: host, App, attacker frame), and the real server under Bun
+  and Node (`real-server.browser.test.ts`, via the launcher with
+  `startTarget(runtime, { page: "real" })`). `openPage()` installs runtime
+  guards in every frame (`installGuards` in `test/support/ui/browser.ts`):
+  any use of storage, `cookie`, `history.pushState/replaceState`,
+  `window.name` writes, `eval`/`Function`, XHR/WebSocket/EventSource/
+  `sendBeacon`/`window.open`/workers is recorded (`recorded.touches(frame)`),
+  and every request is recorded (`recorded.requests`); tests of our
+  documents expect no touches and only their own requests. Chrome retries a
+  POST once when a reused connection closes before any answer: script a
+  dropped reply twice. Tests fail on any CSP violation and any console
+  output, except Chrome's own "Failed to load resource" line for statuses a
+  test scripted. Setup: `bunx playwright-core install
   chromium-headless-shell`, plus system libraries (`install-deps` as root, or
   `sh scripts/setup-browser-libs.sh` without root; `browser.ts` picks up
   `~/.cache/secrets-browser-libs` or `$SECRETS_BROWSER_LIBS`).
@@ -612,15 +710,24 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
   no `csp`: omitting it gets the strictest host default, `connect-src 'none'`).
   `intakeAppResourceContents` is the whole `resources/read` result.
 - `secret_request`: `_meta: secretRequestToolMeta`
-  (`ui.resourceUri` + visibility `["model","app"]`). Return immediately, with
+  (`ui.resourceUri` + visibility `["model","app"]`). Input: `name`, field
+  **names**, `reason` (no sensitivity: the user decides). Map
+  `TooManyPendingIntakes` to a fixed tool error. Return immediately, with
   the session and token only in the result's `_meta`
   (`secretRequestResultMeta({ token, name, fields, reason, expiresAt, overwrite })`,
-  key `secrets/intake`). `content` (and `structuredContent`, if any) must not
-  contain the token: hosts may give both to the model.
-- `secret_submit`: `_meta: secretSubmitToolMeta` (visibility `["app"]`),
-  input `{ token, fields }`, `structuredContent` `{status:"stored"}` or
-  `{error, fields?}` exactly like the localhost bodies (`SecretSubmitResult`).
-  Anything else is shown as a generic failure.
+  `fields` as names, key `secrets/intake`). `content` (and
+  `structuredContent`, if any) must not contain the token: hosts may give
+  both to the model.
+- `secret_submit`: `_meta: secretSubmitToolMeta` (visibility `["app"]`).
+  Arguments (`SecretSubmitArguments`): `{ token, fields: { <f>: { value,
+  sensitive } } }` -> parse `fields` with `parseSubmittedFields` (malformed:
+  `{error:"invalid", fields:{}}`) and call `IntakeSessions.submit`; or
+  `{ token, cancel: true }` -> `IntakeSessions.cancel`. `structuredContent`
+  (`SecretSubmitResult`): `{status:"stored"}`, `{status:"cancelled"}`,
+  `{error:"invalid", fields}`, `{error:"gone"|"exists"|"unavailable"}` (the
+  localhost bodies without `proof`). Anything else, and any transport error,
+  is shown as "sent, but not confirmed". No proof is involved: the App talks
+  through the host, not HTTP.
 - The App reports the outcome to the conversation itself with
   `ui/update-model-context` and `ui/message` (fixed text, the secret's name
   and `stored`/`cancelled` only).
@@ -631,20 +738,29 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
 
 - `Masker.make(secrets: ReadonlyArray<{ label, value: Redacted<string> }>)`
   returns `Result<Masker, InvalidMaskLabel | SecretTooShortToMask |
-  SecretCollidesWithMaskToken>`. `masker.stream()` gives a `MaskStream`
+  SecretTooLargeToMask | SecretCollidesWithMaskToken>`. Values over 16 KiB
+  (`MAX_MASKABLE_VALUE_BYTES`, UTF-8) or over 32 KiB in all
+  (`MAX_MASKABLE_TOTAL_BYTES`) are refused: the build is synchronous, about
+  15 ms per KiB (~0.5 s at the limit). `masker.stream()` gives a `MaskStream`
   (`push(chunk)` / `end()`, both returning `MaskedSegment`s: `Text` or
   `Token`); `maskSegments(bytes)` / `mask(bytes)` are the whole-buffer forms
   (the stream fed one chunk, so S3 holds by construction). Use one stream per
   output stream.
 - Matching is one byte-level Aho-Corasick automaton over every pattern of
-  every secret (longest match per end position), plus a second automaton run
-  over a percent-decoded view of the input. Every match becomes a region;
-  overlapping regions merge; a region becomes one token per distinct label
+  every secret (longest match per end position), plus two more run over
+  decoded views of the input: percent-decoded (`%XX`) and JSON-unescaped
+  (`\uXXXX` incl. surrogate pairs, a lone surrogate as U+FFFD, `\"` `\\`
+  `\/` `\b` `\f` `\n` `\r` `\t`; malformed escapes pass through). A decoded
+  byte remembers its input span, so a match masks the escapes it came from.
+  Every match becomes a region, widened by up to 3 bytes on each side to
+  whole UTF-8 characters (so masked valid UTF-8 stays valid); overlapping
+  regions merge; a region becomes one token per distinct label
   (`[secret:A][secret:B]`). Bytes are released once no future match can reach
-  them (hold-back = longest pattern, or 3x the longest raw value for the
-  percent view). Linear time; ~60 ns/byte warm with a handful of secrets.
+  them (hold-back = longest pattern, 3x the longest raw value for the percent
+  view, 6x (+36) for the JSON view, +3 for the widening). Linear time.
 - Forms masked, per value (and per ASCII-whitespace-trimmed value when that
-  differs): raw; JSON-escaped; base64 and base64url at byte offsets 0/1/2 of
+  differs): raw; any JSON string escaping (the JSON view: JavaScript, Go's
+  `\u003c`, Python's `ensure_ascii`, PHP's `\/`, every character escaped); base64 and base64url at byte offsets 0/1/2 of
   the value and of the value + `\n`: the full groups, plus the characters of
   the neighbouring partial groups whose bits come only from the value, plus
   the final group and `=` padding when the value ends the encoded data;
@@ -652,16 +768,23 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
   hex lower/upper (and wrapped at 60 like `xxd -p`); percent-encoding with any
   subset of bytes escaped in either hex case (`encodeURIComponent`,
   `encodeURI`, all-escaped, ...), and form-urlencoding exactly as
-  `URLSearchParams` writes it (`+` for space).
+  `URLSearchParams` writes it (`+` for space). A value that itself contains
+  1-4 literal `%XX` sequences is also searched in the percent view with every
+  combination of them decoded (a print that leaves them literal while
+  escaping other bytes); variants shorter than 8 bytes are dropped.
   Extras: each line of a multi-line value of 16+ bytes (trimmed), and every
-  char-aligned 16-byte window of a value of 24+ bytes (catches truncated and
-  reflowed prints).
+  16-byte window at every byte offset of a value of 24+ bytes (catches
+  truncated and reflowed prints, `head -c 16` included); lines and windows
+  are searched raw and in the JSON view.
 - Not masked (say so in user docs): base64 characters that mix secret bits
   with a neighbouring byte (at most 4 bits of the value per side), base64
   wrapped at other widths or with the value not at the start of the wrapped
   data, base32/base58/UTF-16/reversed/compressed or any other transformation,
   hex with separators (`de:ad`, `\x41`), partial copies shorter than 16 bytes,
-  and short lines of a multi-line value when it is reflowed.
+  short lines of a multi-line value when it is reflowed, encodings stacked on
+  each other (JSON inside percent, `%25`-double-encoding), and, for a value
+  with more than 4 literal `%XX` sequences, a percent print that leaves some
+  but not all of them literal.
 - Token collisions: a pattern that starts with the tail of a token or ends
   with its head is masked by its trimmed core (plus the untrimmed pattern), so
   a token can never complete it. A required form that contains a whole token
@@ -669,7 +792,9 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
   (`SecretCollidesWithMaskToken`). Labels must match
   `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$` so tokens are inert.
 - S4: `OutputCap` (`cap.ts`) takes segments: a token that does not fit is
-  dropped whole, text is cut at a UTF-8 boundary, `truncated` is reported.
+  dropped whole, text is cut at a UTF-8 boundary (`utf8SafeCut`, which may
+  cut to 0 when the cap falls inside a segment's first character),
+  `truncated` is reported.
 
 ### Runner (`src/runner`)
 
@@ -678,7 +803,10 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
   `BunServices.layer` in the binary). `run(request, injections, {
   childEnvDenylist })` → `RunResult` or `RunError`; see `Runner.ts` for the
   types. Order: validate request, validate injections (runtime X4 re-check,
-  no provider-denylisted or duplicate names, no NUL), `planMasking` (S5),
+  no provider-denylisted or duplicate names, no NUL or unpaired surrogate in
+  a value, S9; argv and cwd are refused with either too), `planMasking` (S5,
+  `UnmaskableSecret` reasons `too-short`, `too-large`,
+  `collides-with-mask-token`),
   check cwd, build env, spawn, collect, kill.
 - Spawn: `ChildProcess.make(argv[0], rest, { shell: false, extendEnv: false,
   env, detached: true, stdin: "ignore", killSignal: "SIGTERM",
@@ -695,6 +823,9 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
   is returned as is; invalid UTF-8 is decoded with U+FFFD, re-masked and
   re-capped, and `invalidUtf8` is set.
 - Errors carry no cause: a `PlatformError` message quotes the command line.
+- `buildChildEnv` returns a null-prototype object. The platform spawner
+  copies it into a plain object, so `__proto__` would still be dropped there;
+  X4 refuses that name (case-insensitively).
 - Bun: `@effect/platform-bun`'s `BunChildProcessSpawner` (4.2.0) re-exports
   platform-node-shared's spawner, so the differences are in Bun's own
   `node:child_process`. `src/runner/Runner.bun.test.ts` runs
@@ -703,3 +834,59 @@ self-contained HTML documents. Server code imports only `src/ui/index.ts`.
   in `scenarios.ts`; add new runner behaviour there so both runtimes cover it.
 - Known gaps: a grandchild that calls `setsid` leaves the group and survives;
   if the server itself is SIGKILLed, running children are not killed.
+
+## Process hardening
+
+`src/bin.ts` imports `src/cli/startup.ts` before anything else. In order:
+
+1. `uncaughtException`/`unhandledRejection` handlers print fixed text
+   (`internal error (<kind>: <ErrorClassName>)`, never the message), interrupt
+   the server so finalizers kill running commands, and exit 70 (hard exit
+   after 10 s).
+2. If `mcp` is among the arguments: `--wizard`/`--completions` are refused
+   (exit 64; they would use the protocol's stdin/stdout), then
+   `stdout-guard.ts` takes stdout over. Under Bun on Linux/macOS fd 1 is
+   duplicated to a private close-on-exec descriptor (Linux
+   `fcntl(F_DUPFD_CLOEXEC)`, macOS `open("/dev/fd/1", O_CLOEXEC)`), then fd 2
+   is `dup2`ed onto fd 1, so every other writer (all `console` methods,
+   `process.stdout`, Effect `Console`/loggers, native code) lands on stderr.
+   `process.stdout.write` is also pointed at stderr (Bun's `process.stdout`
+   keeps its own descriptor if created before the swap). Elsewhere (Node, or
+   if the swap fails) a JS fallback patches `process.stdout.write` and
+   replaces `console` with a stderr-only `Console`. `main.ts` gives the MCP
+   transport a `Stdio` whose stdout is the private writer (`protocolOutput()`,
+   a Bun `FileSink`, which handles non-blocking pipes); `mcp` refuses to start
+   without it. `--help`/`--version` under `mcp` therefore print to stderr.
+3. `harden.ts` (via `bun:ffi`, `native.ts`): every `OP_*` value in the
+   original environment block is overwritten with NULs in place (Linux:
+   located via `/proc/self/stat` `env_start` and verified by re-reading
+   `/proc/self/environ`; macOS: walking `_NSGetEnviron()`). Bun's
+   `process.env` is a separate copy, so `op` still gets its credentials.
+   Then Linux `prctl(PR_SET_DUMPABLE, 0)` (verified with `PR_GET_DUMPABLE`):
+   same-user processes can no longer open `/proc/<pid>/{environ,mem,maps,fd,
+   task/*/environ}`, attach with ptrace or use `process_vm_readv`. Note: this
+   also makes the server's own `/proc/self/environ` unreadable to itself, so
+   anything that needs it must run before. macOS: `ptrace(PT_DENY_ATTACH)`.
+   Refuses to start (exit 78) when credentials are present and the scrub
+   failed, or on Linux when the dumpable flag could not be cleared. The macOS
+   code paths are not exercised by the test suite (Linux only).
+
+`exclusive.ts` puts one semaphore around every `SecretProvider` call and
+every `Runner.run`: the dumpable flag resets on exec, so while `op` runs (its
+environment holds the token, its memory and stdout pipe the values) or while
+a command runs (its environment holds that run's secrets), no other approved
+command may be alive. Held only for the call itself, never across approval.
+Cost: `secrets_list` or another `run` waits for a running command.
+
+Signals: SIGINT/SIGTERM are handled by `runMain` (interrupt, exit 130);
+SIGHUP fails the main effect with `Shutdown` (exit 129); stdin closing
+interrupts and exits 0. In all cases the runner's scope kills the command's
+process group (SIGTERM, then SIGKILL after the grace). SIGKILL of the server
+still leaves children running (known gap).
+
+Tests: `test/e2e/process.test.ts` (both entrypoints). The approved command
+is `test/support/e2e/parent-probe.py`, which tries every route against its
+parent; a negative control runs it against an unhardened process and must
+find the canary. The lock test was checked to fail (leak detected) with the
+lock removed.
+
