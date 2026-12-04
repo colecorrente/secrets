@@ -7,6 +7,7 @@
  * UTF-8 character boundary, so the cut never leaves half a token or half a
  * character that would garble the output around it.
  */
+import { concat, isContinuationByte } from "./bytes.ts"
 import type { MaskedSegment } from "./Masker.ts"
 
 /**
@@ -20,7 +21,7 @@ export const utf8SafeCut = (bytes: Uint8Array, n: number): number => {
   // back to the lead byte of its character (at most 3 steps, index 0
   // included) and cut before it.
   for (let i = n; i >= 0 && i > n - 4; i--) {
-    if (((bytes[i] as number) & 0xc0) !== 0x80) return i
+    if (!isContinuationByte(bytes[i] as number)) return i
   }
   return n
 }
@@ -68,12 +69,6 @@ export class OutputCap {
   }
 
   bytes(): Uint8Array {
-    const out = new Uint8Array(this.#size)
-    let o = 0
-    for (const p of this.#parts) {
-      out.set(p, o)
-      o += p.length
-    }
-    return out
+    return concat(this.#parts)
   }
 }

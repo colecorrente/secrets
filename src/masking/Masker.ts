@@ -1,6 +1,6 @@
 /**
  * Masker: streaming, boundary-safe redaction of secret values in command
- * output (S2, S3, S4, S5).
+ * output (S2, S3, S4, S5). This is the module's entry point.
  *
  * Given secrets `{ label, value }`, every occurrence of every form listed in
  * `patterns.ts` is replaced by `[secret:LABEL]`. Overlapping or adjacent
@@ -12,8 +12,7 @@
  * the bytes seen, never on chunk boundaries, so any chunking gives the same
  * output as masking the whole input at once (the whole-buffer functions are
  * the stream with one chunk). It holds back at most `reach - 1` input bytes,
- * where `reach` is the longest span a match can cover (the longest pattern, or
- * three times the longest raw value for the percent-decoded view).
+ * where `reach` is the longest span a match can cover (see `build`).
  *
  * S4: output comes as segments (text or token) so a cap can be applied after
  * masking without cutting a token in half (see `cap.ts`).
@@ -26,86 +25,37 @@
  * The plaintext and its patterns live only in closures here. Nothing is
  * logged; errors carry the label only.
  */
-import { Redacted, Result, Schema } from "effect"
+import { Redacted, Result } from "effect"
+import { MAX_MASKABLE_TOTAL_BYTES, MAX_MASKABLE_VALUE_BYTES } from "../domain/limits.ts"
+import { codePointLength } from "../domain/unicode.ts"
 import { type Automaton, type AutomatonPattern, buildAutomaton } from "./automaton.ts"
+import { concat, isContinuationByte, isMultiByteLead, utf8Length } from "./bytes.ts"
 import {
-  LABEL_PATTERN,
-  MIN_MASKABLE_LENGTH,
-  type Pattern,
-  rawPatterns,
-  tokenBytes,
-  trimForTokens,
-} from "./patterns.ts"
+  InvalidMaskLabel,
+  type MaskerError,
+  SecretCollidesWithMaskToken,
+  SecretTooLargeToMask,
+  SecretTooShortToMask,
+} from "./errors.ts"
+import { MIN_MASKABLE_LENGTH, type Pattern, rawPatterns } from "./patterns.ts"
+import { isValidMaskLabel, tokenBytes, trimForTokens } from "./tokens.ts"
+import {
+  type DecodedView,
+  jsonViewReach,
+  makeJsonView,
+  makePercentView,
+  percentViewReach,
+} from "./views.ts"
 
-export { LABEL_PATTERN, MIN_MASKABLE_LENGTH } from "./patterns.ts"
+// The module's public surface beyond `make`: its errors and the label rule.
+export * from "./errors.ts"
+export { isValidMaskLabel, LABEL_PATTERN } from "./tokens.ts"
 
 export interface MaskSecret {
   /** Printed in the token: must match `LABEL_PATTERN`. */
   readonly label: string
   readonly value: Redacted.Redacted<string>
 }
-
-export class InvalidMaskLabel extends Schema.TaggedError<InvalidMaskLabel>()(
-  "InvalidMaskLabel",
-  {},
-) {
-  override get message(): string {
-    return "A mask label must match ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
-  }
-}
-
-/** S5: the value is too short to mask without masking ordinary text. */
-export class SecretTooShortToMask extends Schema.TaggedError<SecretTooShortToMask>()(
-  "SecretTooShortToMask",
-  { label: Schema.String },
-) {
-  override get message(): string {
-    return `The value of ${this.label} is shorter than ${MIN_MASKABLE_LENGTH} characters and cannot be masked`
-  }
-}
-
-/**
- * The value overlaps the replacement token in a way that masking cannot
- * handle soundly (for example a value that is, or contains, `[secret:LABEL]`).
- */
-export class SecretCollidesWithMaskToken extends Schema.TaggedError<SecretCollidesWithMaskToken>()(
-  "SecretCollidesWithMaskToken",
-  { label: Schema.String },
-) {
-  override get message(): string {
-    return `The value of ${this.label} collides with the mask token and cannot be masked`
-  }
-}
-
-/**
- * The value (or all values together) is too large to mask: building the
- * matcher is linear in the value's size but not cheap, and it runs on the
- * server's only thread.
- */
-export class SecretTooLargeToMask extends Schema.TaggedError<SecretTooLargeToMask>()(
-  "SecretTooLargeToMask",
-  { label: Schema.String },
-) {
-  override get message(): string {
-    return `The value of ${this.label} is larger than the masker accepts (${MAX_MASKABLE_VALUE_BYTES} bytes per value, ${MAX_MASKABLE_TOTAL_BYTES} bytes in all)`
-  }
-}
-
-export type MaskerError =
-  | InvalidMaskLabel
-  | SecretTooShortToMask
-  | SecretTooLargeToMask
-  | SecretCollidesWithMaskToken
-
-/**
- * Largest value (UTF-8 bytes) a masker accepts. A PEM RSA-4096 key is ~3.3
- * KiB. Building the matcher costs roughly 15 ms per KiB of value (every form,
- * every window), synchronously, so these bounds keep one build well under a
- * second.
- */
-export const MAX_MASKABLE_VALUE_BYTES = 16 * 1024
-/** Largest sum of value sizes one masker accepts. */
-export const MAX_MASKABLE_TOTAL_BYTES = 32 * 1024
 
 export type MaskedSegment =
   | { readonly _tag: "Text"; readonly bytes: Uint8Array }
@@ -129,46 +79,34 @@ export interface Masker {
   readonly mask: (input: Uint8Array) => Uint8Array
 }
 
-/** S5: whether a value is too short to be masked (counted in code points). */
-export const isTooShortToMask = (value: Redacted.Redacted<string>): boolean => {
-  let n = 0
-  for (const _ of Redacted.value(value)) {
-    if (++n >= MIN_MASKABLE_LENGTH) return false
-  }
-  return true
-}
+/**
+ * S5: whether a value is too short to be masked (counted in code points).
+ * Counting the whole value costs nothing extra: `make` measures its full
+ * UTF-8 length right after.
+ */
+export const isTooShortToMask = (value: Redacted.Redacted<string>): boolean =>
+  codePointLength(Redacted.value(value)) < MIN_MASKABLE_LENGTH
 
-export const isValidMaskLabel = (label: string): boolean => LABEL_PATTERN.test(label)
+export const concatSegments = (segments: ReadonlyArray<MaskedSegment>): Uint8Array =>
+  concat(segments.map((s) => s.bytes))
 
-export const concatSegments = (segments: ReadonlyArray<MaskedSegment>): Uint8Array => {
-  let n = 0
-  for (const s of segments) n += s.bytes.length
-  const out = new Uint8Array(n)
-  let o = 0
-  for (const s of segments) {
-    out.set(s.bytes, o)
-    o += s.bytes.length
-  }
-  return out
-}
+/**
+ * A matched region may start or end inside a UTF-8 character of the output
+ * (byte windows, or a match whose neighbour shares a lead byte). It is widened
+ * by at most this many bytes on each side to whole characters (the most
+ * continuation bytes one character has).
+ */
+const UTF8_WIDEN = 3
 
-/** UTF-8 length of a string without encoding it (a lone surrogate counts 3, as TextEncoder writes U+FFFD). */
-const utf8Length = (s: string): number => {
-  let n = 0
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i)
-    if (c < 0x80) n += 1
-    else if (c < 0x800) n += 2
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-      const d = s.charCodeAt(i + 1)
-      if (d >= 0xdc00 && d <= 0xdfff) {
-        n += 4
-        i++
-      } else n += 3
-    } else n += 3
-  }
-  return n
-}
+/** Initial capacity of the pending-text buffer; it doubles as needed. */
+const TEXT_BUFFER_BYTES = 256
+
+/**
+ * Emitted regions are dropped from the front of the region list once more
+ * than this many are emitted and they are over half of it, so the list stays
+ * short on long outputs without being copied on every token.
+ */
+const REGION_COMPACT_MIN = 1024
 
 interface Built {
   readonly main: Automaton
@@ -178,12 +116,9 @@ interface Built {
 }
 
 /**
- * A matched region may start or end inside a UTF-8 character of the output
- * (byte windows, or a match whose neighbour shares a lead byte). It is widened
- * by at most this many bytes on each side to whole characters.
+ * Every pattern of every secret, split into the three automata (output as is,
+ * percent-decoded view, JSON-unescaped view), and the hold-back they need.
  */
-const UTF8_WIDEN = 3
-
 const build = (
   secrets: ReadonlyArray<MaskSecret>,
   labels: ReadonlyArray<string>,
@@ -223,44 +158,46 @@ const build = (
   const mainA = buildAutomaton(main)
   const percentA = buildAutomaton(percent)
   const jsonA = buildAutomaton(json)
-  // How far back a match found now can start (every match is then widened by
-  // up to UTF8_WIDEN bytes to a character boundary):
-  // - main: its length.
-  // - percent view: at most 3 input bytes per decoded byte, and a decoded
-  //   byte is reported up to 2 bytes late.
-  // - JSON view: at most 6 input bytes per decoded byte (`\u0041`), plus up
-  //   to 12 for an escape cut at either end of the match (a surrogate pair
-  //   gives 4 bytes from 12), and a decoded byte is reported up to 12 bytes
-  //   late (a high surrogate waiting for its low half).
+  // How far back a match found now can start: its length in the output as
+  // is, or the views' bound for a match in a decoded view; then every match
+  // is widened by up to UTF8_WIDEN bytes to a character boundary.
   const reach =
     UTF8_WIDEN +
     Math.max(
       1,
       mainA.maxLength,
-      percentA.maxLength > 0 ? 3 * percentA.maxLength + 3 : 0,
-      jsonA.maxLength > 0 ? 6 * jsonA.maxLength + 24 + 12 : 0,
+      percentViewReach(percentA.maxLength),
+      jsonViewReach(jsonA.maxLength),
     )
   return Result.succeed({ main: mainA, percent: percentA, json: jsonA, reach })
 }
 
-/**
- * Build a masker. Fails if a label is invalid, a value is too short (S5), or
- * a value collides with the token. An empty list gives a pass-through masker.
- */
-export const make = (secrets: ReadonlyArray<MaskSecret>): Result.Result<Masker, MaskerError> => {
-  const labels = secrets.map((s) => s.label)
-  for (const label of labels) {
-    if (!isValidMaskLabel(label)) return Result.fail(new InvalidMaskLabel({}))
+/** The first reason any secret cannot be masked at all, checked before any pattern is built. */
+const refuseUnmaskable = (secrets: ReadonlyArray<MaskSecret>): MaskerError | undefined => {
+  for (const s of secrets) {
+    if (!isValidMaskLabel(s.label)) return new InvalidMaskLabel({})
   }
   let total = 0
   for (const s of secrets) {
-    if (isTooShortToMask(s.value)) return Result.fail(new SecretTooShortToMask({ label: s.label }))
+    if (isTooShortToMask(s.value)) return new SecretTooShortToMask({ label: s.label })
     const size = utf8Length(Redacted.value(s.value))
     total += size
     if (size > MAX_MASKABLE_VALUE_BYTES || total > MAX_MASKABLE_TOTAL_BYTES) {
-      return Result.fail(new SecretTooLargeToMask({ label: s.label }))
+      return new SecretTooLargeToMask({ label: s.label })
     }
   }
+  return undefined
+}
+
+/**
+ * Build a masker. Fails if a label is invalid, a value is too short or too
+ * large (S5), or a value collides with the token. An empty list gives a
+ * pass-through masker.
+ */
+export const make = (secrets: ReadonlyArray<MaskSecret>): Result.Result<Masker, MaskerError> => {
+  const refused = refuseUnmaskable(secrets)
+  if (refused !== undefined) return Result.fail(refused)
+  const labels = secrets.map((s) => s.label)
   const built = build(secrets, labels)
   if (Result.isFailure(built)) return Result.fail(built.failure)
   const { main, percent, json, reach } = built.success
@@ -270,7 +207,7 @@ export const make = (secrets: ReadonlyArray<MaskSecret>): Result.Result<Masker, 
     const key = ids.join(",")
     let t = tokenCache.get(key)
     if (t === undefined) {
-      t = concatSegments(ids.map((i) => ({ _tag: "Token", bytes: labelTokens[i] as Uint8Array })))
+      t = concat(ids.map((i) => labelTokens[i] as Uint8Array))
       tokenCache.set(key, t)
     }
     return t
@@ -289,17 +226,16 @@ export const make = (secrets: ReadonlyArray<MaskSecret>): Result.Result<Masker, 
   })
 }
 
+// --- The stream ---------------------------------------------------------------
+
+/** Input positions `[start, end)` that become one token per label, in order. */
 interface Region {
   start: number
   end: number
   labels: Array<number>
 }
 
-const isHexDigit = (b: number) =>
-  (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
-const hexValue = (b: number) => (b <= 0x39 ? b - 0x30 : (b | 0x20) - 0x61 + 10)
-const PERCENT = 0x25
-
+/** `first`, then the labels of `second` not already in it. */
 const mergeLabels = (
   first: ReadonlyArray<number>,
   second: ReadonlyArray<number>,
@@ -310,45 +246,13 @@ const mergeLabels = (
 }
 
 /**
- * A decoded view of the output (percent-decoded, JSON-unescaped): decoded
- * bytes are fed to its automaton together with the input span they came
- * from, and a match becomes a region over those input bytes.
+ * One output stream. Each input byte goes into a ring of the last `reach`
+ * bytes and through the main automaton and both decoded views; every match
+ * becomes a region (widened to whole characters, merged with the regions it
+ * overlaps). A byte is final once `reach` more bytes have arrived, because no
+ * later match can start that far back: final bytes outside regions are
+ * emitted as text, and each region as its token once its last byte is final.
  */
-const makeView = (
-  automaton: Automaton,
-  onMatch: (start: number, end: number, labels: ReadonlyArray<number>) => void,
-) => {
-  const max = Math.max(1, automaton.maxLength)
-  const starts = new Float64Array(max)
-  let count = 0
-  let state = 0
-  return (byte: number, srcStart: number, srcEnd: number) => {
-    state = automaton.step(state, byte)
-    starts[count % max] = srcStart
-    count++
-    const len = automaton.matchLength(state)
-    if (len > 0)
-      onMatch(starts[(count - len) % max] as number, srcEnd, automaton.matchLabels(state))
-  }
-}
-
-const BACKSLASH = 0x5c
-const LOWER_U = 0x75
-/** JSON's one-character escapes: `\"` `\\` `\/` `\b` `\f` `\n` `\r` `\t`. */
-const JSON_SIMPLE_ESCAPES: ReadonlyMap<number, number> = new Map([
-  [0x22, 0x22],
-  [0x5c, 0x5c],
-  [0x2f, 0x2f],
-  [0x62, 0x08],
-  [0x66, 0x0c],
-  [0x6e, 0x0a],
-  [0x72, 0x0d],
-  [0x74, 0x09],
-])
-
-const isCont = (b: number) => (b & 0xc0) === 0x80
-const isLead = (b: number) => (b & 0xc0) === 0xc0
-
 const makeStream = (
   main: Automaton,
   percent: Automaton,
@@ -362,15 +266,19 @@ const makeStream = (
   /** Positions below this have been emitted or dropped. */
   let finalized = 0
   let mainState = 0
+  /** Sorted, disjoint regions; those before `head` have been emitted. */
   const regions: Array<Region> = []
   let head = 0
   let ended = false
 
   let out: Array<MaskedSegment> = []
-  let text = new Uint8Array(256)
+  let text = new Uint8Array(TEXT_BUFFER_BYTES)
   let textLen = 0
 
+  /** The input byte at position `i` (one of the last `reach`). */
   const byteAt = (i: number) => ring[i % reach] as number
+
+  // --- Output buffer ---
 
   const flushText = () => {
     if (textLen > 0) {
@@ -387,23 +295,36 @@ const makeStream = (
     text[textLen++] = b
   }
 
+  // --- Regions ---
+
   /** Whether the byte at `e` (already seen) continues a character a region ending at `e` cut. */
   const continuesCut = (e: number) => {
-    if (e >= pos || !isCont(byteAt(e))) return false
+    if (e >= pos || !isContinuationByte(byteAt(e))) return false
     let run = 0
-    while (run < UTF8_WIDEN && e - run - 1 >= 0 && isCont(byteAt(e - run - 1))) run++
+    while (run < UTF8_WIDEN && e - run - 1 >= 0 && isContinuationByte(byteAt(e - run - 1))) run++
     return run < UTF8_WIDEN
   }
 
-  const addMatch = (matchStart: number, matchEnd: number, labels: ReadonlyArray<number>) => {
-    // Widen to whole UTF-8 characters: back over continuation bytes to their
-    // lead byte, forward over the continuation bytes of a cut character.
+  /**
+   * Widen a match to whole UTF-8 characters: back over continuation bytes to
+   * their lead byte, forward over the continuation bytes (seen so far) of a
+   * cut character. Bytes that do not form a character are not widened over.
+   */
+  const widenToCharacters = (matchStart: number, matchEnd: number): [number, number] => {
     let start = matchStart
-    for (let k = 0; k < UTF8_WIDEN && start > 0 && isCont(byteAt(start)); k++) start--
-    if (start < matchStart && !isLead(byteAt(start))) start++
+    for (let k = 0; k < UTF8_WIDEN && start > 0 && isContinuationByte(byteAt(start)); k++) start--
+    if (start < matchStart && !isMultiByteLead(byteAt(start))) start++
     let end = matchEnd
     while (continuesCut(end)) end++
+    return [start, end]
+  }
 
+  /**
+   * Insert `[start, end)` into the sorted region list, merging every region
+   * it overlaps into it. The merged labels keep the order in which their
+   * regions start, so the token reads left to right.
+   */
+  const insertRegion = (start: number, end: number, labels: ReadonlyArray<number>) => {
     let i = regions.length - 1
     const after: Array<Region> = []
     while (i >= head && (regions[i] as Region).start >= end) {
@@ -437,162 +358,23 @@ const makeStream = (
     for (let k = after.length - 1; k >= 0; k--) regions.push(after[k] as Region)
   }
 
+  const addMatch = (matchStart: number, matchEnd: number, labels: ReadonlyArray<number>) => {
+    const [start, end] = widenToCharacters(matchStart, matchEnd)
+    insertRegion(start, end, labels)
+  }
+
   /** A new byte at `p` that continues a character cut by the last region's end. */
   const widenLast = (p: number) => {
     const last = regions.length > head ? (regions[regions.length - 1] as Region) : undefined
     if (last !== undefined && last.end === p && continuesCut(p)) last.end = p + 1
   }
 
-  // --- percent-decoded view ---------------------------------------------------
-  const pctDecoded = makeView(percent, addMatch)
-  // 0 = plain, 1 = after `%`, 2 = after `%` and one hex digit.
-  let decMode = 0
-  let decStart = 0
-  let decHex = 0
+  const percentView: DecodedView = makePercentView(percent, addMatch)
+  const jsonView: DecodedView = makeJsonView(json, addMatch)
 
-  const pctFeed = (b: number, p: number) => {
-    if (decMode === 1) {
-      if (isHexDigit(b)) {
-        decMode = 2
-        decHex = b
-        return
-      }
-      decMode = 0
-      pctDecoded(PERCENT, decStart, decStart + 1)
-    } else if (decMode === 2) {
-      decMode = 0
-      if (isHexDigit(b)) {
-        pctDecoded((hexValue(decHex) << 4) | hexValue(b), decStart, p + 1)
-        return
-      }
-      pctDecoded(PERCENT, decStart, decStart + 1)
-      pctDecoded(decHex, decStart + 1, decStart + 2)
-    }
-    if (b === PERCENT) {
-      decMode = 1
-      decStart = p
-      return
-    }
-    pctDecoded(b, p, p + 1)
-  }
+  // --- Releasing output ---
 
-  const pctEnd = () => {
-    if (decMode === 1) pctDecoded(PERCENT, decStart, decStart + 1)
-    else if (decMode === 2) {
-      pctDecoded(PERCENT, decStart, decStart + 1)
-      pctDecoded(decHex, decStart + 1, decStart + 2)
-    }
-    decMode = 0
-  }
-
-  // --- JSON-unescaped view ----------------------------------------------------
-  // Decodes `\uXXXX` (surrogate pairs combined, a lone surrogate as U+FFFD)
-  // and the one-character escapes to UTF-8; every other byte is itself. An
-  // escape that turns out to be malformed is passed through literally.
-  const jsonDecoded = makeView(json, addMatch)
-  /** Raw bytes of an escape in progress, starting at input position `jStart`. */
-  const jPend: Array<number> = []
-  let jStart = 0
-
-  const hex4 = (at: number) => {
-    let v = 0
-    for (let k = at; k < at + 4; k++) v = (v << 4) | hexValue(jPend[k] as number)
-    return v
-  }
-
-  const jsonCodePoint = (cp: number, s: number, e: number) => {
-    if (cp < 0x80) jsonDecoded(cp, s, e)
-    else if (cp < 0x800) {
-      jsonDecoded(0xc0 | (cp >> 6), s, e)
-      jsonDecoded(0x80 | (cp & 63), s, e)
-    } else if (cp < 0x10000) {
-      jsonDecoded(0xe0 | (cp >> 12), s, e)
-      jsonDecoded(0x80 | ((cp >> 6) & 63), s, e)
-      jsonDecoded(0x80 | (cp & 63), s, e)
-    } else {
-      jsonDecoded(0xf0 | (cp >> 18), s, e)
-      jsonDecoded(0x80 | ((cp >> 12) & 63), s, e)
-      jsonDecoded(0x80 | ((cp >> 6) & 63), s, e)
-      jsonDecoded(0x80 | (cp & 63), s, e)
-    }
-  }
-
-  /**
-   * Give up on the pending escape's first part: a lone high surrogate escape
-   * (6 bytes) becomes U+FFFD, anything shorter emits its first byte literally.
-   * The bytes after it are fed again.
-   */
-  const jsonUnwind = () => {
-    const bytes = jPend.splice(0)
-    const s = jStart
-    let used: number
-    if (bytes.length >= 6) {
-      jsonCodePoint(0xfffd, s, s + 6)
-      used = 6
-    } else {
-      jsonDecoded(bytes[0] as number, s, s + 1)
-      used = 1
-    }
-    for (let k = used; k < bytes.length; k++) jsonFeed(bytes[k] as number, s + k)
-  }
-
-  const jsonFeed = (b: number, p: number): void => {
-    const n = jPend.length
-    if (n === 0) {
-      if (b === BACKSLASH) {
-        jPend.push(b)
-        jStart = p
-      } else jsonDecoded(b, p, p + 1)
-      return
-    }
-    if (n === 1) {
-      const simple = JSON_SIMPLE_ESCAPES.get(b)
-      if (simple !== undefined) {
-        jPend.length = 0
-        jsonDecoded(simple, jStart, p + 1)
-        return
-      }
-      if (b === LOWER_U) {
-        jPend.push(b)
-        return
-      }
-    } else if (n < 6) {
-      if (isHexDigit(b)) {
-        jPend.push(b)
-        if (jPend.length === 6) {
-          const cu = hex4(2)
-          if (cu >= 0xd800 && cu <= 0xdbff) return // wait for the low half
-          jPend.length = 0
-          jsonCodePoint(cu >= 0xdc00 && cu <= 0xdfff ? 0xfffd : cu, jStart, p + 1)
-        }
-        return
-      }
-    } else {
-      // A high surrogate escape is pending; this should be `\uDC00`-`\uDFFF`.
-      const k = n - 6
-      const fits = k === 0 ? b === BACKSLASH : k === 1 ? b === LOWER_U : isHexDigit(b)
-      if (fits) {
-        jPend.push(b)
-        if (jPend.length < 12) return
-        const lo = hex4(8)
-        if (lo >= 0xdc00 && lo <= 0xdfff) {
-          const hi = hex4(2)
-          jPend.length = 0
-          jsonCodePoint(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00), jStart, p + 1)
-          return
-        }
-        jsonUnwind()
-        return
-      }
-    }
-    jsonUnwind()
-    jsonFeed(b, p)
-  }
-
-  const jsonEnd = () => {
-    while (jPend.length > 0) jsonUnwind()
-  }
-
+  /** Emit or drop every position below `limit`: text outside regions, a token per region. */
   const finalizeUpTo = (limit: number) => {
     while (finalized < limit) {
       const q = finalized
@@ -600,7 +382,7 @@ const makeStream = (
       if (r === undefined || r.start > q) {
         // Fast path: copy literal bytes up to the next region or the limit.
         const stop = Math.min(limit, r === undefined ? limit : r.start)
-        for (let k = q; k < stop; k++) emitByte(ring[k % reach] as number)
+        for (let k = q; k < stop; k++) emitByte(byteAt(k))
         finalized = stop
         continue
       }
@@ -608,7 +390,7 @@ const makeStream = (
         flushText()
         out.push({ _tag: "Token", bytes: tokenOf(r.labels) })
         head++
-        if (head > 1024 && head * 2 > regions.length) {
+        if (head > REGION_COMPACT_MIN && head * 2 > regions.length) {
           regions.splice(0, head)
           head = 0
         }
@@ -638,8 +420,9 @@ const makeStream = (
       mainState = main.step(mainState, b)
       const len = main.matchLength(mainState)
       if (len > 0) addMatch(pos - len, pos, main.matchLabels(mainState))
-      pctFeed(b, p)
-      jsonFeed(b, p)
+      percentView.feed(b, p)
+      jsonView.feed(b, p)
+      // Positions at least `reach` bytes back are out of reach of any later match.
       finalizeUpTo(pos + 1 - reach)
     }
     return takeOut()
@@ -648,8 +431,8 @@ const makeStream = (
   const end = (): ReadonlyArray<MaskedSegment> => {
     if (ended) throw new Error("MaskStream used after end()")
     ended = true
-    pctEnd()
-    jsonEnd()
+    percentView.end()
+    jsonView.end()
     finalizeUpTo(pos)
     return takeOut()
   }

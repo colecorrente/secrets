@@ -2,18 +2,12 @@ import { describe, expect, it } from "@effect/vitest"
 import { Redacted, Result } from "effect"
 import { makeCanary, registerCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
+import { MAX_MASKABLE_TOTAL_BYTES, MAX_MASKABLE_VALUE_BYTES } from "../domain/limits.ts"
 import { OutputCap, utf8SafeCut } from "./cap.ts"
-import {
-  concatSegments,
-  isTooShortToMask,
-  MAX_MASKABLE_TOTAL_BYTES,
-  MAX_MASKABLE_VALUE_BYTES,
-  type Masker,
-  type MaskerError,
-  MIN_MASKABLE_LENGTH,
-  make,
-} from "./Masker.ts"
-import { base64Parts } from "./patterns.ts"
+import { base64Parts } from "./encodings.ts"
+import type { MaskerError } from "./errors.ts"
+import { concatSegments, isTooShortToMask, type Masker, make } from "./Masker.ts"
+import { MIN_MASKABLE_LENGTH } from "./patterns.ts"
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
