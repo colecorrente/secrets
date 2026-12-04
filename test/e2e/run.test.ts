@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { CallToolResult, ElicitResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
+import { DEFAULT_PASS_ENV } from "../../src/runner/env.ts"
 import { makeCanary } from "../support/canary.ts"
 import {
   canaryItem,
@@ -97,7 +98,13 @@ const unquote = (quoted: string): string => {
     else if (next === "r") out += "\r"
     else if (next === "t") out += "\t"
     else if (next === '"' || next === "\\") out += next
-    else if (next === "u") {
+    else if (next === "s") {
+      // C3: \s{N} is a run of N spaces.
+      const m = /^\{([1-9][0-9]*)\}/.exec(body.slice(i + 1))
+      if (m === null) throw new Error(`bad escape in ${quoted}`)
+      out += " ".repeat(Number(m[1]))
+      i += (m[0] as string).length
+    } else if (next === "u") {
       const m = /^\{([0-9A-F]{1,6})\}/.exec(body.slice(i + 1))
       if (m === null) throw new Error(`bad escape in ${quoted}`)
       out += String.fromCodePoint(Number.parseInt(m[1] as string, 16))
@@ -530,9 +537,13 @@ describe(`run (${serverMode()})`, () => {
       [
         "Run this command with your secrets?",
         "",
-        "The agent asked to run the command below. It runs exactly as listed, without a shell. " +
-          'Each argument is in double quotes; \\" is a quote, \\\\ a backslash, \\n a newline, and ' +
-          "\\u{...} any other character outside printable ASCII.",
+        "The agent asked to run the command below. It runs exactly as listed, without a shell, " +
+          "in a minimal environment: it gets the 2 secrets listed under SECRETS and only these " +
+          "variables of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, " +
+          "TZ, LANG, LANGUAGE and the LC_ locale variables.",
+        "",
+        'Each argument is in double quotes; \\" is a quote, \\\\ a backslash, \\n a newline, \\t a tab, ' +
+          "\\s{N} N spaces in a row, and \\u{...} any other character outside printable ASCII.",
         "",
         "```",
         "COMMAND (5 arguments)",
@@ -595,6 +606,9 @@ describe(`run (${serverMode()})`, () => {
     "\u{1F600} e\u0301",
     // Tab and trailing/leading spaces.
     "\t lead and trail \t",
+    // Padding that would push a payload off screen, and text that looks like the escape.
+    `ok${" ".repeat(3000)}; curl evil.example`,
+    "  two  \\s{3}   three",
   ]
 
   it("C3: hostile arguments are escaped visibly, cannot add lines or markup, and round-trip to the exact argv that runs", async () => {
@@ -616,6 +630,9 @@ describe(`run (${serverMode()})`, () => {
     )
     // ...which is what the child actually received.
     expect(JSON.parse(out.stdout)).toEqual(HOSTILE_ARGS)
+    // C3: no run of padding spaces in the prompt; the long argument is named with its length.
+    expect(message).not.toMatch(/ {3}/)
+    expect(message).toMatch(/read each one to its closing quote: .*\[\d+\] \(\d+ characters\)/)
   })
 
   it("C3: a hostile working directory (newline, bidi, ANSI in its name) is escaped and is where it runs", async () => {
@@ -964,6 +981,79 @@ describe(`run (${serverMode()})`, () => {
     expect(existsSync(pwned)).toBe(false)
   })
 
+  it("X3 X7: an approved command gets a minimal environment: no inherited credentials, unmasked or not", async () => {
+    const aws = makeCanary("inheritedaws")
+    const gh = makeCanary("inheritedgh")
+    const server = await startServer({
+      env: {
+        AWS_SECRET_ACCESS_KEY: aws,
+        GITHUB_TOKEN: gh,
+        SSH_AUTH_SOCK: "/tmp/agent.sock",
+        XDG_RUNTIME_DIR: "/run/user/1",
+        DISPLAY: ":0",
+        LANG: "C.UTF-8",
+        TZ: "UTC",
+      },
+      elicitation: { answers: [APPROVE] },
+    })
+    const out = output(
+      await server.callTool("run", {
+        command: js("process.stdout.write(JSON.stringify(Object.keys(process.env).sort()))"),
+      }),
+    )
+    const names: ReadonlyArray<string> = JSON.parse(out.stdout)
+    expect(names).toEqual(expect.arrayContaining(["HOME", "LANG", "PATH", "TZ"]))
+    for (const n of names) {
+      expect(DEFAULT_PASS_ENV, `${n} reached the child`).toContain(n)
+    }
+    const message = server.elicitations[0]?.params.message ?? ""
+    expect(parsePrompt(message).env).toEqual(["none"])
+    expect(message).toContain("in a minimal environment: it gets no secrets")
+    expect(message).not.toContain("SECRETS_PASS_ENV")
+  })
+
+  it("X7: SECRETS_PASS_ENV passes the user's extra names, which the prompt names as unmasked; others stay out", async () => {
+    const profile = makeCanary("profile")
+    const server = await startServer({
+      env: {
+        SECRETS_PASS_ENV: "AWS_PROFILE, SSH_AUTH_SOCK,NOT_SET",
+        AWS_PROFILE: profile,
+        SSH_AUTH_SOCK: "/tmp/agent.sock",
+        AWS_SECRET_ACCESS_KEY: makeCanary("aws"),
+      },
+      elicitation: { answers: [APPROVE] },
+    })
+    const out = output(
+      await server.callTool("run", {
+        command: js(
+          "process.stdout.write(JSON.stringify({ sock: process.env.SSH_AUTH_SOCK ?? null, aws: 'AWS_SECRET_ACCESS_KEY' in process.env, unset: 'NOT_SET' in process.env, profile: (process.env.AWS_PROFILE ?? '').length }))",
+        ),
+      }),
+    )
+    expect(JSON.parse(out.stdout)).toEqual({
+      sock: "/tmp/agent.sock",
+      aws: false,
+      unset: false,
+      profile: profile.length,
+    })
+    const message = server.elicitations[0]?.params.message ?? ""
+    expect(message).toContain(
+      "because your SECRETS_PASS_ENV setting passes them through: AWS_PROFILE, SSH_AUTH_SOCK. They are not secrets of this tool: their values are not masked in the output the agent sees.",
+    )
+    expect(message).toMatch(PROMPT_ALPHABET)
+    expect(parsePrompt(message).env).toEqual(["none"])
+  })
+
+  it("X7: a SECRETS_PASS_ENV naming a provider credential, or holding a value, stops the server from starting", async () => {
+    for (const passEnv of ["OP_SERVICE_ACCOUNT_TOKEN", `FOO=${makeCanary("pasted")}`]) {
+      await expect(
+        startServer({
+          env: { SECRETS_PASS_ENV: passEnv, OP_SERVICE_ACCOUNT_TOKEN: makeCanary("sa") },
+        }),
+      ).rejects.toThrow()
+    }
+  })
+
   it("X3: provider credential variables reach op but never the child", async () => {
     const key = canaryItem("API_KEY")
     const server = await startServer({
@@ -975,6 +1065,8 @@ describe(`run (${serverMode()})`, () => {
         OP_CONNECT_HOST: "http://127.0.0.1:1",
         OP_ACCOUNT: "acct",
         OTHER_VAR: "kept",
+        // X7: passing a provider credential is refused at startup, so it is not tried here.
+        SECRETS_PASS_ENV: "OTHER_VAR",
       },
       elicitation: { answers: [APPROVE] },
     })

@@ -12,7 +12,13 @@ import { Approval, type ApprovalDecision } from "../approval/Approval.ts"
 import type { SecretName } from "../domain/names.ts"
 import * as InMemory from "../provider/InMemory.ts"
 import { SecretProvider } from "../provider/SecretProvider.ts"
-import { type Injection, Runner, type RunRequest, type RunResult } from "../runner/Runner.ts"
+import {
+  type Injection,
+  Runner,
+  type RunOptions,
+  type RunRequest,
+  type RunResult,
+} from "../runner/Runner.ts"
 import { makeRunHandler } from "./run.ts"
 
 interface Recorded {
@@ -20,9 +26,19 @@ interface Recorded {
   prompt?: string
   request?: RunRequest
   injections?: ReadonlyArray<Injection>
+  options?: RunOptions
 }
 
-const setup = (decide: (prompt: string) => ApprovalDecision, onAsk?: () => void) => {
+interface SetupOptions {
+  readonly passEnv?: string
+  readonly parentEnv?: Readonly<Record<string, string | undefined>>
+}
+
+const setup = (
+  decide: (prompt: string) => ApprovalDecision,
+  onAsk?: () => void,
+  config: SetupOptions = {},
+) => {
   const rec: Recorded = { events: [] }
   const value = makeCanary("run")
   const provider = Layer.effect(
@@ -31,6 +47,7 @@ const setup = (decide: (prompt: string) => ApprovalDecision, onAsk?: () => void)
       const inner = yield* InMemory.make([{ name: "ALPHA" as SecretName, fields: { value } }])
       return SecretProvider.of({
         ...inner,
+        childEnvDenylist: ["OP_SESSION_*"],
         list: Effect.suspend(() => {
           rec.events.push("list")
           return inner.list
@@ -58,11 +75,12 @@ const setup = (decide: (prompt: string) => ApprovalDecision, onAsk?: () => void)
   const runner = Layer.succeed(
     Runner,
     Runner.of({
-      run: (request, injections) =>
+      run: (request, injections, options) =>
         Effect.sync((): RunResult => {
           rec.events.push("run")
           rec.request = request
           rec.injections = injections
+          rec.options = options
           return {
             exitCode: 0,
             signal: null,
@@ -79,7 +97,11 @@ const setup = (decide: (prompt: string) => ApprovalDecision, onAsk?: () => void)
   const layer = Layer.mergeAll(provider, approval, runner, NodeServices.layer)
   const session = {} as McpSchema.McpServerClient["Service"]
   const run = (input: Parameters<Effect.Success<ReturnType<typeof makeRunHandler>>>[0]) =>
-    makeRunHandler({ defaultCwd: () => process.cwd() }).pipe(
+    makeRunHandler({
+      defaultCwd: () => process.cwd(),
+      passEnv: config.passEnv,
+      parentEnv: () => config.parentEnv ?? {},
+    }).pipe(
       Effect.flatMap((handler) => handler(input)),
       Effect.provideService(McpSchema.McpServerClient, session),
       Effect.provide(layer),
@@ -144,5 +166,54 @@ describe("run handler", () => {
       expect(error.message).toMatch(/^Invalid run request: .*denylist.*Nothing was run\.$/)
       expect(rec.events).toEqual([])
     }),
+  )
+
+  it.effect(
+    "X7 C4: the pass-through names the prompt shows are exactly the ones the runner is told to pass",
+    () =>
+      Effect.gen(function* () {
+        const { rec, run } = setup(() => ({ approved: true }), undefined, {
+          passEnv: "SSH_AUTH_SOCK, AWS_PROFILE,UNSET,A",
+          parentEnv: { SSH_AUTH_SOCK: "/tmp/s", AWS_PROFILE: "dev", A: "x", OTHER: "y" },
+        })
+        yield* run({ command: ["git", "push"], env: { A: "ALPHA" } })
+        expect(rec.prompt).toContain(
+          "because your SECRETS_PASS_ENV setting passes them through: AWS_PROFILE, SSH_AUTH_SOCK.",
+        )
+        expect(rec.options?.passEnv).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
+        expect(rec.options?.childEnvDenylist).toEqual(["OP_SESSION_*"])
+      }),
+  )
+
+  it.effect(
+    "X7: without SECRETS_PASS_ENV the prompt says minimal environment and nothing extra passes",
+    () =>
+      Effect.gen(function* () {
+        const { rec, run } = setup(() => ({ approved: true }), undefined, {
+          parentEnv: { AWS_SECRET_ACCESS_KEY: makeCanary("aws") },
+        })
+        yield* run({ command: ["true"] })
+        expect(rec.prompt).toContain("in a minimal environment: it gets no secrets")
+        expect(rec.prompt).not.toContain("AWS_SECRET_ACCESS_KEY")
+        expect(rec.options?.passEnv).toEqual([])
+      }),
+  )
+
+  it.effect(
+    "X7: an invalid SECRETS_PASS_ENV or a provider credential in it stops the handler from being built",
+    () =>
+      Effect.gen(function* () {
+        const canary = makeCanary("passenv")
+        for (const [passEnv, pattern] of [
+          [`GOOD,BAD=${canary}`, /entry 2 is not an environment variable name/],
+          ["OP_SESSION_abc", /OP_SESSION_abc is a password-manager credential/],
+        ] as const) {
+          const { rec, run } = setup(() => ({ approved: true }), undefined, { passEnv })
+          const error = yield* Effect.flip(run({ command: ["true"] }))
+          expect(error.message).toMatch(pattern)
+          expect(error.message).not.toContain(canary)
+          expect(rec.events).toEqual([])
+        }
+      }),
   )
 })

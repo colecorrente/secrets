@@ -1,0 +1,183 @@
+import { Effect, Exit } from "effect"
+import { describe, expect, it } from "vitest"
+import { makeGuard } from "./exclusive.ts"
+import type { TryLock, UserLock } from "./lock.ts"
+import type { ClearResult } from "./reaper.ts"
+
+class Refused {
+  readonly kind: "busy" | "stuck"
+  constructor(kind: "busy" | "stuck") {
+    this.kind = kind
+  }
+}
+
+/** An in-memory stand-in for the per-user lock, shared by "servers". */
+const fakeLock = () => {
+  let holder: object | undefined
+  const events: Array<string> = []
+  const handle = (): UserLock => {
+    const me = {}
+    return {
+      path: "/fake",
+      runtimeDir: true,
+      tryLock: (): TryLock => {
+        if (holder === undefined || holder === me) {
+          holder = me
+          events.push("lock")
+          return "acquired"
+        }
+        return "busy"
+      },
+      unlock: () => {
+        if (holder === me) holder = undefined
+        events.push("unlock")
+      },
+    }
+  }
+  return { handle, events, held: () => holder !== undefined }
+}
+
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromiseExit(effect)
+
+describe("provider/run guard (X6, X5)", () => {
+  it("X6: sweeps before and after the operation, under the lock, and releases it", async () => {
+    const lock = fakeLock()
+    const calls: Array<string> = []
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: lock.handle(),
+        clear: async () => {
+          calls.push("sweep")
+          return { ok: true, killed: 0 }
+        },
+        lockWaitMs: 1000,
+      }),
+    )
+    const exit = await run(
+      guard(
+        Effect.sync(() => {
+          calls.push(`op(held=${lock.held()})`)
+          return 1
+        }),
+        (k) => new Refused(k),
+      ),
+    )
+    expect(Exit.isSuccess(exit)).toBe(true)
+    expect(calls).toEqual(["sweep", "op(held=true)", "sweep"])
+    expect(lock.held()).toBe(false)
+  })
+
+  it("X6: a second server waits for the lock, and gives up with `busy` after the bounded wait without running anything", async () => {
+    const lock = fakeLock()
+    const ok = async (): Promise<ClearResult> => ({ ok: true, killed: 0 })
+    const a = await Effect.runPromise(
+      makeGuard({ lock: lock.handle(), clear: ok, lockWaitMs: 1000 }),
+    )
+    const b = await Effect.runPromise(
+      makeGuard({ lock: lock.handle(), clear: ok, lockWaitMs: 300 }),
+    )
+    let ran = false
+    const slow = run(a(Effect.sleep("1500 millis"), (k) => new Refused(k)))
+    await new Promise((r) => setTimeout(r, 50))
+    const t0 = Date.now()
+    const exit = await run(
+      b(
+        Effect.sync(() => (ran = true)),
+        (k) => new Refused(k),
+      ),
+    )
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(250)
+    expect(exit).toEqual(Exit.fail(new Refused("busy")))
+    expect(ran).toBe(false)
+    await slow
+    // Once free, the other server gets it.
+    expect(
+      Exit.isSuccess(
+        await run(
+          b(
+            Effect.sync(() => (ran = true)),
+            (k) => new Refused(k),
+          ),
+        ),
+      ),
+    ).toBe(true)
+    expect(ran).toBe(true)
+  })
+
+  it("X5 X6: leftovers that cannot be cleared refuse the operation (nothing runs) and keep the lock until a later sweep succeeds", async () => {
+    const lock = fakeLock()
+    const results: Array<boolean> = [true, false, false, true, true]
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: lock.handle(),
+        clear: async () => ({ ok: results.shift() ?? true, killed: 0 }) as ClearResult,
+        lockWaitMs: 200,
+      }),
+    )
+    const ops: Array<string> = []
+    // 1st: pre-sweep ok, run, post-sweep FAILS -> lock kept.
+    expect(
+      Exit.isSuccess(
+        await run(
+          guard(
+            Effect.sync(() => ops.push("run1")),
+            (k) => new Refused(k),
+          ),
+        ),
+      ),
+    ).toBe(true)
+    expect(lock.held()).toBe(true)
+    // Another server cannot take it meanwhile.
+    const other = await Effect.runPromise(
+      makeGuard({
+        lock: lock.handle(),
+        clear: async () => ({ ok: true, killed: 0 }),
+        lockWaitMs: 100,
+      }),
+    )
+    expect(await run(other(Effect.void, (k) => new Refused(k)))).toEqual(
+      Exit.fail(new Refused("busy")),
+    )
+    // 2nd: pre-sweep fails -> refused, nothing runs, lock still kept.
+    expect(
+      await run(
+        guard(
+          Effect.sync(() => ops.push("run2")),
+          (k) => new Refused(k),
+        ),
+      ),
+    ).toEqual(Exit.fail(new Refused("stuck")))
+    expect(lock.held()).toBe(true)
+    // 3rd: sweeps succeed -> runs, lock released.
+    expect(
+      Exit.isSuccess(
+        await run(
+          guard(
+            Effect.sync(() => ops.push("run3")),
+            (k) => new Refused(k),
+          ),
+        ),
+      ),
+    ).toBe(true)
+    expect(ops).toEqual(["run1", "run3"])
+    expect(lock.held()).toBe(false)
+  })
+
+  it("X5: the post-run sweep also runs when the operation fails or is interrupted", async () => {
+    let sweeps = 0
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: undefined,
+        clear: async () => {
+          sweeps++
+          return { ok: true, killed: 0 }
+        },
+        lockWaitMs: 100,
+      }),
+    )
+    await run(guard(Effect.fail("boom"), (k) => new Refused(k)))
+    expect(sweeps).toBe(2)
+    await run(guard(Effect.never, (k) => new Refused(k)).pipe(Effect.timeout("50 millis")))
+    expect(sweeps).toBe(4)
+  })
+})

@@ -6,7 +6,11 @@
  *
  * Output (dist/release/, emptied first so nothing stale is shipped):
  *   secrets-linux-x64  secrets-linux-arm64  secrets-darwin-arm64  secrets-darwin-x64
- *   SHA256SUMS         (`sha256sum` format: "<hex>  <file>", sorted by file name)
+ *   SHA256SUMS         (`sha256sum` format: "<hex>  <file>", sorted by file name),
+ *                      written only once every darwin binary is validly signed
+ *   UNSIGNED           instead of SHA256SUMS when built where `codesign` is
+ *                      not available (Linux): lists the darwin binaries to sign
+ *                      with `bun scripts/release-sign.ts` on macOS
  *
  * Steps, each fatal on failure:
  * 1. The version comes from `src/version.ts` (what `secrets --version`
@@ -14,18 +18,30 @@
  * 2. The intake UI is rebuilt (`scripts/build-ui.ts`), and the generated
  *    module's source hash is checked against the sources right before and
  *    right after compiling, so a binary can never embed stale UI documents.
- * 3. Every target is compiled with the same flags as `bun run build`
+ * 3. The Bun running this script (it bundles our code) must be the pinned
+ *    build for this machine (`scripts/bun-runtimes.sha256`): fatal with
+ *    `--tag`, a warning otherwise. Every target is compiled against the
+ *    pinned, verified runtime for that platform (`--compile-executable-path`,
+ *    scripts/bun-runtimes.ts), never one the compiler downloads itself.
+ * 4. Every target is compiled with the same flags as `bun run build`
  *    (COMPILE_FLAGS below; `package.json` is checked to match). Standalone
  *    Bun executables otherwise load `.env` and `bunfig.toml` from the
  *    working directory at startup: a `.env` could change SECRETS_VAULT and
  *    a `bunfig.toml` `preload` runs code inside the server before hardening.
- * 4. The binary for the build machine's own platform, if it is one of the
+ * 5. darwin binaries: Bun leaves darwin-x64 with the runtime's own Developer
+ *    ID signature, which does not cover our code. On macOS they are re-signed
+ *    ad hoc (scripts/release-sign.ts). Elsewhere a stale signature is
+ *    stripped (scripts/macho.ts), the binary stays unsigned, and SHA256SUMS
+ *    is not written: this machine cannot sign.
+ * 6. The binary for the build machine's own platform, if it is one of the
  *    targets, must report the version.
  */
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { hostBunIsPinned, verifiedRuntime } from "./bun-runtimes.ts"
+import { codeSignature, stripCodeSignature } from "./macho.ts"
 import { repoRoot, uiSourceHash } from "./ui-source-hash.ts"
 
 export const TARGETS = [
@@ -39,9 +55,40 @@ export const COMPILE_FLAGS = [
   "--compile",
   "--no-compile-autoload-dotenv",
   "--no-compile-autoload-bunfig",
+  "--no-compile-autoload-tsconfig",
+  "--no-compile-autoload-package-json",
 ] as const
 
-const outDir = join(repoRoot, "dist", "release")
+export const DARWIN_FILES = TARGETS.filter((t) => t.name.startsWith("darwin-")).map(
+  (t) => `secrets-${t.name}`,
+)
+
+export const outDir = join(repoRoot, "dist", "release")
+
+/**
+ * Write SHA256SUMS for every target in `dir`, refusing (throws) unless every
+ * darwin binary carries a signature that covers the whole file with
+ * matching page hashes, and none is still the Bun runtime's (`bun`).
+ */
+export const writeSums = (dir: string): string => {
+  for (const file of DARWIN_FILES) {
+    const sig = codeSignature(readFileSync(join(dir, file)))
+    if (!sig.signed || !sig.valid || sig.ident === "bun") {
+      throw new Error(`${file} is not validly signed; refusing to write SHA256SUMS`)
+    }
+  }
+  const lines = TARGETS.map((t) => `secrets-${t.name}`)
+    .sort()
+    .map((file) => {
+      const digest = createHash("sha256")
+        .update(readFileSync(join(dir, file)))
+        .digest("hex")
+      return `${digest}  ${file}\n`
+    })
+  writeFileSync(join(dir, "SHA256SUMS"), lines.join(""))
+  rmSync(join(dir, "UNSIGNED"), { force: true })
+  return lines.join("")
+}
 
 const fail = (message: string): never => {
   console.error(`release-build: ${message}`)
@@ -111,12 +158,25 @@ const main = async () => {
   run(process.execPath, ["scripts/build-ui.ts"])
   await checkUiFresh("before compiling")
 
+  if (!hostBunIsPinned()) {
+    const text = `this Bun (${Bun.version}, ${process.execPath}) is not the pinned build in scripts/bun-runtimes.sha256`
+    if (tag !== undefined) fail(text)
+    console.error(`release-build: warning: ${text}`)
+  }
+
   for (const target of TARGETS) {
     const outfile = join(outDir, `secrets-${target.name}`)
+    let runtime: string
+    try {
+      runtime = await verifiedRuntime(target.bun)
+    } catch (error) {
+      return fail(`Bun runtime for ${target.bun}: ${(error as Error).message}`)
+    }
     run(process.execPath, [
       "build",
       ...COMPILE_FLAGS,
       `--target=${target.bun}`,
+      `--compile-executable-path=${runtime}`,
       "src/bin.ts",
       "--outfile",
       outfile,
@@ -126,6 +186,23 @@ const main = async () => {
 
   await checkUiFresh("after compiling")
 
+  // darwin signatures (step 5).
+  let unsigned: Array<string> = []
+  if (process.platform === "darwin") {
+    const { signDarwin } = await import("./release-sign.ts")
+    signDarwin(outDir)
+  } else {
+    for (const file of DARWIN_FILES) {
+      const path = join(outDir, file)
+      const data = readFileSync(path)
+      const sig = codeSignature(data)
+      if (sig.signed && sig.valid && sig.ident !== "bun") continue
+      if (sig.signed) writeFileSync(path, stripCodeSignature(data), { mode: 0o755 })
+      unsigned.push(file)
+    }
+    unsigned = unsigned.sort()
+  }
+
   const host = hostTarget()
   if (host !== undefined && TARGETS.some((t) => t.name === host)) {
     const out = run(join(outDir, `secrets-${host}`), ["--version"]).trim()
@@ -133,22 +210,34 @@ const main = async () => {
       fail(`secrets-${host} --version printed ${JSON.stringify(out)}`)
   }
 
-  const lines = TARGETS.map((t) => `secrets-${t.name}`)
-    .sort()
-    .map((file) => {
-      const digest = createHash("sha256")
-        .update(readFileSync(join(outDir, file)))
-        .digest("hex")
-      return `${digest}  ${file}\n`
-    })
-  writeFileSync(join(outDir, "SHA256SUMS"), lines.join(""))
+  let lines = ""
+  if (unsigned.length > 0) {
+    writeFileSync(
+      join(outDir, "UNSIGNED"),
+      `${unsigned.join("\n")}\n# Not signed: codesign exists only on macOS. Sign with\n# \`bun scripts/release-sign.ts\` on macOS (the release workflow does),\n# which also writes SHA256SUMS. Do not publish these files as they are.\n`,
+    )
+  } else {
+    try {
+      lines = writeSums(outDir)
+    } catch (error) {
+      fail((error as Error).message)
+    }
+  }
 
   console.error(`release-build: v${version}, Bun ${Bun.version}, in dist/release/`)
   for (const t of TARGETS) {
     const size = statSync(join(outDir, `secrets-${t.name}`)).size
     console.error(`  secrets-${t.name}  ${(size / 1024 / 1024).toFixed(1)} MiB`)
   }
-  process.stderr.write(lines.join(""))
+  if (unsigned.length > 0) {
+    console.error(
+      `release-build: NOT SIGNED: ${unsigned.join(", ")} (this machine cannot sign macOS binaries; ` +
+        "a stale signature was stripped). No SHA256SUMS written; run `bun scripts/release-sign.ts` " +
+        "on macOS to sign them and write it.",
+    )
+  } else {
+    process.stderr.write(lines)
+  }
 }
 
 if (import.meta.main) await main()

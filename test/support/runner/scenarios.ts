@@ -61,13 +61,20 @@ const req = (command: ReadonlyArray<string>, extra: Partial<RunRequest> = {}): R
 export const observeRun = (
   request: RunRequest,
   injections: ReadonlyArray<Injection>,
-  options: { childEnvDenylist?: ReadonlyArray<string>; config?: RunnerConfig } = {},
+  options: {
+    childEnvDenylist?: ReadonlyArray<string>
+    passEnv?: ReadonlyArray<string>
+    config?: RunnerConfig
+  } = {},
 ): Effect.Effect<Observation, never, Env> =>
   Effect.gen(function* () {
     const runner = yield* makeRunner({ ...TEST_CONFIG, ...options.config })
     const started = Date.now()
     const outcome = yield* Effect.result(
-      runner.run(request, injections, { childEnvDenylist: options.childEnvDenylist ?? [] }),
+      runner.run(request, injections, {
+        childEnvDenylist: options.childEnvDenylist ?? [],
+        passEnv: options.passEnv,
+      }),
     )
     const elapsedMs = Date.now() - started
     if (Result.isSuccess(outcome)) return { result: outcome.success, elapsedMs }
@@ -182,7 +189,11 @@ export const scenarios: Record<string, Scenario> = {
     ])
   },
 
-  /** X3: provider credentials in the parent env never reach the child; the rest does. */
+  /**
+   * X3 X7: the child gets only the default allowlist and the passed-through
+   * names that are set, never provider credentials (even when passed through)
+   * and nothing else of the parent's environment; injections win.
+   */
   "X3-env": (ctx) =>
     observeRun(
       req([
@@ -193,15 +204,26 @@ export const scenarios: Record<string, Scenario> = {
       [inject("INJECTED_ONE", ctx.canaries[1] as string)],
       {
         childEnvDenylist: ["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_*", "OP_CONNECT_*"],
+        passEnv: ["KEEP_ME", "OP_SESSION_abc", "NOT_SET", "INJECTED_ONE"],
         config: {
           ...TEST_CONFIG,
           parentEnv: () => ({
             PATH: process.env.PATH,
+            HOME: "/home/fake",
+            LANG: "C",
+            LC_ALL: "C",
+            LC_SECRET_TOKEN: "dropped: not an LC_ category",
             KEEP_ME: "1",
+            INJECTED_ONE: "replaced by the injection",
+            AWS_SECRET_ACCESS_KEY: ctx.canaries[3] as string,
+            GITHUB_TOKEN: "dropped",
+            SSH_AUTH_SOCK: "/tmp/agent.sock",
+            XDG_RUNTIME_DIR: "/run/user/1000",
+            DISPLAY: ":0",
             OP_SERVICE_ACCOUNT_TOKEN: "ops_fake",
             OP_SESSION_abc: "fake",
             OP_CONNECT_HOST: "http://localhost",
-            OP_SERVICE_ACCOUNT_TOKEN_SUFFIX: "kept: not on the denylist",
+            OP_SERVICE_ACCOUNT_TOKEN_SUFFIX: "dropped: not allowlisted",
           }),
         },
       },

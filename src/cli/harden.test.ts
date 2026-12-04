@@ -4,6 +4,7 @@ import {
   isProviderCredential,
   isProviderVariable,
   mustRefuse,
+  procArgsHoldProviderValue,
 } from "./harden.ts"
 
 const report = (over: Partial<HardenReport>): HardenReport => ({
@@ -11,6 +12,7 @@ const report = (over: Partial<HardenReport>): HardenReport => ({
   credentialsPresent: false,
   environScrubbed: true,
   inspectionBlocked: true,
+  childSubreaper: true,
   problems: [],
   ...over,
 })
@@ -28,6 +30,38 @@ describe("hardening policy (X6)", () => {
 
   it("X6: refuses on Linux whenever the process could not be made non-dumpable", () => {
     expect(mustRefuse(report({ inspectionBlocked: false }))).toBe(true)
+  })
+
+  it("X5 X6: refuses on Linux when the process could not become a child subreaper (escaped processes could not be found)", () => {
+    expect(mustRefuse(report({ childSubreaper: false }))).toBe(true)
+    expect(mustRefuse(report({ platform: "darwin", childSubreaper: false }))).toBe(false)
+  })
+
+  it("X6: the macOS KERN_PROCARGS2 check finds an unscrubbed OP_* value and accepts a scrubbed one", () => {
+    const argc = Buffer.alloc(4)
+    argc.writeInt32LE(2)
+    const block = (env: Array<Buffer | string>) =>
+      Buffer.concat([
+        argc,
+        Buffer.from("/usr/local/bin/secrets\0\0\0secrets\0mcp\0"),
+        ...env.flatMap((e) => [Buffer.from(e), Buffer.from([0])]),
+      ])
+    expect(procArgsHoldProviderValue(block(["PATH=/bin", "OP_SERVICE_ACCOUNT_TOKEN=abc"]))).toBe(
+      true,
+    )
+    // A value that is not UTF-8.
+    expect(
+      procArgsHoldProviderValue(
+        block([Buffer.concat([Buffer.from("OP_SESSION_x="), Buffer.from([0xff, 0xfe])])]),
+      ),
+    ).toBe(true)
+    // Scrubbed in place: the name and '=' remain, the value bytes are NULs.
+    expect(
+      procArgsHoldProviderValue(
+        block(["PATH=/bin", Buffer.concat([Buffer.from("OP_SESSION_x="), Buffer.alloc(5)])]),
+      ),
+    ).toBe(false)
+    expect(procArgsHoldProviderValue(block(["XOP_SESSION=abc"]))).toBe(false)
   })
 
   it("X6: only warns for a missing PT_DENY_ATTACH on macOS or no hardening without credentials elsewhere", () => {

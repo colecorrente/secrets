@@ -365,6 +365,32 @@ describe("IntakeForm view (Scene)", () => {
     }),
   )
 
+  it.effect(
+    "I6: an overwrite says the whole item is replaced and names the fields it is known to remove",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(IntakeForm, {
+          ...token,
+          fields: ["password"],
+          overwrite: true,
+          removedFields: ["username", "recovery_codes"],
+        })
+        const callout = Locator.textOf(s.get(Locator.className("callout-warning")))
+        assert.include(callout, "Saving replaces the whole item")
+        assert.include(callout, "afterwards it holds only the fields in this form")
+        assert.include(
+          callout,
+          "It removes these fields: username, recovery_codes, and any other field",
+        )
+        assert.include(callout, "can be incomplete")
+        assert.include(callout, "1Password keeps the previous version in the item's history.")
+        const none = yield* HtmlScene.make(IntakeForm, { ...token, overwrite: true })
+        const text = Locator.textOf(none.get(Locator.className("callout-warning")))
+        assert.include(text, "Every other field on the item is removed")
+        assert.include(text, "1Password keeps the previous version")
+      }),
+  )
+
   it.effect("I2: Enter in a field submits; a stored result says the page can be closed", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(IntakeForm, token)

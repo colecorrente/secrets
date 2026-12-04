@@ -9,7 +9,14 @@
  * - stdout and stderr are capped while they stream (32 MiB / 64 KiB): going
  *   over either kills `op` and fails with `output-too-large`.
  * - The child inherits this process's environment, since `op` needs its own
- *   session/service-account variables.
+ *   session/service-account variables, with `OP_CACHE=false` on top: by
+ *   default `op` starts a background cache daemon on UNIX-like systems
+ *   (1Password CLI reference, "Caching"; `--cache`, `OP_CACHE`) that would
+ *   outlive the call holding what `op` holds. Anything `op` still leaves
+ *   behind is killed by the descendant sweep (src/cli/reaper.ts).
+ * - `op` leads its own process group and session (the spawner's default,
+ *   `detached`): on scope release the whole group gets SIGTERM, then SIGKILL
+ *   while any member remains.
  */
 import { Effect, Redacted, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -50,6 +57,9 @@ export interface OpCliConfig {
   readonly command: string
   readonly timeout: number
 }
+
+/** Set for every `op` call, over the inherited environment. */
+export const OP_ENV: Readonly<Record<string, string>> = { OP_CACHE: "false" }
 
 const MAX_STDOUT = 32 * 1024 * 1024
 const MAX_STDERR = 64 * 1024
@@ -101,6 +111,7 @@ export const makeOpCli = (config: OpCliConfig) =>
           .spawn(
             ChildProcess.make(config.command, args, {
               extendEnv: true,
+              env: OP_ENV,
               stdin:
                 input === undefined
                   ? "ignore"

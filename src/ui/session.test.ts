@@ -14,6 +14,9 @@ const session = {
 describe("session decoding", () => {
   it("P2: names and field names must match their patterns; fields are unique and bounded", () => {
     expect(Option.isSome(decodeSession(session))).toBe(true)
+    expect(
+      Option.isSome(decodeSession({ ...session, removedFields: ["username", "recovery_codes"] })),
+    ).toBe(true)
     for (const bad of [
       { ...session, name: "1abc" },
       { ...session, name: "a b" },
@@ -25,6 +28,11 @@ describe("session decoding", () => {
       { ...session, fields: [session.fields[0], session.fields[0]] },
       { ...session, expiresAt: Number.NaN },
       { ...session, overwrite: "yes" },
+      // I6: removed fields are field names, unique and bounded.
+      { ...session, removedFields: ["Username"] },
+      { ...session, removedFields: ["a", "a"] },
+      { ...session, removedFields: Array.from({ length: 65 }, (_, i) => `f${i}`) },
+      { ...session, removedFields: "username" },
       null,
       "string",
     ]) {

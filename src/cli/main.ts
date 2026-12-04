@@ -40,7 +40,7 @@ import {
   MIN_INTAKE_WAIT_SECONDS,
 } from "./config.ts"
 import * as Exclusive from "./exclusive.ts"
-import { EXIT_SOFTWARE, EXIT_UNSAFE, onFatal } from "./startup.ts"
+import { EXIT_UNSAFE, onFatal } from "./startup.ts"
 import { type ProtocolOutput, protocolOutput } from "./stdout-guard.ts"
 
 /** The server stopped because of a signal or an internal error. Fixed text only. */
@@ -99,9 +99,8 @@ const layerProtocolStdio = (out: ProtocolOutput): Layer.Layer<Stdio.Stdio, never
 const shutdownRequested = Effect.callback<never, Shutdown>((resume) => {
   const onHup = () => resume(Effect.fail(new Shutdown({ reason: "SIGHUP", code: 129 })))
   process.on("SIGHUP", onHup)
-  const unregister = onFatal((reason) =>
-    resume(Effect.fail(new Shutdown({ reason, code: EXIT_SOFTWARE }))),
-  )
+  // Fatal errors and the other terminating signals (startup.ts).
+  const unregister = onFatal((reason, code) => resume(Effect.fail(new Shutdown({ reason, code }))))
   return Effect.sync(() => {
     process.off("SIGHUP", onHup)
     unregister()
@@ -145,6 +144,7 @@ const mcp = Command.make("mcp", {}, () =>
       vault: config.vault,
       ttl: Duration.seconds(intakeTtl),
       wait: Duration.seconds(intakeWait),
+      passEnv: config.passEnv,
     }).pipe(Layer.provide(services), Layer.provide(layerProtocolStdio(out)))
     return yield* Effect.raceFirst(Layer.launch(server), shutdownRequested)
   }),

@@ -288,10 +288,25 @@ describe("install.sh", () => {
     }
   })
 
-  it("calls main only on its last line, and nothing runs before it", () => {
+  it("calls main only on its last line, inside braces, and nothing runs before it", () => {
     const lines = SCRIPT_TEXT.trimEnd().split("\n")
-    expect(lines.at(-1)).toBe('main "$@"')
-    expect(lines.filter((l) => /^main\b(?!\(\))/.test(l))).toEqual(['main "$@"'])
+    expect(lines.at(-1)).toBe('{ main "$@"; }')
+    expect(lines.filter((l) => /^\{? ?main\b(?!\(\))/.test(l))).toEqual(['{ main "$@"; }'])
+  })
+
+  it("a script cut right after `main` (or anywhere in the last line) runs nothing, so a pinned install never becomes a latest one", async () => {
+    publish("latest", "0.2.0")
+    publish("v0.1.0", "0.1.0")
+    const lastLine = SCRIPT_TEXT.trimEnd().lastIndexOf("\n") + 1
+    const end = SCRIPT_TEXT.trimEnd().length
+    for (let at = lastLine; at < end; at++) {
+      const r = await install({ stdin: SCRIPT_TEXT.slice(0, at), args: ["v0.1.0"] })
+      expect(requests, `cut at ${at}: ${JSON.stringify(SCRIPT_TEXT.slice(lastLine, at))}`).toEqual(
+        [],
+      )
+      expect(r.code === 0 && existsSync(dest())).toBe(false)
+      expectNothingInstalled()
+    }
   })
 
   it("defines the repository placeholder exactly once and refuses to run with it", async () => {
@@ -497,7 +512,29 @@ describe("install.sh", () => {
     })
 
     it("refuses a non-https download base", async () => {
-      for (const url of ["http://example.com/releases", "ftp://127.0.0.1/x", "file:///tmp/x"]) {
+      for (const url of [
+        "http://example.com/releases",
+        "ftp://127.0.0.1/x",
+        "file:///tmp/x",
+        // userinfo that makes another host the real one
+        "http://127.0.0.1:x@example.invalid/releases",
+        "http://localhost:80@example.invalid/releases",
+        "http://127.0.0.1@example.invalid/releases",
+        "https://user@example.invalid/releases",
+        // ports must be digits; hosts must be exactly 127.0.0.1/localhost for http
+        "http://127.0.0.1:80x/releases",
+        "http://127.0.0.1:/releases",
+        "http://127.0.0.1.example.invalid/releases",
+        "http://localhost.example.invalid:80/releases",
+        "http://127.0.0.1:1:2/releases",
+        // query, fragment, spaces, backslashes
+        "https://example.invalid/releases?x",
+        "https://example.invalid/releases#x",
+        "https://example.invalid/a b",
+        "http://127.0.0.1\\@example.invalid/releases",
+        "https://",
+        "https://.example/x",
+      ]) {
         const r = await install({ env: { SECRETS_DOWNLOAD_BASE: url } })
         expect(r.code, url).toBe(1)
         expect(r.stderr).toContain("must be an https URL")
@@ -669,6 +706,32 @@ describe("install.sh", () => {
       expect(lstatSync(dest()).isSymbolicLink()).toBe(true)
       expect(readFileSync(real, "utf8")).toBe(fakeBinary("0.0.1").toString())
     })
+
+    it.each([
+      ["a directory", (target: string) => mkdirSync(target)],
+      [
+        "a secrets binary",
+        (target: string) => writeFileSync(target, fakeBinary("0.0.1"), { mode: 0o755 }),
+      ],
+      ["nothing (dangling)", () => {}],
+    ])(
+      "refuses a symlink to %s at the destination even with SECRETS_OVERWRITE=1, and leaves nothing behind",
+      async (_label, make) => {
+        publish("latest", "0.1.0")
+        mkdirSync(installDir, { recursive: true })
+        const target = join(work, "elsewhere")
+        make(target)
+        symlinkSync(target, dest())
+        const r = await install({ env: { SECRETS_OVERWRITE: "1" } })
+        expect(r.code).toBe(1)
+        expect(r.stderr).toContain("symbolic link")
+        expect(lstatSync(dest()).isSymbolicLink()).toBe(true)
+        if (existsSync(target) && lstatSync(target).isDirectory()) {
+          expect(readdirSync(target)).toEqual([])
+        }
+        expectClean()
+      },
+    )
 
     it("refuses a directory in the way, even with SECRETS_OVERWRITE=1", async () => {
       publish("latest", "0.1.0")

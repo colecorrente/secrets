@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for the macOS release binaries, signed ad hoc with the
+  hardened runtime (scripts/release-sign.ts). Only what JavaScriptCore's JIT
+  needs. Deliberately absent: com.apple.security.get-task-allow (a debugger
+  of the same user could take the task port and read memory),
+  com.apple.security.cs.allow-dyld-environment-variables (DYLD_INSERT_LIBRARIES
+  would load code into the server before hardening) and
+  com.apple.security.cs.disable-library-validation.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+</dict>
+</plist>

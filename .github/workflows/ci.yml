@@ -40,10 +40,10 @@ jobs:
           node-version: "24.22.2"
           package-manager-cache: false
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.4"
-          no-cache: true
+      # Not oven-sh/setup-bun: it downloads Bun without checking a hash. This
+      # installs the pinned version verified against scripts/bun-runtimes.sha256.
+      - name: Install Bun (pinned, verified)
+        run: sh scripts/ci-install-bun.sh "$RUNNER_TEMP/bun"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile

@@ -6,7 +6,9 @@
  * binding is declared with fixed arguments. On Linux (x86_64, aarch64) the
  * variadic `fcntl` and `prctl` take integer arguments in the same registers
  * as a fixed-argument call; on Apple arm64 variadic arguments go on the
- * stack, so no variadic function is bound on macOS.
+ * stack, so on macOS a variadic function (`fcntl`, `ioctl`) is bound only
+ * with its fixed arguments and called only for operations that take no
+ * variadic argument.
  */
 import type { Library } from "bun:ffi"
 
@@ -23,6 +25,10 @@ const linuxSymbols = (T: Ffi["FFIType"]) =>
     prctl: { args: [T.i32, T.u64, T.u64, T.u64, T.u64], returns: T.i32 },
     fcntl: { args: [T.i32, T.i32, T.i32], returns: T.i32 },
     dup2: { args: [T.i32, T.i32], returns: T.i32 },
+    flock: { args: [T.i32, T.i32], returns: T.i32 },
+    waitpid: { args: [T.i32, T.ptr, T.i32], returns: T.i32 },
+    getpwuid: { args: [T.u32], returns: T.ptr },
+    __errno_location: { args: [], returns: T.ptr },
   }) as const
 
 const darwinSymbols = (T: Ffi["FFIType"]) =>
@@ -30,6 +36,16 @@ const darwinSymbols = (T: Ffi["FFIType"]) =>
     ptrace: { args: [T.i32, T.i32, T.ptr, T.i32], returns: T.i32 },
     _NSGetEnviron: { args: [], returns: T.ptr },
     dup2: { args: [T.i32, T.i32], returns: T.i32 },
+    flock: { args: [T.i32, T.i32], returns: T.i32 },
+    waitpid: { args: [T.i32, T.ptr, T.i32], returns: T.i32 },
+    getpwuid: { args: [T.u32], returns: T.ptr },
+    __error: { args: [], returns: T.ptr },
+    // Variadic in C; bound only for calls that pass no variadic argument
+    // (F_GETFD, FIOCLEX), which is correct on every ABI.
+    fcntl: { args: [T.i32, T.i32], returns: T.i32 },
+    ioctl: { args: [T.i32, T.u64], returns: T.i32 },
+    // int sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen)
+    sysctl: { args: [T.ptr, T.u32, T.ptr, T.ptr, T.ptr, T.u64], returns: T.i32 },
   }) as const
 
 export type LinuxLibc = Library<ReturnType<typeof linuxSymbols>>["symbols"]
@@ -87,9 +103,71 @@ export const native = (): Native | undefined => {
 // Linux constants (include/uapi/linux/prctl.h, fcntl.h).
 export const PR_GET_DUMPABLE = 3
 export const PR_SET_DUMPABLE = 4
+export const PR_SET_CHILD_SUBREAPER = 36
+export const PR_GET_CHILD_SUBREAPER = 37
 export const F_GETFD = 1
+export const F_SETFD = 2
 export const FD_CLOEXEC = 1
 export const F_DUPFD_CLOEXEC = 1030
-// macOS (sys/ptrace.h, sys/fcntl.h).
+// Both platforms (sys/file.h, sys/wait.h).
+export const LOCK_EX = 2
+export const LOCK_NB = 4
+export const LOCK_UN = 8
+export const WNOHANG = 1
+export const EINTR = 4
+/** EWOULDBLOCK/EAGAIN: 11 on Linux, 35 on macOS. */
+export const EWOULDBLOCK = process.platform === "darwin" ? 35 : 11
+// macOS (sys/ptrace.h, sys/fcntl.h, sys/filio.h, sys/sysctl.h).
 export const PT_DENY_ATTACH = 31
 export const DARWIN_O_CLOEXEC = 0x1000000
+/** _IO('f', 1) */
+export const FIOCLEX = 0x20006601
+export const CTL_KERN = 1
+export const KERN_ARGMAX = 8
+export const KERN_PROCARGS2 = 49
+
+/** errno after the last failed libc call (read right after the call). */
+export const errno = (n: Native): number => {
+  try {
+    const p = n.platform === "linux" ? n.libc.__errno_location() : n.libc.__error()
+    return p === null ? 0 : n.ffi.read.i32(p, 0)
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Make `fd` close-on-exec and check that it is. Linux: `fcntl(F_SETFD)`;
+ * macOS: `ioctl(FIOCLEX)` (no variadic argument), checked with `F_GETFD`.
+ */
+export const setCloexec = (n: Native, fd: number): boolean => {
+  if (n.platform === "linux") {
+    n.libc.fcntl(fd, F_SETFD, FD_CLOEXEC)
+    const flags = n.libc.fcntl(fd, F_GETFD, 0)
+    return flags >= 0 && (flags & FD_CLOEXEC) !== 0
+  }
+  n.libc.ioctl(fd, FIOCLEX)
+  const flags = n.libc.fcntl(fd, F_GETFD)
+  return flags >= 0 && (flags & FD_CLOEXEC) !== 0
+}
+
+/**
+ * The home directory from the user database (`getpwuid(getuid())`), not
+ * `$HOME`: every server of one user must agree on it whatever its
+ * environment. `pw_dir` is at offset 32 in glibc/musl's `struct passwd`
+ * (LP64) and at 48 on macOS (after `pw_change` and `pw_class`).
+ */
+export const passwdHome = (n: Native): string | undefined => {
+  try {
+    const uid = process.getuid?.()
+    if (uid === undefined) return undefined
+    const pw = n.libc.getpwuid(uid)
+    if (pw === null) return undefined
+    const dir = n.ffi.read.ptr(pw, n.platform === "linux" ? 32 : 48)
+    if (dir === 0) return undefined
+    const text = new n.ffi.CString(dir as never).toString()
+    return text.startsWith("/") ? text : undefined
+  } catch {
+    return undefined
+  }
+}

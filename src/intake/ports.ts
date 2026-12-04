@@ -50,6 +50,8 @@ export interface IntakePageInput {
   /** Unix epoch milliseconds. */
   readonly expiresAt: number
   readonly overwrite: boolean
+  /** I6: fields the overwrite is known to remove (from metadata; may be incomplete). */
+  readonly removedFields?: ReadonlyArray<FieldName> | undefined
 }
 
 export interface IntakePageService {

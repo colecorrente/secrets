@@ -81,6 +81,11 @@ export interface IntakeRequest {
    * ends the session with outcome `exists`.
    */
   readonly overwrite?: boolean | undefined
+  /**
+   * I6, overwrite only: the existing item's other fields as far as its
+   * metadata knows them (the overwrite removes them). Shown in the form.
+   */
+  readonly removedFields?: ReadonlyArray<FieldName> | undefined
   /** Default 10 minutes; must be between 1 second and 30 minutes. */
   readonly ttl?: Duration.Input | undefined
 }
@@ -93,6 +98,8 @@ export interface SessionView {
   /** Unix epoch milliseconds. */
   readonly expiresAt: number
   readonly overwrite: boolean
+  /** I6: fields the overwrite is known to remove (empty unless `overwrite`). */
+  readonly removedFields: ReadonlyArray<FieldName>
 }
 
 /** What the localhost handler needs for a pending session: the view and the page key. */
@@ -152,6 +159,9 @@ interface Entry {
   timer: Fiber.Fiber<void> | undefined
 }
 
+/** The most removed fields a session lists (I6; the form shows them all). */
+export const MAX_REMOVED_FIELDS = 64
+
 const checkRequest = (request: IntakeRequest): InvalidIntakeRequest | undefined => {
   const fail = (reason: InvalidIntakeRequest["reason"]) => new InvalidIntakeRequest({ reason })
   // The types are branded, but a cast is one keystroke away: re-check (P2).
@@ -167,6 +177,15 @@ const checkRequest = (request: IntakeRequest): InvalidIntakeRequest | undefined 
   }
   if (request.fields.length > LIMITS.maxFields) return fail("too-many-fields")
   if (new Set(request.fields).size !== request.fields.length) return fail("duplicate-field")
+  const removed: unknown = request.removedFields ?? []
+  if (
+    !Array.isArray(removed) ||
+    removed.length > MAX_REMOVED_FIELDS ||
+    removed.some((f) => typeof f !== "string" || !FIELD_NAME_PATTERN.test(f)) ||
+    new Set(removed).size !== removed.length
+  ) {
+    return fail("invalid-field-name")
+  }
   if (typeof request.reason !== "string") return fail("reason-not-text")
   if (request.reason.length > LIMITS.maxReasonLength) return fail("reason-too-long")
   return undefined
@@ -249,6 +268,7 @@ export const make = Effect.gen(function* () {
           reason: request.reason,
           expiresAt: now + Duration.toMillis(ttl),
           overwrite: request.overwrite === true,
+          removedFields: request.overwrite === true ? [...(request.removedFields ?? [])] : [],
         },
         pageKey: yield* makePageKey,
         lock: yield* Semaphore.make(1),

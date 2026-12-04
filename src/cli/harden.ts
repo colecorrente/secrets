@@ -17,14 +17,32 @@
  *   attach (all need CAP_SYS_PTRACE). It is reset on exec, so children
  *   (including `op`) are not covered: see the provider/run lock in
  *   `exclusive.ts`.
+ * - Linux: `prctl(PR_SET_CHILD_SUBREAPER, 1)`, so a process that escapes a
+ *   run (setsid, double fork) is re-parented to this server and stays
+ *   findable; reaper.ts kills such processes before and after every `op`
+ *   call and run.
  * - macOS: `ptrace(PT_DENY_ATTACH)` (best effort; there is no equivalent of
- *   the dumpable flag for KERN_PROCARGS2, hence the scrub).
+ *   the dumpable flag for KERN_PROCARGS2, hence the scrub). The scrub walks
+ *   raw bytes (a value need not be UTF-8) and is verified by reading this
+ *   process's own arguments area back with `sysctl(KERN_PROCARGS2)`, which
+ *   is what other processes see.
  *
  * Fail closed: `hardenProcess` reports what it could not do and `bin.ts`
  * refuses to start when a protection is missing (see `mustRefuse`).
  */
 import { readFileSync } from "node:fs"
-import { type Native, native, PR_GET_DUMPABLE, PR_SET_DUMPABLE, PT_DENY_ATTACH } from "./native.ts"
+import {
+  CTL_KERN,
+  KERN_ARGMAX,
+  KERN_PROCARGS2,
+  type Native,
+  native,
+  PR_GET_CHILD_SUBREAPER,
+  PR_GET_DUMPABLE,
+  PR_SET_CHILD_SUBREAPER,
+  PR_SET_DUMPABLE,
+  PT_DENY_ATTACH,
+} from "./native.ts"
 
 /** Variables scrubbed from the original environment block: all of 1Password's. */
 export const isProviderVariable = (name: string): boolean => name.startsWith("OP_")
@@ -44,6 +62,8 @@ export interface HardenReport {
   readonly environScrubbed: boolean
   /** Same-user processes cannot read memory/environ/fds or attach (Linux: non-dumpable). */
   readonly inspectionBlocked: boolean
+  /** Linux: orphaned descendants are re-parented to this process (child subreaper). */
+  readonly childSubreaper: boolean
   /** Fixed-text reasons for anything not done. Never contains a value. */
   readonly problems: ReadonlyArray<string>
 }
@@ -117,31 +137,109 @@ const hardenLinux = (n: Extract<Native, { platform: "linux" }>, problems: Array<
   } catch {
     problems.push("prctl(PR_SET_DUMPABLE, 0) failed")
   }
-  return { environScrubbed, inspectionBlocked }
+  let childSubreaper = false
+  try {
+    const set = n.libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+    const out = new Int32Array(1)
+    const got = n.libc.prctl(PR_GET_CHILD_SUBREAPER, BigInt(n.ffi.ptr(out)), 0, 0, 0)
+    childSubreaper = set === 0 && got === 0 && out[0] === 1
+    if (!childSubreaper) problems.push("prctl(PR_SET_CHILD_SUBREAPER, 1) failed")
+  } catch {
+    problems.push("prctl(PR_SET_CHILD_SUBREAPER, 1) failed")
+  }
+  return { environScrubbed, inspectionBlocked, childSubreaper }
+}
+
+/** Length of the NUL-terminated byte string at `p` (bounded). */
+const cstrlen = (n: Native, p: number, max: number): number => {
+  for (let i = 0; i < max; i++) if (n.ffi.read.u8(p, i) === 0) return i
+  return -1
+}
+
+/**
+ * macOS: this process's arguments area as other processes see it
+ * (`sysctl({CTL_KERN, KERN_PROCARGS2, pid})`): argc, the exec path, argv and
+ * the environment strings. `undefined` when it cannot be read.
+ */
+const readProcArgs = (n: Extract<Native, { platform: "darwin" }>): Uint8Array | undefined => {
+  const size = new BigUint64Array(1)
+  const argmax = new Int32Array(1)
+  size[0] = 4n
+  const mibMax = new Int32Array([CTL_KERN, KERN_ARGMAX])
+  if (n.libc.sysctl(n.ffi.ptr(mibMax), 2, n.ffi.ptr(argmax), n.ffi.ptr(size), null, 0n) !== 0)
+    return undefined
+  const max = argmax[0] ?? 0
+  if (max <= 0 || max > 64 * 1024 * 1024) return undefined
+  const buf = new Uint8Array(max)
+  size[0] = BigInt(max)
+  const mib = new Int32Array([CTL_KERN, KERN_PROCARGS2, process.pid])
+  if (n.libc.sysctl(n.ffi.ptr(mib), 3, n.ffi.ptr(buf), n.ffi.ptr(size), null, 0n) !== 0)
+    return undefined
+  return buf.subarray(0, Number(size[0]))
+}
+
+/**
+ * Whether any NUL-separated string in a KERN_PROCARGS2 block (after argc) is
+ * an `OP_*` assignment with a non-empty value. Exported for unit tests.
+ */
+export const procArgsHoldProviderValue = (block: Uint8Array): boolean => {
+  let start = 4 // int argc
+  while (start < block.length) {
+    let end = block.indexOf(0, start)
+    if (end === -1) end = block.length
+    if (end > start) {
+      const eq = block.indexOf(0x3d, start)
+      if (eq !== -1 && eq < end - 1) {
+        const name = Buffer.from(block.subarray(start, eq)).toString("latin1")
+        if (isProviderVariable(name)) return true
+      }
+    }
+    start = end + 1
+  }
+  return false
 }
 
 const hardenDarwin = (n: Extract<Native, { platform: "darwin" }>, problems: Array<string>) => {
   let environScrubbed = false
   try {
     // char ***_NSGetEnviron(void): walk the live environ array and zero every
-    // OP_* value in place. Unverified on real hardware by the test suite
-    // (Linux only); see AGENTS.md.
+    // OP_* value in place, measuring raw bytes up to the NUL (a value need
+    // not be valid UTF-8). Not run by the test suite (Linux only).
     const environpp = n.libc._NSGetEnviron()
     const environ = environpp === null ? 0 : n.ffi.read.ptr(environpp, 0)
     if (environ === 0) {
       problems.push("cannot locate the environment block")
     } else {
-      for (let i = 0; i < 4096; i++) {
+      const MAX_ENTRY = 1024 * 1024
+      for (let i = 0; i < 65536; i++) {
         const entry = n.ffi.read.ptr(environ, i * 8)
         if (entry === 0) break
-        const text = new n.ffi.CString(entry as never).toString()
-        const eq = text.indexOf("=")
-        if (eq <= 0 || !isProviderVariable(text.slice(0, eq))) continue
-        const offset = Buffer.byteLength(text.slice(0, eq + 1), "utf8")
-        const length = Buffer.byteLength(text, "utf8") - offset
-        if (length > 0) new Uint8Array(n.ffi.toArrayBuffer(entry, offset, length)).fill(0)
+        const length = cstrlen(n, entry, MAX_ENTRY)
+        if (length < 0) continue
+        let eq = -1
+        for (let j = 0; j < length; j++) {
+          if (n.ffi.read.u8(entry, j) === 0x3d) {
+            eq = j
+            break
+          }
+        }
+        if (eq <= 0) continue
+        const name = Buffer.from(new Uint8Array(n.ffi.toArrayBuffer(entry, 0, eq))).toString(
+          "latin1",
+        )
+        if (!isProviderVariable(name) || length - eq - 1 <= 0) continue
+        new Uint8Array(n.ffi.toArrayBuffer(entry, eq + 1, length - eq - 1)).fill(0)
       }
-      environScrubbed = true
+      // Verify through the kernel's view of our arguments area, which is what
+      // `ps eww` and KERN_PROCARGS2 show other processes.
+      const block = readProcArgs(n)
+      if (block === undefined) {
+        problems.push("cannot verify the environment block (KERN_PROCARGS2)")
+      } else if (procArgsHoldProviderValue(block)) {
+        problems.push("environment block still holds provider variables")
+      } else {
+        environScrubbed = true
+      }
     }
   } catch {
     problems.push("scrubbing the environment block failed")
@@ -153,7 +251,7 @@ const hardenDarwin = (n: Extract<Native, { platform: "darwin" }>, problems: Arra
   } catch {
     problems.push("ptrace(PT_DENY_ATTACH) failed")
   }
-  return { environScrubbed, inspectionBlocked }
+  return { environScrubbed, inspectionBlocked, childSubreaper: false }
 }
 
 let applied: HardenReport | undefined
@@ -165,7 +263,7 @@ export const hardenProcess = (): HardenReport => {
   const credentialsPresent = Object.entries(process.env).some(
     ([name, value]) => isProviderCredential(name) && value !== undefined && value !== "",
   )
-  let result = { environScrubbed: false, inspectionBlocked: false }
+  let result = { environScrubbed: false, inspectionBlocked: false, childSubreaper: false }
   try {
     const n = native()
     if (n === undefined) problems.push("no native hardening on this platform or runtime")
@@ -183,10 +281,12 @@ export const hardenProcess = (): HardenReport => {
  * - provider credentials are in the environment and the block was not
  *   scrubbed (any same-user process could read them), or
  * - on Linux, the process could not be made non-dumpable (an approved child
- *   could read resolved secrets from memory and hijack the MCP pipes).
+ *   could read resolved secrets from memory and hijack the MCP pipes), or
+ *   could not become a child subreaper (escaped processes could not be
+ *   found and killed).
  * macOS's PT_DENY_ATTACH is best effort: task_for_pid on another process
  * already needs privileges there, so its failure is only a warning.
  */
 export const mustRefuse = (report: HardenReport): boolean =>
   (report.credentialsPresent && !report.environScrubbed) ||
-  (report.platform === "linux" && !report.inspectionBlocked)
+  (report.platform === "linux" && (!report.inspectionBlocked || !report.childSubreaper))

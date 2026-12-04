@@ -22,7 +22,10 @@
  *    through the form-mode approval (`Approval`, `OVERWRITE_APPROVAL`) whether
  *    the form may replace it (I6). Any answer but an explicit yes ends here
  *    with the secret untouched; a client that cannot show the approval gets an
- *    "already exists" error.
+ *    "already exists" error. An overwrite replaces the whole item, so the
+ *    prompt and the form name the item's other fields as far as a second
+ *    metadata-only `list` knows them (`removedFields`), and say that any
+ *    field it does not know is removed too.
  * 5. Create the session (`IntakeSessions.create`, overwrite only if approved).
  * 6. Present it:
  *    - `app`: return at once with `status: "pending"`. The session and its
@@ -69,6 +72,7 @@ import {
   type IntakeSession,
   IntakeSessions,
   MAX_PENDING,
+  MAX_REMOVED_FIELDS,
   type SubmitResult,
 } from "../intake/IntakeSessions.ts"
 import { LIMITS, parseSubmittedFields } from "../intake/validate.ts"
@@ -474,13 +478,42 @@ export const register = (config: IntakeToolConfig) =>
     const wait = Duration.fromInputUnsafe(config.wait ?? DEFAULT_WAIT)
 
     /** I6: ask before a form may replace an existing secret. */
-    const confirmOverwrite = (args: RequestArgs, client: McpSchema.McpServerClient["Service"]) =>
+    const confirmOverwrite = (
+      args: RequestArgs,
+      removedFields: ReadonlyArray<FieldName>,
+      client: McpSchema.McpServerClient["Service"],
+    ) =>
       approval
         .ask(
-          renderOverwritePrompt({ name: args.name, fields: args.fields, vault: config.vault }),
+          renderOverwritePrompt({
+            name: args.name,
+            fields: args.fields,
+            removedFields,
+            vault: config.vault,
+          }),
           OVERWRITE_APPROVAL,
         )
         .pipe(Effect.provideService(McpSchema.McpServerClient, client))
+
+    /**
+     * I6: the existing item's fields that an overwrite removes, as far as its
+     * metadata (S8: `list`, no values) knows them. Hints can be incomplete;
+     * the prompt and the form say so.
+     */
+    const knownRemovedFields = (args: RequestArgs) =>
+      provider.list.pipe(
+        Effect.map((listed) => {
+          const asked = new Set<string>(args.fields)
+          const item = listed.find((s) => s.name === args.name)
+          const out: Array<FieldName> = []
+          for (const f of item?.fields ?? []) {
+            if (asked.has(f.name) || out.includes(f.name)) continue
+            if (typeof f.name !== "string" || !FIELD_NAME_PATTERN.test(f.name)) continue
+            out.push(f.name)
+          }
+          return out.slice(0, MAX_REMOVED_FIELDS)
+        }),
+      )
 
     const presentUrl = (
       args: RequestArgs,
@@ -560,8 +593,19 @@ export const register = (config: IntakeToolConfig) =>
           )
         }
         let overwrite = false
+        let removedFields: ReadonlyArray<FieldName> = []
         if (exists.value) {
-          const decision = yield* confirmOverwrite(args, client)
+          const known = yield* Effect.exit(knownRemovedFields(args))
+          if (Exit.isFailure(known)) {
+            const failure = Cause.findErrorOption(known.cause)
+            return toolError(
+              Option.isSome(failure)
+                ? `${failure.value.message}. Nothing was stored.`
+                : messages.internal(),
+            )
+          }
+          removedFields = known.value
+          const decision = yield* confirmOverwrite(args, removedFields, client)
           if (!decision.approved) {
             yield* Effect.logInfo("secret_request: overwrite not approved", {
               reason: decision.reason,
@@ -584,6 +628,7 @@ export const register = (config: IntakeToolConfig) =>
             fields: args.fields,
             reason: args.reason,
             overwrite,
+            removedFields,
             ttl,
           }),
         )
@@ -608,6 +653,7 @@ export const register = (config: IntakeToolConfig) =>
               reason: session.reason,
               expiresAt: session.expiresAt,
               overwrite: session.overwrite,
+              ...(session.overwrite ? { removedFields: [...session.removedFields] } : {}),
             }),
           })
         }

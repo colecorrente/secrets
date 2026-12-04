@@ -34,13 +34,15 @@
 # Tools used: curl or wget, uname, sha256sum or shasum, mktemp, mkdir, chmod,
 # mv, rm. Everything else is POSIX sh built-ins.
 #
-# The whole script is one function called on the last line, so a download
-# cut short runs nothing.
+# The whole script is one function, called on the last line inside braces:
+# `{ main "$@"; }`. A download cut short anywhere, including right after
+# `main` (which would run it without the pinned version), is either a
+# syntax error or defines nothing it runs.
 
 set -eu
 
 # PLACEHOLDER: the GitHub repository that publishes the releases.
-SECRETS_REPO="OWNER/secrets"
+SECRETS_REPO="colecorrente/secrets"
 
 main() {
   say() { printf '%s\n' "$*"; }
@@ -88,11 +90,32 @@ main() {
 
   base="${SECRETS_DOWNLOAD_BASE:-https://github.com/$SECRETS_REPO/releases}"
   base=${base%/}
+  # Parsed strictly: scheme, then an authority with no userinfo ('@' is
+  # refused anywhere) and a digits-only port, then a plain path. Only
+  # [A-Za-z0-9._~/:%-] are allowed at all (no '?', '#', '@', spaces, quotes).
+  bad_base() { die "SECRETS_DOWNLOAD_BASE must be an https URL, or http to 127.0.0.1/localhost, without user info, query or fragment (got '$base')"; }
   case $base in
-    https://*) proto="https" ;;
-    http://127.0.0.1:* | http://127.0.0.1/* | http://localhost:* | http://localhost/*) proto="http" ;;
-    *) die "SECRETS_DOWNLOAD_BASE must be an https URL (got '$base')" ;;
+    *[!A-Za-z0-9._~/:%-]*) bad_base ;;
+    https://*) proto="https" rest=${base#https://} ;;
+    http://*) proto="http" rest=${base#http://} ;;
+    *) bad_base ;;
   esac
+  authority=${rest%%/*}
+  host=${authority%%:*}
+  port=""
+  case $authority in *:*) port=${authority#*:} ;; esac
+  case $authority in *:*:*) bad_base ;; esac
+  if [ -z "$host" ]; then bad_base; fi
+  case $host in *[!A-Za-z0-9.-]* | .* | -*) bad_base ;; esac
+  case $authority in
+    *:) bad_base ;;
+  esac
+  if [ -n "$port" ]; then
+    case $port in *[!0-9]*) bad_base ;; esac
+  fi
+  if [ "$proto" = http ]; then
+    case $host in 127.0.0.1 | localhost) ;; *) bad_base ;; esac
+  fi
   if [ -z "${SECRETS_DOWNLOAD_BASE:-}" ] && [ "${SECRETS_REPO%%/*}" = OWNER ]; then
     die "this copy of install.sh has no repository set (SECRETS_REPO is a placeholder)"
   fi
@@ -234,8 +257,14 @@ main() {
   mkdir -p "$dir" || die "could not create $dir"
 
   previous=""
-  if [ -e "$dest" ] || [ -L "$dest" ]; then
-    if [ -f "$dest" ] && [ ! -L "$dest" ] && [ -x "$dest" ]; then
+  if [ -L "$dest" ]; then
+    # Never through a link, even with SECRETS_OVERWRITE=1: `mv` onto a link
+    # to a directory would put the binary inside that directory instead.
+    err "$dest is a symbolic link. Remove it, or set SECRETS_INSTALL_DIR to install elsewhere."
+    die "refusing to replace a link at $dest"
+  fi
+  if [ -e "$dest" ]; then
+    if [ -f "$dest" ] && [ -x "$dest" ]; then
       previous=$("$dest" --version 2>/dev/null) || previous=""
       case $previous in "secrets v"*) ;; *) previous="" ;; esac
     fi
@@ -248,7 +277,7 @@ main() {
         die "refusing to overwrite $dest"
       fi
     fi
-    if [ -d "$dest" ] && [ ! -L "$dest" ]; then die "$dest is a directory"; fi
+    if [ -d "$dest" ]; then die "$dest is a directory"; fi
   fi
 
   # Move into the target directory under a temporary name first, so the final
@@ -257,6 +286,13 @@ main() {
   mv -f "$tmp/$asset" "$stage" || die "could not move the binary into $dir"
   chmod 755 "$stage" || die "chmod failed"
   mv -f "$stage" "$dest" || die "could not install $dest"
+  # Fail closed if something put a link or directory in the way meanwhile:
+  # the binary must now be a regular file at $dest and nowhere else.
+  if [ -e "$stage" ] || [ -L "$dest" ] || [ ! -f "$dest" ]; then
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then rm -f "$dest/${stage##*/}"; fi
+    if [ -L "$dest" ] && [ -d "$dest" ]; then rm -f "$dest/${stage##*/}"; fi
+    die "$dest changed while installing; the binary was not installed"
+  fi
   stage=""
 
   if [ -n "$previous" ]; then
@@ -294,4 +330,4 @@ main() {
   say "  https://github.com/$SECRETS_REPO#what-it-protects-and-what-it-does-not"
 }
 
-main "$@"
+{ main "$@"; }

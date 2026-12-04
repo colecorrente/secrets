@@ -87,6 +87,13 @@ export interface FrozenRunRequest {
   readonly cwd: string
   readonly env: ReadonlyArray<EnvBinding>
   readonly timeoutSeconds: number
+  /**
+   * X7: the extra variables passed through from the server's environment
+   * (the user's `SECRETS_PASS_ENV`, those set and not bound to a secret).
+   * Shown in the prompt; the runner passes exactly these on top of its
+   * defaults.
+   */
+  readonly passEnv: ReadonlyArray<string>
   /** The exact approval prompt text. */
   readonly prompt: string
 }
@@ -104,6 +111,12 @@ export interface FreezeOptions {
   readonly defaultCwd: string
   /** The provider's credential variables (X3); refused as targets. */
   readonly providerEnvDenylist: ReadonlyArray<EnvNamePattern>
+  /**
+   * X7: the user's extra pass-through names that are set in the server's
+   * environment. Names bound to a secret in this request, provider
+   * credential names and invalid names are dropped. Default none.
+   */
+  readonly passEnv?: ReadonlyArray<string> | undefined
 }
 
 export { hasLoneSurrogate, hasUnsafeText } from "../domain/unicode.ts"
@@ -176,10 +189,36 @@ export const freezeRunRequest = (
 
   const frozenCommand = Object.freeze([executable, ...rest]) as readonly [string, ...Array<string>]
   const frozenEnv = Object.freeze(env)
-  const prompt = renderPrompt({ command: frozenCommand, cwd, env: frozenEnv, timeoutSeconds: t })
+  const bound = new Set<string>(env.map((b) => b.env))
+  const passEnv = Object.freeze(
+    [...new Set(options.passEnv ?? [])]
+      .filter(
+        (n) =>
+          typeof n === "string" &&
+          /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(n) &&
+          n !== "__proto__" &&
+          !bound.has(n) &&
+          !matchesEnvNamePattern(options.providerEnvDenylist, n),
+      )
+      .sort(),
+  )
+  const prompt = renderPrompt({
+    command: frozenCommand,
+    cwd,
+    env: frozenEnv,
+    timeoutSeconds: t,
+    passEnv,
+  })
   if (prompt.length > MAX_PROMPT_CHARS) return fail("too-large-to-display")
 
   return Result.succeed(
-    Object.freeze({ command: frozenCommand, cwd, env: frozenEnv, timeoutSeconds: t, prompt }),
+    Object.freeze({
+      command: frozenCommand,
+      cwd,
+      env: frozenEnv,
+      timeoutSeconds: t,
+      passEnv,
+      prompt,
+    }),
   )
 }

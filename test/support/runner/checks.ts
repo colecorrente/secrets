@@ -55,13 +55,8 @@ export const checks: Record<string, (o: Observation, ctx: ScenarioContext) => vo
     const r = resultOf(o)
     noLeaks(o, ctx)
     const names: Array<string> = JSON.parse(r.stdout)
-    expect(names).toContain("KEEP_ME")
-    expect(names).toContain("PATH")
-    expect(names).toContain("INJECTED_ONE")
-    expect(names).toContain("OP_SERVICE_ACCOUNT_TOKEN_SUFFIX")
-    expect(names).not.toContain("OP_SERVICE_ACCOUNT_TOKEN")
-    expect(names).not.toContain("OP_SESSION_abc")
-    expect(names).not.toContain("OP_CONNECT_HOST")
+    // Node itself may not add variables; exactly the allowlisted, set names arrive.
+    expect(names).toEqual(["HOME", "INJECTED_ONE", "KEEP_ME", "LANG", "LC_ALL", "PATH"])
   },
 
   "X3-env-dump": (o, ctx) => {

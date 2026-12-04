@@ -83,6 +83,7 @@ describe("IntakeSessions", () => {
         reason: "<script>alert(1)</script>",
         expiresAt: s.expiresAt,
         overwrite: false,
+        removedFields: [],
       })
       // I10: a 256-bit page key per session, never printed.
       expect(Redacted.value(pageKey)).toHaveLength(32)
@@ -312,6 +313,39 @@ describe("IntakeSessions", () => {
       expect(sink.storedDigests()[0]?.overwrite).toBe(true)
     }).pipe(Effect.provide(layer))
   })
+
+  it.effect(
+    "I6: the fields an overwrite is known to remove are kept in the view only for an overwrite, and validated",
+    () => {
+      const { layer } = setup()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const removedFields = [username]
+        const over = yield* intake.create({
+          name,
+          fields: [password],
+          reason: "",
+          overwrite: true,
+          removedFields,
+        })
+        expect(over.removedFields).toEqual(["username"])
+        const plain = yield* intake.create({ name, fields: [password], reason: "", removedFields })
+        expect(plain.removedFields).toEqual([])
+        for (const bad of [["Bad"], [username, username], "username"]) {
+          const r = yield* Effect.flip(
+            intake.create({
+              name,
+              fields: [password],
+              reason: "",
+              overwrite: true,
+              removedFields: bad as unknown as ReadonlyArray<FieldName>,
+            }),
+          )
+          expect(r._tag).toBe("InvalidIntakeRequest")
+        }
+      }).pipe(Effect.provide(layer))
+    },
+  )
 
   it.effect(
     "I2: an unavailable or crashing sink leaves the session pending and leaks nothing",

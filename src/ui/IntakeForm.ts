@@ -438,6 +438,7 @@ export const IntakeForm = Html.component({
         reason.cut ? h.p.class("reason-note").children("(Shortened for display.)") : null,
       )
 
+    const removed = session.removedFields ?? []
     const overwrite = session.overwrite
       ? h.div
           .class("callout callout-warning")
@@ -446,7 +447,23 @@ export const IntakeForm = Html.component({
             h.strong("This replaces an existing secret. "),
             "A secret named ",
             h.bdi.class("secret-name").children(name),
-            " already exists in your password manager. Saving replaces its values.",
+            " already exists in your password manager. Saving replaces the whole item: " +
+              "afterwards it holds only the fields in this form. ",
+            removed.length === 0
+              ? "Every other field on the item is removed (none are known from its metadata, " +
+                  "which can be incomplete). "
+              : `It removes ${removed.length === 1 ? "this field" : "these fields"}: `,
+            ...(removed.length === 0
+              ? []
+              : [
+                  ...removed.flatMap((f, i) => {
+                    const shown = h.bdi.class("field-name").children(f)
+                    return i === 0 ? [shown] : [", ", shown]
+                  }),
+                  ", and any other field on the item that this form does not ask for (that " +
+                    "list comes from the item's metadata and can be incomplete). ",
+                ]),
+            "1Password keeps the previous version in the item's history.",
           )
       : null
 

@@ -108,4 +108,30 @@ describe("freezeRunRequest", () => {
       if (Result.isFailure(r)) expect(r.failure.message).not.toContain(marker)
     }
   })
+
+  it("X7 C4: pass-through names are frozen, sorted and shown; bound, invalid and provider names are dropped", () => {
+    const r = Result.getOrThrow(
+      freezeRunRequest(
+        { command: ["git", "push"], env: { TOKEN: "GITHUB" } },
+        {
+          ...options,
+          passEnv: [
+            "SSH_AUTH_SOCK",
+            "AWS_PROFILE",
+            "TOKEN",
+            "OP_SESSION_x",
+            "bad name",
+            "AWS_PROFILE",
+          ],
+        },
+      ),
+    )
+    expect(r.passEnv).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
+    expect(Object.isFrozen(r.passEnv)).toBe(true)
+    expect(r.prompt).toContain("passes them through: AWS_PROFILE, SSH_AUTH_SOCK.")
+    expect(r.prompt).not.toContain("OP_SESSION_x")
+    const none = Result.getOrThrow(freezeRunRequest({ command: ["true"] }, options))
+    expect(none.passEnv).toEqual([])
+    expect(none.prompt).toContain("in a minimal environment")
+  })
 })

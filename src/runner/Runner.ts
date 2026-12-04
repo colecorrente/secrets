@@ -5,8 +5,11 @@
  * - X1: argv is spawned directly (`shell: false`); no shell string is built.
  * - X2: secret values reach the child only through its environment. They stay
  *   `Redacted` until the platform spawner unwraps them for the child.
- * - X3: the environment is the parent's minus the provider's denylist, plus
- *   the injections (`env.ts`), passed with `extendEnv: false`.
+ * - X3, X7: the environment is minimal: the default allowlist and the
+ *   user's extra pass-through names that are set in the parent, minus the
+ *   provider's denylist, plus the injections (`env.ts`), passed with
+ *   `extendEnv: false`. Nothing else of the server's environment reaches the
+ *   child.
  * - X4: injected names are `EnvVarName`s, re-checked at runtime.
  * - X5: stdin is `/dev/null`; the child leads its own process group
  *   (`detached`), and on timeout, on interruption of the run, or when the
@@ -33,7 +36,7 @@ import {
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { type EnvVarName, parseEnvVarName } from "../domain/names.ts"
 import { hasLoneSurrogate } from "../domain/unicode.ts"
-import { buildChildEnv, matchesEnvNamePattern } from "./env.ts"
+import { buildChildEnv, isPassEnvName, matchesEnvNamePattern } from "./env.ts"
 import {
   CommandNotFound,
   CommandPermissionDenied,
@@ -68,6 +71,12 @@ export interface Injection {
 export interface RunOptions {
   /** Provider credential env names/patterns removed from the child's env (X3). */
   readonly childEnvDenylist: ReadonlyArray<string>
+  /**
+   * X7: exact names passed from the parent's environment on top of
+   * `DEFAULT_PASS_ENV` (the user's `SECRETS_PASS_ENV`, as shown in the
+   * prompt). Default none.
+   */
+  readonly passEnv?: ReadonlyArray<string> | undefined
 }
 
 export interface RunResult {
@@ -277,7 +286,11 @@ export const make = (
         const { masker, unmasked } = plan.success
         if (req.cwd !== undefined) yield* checkCwd(req.cwd)
 
-        const env = buildChildEnv(parentEnv(), denylist, checked.success)
+        const passEnv = [...(options.passEnv ?? [])]
+        if (passEnv.some((n) => !isPassEnvName(n))) {
+          return yield* new InvalidRunRequest({ reason: "invalid-env-name" })
+        }
+        const env = buildChildEnv(parentEnv(), denylist, checked.success, passEnv)
         const command = ChildProcess.make(req.argv[0], req.argv.slice(1), {
           cwd: req.cwd,
           env,

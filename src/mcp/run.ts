@@ -11,8 +11,14 @@
  * 3. Ask the user (C1). No caching (C5).
  * 4. Resolve exactly the referenced secrets, once each (C2).
  * 5. Refuse values with NUL or unpaired surrogates (S9).
- * 6. `Runner.run`: masking plan (S5), clean env (X3), spawn without a shell
- *    (X1), timeout and process-group kill (X5), mask then cap (S2-S4).
+ * 6. `Runner.run`: masking plan (S5), minimal env without provider
+ *    credentials (X3, X7), spawn without a shell (X1), timeout and
+ *    process-group kill (X5), mask then cap (S2-S4).
+ *
+ * X7: the user's `SECRETS_PASS_ENV` is parsed when the handler is built; an
+ * invalid value or a provider credential name stops the server from
+ * starting. Which of those names are set is read per request, frozen into
+ * the request and shown in the prompt; the runner passes exactly those.
  *
  * Every error is a `SecretsToolError` whose message is fixed text plus
  * validated names. Provider and runner errors already follow that rule.
@@ -35,6 +41,7 @@ import {
   type RunInput,
 } from "../approval/request.ts"
 import { SecretProvider } from "../provider/SecretProvider.ts"
+import { parsePassEnv, presentPassEnv } from "../runner/env.ts"
 import { type Injection, Runner } from "../runner/Runner.ts"
 import { SecretsToolError } from "./errors.ts"
 
@@ -89,7 +96,10 @@ export const Run = Tool.make("run", {
     "injected value (raw, base64, hex, URL- or JSON-encoded) is replaced by [secret:NAME]. " +
     `Output is capped at ${MAX_OUTPUT_BYTES} bytes per stream (\`truncated\`). The command runs ` +
     "without a shell, with stdin closed, in its own process group, which is killed on timeout " +
-    "or cancellation. Check names with secrets_list first.",
+    "or cancellation. It gets a minimal environment: the injected secrets, PATH, HOME, USER, " +
+    "LOGNAME, SHELL, TMPDIR, TERM, TZ and locale variables, plus any variables the user chose to " +
+    "pass through; nothing else of the server's environment. If a command needs another " +
+    "variable, tell the user: only they can allow it. Check names with secrets_list first.",
   parameters: RunParameters,
   success: RunOutput,
   failure: SecretsToolError,
@@ -116,6 +126,13 @@ const toolError = (message: string) => new SecretsToolError({ message })
 export interface RunToolConfig {
   /** The working directory used when the agent gives none (default: the server's). */
   readonly defaultCwd?: () => string
+  /**
+   * X7: the user's `SECRETS_PASS_ENV` as written (comma-separated names).
+   * Parsed and validated when the handler is built. Default: none.
+   */
+  readonly passEnv?: string | undefined
+  /** Where pass-through names are looked up for the prompt (default `process.env`). */
+  readonly parentEnv?: () => Readonly<Record<string, string | undefined>>
 }
 
 /** The handler, separated from MCP for unit tests. */
@@ -126,6 +143,10 @@ export const makeRunHandler = (config: RunToolConfig = {}) =>
     const runner = yield* Runner
     const fs = yield* FileSystem.FileSystem
     const defaultCwd = config.defaultCwd ?? (() => process.cwd())
+    const parentEnv = config.parentEnv ?? (() => process.env)
+    const parsedPassEnv = parsePassEnv(config.passEnv ?? "", provider.childEnvDenylist)
+    if (Result.isFailure(parsedPassEnv)) return yield* parsedPassEnv.failure
+    const passEnv = parsedPassEnv.success
 
     const checkCwd = (cwd: string) =>
       fs.stat(cwd).pipe(
@@ -198,7 +219,7 @@ export const makeRunHandler = (config: RunToolConfig = {}) =>
             maxOutputBytes: MAX_OUTPUT_BYTES,
           },
           injections,
-          { childEnvDenylist: provider.childEnvDenylist },
+          { childEnvDenylist: provider.childEnvDenylist, passEnv: request.passEnv },
         )
         .pipe(Effect.mapError((e) => toolError(e.message)))
 
@@ -207,6 +228,7 @@ export const makeRunHandler = (config: RunToolConfig = {}) =>
         const frozen = freezeRunRequest(input, {
           defaultCwd: defaultCwd(),
           providerEnvDenylist: provider.childEnvDenylist,
+          passEnv: presentPassEnv(parentEnv(), passEnv, provider.childEnvDenylist),
         })
         if (Result.isFailure(frozen)) return yield* toolError(frozen.failure.message)
         const request = frozen.success

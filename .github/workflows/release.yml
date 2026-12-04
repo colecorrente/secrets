@@ -1,11 +1,19 @@
 # Release on a version tag (vX.Y.Z, which must equal src/version.ts):
 #
 #   verify   the full CI (ci.yml) on Linux and macOS
-#   build    all four binaries + SHA256SUMS, cross-compiled on one Linux runner
+#   build    all four binaries, cross-compiled on one Linux runner
 #            (scripts/release-build.ts: rebuilds the UI, checks it is fresh,
-#            checks the tag against the version)
+#            checks the tag against the version, checks the running Bun and
+#            compiles against pinned, verified Bun runtimes). The darwin
+#            binaries come out unsigned (a stale Bun signature is stripped):
+#            no SHA256SUMS yet.
+#   sign     on macOS: ad-hoc signs the darwin binaries with the hardened
+#            runtime, verifies them (codesign --verify --strict), and only
+#            then writes SHA256SUMS over the final files
+#            (scripts/release-sign.ts)
 #   smoke    each binary on its own platform (scripts/release-smoke.sh:
-#            --version, MCP handshake, ignores .env/bunfig.toml in its cwd)
+#            --version, MCP handshake, ignores .env/bunfig.toml in its cwd;
+#            on macOS also codesign --verify --strict)
 #   attest   GitHub build provenance for every file
 #   release  a DRAFT GitHub release with the files; a maintainer reviews and
 #            publishes it (install.sh's "latest" only sees published releases)
@@ -14,7 +22,8 @@
 # name) reach scripts through env, never through ${{ }} inside `run:`.
 #
 # Actions are pinned by commit SHA (tag in the comment), looked up with the
-# GitHub API; see ci.yml.
+# GitHub API; see ci.yml. Bun is installed by scripts/ci-install-bun.sh,
+# verified against scripts/bun-runtimes.sha256 (not oven-sh/setup-bun).
 name: Release
 
 on:
@@ -44,10 +53,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.4"
-          no-cache: true
+      - name: Install Bun (pinned, verified)
+        run: sh scripts/ci-install-bun.sh "$RUNNER_TEMP/bun"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -64,13 +71,50 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: unsigned
+          path: dist/release/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Bun (pinned, verified)
+        run: sh scripts/ci-install-bun.sh "$RUNNER_TEMP/bun"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: dist/release
+
+      - name: Sign the macOS binaries, verify them, then write SHA256SUMS
+        run: |
+          test ! -e dist/release/SHA256SUMS
+          bun scripts/release-sign.ts dist/release
+          for f in dist/release/secrets-darwin-*; do
+            codesign --verify --strict --verbose=2 "$f"
+            codesign --display --verbose=2 "$f" 2>&1 | grep -q 'flags=0x10002(adhoc,runtime)'
+          done
+          test ! -e dist/release/UNSIGNED
+          (cd dist/release && shasum -a 256 -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
           name: release
           path: dist/release/
           if-no-files-found: error
           retention-days: 7
 
   smoke:
-    needs: build
+    needs: sign
     name: smoke (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -107,11 +151,14 @@ jobs:
             printf '%s\n' "$line" | shasum -a 256 -c -
           fi
           chmod +x "secrets-$TARGET"
+          case $TARGET in
+            darwin-*) codesign --verify --strict --verbose=2 "secrets-$TARGET" ;;
+          esac
           cd ..
           sh scripts/release-smoke.sh "release/secrets-$TARGET" "${TAG#v}"
 
   attest:
-    needs: [build, smoke]
+    needs: [sign, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -138,7 +185,7 @@ jobs:
             release/SHA256SUMS
 
   release:
-    needs: [build, smoke, attest]
+    needs: [sign, smoke, attest]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

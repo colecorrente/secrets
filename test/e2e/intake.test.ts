@@ -22,7 +22,7 @@ import {
   waitFor,
 } from "../support/e2e/harness.ts"
 import * as Page from "../support/e2e/intake-page.ts"
-import { isMetadataOnlyOpCall, type LogRecord } from "../support/fake-op/index.ts"
+import { isMetadataOnlyOpCall, type LogRecord, type SeedItem } from "../support/fake-op/index.ts"
 import { assertNoLeaks, scanForLeaks } from "../support/leak-scanner.ts"
 
 const NODE = process.execPath
@@ -654,7 +654,11 @@ describe(`secret intake (${serverMode()})`, () => {
       ' \u25B8 "Agents"',
       "FIELDS THE FORM WILL ASK FOR (1)",
       " \u25B8 value",
+      "FIELDS THAT WILL BE REMOVED (0 known, maybe more)",
+      " \u25B8 none known",
     ])
+    expect(params.message).toContain("This replaces the whole item")
+    expect(params.message).toContain("1Password keeps the previous version in the item's history.")
     expect(/^[\x20-\x7E\n\u25B8]*$/.test(params.message)).toBe(true)
     expect(params.requestedSchema.properties.approve.title).toBe("Replace this secret")
   }
@@ -755,6 +759,81 @@ describe(`secret intake (${serverMode()})`, () => {
     expect(fieldsOf(server, "EXISTING", { credential: value })).toEqual({
       credential: { type: "CONCEALED", matches: true },
     })
+  })
+
+  /** A hand-made Login with a custom field that metadata cannot see. */
+  const handMadeLogin = () => {
+    const values = {
+      username: makeCanary("loginuser"),
+      password: makeCanary("loginpass"),
+      recovery_codes: makeCanary("loginrecovery"),
+    }
+    const item: SeedItem = {
+      title: "SITE_LOGIN",
+      category: "LOGIN",
+      fields: [
+        {
+          label: "username",
+          value: values.username,
+          type: "STRING",
+          purpose: "USERNAME",
+          id: "username",
+        },
+        {
+          label: "password",
+          value: values.password,
+          type: "CONCEALED",
+          purpose: "PASSWORD",
+          id: "password",
+        },
+        { label: "recovery_codes", value: values.recovery_codes, type: "CONCEALED" },
+      ],
+    }
+    return { item, values }
+  }
+
+  it("I6: an overwrite of part of an item says the whole item is replaced and names the fields known to be removed, in the prompt and the App form", async () => {
+    const { item } = handMadeLogin()
+    const server = await startServer({
+      apps: true,
+      seed: { vaults: { Agents: [item] } },
+      elicitation: { answers: [APPROVE] },
+    })
+    const r = ok(
+      await request(server, { name: "SITE_LOGIN", fields: ["password"], reason: "Rotated." }),
+    )
+    const message = server.elicitations[0]?.params.message ?? ""
+    const lines = message.split("\n")
+    const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
+    expect(lines.slice((fence[0] as number) + 1, fence[1]).slice(-3)).toEqual([
+      " \u25B8 password",
+      "FIELDS THAT WILL BE REMOVED (1 known, maybe more)",
+      " \u25B8 username",
+    ])
+    expect(message).toContain("Every other field on the item is removed")
+    // Metadata only (S8): nothing was read to find the fields.
+    for (const rec of server.opLog()) expect(isMetadataOnlyOpCall(rec.argv)).toBe(true)
+    const session = appSession(r) as unknown as { overwrite: boolean; removedFields?: unknown }
+    expect(session.overwrite).toBe(true)
+    expect(session.removedFields).toEqual(["username"])
+    // Model-visible parts do not carry the form's data beyond names.
+    expect(JSON.stringify(r.content)).not.toContain("removedFields")
+  })
+
+  it("I6: URL mode: the localhost form gets the fields known to be removed", async () => {
+    const { item } = handMadeLogin()
+    const user = urlUser()
+    const server = await startServer({
+      seed: { vaults: { Agents: [item] } },
+      elicitation: { modes: ["form", "url"], answers: [APPROVE, user.answer] },
+    })
+    const pending = request(server, { name: "SITE_LOGIN", fields: ["password"], reason: "t" })
+    const { url } = await user.seen
+    const page = await Page.loadPage(url)
+    expect(page.session?.overwrite).toBe(true)
+    expect(page.session?.removedFields).toEqual(["username"])
+    expect((await Page.cancel(page)).proves("cancelled")).toBe(true)
+    expect(status(ok(await pending))).toBe("cancelled")
   })
 
   it("I6/I8: URL mode, existing secret: the yes/no prompt comes first, then the link", async () => {

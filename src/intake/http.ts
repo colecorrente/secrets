@@ -260,6 +260,7 @@ export const makeHandler = (deps: HandlerDeps) => {
         reason: v.reason,
         expiresAt: v.expiresAt,
         overwrite: v.overwrite,
+        ...(v.overwrite ? { removedFields: v.removedFields } : {}),
       })
       return html(nonce, 200, body)
     })

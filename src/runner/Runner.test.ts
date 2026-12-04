@@ -18,7 +18,13 @@ import {
   scenarios,
 } from "../../test/support/runner/scenarios.ts"
 import type { EnvVarName } from "../domain/names.ts"
-import { buildChildEnv, matchesEnvNamePattern } from "./env.ts"
+import {
+  buildChildEnv,
+  DEFAULT_PASS_ENV,
+  matchesEnvNamePattern,
+  parsePassEnv,
+  presentPassEnv,
+} from "./env.ts"
 import { planMasking } from "./policy.ts"
 import type { Injection } from "./Runner.ts"
 
@@ -36,7 +42,7 @@ const TITLES: Record<string, string> = {
   "S2-child-prints-secret":
     "S2 X2: a child printing its injected value raw, base64, hex, url-encoded, split across delayed writes, on stdout and stderr, is masked",
   "X3-env":
-    "X3: provider credentials are removed from the child's env; the rest and the injections are kept",
+    "X3 X7: the child gets only allowlisted and passed-through names that are set, plus the injections; no provider credential, nothing else of the parent's env",
   "X3-env-dump":
     "X3 S2: an `env` dump shows injected names with masked values and no provider vars",
   "X5-stdin-closed": "X5: the child's stdin is closed",
@@ -185,7 +191,7 @@ describe("Runner: request validation", () => {
 })
 
 describe("Runner: env and policy units", () => {
-  it("X3: buildChildEnv drops denylisted names, keeps the rest, adds injections as Redacted", () => {
+  it("X3 X7: buildChildEnv keeps only allowlisted and passed-through names, never denylisted ones, and adds injections as Redacted", () => {
     const value = Redacted.make(makeCanary())
     const env = buildChildEnv(
       {
@@ -193,16 +199,72 @@ describe("Runner: env and policy units", () => {
         OP_SESSION_x: "s",
         OP_SERVICE_ACCOUNT_TOKEN: "t",
         OTHER: "o",
+        PASSED: "p",
+        AWS_SECRET_ACCESS_KEY: makeCanary(),
+        SSH_AUTH_SOCK: "/tmp/sock",
         GONE: undefined,
       },
       ["OP_SESSION_*", "OP_SERVICE_ACCOUNT_TOKEN"],
       [{ env: envName("MY_KEY"), value }],
+      ["PASSED", "GONE", "OP_SESSION_x", "toString"],
     )
-    expect(Object.keys(env).sort()).toEqual(["MY_KEY", "OTHER", "PATH"])
+    expect(Object.keys(env).sort()).toEqual(["MY_KEY", "PASSED", "PATH"])
     expect(env.MY_KEY).toBe(value)
     expect(Object.getPrototypeOf(env)).toBeNull()
     expect(matchesEnvNamePattern(["OP_*"], "OP_X")).toBe(true)
     expect(matchesEnvNamePattern(["OP_X"], "OP_XY")).toBe(false)
+  })
+
+  it("X7: the default allowlist is exact names, none of them a credential or a handle to one", () => {
+    expect(DEFAULT_PASS_ENV).toContain("PATH")
+    expect(DEFAULT_PASS_ENV).toContain("HOME")
+    for (const name of [
+      "SSH_AUTH_SOCK",
+      "XDG_RUNTIME_DIR",
+      "DBUS_SESSION_BUS_ADDRESS",
+      "DISPLAY",
+      "WAYLAND_DISPLAY",
+      "GPG_AGENT_INFO",
+      "AWS_SECRET_ACCESS_KEY",
+      "GITHUB_TOKEN",
+      "NODE_OPTIONS",
+    ]) {
+      expect(DEFAULT_PASS_ENV).not.toContain(name)
+    }
+    for (const name of DEFAULT_PASS_ENV) expect(name).toMatch(/^[A-Z][A-Z_]*$/)
+  })
+
+  it("X7: parsePassEnv takes comma-separated exact names and refuses anything else without quoting it", () => {
+    const deny = ["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_*"]
+    expect(Result.getOrThrow(parsePassEnv("", deny))).toEqual([])
+    expect(
+      Result.getOrThrow(parsePassEnv(" AWS_PROFILE , SSH_AUTH_SOCK,,PATH,AWS_PROFILE,", deny)),
+    ).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
+    const canary = makeCanary()
+    for (const raw of [`AWS_KEY=${canary}`, "A B", "1ABC", "A-B", "A*", "__proto__", "A\u00C9"]) {
+      const r = parsePassEnv(`OK,${raw}`, deny)
+      expect(Result.isFailure(r) && r.failure.reason).toBe("invalid-name")
+      expect(Result.isFailure(r) && r.failure.message).toMatch(/entry 2 is not/)
+      expect(Result.isFailure(r) && r.failure.message).not.toContain(canary)
+    }
+    for (const name of ["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_abc"]) {
+      const r = parsePassEnv(name, deny)
+      expect(Result.isFailure(r) && r.failure.reason).toBe("provider-credential")
+    }
+    const many = Array.from({ length: 33 }, (_, i) => `V${i}`).join(",")
+    expect(Result.isFailure(parsePassEnv(many, deny))).toBe(true)
+    expect(Result.isSuccess(parsePassEnv(many.split(",").slice(0, 32).join(","), deny))).toBe(true)
+  })
+
+  it("X7: presentPassEnv lists the set, non-default, non-credential, unbound names, sorted", () => {
+    expect(
+      presentPassEnv(
+        { B: "1", A: "", PATH: "/bin", OP_SESSION_x: "s", BOUND: "x" },
+        ["B", "A", "PATH", "MISSING", "OP_SESSION_x", "BOUND", "B"],
+        ["OP_SESSION_*"],
+        ["BOUND"],
+      ),
+    ).toEqual(["A", "B"])
   })
 
   it("X2: buildChildEnv keeps names special to JavaScript objects as own entries", () => {

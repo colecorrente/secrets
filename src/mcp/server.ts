@@ -9,7 +9,7 @@ import { Layer } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
 import { VERSION } from "../version.ts"
 import * as Intake from "./intake.ts"
-import { SecretsToolkit, SecretsToolkitHandlers } from "./tools.ts"
+import { makeHandlers, SecretsToolkit } from "./tools.ts"
 
 export const SERVER_NAME = "secrets"
 
@@ -31,18 +31,28 @@ export const INSTRUCTIONS =
   "and it is stored in their password manager without you seeing it. Never ask the user to " +
   "paste a secret into the chat."
 
+export interface ServerConfig extends Intake.IntakeToolConfig {
+  /**
+   * X7: the user's `SECRETS_PASS_ENV` as written. Invalid values fail the
+   * layer (the server does not start).
+   */
+  readonly passEnv?: string | undefined
+}
+
 /**
  * Tool registrations; requires `SecretProvider`, `Approval`, `Runner`,
  * `FileSystem`, `IntakeSessions` and `IntakeServer`.
  */
-export const registrations = (config: Intake.IntakeToolConfig) =>
+export const registrations = (config: ServerConfig) =>
   Layer.mergeAll(
-    McpServer.toolkit(SecretsToolkit).pipe(Layer.provide(SecretsToolkitHandlers)),
+    McpServer.toolkit(SecretsToolkit).pipe(
+      Layer.provide(makeHandlers({ passEnv: config.passEnv })),
+    ),
     Intake.layer(config),
   )
 
 /** The MCP server over stdin/stdout. Requires `Stdio` and the services above. */
-export const layerStdio = (config: Intake.IntakeToolConfig) =>
+export const layerStdio = (config: ServerConfig) =>
   McpServer.layerStdio({
     name: SERVER_NAME,
     version: VERSION,

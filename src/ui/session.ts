@@ -20,6 +20,9 @@ export const MIN_SENSITIVE_LENGTH = 8
 /** The most fields one intake may ask for. The server enforces its own cap. */
 export const MAX_FIELDS = 16
 
+/** The most removed fields the form lists (the server never sends more). */
+export const MAX_REMOVED_FIELDS = 64
+
 /** Longer reasons are cut for display (the form says so). */
 export const MAX_REASON_DISPLAY = 1000
 
@@ -38,6 +41,15 @@ export const IntakeSession = Schema.Struct({
   reason: Schema.String,
   expiresAt: Schema.Finite,
   overwrite: Schema.Boolean,
+  /**
+   * I6, overwrite only: the item's other fields as far as its metadata knows
+   * them, which the overwrite removes. May be incomplete (the form says so).
+   */
+  removedFields: Schema.optional(
+    Schema.Array(FieldName).check(
+      Schema.makeFilter((fields) => fields.length <= MAX_REMOVED_FIELDS && uniqueNames(fields)),
+    ),
+  ),
 })
 export type IntakeSession = typeof IntakeSession.Type
 

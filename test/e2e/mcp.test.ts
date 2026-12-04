@@ -136,6 +136,34 @@ describe(`secrets mcp (${serverMode()})`, () => {
     }
   })
 
+  it("S1: a request id that is an object or an array, and a jsonrpc 1.0 frame, are answered without logging and the server keeps working (Effect quirks, see AGENTS.md)", async () => {
+    const server = await startServer({ logLevel: "all" })
+    await server.transport.writeRaw(
+      `${JSON.stringify({ jsonrpc: "2.0", id: { marker: "objectid-marker" }, method: "ping" })}\n`,
+    )
+    await server.transport.writeRaw(
+      `${JSON.stringify({ jsonrpc: "2.0", id: ["arrayid-marker"], method: "ping" })}\n`,
+    )
+    await server.transport.writeRaw(
+      `${JSON.stringify({ jsonrpc: "1.0", id: "v1-marker", method: "ping" })}\n`,
+    )
+    await server.client.ping()
+    expect(resultText(await server.callTool("secrets_list"))).toBeDefined()
+    await server.close()
+    expect(server.transcript.frameProblems()).toEqual([])
+    const frames = server.transcript.frames()
+    for (const f of frames) expect(f.jsonrpc).toBe("2.0")
+    // Every reply carries a JSON-RPC id that is a string, a number or null:
+    // never the object or array the request sent.
+    for (const f of frames as ReadonlyArray<{ id?: unknown }>) {
+      if (f.id !== undefined && f.id !== null) expect(["string", "number"]).toContain(typeof f.id)
+    }
+    const stderr = server.transcript.stderr()
+    for (const marker of ["objectid-marker", "arrayid-marker", "v1-marker"]) {
+      expect(stderr).not.toContain(marker)
+    }
+  })
+
   it("S1: stdout contains only valid JSON-RPC frames", async () => {
     const server = await startServer({ seed: { vaults: { Agents: [canaryItem("A").item] } } })
     await server.client.listTools()

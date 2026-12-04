@@ -22,8 +22,15 @@
  */
 
 import { Console } from "node:console"
-import { openSync } from "node:fs"
-import { DARWIN_O_CLOEXEC, F_DUPFD_CLOEXEC, F_GETFD, FD_CLOEXEC, native } from "./native.ts"
+import { closeSync, openSync } from "node:fs"
+import {
+  DARWIN_O_CLOEXEC,
+  F_DUPFD_CLOEXEC,
+  F_GETFD,
+  FD_CLOEXEC,
+  native,
+  setCloexec,
+} from "./native.ts"
 
 export interface ProtocolOutput {
   /** How stdout was taken over: `fd` (descriptor swap) or `js` (stream patching). */
@@ -50,10 +57,16 @@ const swapDescriptors = (): number | undefined => {
     fd = n.libc.fcntl(1, F_DUPFD_CLOEXEC, 3)
     if (fd < 3 || (n.libc.fcntl(fd, F_GETFD, 0) & FD_CLOEXEC) === 0) return undefined
   } else {
-    // macOS: /dev/fd/N duplicates the descriptor (fdesc). Not run by the
+    // macOS: /dev/fd/N duplicates the descriptor (fdesc). O_CLOEXEC is asked
+    // for, then set again explicitly (ioctl FIOCLEX) and checked (F_GETFD):
+    // a child must never inherit the protocol descriptor. Not run by the
     // test suite (Linux only).
     fd = openSync("/dev/fd/1", DARWIN_O_CLOEXEC | 1 /* O_WRONLY */)
     if (fd < 3) return undefined
+    if (!setCloexec(n, fd)) {
+      closeSync(fd)
+      return undefined
+    }
   }
   if (n.libc.dup2(2, 1) !== 1) return undefined
   return fd

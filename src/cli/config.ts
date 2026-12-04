@@ -29,6 +29,13 @@ export const AppConfig = Config.all({
    * call ends before common client tool-call timeouts (60 s).
    */
   intakeWaitSeconds: Config.Int("SECRETS_INTAKE_WAIT_SECONDS").pipe(Config.withDefault(45)),
+  /**
+   * X7: extra environment variables an approved command gets on top of the
+   * minimal default (comma-separated exact names). The user's setting, never
+   * the agent's; validated by the run tool (`parsePassEnv`), which refuses
+   * to start on an invalid name or a provider credential name.
+   */
+  passEnv: Config.String("SECRETS_PASS_ENV").pipe(Config.withDefault("")),
 })
 
 export const MIN_INTAKE_TTL_SECONDS = 1
