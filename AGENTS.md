@@ -85,59 +85,122 @@ test/
 `masking/`, `runner/`, `approval/`, `intake/` and `ui/` do not exist yet.
 
 Status: `secrets_list` works end to end against 1Password (via `op`). The
-1Password provider implements `list` only; `exists`, `resolve` and `put` fail
-with `NotImplemented` (the contract suite asserts that until they land).
+1Password provider implements `list`, `exists`, `resolve` and `put`; nothing
+calls `resolve`/`put` yet (`run` and intake are in progress).
 
 Modules depend on service interfaces, not on each other's implementations, so
 each can be tested with a layer swapped in.
 
 ### Provider interface
 
+`src/provider/SecretProvider.ts`:
+
 ```
-list()                     -> metadata only: name, field names, updatedAt
-exists(name)               -> boolean, without reading a value
-resolve(ref)               -> Redacted<string>      (internal; only after approval)
-put(name, fields)          -> stores Redacted values (create; never silent overwrite)
-childEnvDenylist           -> env var names to strip from spawned commands
+list:    Effect<ReadonlyArray<SecretMetadata>, ProviderError>
+         SecretMetadata { name, fields: FieldMetadata { name, sensitive }[], updatedAt? }
+         metadata only (S8); fields are a hint and may be empty
+exists:  (name: SecretName) => Effect<boolean, ProviderError>          metadata only (S8)
+resolve: (ref: SecretRef) => Effect<{ value: Redacted<string>, sensitive: boolean }, ProviderError>
+         the only value-returning operation; only after approval (C2)
+put:     (name: SecretName, fields: { name: FieldName, sensitive: boolean, value: Redacted<string> }[],
+          options: { overwrite: boolean }) => Effect<void, ProviderError>
+         SecretAlreadyExists when the name exists and overwrite is false (I6)
+childEnvDenylist: ReadonlyArray<string>                                env names/prefixes to strip (X3)
 ```
+
+`ProviderError` = `InvalidInput | SecretNotFound | FieldNotFound |
+SecretAlreadyExists | SecretAmbiguous | ProviderUnavailable | NotImplemented`.
+Every provider re-validates its inputs (`checkName`, `checkRef`,
+`checkPutFields` in `SecretProvider.ts`) and fails with `InvalidInput` before
+touching its backend (P2/P3): brands can be forged with a cast. `put` also
+refuses no fields, duplicate field names and empty values. It does **not**
+enforce S5's minimum length; intake and `run` do.
 
 A secret has a name and one or more fields. A single token is the field
 `value`; a login is `username` and `password`. A reference is `NAME` (meaning
 `NAME.value`) or `NAME.field`.
 
-The 1Password provider maps a secret to an item titled `NAME` in one
-configured vault (`SECRETS_VAULT`, default `Agents`), with fields by label. It
-shells out to `op`; values go in over stdin and come back over stdout, never
-through argv.
+### 1Password
 
-1Password details that matter:
+The provider maps a secret to an item titled `NAME` in one configured vault
+(`SECRETS_VAULT`, default `Agents`). It shells out to `op`; values go in over
+stdin and come back over stdout, never through argv.
 
-- `op item list --vault V --format json` returns metadata only (id, title,
-  version, vault {id,name}, category, last_edited_by, created_at, updated_at,
-  tags); **no fields**. To learn field names, `list` runs
-  `op item get <id> --vault V --format json` per item, which returns the whole
-  item *including values* (JSON output is not concealed). The provider decodes
-  labels only and drops the rest, but plaintext does pass through the process
-  during `list`. The C2 "no read before approval" check must therefore be
-  about `resolve`/`op read` of the approved secret, not about any `item get`.
-  Do not remove this note without a better mechanism.
-- All `op item` argv is built in one place (`itemCommand` in
-  `OnePassword.ts`), which always adds `--vault <configured>` (P1) and puts
-  positionals after `--` (P3). Only item IDs from `op`'s own output (checked
-  against `^[a-z0-9]{26}$`) and validated names may be positionals.
+`op` calls, all built by `itemCommand` in `OnePassword.ts`, which always adds
+`--vault <configured>` (P1) and puts positionals after `--` (P3). The only
+positionals are item IDs from `op`'s own output (checked against
+`^[a-z0-9]{26}$`) and `-`. Agent-derived strings (validated field names) only
+appear inside flag values (`--fields label=<field>`, `--tags=...`).
+
+| Operation  | `op` calls                                                                                                                 |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `list`     | `item list --vault V --format json` (no fields at all, S8)                                                                 |
+| `exists`   | same `item list`                                                                                                           |
+| `resolve`  | `item list`, then `item get --vault V --format json --reveal --fields label=L -- <id>` (one field; a second call only for the fallback below) |
+| `put`      | `item list`, then `item create --vault V --tags=T -- -` or `item edit --vault V --tags=T -- <id>`, JSON template on stdin, stdout discarded unread |
+
+#### 1Password mapping (`src/provider/onepassword/mapping.ts`)
+
+- **Listing field hints** (no values read). If the item has tags
+  `secrets/field/<name>/<concealed|text>` (written by `put`), the fields are
+  exactly those. Otherwise by category: Login and Database -> `username`
+  (text), `password` (concealed); API Credential and Password -> `value`
+  (concealed); anything else -> no fields listed. Hints can be wrong (a user
+  can edit the item or its tags); `resolve` is authoritative.
+- **Resolving `NAME.field`**: the item's field whose label is exactly
+  `field`. Empty fields do not count. No match -> `FieldNotFound`; two
+  non-empty matches -> `SecretAmbiguous`. If `field` is `value` and nothing
+  is labelled `value`, an API Credential falls back to its `credential` field
+  and a Password item to its `password` field (so a hand-made API Credential
+  `GITHUB` resolves as `GITHUB`). A Login has no primary: `NAME` alone is
+  `FieldNotFound`; use `NAME.password`.
+- **Sensitivity** comes from the 1Password field type: `STRING`, `EMAIL`,
+  `URL`, `PHONE`, `DATE`, `MONTH_YEAR`, `MENU`, `ADDRESS`, `REFERENCE` are not
+  sensitive; `CONCEALED` and every other type (including unknown ones, OTP,
+  SSH keys) are sensitive (fail closed).
+- **`put` category by shape**: `{username: text, password: concealed}` ->
+  Login (built-in username/password fields); `{value: concealed}` -> API
+  Credential (built-in `credential` field); anything else -> Secure Note with
+  custom fields labelled by name (its only built-in, `notesPlain`, is not a
+  valid field name, so labels cannot collide). A field uses a built-in only
+  when the sensitivity matches its native type. Field type: `CONCEALED` if
+  sensitive, else `STRING`. Tags: one hint tag per field.
+- **Overwrite** (`overwrite: true`) edits the existing item in place with a
+  full template (same ID, 1Password keeps the old version in item history),
+  keeping its category and the user's own tags (tags containing a comma cannot
+  go through `--tags` and are dropped). On a Login overwritten with a single
+  `value`, the old username/password built-ins remain empty.
+- **Duplicates**: two items with one title list once (with a warning),
+  `exists` is true, `resolve` and `put` fail with `SecretAmbiguous`.
+- Items whose title is not a valid `SecretName` are invisible. Fields whose
+  label is not a valid `FieldName` (e.g. `notesPlain`) cannot be referenced.
 - `op` stderr is classified into a fixed category (`OpCli.classifyStderr`) and
-  dropped. It is never logged or returned (S6).
-- Items whose title is not a valid `SecretName`, and fields whose label is
-  not a valid `FieldName` (e.g. `notesPlain`), are invisible.
-- Unverified against a real `op`: `--` before positionals, and the exact
-  stderr wording used for classification. Check both with `SECRETS_LIVE_OP=1`
-  once the live contract run exists.
+  dropped. It is never logged or returned (S6). JSON decode failures become
+  a fixed "unexpected output" error; no `SchemaError` is surfaced.
+
+#### Unverified against a real `op`
+
+Check these with the live run (`SECRETS_LIVE_OP=1`, below):
+
+- `--` before positionals, including `item create ... -- -`.
+- `op item edit <id>` reading a JSON template from piped stdin (documented
+  as `cat x.json | op item edit item`), replacing the fields with the
+  template's, and the category staying as given.
+- `op item create`/`edit` accepting a template that omits some built-in
+  fields and custom fields without an `id`; whether `op` re-adds omitted
+  built-ins (the fake assumes it does, empty).
+- `--fields label=X --format json` including `value` for concealed fields
+  (`--reveal` is passed to be safe), returning an array for several matches,
+  matching labels exactly (case-sensitive), and the missing-field error text
+  (`isn't a field`, from user reports; older versions printed nothing, which
+  is also handled).
+- The stderr wording used for classification.
 
 ### MCP tools (v1)
 
 | Tool             | Input                                                                    | Result                                                        |
 | ---------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| `secrets_list`   | none                                                                     | names, field names, timestamps                                |
+| `secrets_list`   | none                                                                     | names, fields `{name, sensitive}` (hint), timestamps          |
 | `run`            | `command: string[]`, `env: { ENV_NAME: ref }`, `cwd?`, `timeoutSeconds?` | `exitCode`, masked `stdout`/`stderr`, `timedOut`, `truncated` |
 | `secret_request` | `name`, `fields`, `reason`                                               | `name`, field names, `stored` or `declined`                   |
 | `secret_submit`  | app-only; session token + values                                         | acknowledgement only                                          |
@@ -175,13 +238,27 @@ Three layers, all required to pass before a commit:
   invocation with `argv` and `stdin`. Tests assert on it (for example, that no
   canary is ever in `argv`, and that no read happens before approval).
 - `FAKE_OP_FAIL`: optional failure mode (`not-signed-in`, `stderr-leak`, ...).
+- `FAKE_OP_FAIL_ON`: optional command path the failure applies to (e.g.
+  `item get`); every command when unset. `fake.setFailMode(mode, on?)`.
 
 It must follow the real `op` CLI's documented flags and JSON shapes closely
 enough that the provider code is identical for both.
 
 Implemented: `op --version`, `op whoami [--format json]`,
 `op item list [--vault] [--categories] [--tags] [--favorite] [--include-archive] [--format json]`,
-`op item get <id|title> [--vault] [--fields label=a,label=b] [--format json]`.
+`op item get <id|title> [--vault] [--fields label=a,label=b] [--reveal] [--format json]`,
+`op item create - [--vault] [--category] [--title] [--tags] [--dry-run] [--format json]`
+(JSON template on stdin; `--vault` defaults to `Private` as in `op`),
+`op item edit <id|title> [--vault] [--title] [--tags] [--format json]` (template
+on piped stdin replaces title and fields; changing the category is refused),
+`op item delete|rm <id|title> [--vault] [--archive]`. Assignment statements
+(`label=value` positionals) and `--template <file>` are refused: values must
+come over stdin. Created/edited items get missing category built-ins added,
+empty (an assumption, see "Unverified"). Seeds (`SeedItem`) get no implicit
+built-ins; pass `id` on a `SeedField` to make it a built-in (`credential`).
+Flag names and JSON shapes were checked against the CLI reference at
+1password.dev (`op item`) and the op-js types (`Item`, `ValueField`,
+`OutputCategory`, `ResponseFieldType`).
 Global flags (`--account`, `--format`, `--session`, ...) are accepted; unknown
 flags fail as cobra would. Errors go to stderr as `[ERROR] <date> <message>`
 with exit 1, using the real CLI's wording ("isn't a vault in this account",
@@ -200,7 +277,13 @@ JSON shapes follow the official `@1password/op-js` types (`Item`, `Field`,
   variables the fake saw (use it for X3).
 - Fail modes: `not-signed-in`, `stderr-leak` (prints every stored value on
   stderr, exit 1), `malformed-json` (exit 0, truncated JSON containing
-  values), `crash` (exit 2, no output).
+  values), `wrong-shape` (exit 0, valid JSON of the wrong shape containing
+  values: a `SchemaError` would quote it), `crash` (exit 2, no output).
+- `isMetadataOnlyOpCall(argv)` (S8): the allowlist of `op` calls that cannot
+  return a value (`--version`, `whoami`, `item list`, `vault list`). Use it on
+  the log to prove listing made no value-returning call.
+- `setupOpRecorder(realOp)` wraps a real `op` with `recorder.ts`, logging argv
+  (never stdin) in the same `LogRecord` shape. Used by the live run.
 - It runs under `node` with type stripping (plain TS, `node:` imports only,
   no build). `setupFakeOp(seed)` writes a `bin/op` shim with absolute paths
   to node, the state and the log, so it works when the compiled binary spawns
@@ -217,11 +300,31 @@ actually detected.
 
 ### Provider contract
 
-`providerContract({ name, layer: (seed) => Layer, implemented? })` in
-`test/support/provider-contract.ts`. Run from `src/provider/InMemory.test.ts`
-and `src/provider/onepassword/OnePassword.test.ts` (fake `op`, with a decoy
-item of the same name in another vault). Operations not in `implemented` are
-asserted to fail with `NotImplemented`; add them to the list as they land.
+`providerContract({ name, setup: (seed) => ({ layer, probe? }), prefix?, skip?, timeout? })`
+in `test/support/provider-contract.ts`. Seeds are
+`{ name, fields: [{ name, value, sensitive }] }` with canary values. A
+`probe` (`calls()`, `isMetadataOnly(call)`) lets the suite assert S8 (list
+and exists make only metadata-only calls), S6 (no canary in any argv) and
+P2/P3 (hostile input makes no call at all). `prefix` is prepended to every
+name and listings are filtered to it.
+
+Runs:
+
+- `src/provider/InMemory.test.ts` (no probe).
+- `src/provider/onepassword/OnePassword.test.ts`: fake `op`, seeded with the
+  exact items `put` would create (via `mapping.ts`), plus same-named decoys
+  in another vault (P1). The same file covers op-specific behaviour: argv
+  shape, stdin use, hand-made item mapping, and every fail mode on every
+  operation and on the value-returning/writing call alone.
+- `src/provider/onepassword/OnePassword.live.test.ts`: real `op` when
+  `SECRETS_LIVE_OP=1` and `SECRETS_LIVE_VAULT=<vault>` are set
+  (`SECRETS_LIVE_OP_COMMAND` overrides the executable). Uses a random
+  `secretsLive-<8>-` prefix, seeds through `put`, and deletes only items with
+  that prefix (metadata-only listing, then `op item delete <id>`), before and
+  after each test and at the end. Use a dedicated test vault. It has never
+  been run against a real account. The same wiring runs against the fake on
+  every run ("live wiring (fake op)"), which checks that cleanup leaves
+  bystander items untouched.
 
 ### E2E harness
 
@@ -329,3 +432,197 @@ on anything else.
   `Command.run({ version })`, provided `BunServices.layer`, run with
   `BunRuntime.runMain`. The root command also gets `--log-level`,
   `--completions` and `--wizard` for free.
+
+## Intake
+
+`src/intake/` (owned files only; nothing else imports it yet):
+
+- `IntakeSessions` (`IntakeSessions.ts`): `create(request)` returns an
+  `IntakeSession` (`token: Redacted`, `outcome`, `isPending`, `cancel`);
+  `view(token)` (page data, does not consume); `submit(token, submitted)`
+  returns `stored | gone | invalid{fields} | exists | unavailable`. Transport
+  neutral: the MCP App `secret_submit` tool should call `parseSubmitBody` /
+  build a `Submitted` map of `Redacted` values and call `submit` too.
+- `IntakeServer` (`IntakeServer.ts`): `urlFor(session)` starts the localhost
+  server on demand and returns `Redacted` `http://127.0.0.1:<port>/s/<token>`;
+  the server stops when every session it served has ended (I7).
+- Ports: `SecretSink` and `IntakePage` (`ports.ts`), `IntakeListener`
+  (`IntakeListener.ts`; Bun: `src/intake/bun.ts` `layerBun`, not re-exported
+  from `index.ts` so Node never loads `@effect/platform-bun`; Node, tests only:
+  `test/support/intake/node-listener.ts`).
+- `http.ts` is one handler, no router; read its header comment for the exact
+  order of checks. It inspects `request.source` (Node `IncomingMessage` raw
+  target/headers, or Bun's `Request`) because the Effect adapters normalize
+  exactly what DNS-rebinding and request-smuggling checks need.
+
+Node vs Bun (both covered by `src/intake/localhost.blackbox.test.ts`, which
+runs `test/support/intake/launcher.ts` under each runtime):
+
+- Bun exposes no raw request-target. It resolves dot segments and `%2e`
+  before we see the path, and builds the URL from `Host` while ignoring an
+  absolute-form target's authority. Node gives the raw target; we refuse
+  absolute-form and dot segments there. Both still require `Host` to be
+  exactly `127.0.0.1:<port>`.
+- Node keeps only the first of duplicate `Host`/`Content-Type`/`Content-Length`
+  (we count `rawHeaders` and refuse); Bun joins duplicates with ", " (fails the
+  exact comparisons).
+- Some malformed requests are answered by the platform before our handler, so
+  without our headers (all with empty or tiny bodies): Node 400 (no Host on
+  HTTP/1.1, bad method, duplicate Content-Length), Bun 400/413/501/505, or a
+  closed connection.
+- `BunHttpServer.make` defaults `idleTimeout` to 0 and Bun's
+  `maxRequestBodySize` to 128 MiB; `layerBun` sets both.
+- `ManagedRuntime`/`Layer.provide` of `References.*` only affects layer
+  construction; to make a logger reference apply to the runtime use
+  `Layer.provideMerge`.
+
+## UI
+
+`src/ui/` is the intake form, built with Effect UI and shipped as two
+self-contained HTML documents. Server code imports only `src/ui/index.ts`.
+
+- `IntakeForm.ts`: the one component both hosts mount. Props are the session
+  (`IntakeSession` in `session.ts`). Hosts differ only in the
+  `SubmitSecret` Layer (`submitSecretLayer(Effect.succeed(fields => Effect<SubmitOutcome>))`).
+  Values are `Schema.Redacted` in the Model, messages and Command args;
+  inputs have no `name` attribute; terminal outcomes and `HidPage` (sent on
+  `pagehide`) drop the values. Validation is hand-written (S5, code points):
+  `Validation.make` needs field names fixed when the component is defined.
+- Submit is the button's `click` and Enter in a field, never the form's
+  `submit` event: a sandboxed iframe without `allow-forms` (MCP Apps hosts
+  only grant `allow-scripts allow-same-origin`) blocks submission before the
+  event fires. Don't "fix" this back to `type="submit"`.
+- `local/main.ts` (localhost entry: session from a JSON data block, `fetch`
+  POST to its own URL) and `mcp/main.ts` (MCP App entry) are browser bundles.
+  `page.ts` is `renderLocalPage` (server side). `mcp/bridge.ts` is a
+  hand-written View side of the MCP Apps postMessage protocol (source check,
+  origin pinned at the handshake, nothing logged); `mcp/contract.ts` has the
+  resource URI, MIME type, tool name and the `_meta` key carrying the session.
+- Build: `bun run build:ui` (`scripts/build-ui.ts`) bundles both entries with
+  `Bun.build` and writes `src/ui/generated/assets.ts` (git-ignored) as string
+  constants, so `bun build --compile` embeds them. `check`, `test`,
+  `test:e2e` and `build` run it first. It must keep `conditions: ["production"]`:
+  effect's default `#ui/dev`/`#ui/hot` modules add hot reload (state in
+  `sessionStorage`) and a devtools hook on
+  `window[Symbol.for("effect/ui/devtools")]` that receives the message log.
+  The build refuses bundles containing `</script`, `<!--`, `eval(`,
+  `new Function(`, storage APIs or that hook. `src/ui/assets.test.ts` fails
+  when the generated module is stale (hash of `src/ui`, `src/domain`, the
+  build scripts and the effect version).
+- The MCP App document carries its own `<meta>` CSP (`script-src` and
+  `style-src` by sha256 of its one script and one stylesheet, everything else
+  `'none'`). It narrows whatever the host applies. A host that injects its
+  own script into the App's document would be blocked by it.
+- Browser tests (`*.browser.test.ts`, in the unit project) use
+  `playwright-core` (pinned to the version whose Chromium revision is
+  installed) against `test/support/ui/local-server.ts` (real CSP headers)
+  and `test/support/ui/mcp-host.ts` (a three-origin MCP Apps host: host,
+  App, attacker frame). They fail on any CSP violation and any console
+  output, except Chrome's own "Failed to load resource" line for the non-2xx
+  statuses a test scripted. Setup: `bunx playwright-core install
+  chromium-headless-shell`, plus system libraries (`install-deps` as root, or
+  `sh scripts/setup-browser-libs.sh` without root; `browser.ts` picks up
+  `~/.cache/secrets-browser-libs` or `$SECRETS_BROWSER_LIBS`).
+- The browser entries use `/// <reference lib="dom" />`, which adds DOM types
+  to the whole `tsc` program (the root tsconfig has no DOM lib). Don't use
+  DOM globals outside `src/ui`.
+
+### MCP Apps wiring (for `src/mcp`)
+
+- Resource `ui://secrets/intake` (`INTAKE_APP_URI`), MIME
+  `text/html;profile=mcp-app`, content `intakeAppHtml`; `_meta` is
+  `intakeAppResourceMeta` (`{ ui: { prefersBorder: true } }`, deliberately
+  no `csp`: omitting it gets the strictest host default, `connect-src 'none'`).
+  `intakeAppResourceContents` is the whole `resources/read` result.
+- `secret_request`: `_meta: secretRequestToolMeta`
+  (`ui.resourceUri` + visibility `["model","app"]`). Return immediately, with
+  the session and token only in the result's `_meta`
+  (`secretRequestResultMeta({ token, name, fields, reason, expiresAt, overwrite })`,
+  key `secrets/intake`). `content` (and `structuredContent`, if any) must not
+  contain the token: hosts may give both to the model.
+- `secret_submit`: `_meta: secretSubmitToolMeta` (visibility `["app"]`),
+  input `{ token, fields }`, `structuredContent` `{status:"stored"}` or
+  `{error, fields?}` exactly like the localhost bodies (`SecretSubmitResult`).
+  Anything else is shown as a generic failure.
+- The App reports the outcome to the conversation itself with
+  `ui/update-model-context` and `ui/message` (fixed text, the secret's name
+  and `stored`/`cancelled` only).
+
+## Masking and runner
+
+### Masker (`src/masking`)
+
+- `Masker.make(secrets: ReadonlyArray<{ label, value: Redacted<string> }>)`
+  returns `Result<Masker, InvalidMaskLabel | SecretTooShortToMask |
+  SecretCollidesWithMaskToken>`. `masker.stream()` gives a `MaskStream`
+  (`push(chunk)` / `end()`, both returning `MaskedSegment`s: `Text` or
+  `Token`); `maskSegments(bytes)` / `mask(bytes)` are the whole-buffer forms
+  (the stream fed one chunk, so S3 holds by construction). Use one stream per
+  output stream.
+- Matching is one byte-level Aho-Corasick automaton over every pattern of
+  every secret (longest match per end position), plus a second automaton run
+  over a percent-decoded view of the input. Every match becomes a region;
+  overlapping regions merge; a region becomes one token per distinct label
+  (`[secret:A][secret:B]`). Bytes are released once no future match can reach
+  them (hold-back = longest pattern, or 3x the longest raw value for the
+  percent view). Linear time; ~60 ns/byte warm with a handful of secrets.
+- Forms masked, per value (and per ASCII-whitespace-trimmed value when that
+  differs): raw; JSON-escaped; base64 and base64url at byte offsets 0/1/2 of
+  the value and of the value + `\n`: the full groups, plus the characters of
+  the neighbouring partial groups whose bits come only from the value, plus
+  the final group and `=` padding when the value ends the encoded data;
+  base64 line-wrapped at 76 and 64 when the value starts the encoded data;
+  hex lower/upper (and wrapped at 60 like `xxd -p`); percent-encoding with any
+  subset of bytes escaped in either hex case (`encodeURIComponent`,
+  `encodeURI`, all-escaped, ...), and form-urlencoding exactly as
+  `URLSearchParams` writes it (`+` for space).
+  Extras: each line of a multi-line value of 16+ bytes (trimmed), and every
+  char-aligned 16-byte window of a value of 24+ bytes (catches truncated and
+  reflowed prints).
+- Not masked (say so in user docs): base64 characters that mix secret bits
+  with a neighbouring byte (at most 4 bits of the value per side), base64
+  wrapped at other widths or with the value not at the start of the wrapped
+  data, base32/base58/UTF-16/reversed/compressed or any other transformation,
+  hex with separators (`de:ad`, `\x41`), partial copies shorter than 16 bytes,
+  and short lines of a multi-line value when it is reflowed.
+- Token collisions: a pattern that starts with the tail of a token or ends
+  with its head is masked by its trimmed core (plus the untrimmed pattern), so
+  a token can never complete it. A required form that contains a whole token
+  or lies inside one makes the value unmaskable
+  (`SecretCollidesWithMaskToken`). Labels must match
+  `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$` so tokens are inert.
+- S4: `OutputCap` (`cap.ts`) takes segments: a token that does not fit is
+  dropped whole, text is cut at a UTF-8 boundary, `truncated` is reported.
+
+### Runner (`src/runner`)
+
+- `Runner` service (`Runner.layer`, or `Runner.layerWith({ parentEnv,
+  killGrace, drainGrace })`), needs `ChildProcessSpawner | FileSystem` (from
+  `BunServices.layer` in the binary). `run(request, injections, {
+  childEnvDenylist })` → `RunResult` or `RunError`; see `Runner.ts` for the
+  types. Order: validate request, validate injections (runtime X4 re-check,
+  no provider-denylisted or duplicate names, no NUL), `planMasking` (S5),
+  check cwd, build env, spawn, collect, kill.
+- Spawn: `ChildProcess.make(argv[0], rest, { shell: false, extendEnv: false,
+  env, detached: true, stdin: "ignore", killSignal: "SIGTERM",
+  forceKillAfter })`. `detached` makes the child a process-group (session)
+  leader; Effect's spawner then signals `-pid` on `kill` and on scope release,
+  escalating to SIGKILL after `forceKillAfter`. Without `forceKillAfter`,
+  release waits for the leader to exit (forever if it ignores SIGTERM) and
+  never escalates.
+- After the leader exits, output pipes get `drainGrace` (500 ms) to close;
+  then the scope closes and the whole group is killed, so background
+  processes do not outlive the run. Interruption (cancelled MCP call) closes
+  the same scope.
+- Output: each stream is masked then capped (`OutputCollector`); valid UTF-8
+  is returned as is; invalid UTF-8 is decoded with U+FFFD, re-masked and
+  re-capped, and `invalidUtf8` is set.
+- Errors carry no cause: a `PlatformError` message quotes the command line.
+- Bun: `@effect/platform-bun`'s `BunChildProcessSpawner` (4.2.0) re-exports
+  platform-node-shared's spawner, so the differences are in Bun's own
+  `node:child_process`. `src/runner/Runner.bun.test.ts` runs
+  `test/support/runner/bun-checks.ts` under `bun` with `BunServices.layer` and
+  applies the same checks (`test/support/runner/checks.ts`) to every scenario
+  in `scenarios.ts`; add new runner behaviour there so both runtimes cover it.
+- Known gaps: a grandchild that calls `setsid` leaves the group and survives;
+  if the server itself is SIGKILLed, running children are not killed.
