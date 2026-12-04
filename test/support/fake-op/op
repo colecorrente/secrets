@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fake 1Password CLI for manual experiments. Tests use setupFakeOp(), which
+# writes its own shim with absolute paths. Requires Node >= 22.18 (type stripping).
+exec node --no-warnings "$(dirname "$0")/main.ts" "$@"

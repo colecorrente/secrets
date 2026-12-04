@@ -1,0 +1,133 @@
+/**
+ * Fake 1Password CLI (`op`) for tests. See AGENTS.md "Fake op" for the contract.
+ *
+ *   FAKE_OP_STATE  JSON state file (vaults, items, sign-in), read and written
+ *   FAKE_OP_LOG    JSONL file; one record per invocation: argv, stdin, OP_* env names
+ *   FAKE_OP_FAIL   optional failure mode, see FAIL_MODES
+ *
+ * Run it with `node` (type stripping, no build step). `setupFakeOp()` in
+ * ./index.ts writes an `op` shim that does so, so the CLI under test finds
+ * it on PATH whether it runs from source or as the compiled binary.
+ *
+ * To add a command: implement it in ./commands/ and register it in COMMANDS.
+ */
+import {
+  appendLog,
+  type Context,
+  formatError,
+  json,
+  makeContext,
+  OpError,
+  parseArgs,
+} from "./cli.ts"
+import { ITEM_COMMANDS } from "./commands/item.ts"
+
+export const FAKE_OP_VERSION = "2.32.0"
+
+/**
+ * Failure modes. Each applies to every command except `--version`.
+ *  - not-signed-in: fail as the real CLI does without a session
+ *  - stderr-leak:   print every stored value on stderr, then fail (tests S6 sanitizing)
+ *  - malformed-json: exit 0 with truncated JSON that contains stored values
+ *  - crash:         exit 2 with no output
+ */
+export const FAIL_MODES = ["not-signed-in", "stderr-leak", "malformed-json", "crash"] as const
+
+type Handler = (ctx: Context, args: ReadonlyArray<string>) => number
+
+const whoami: Handler = (ctx, args) => {
+  const p = parseArgs(args, {})
+  const state = ctx.state()
+  if (!state.signedIn) throw new OpError("account is not signed in")
+  const a = state.account
+  if ((p.flags.get("format") ?? process.env.OP_FORMAT) === "json") ctx.out(json(a))
+  else {
+    ctx.out(
+      `URL:        ${a.url}\nEmail:      ${a.email}\nUser ID:    ${a.user_uuid}\nUser Type:  ${a.user_type}\n`,
+    )
+  }
+  return 0
+}
+
+const subcommands =
+  (group: string, table: Readonly<Record<string, Handler>>): Handler =>
+  (ctx, args) => {
+    const [sub, ...rest] = args
+    const handler = sub === undefined ? undefined : table[sub]
+    if (handler === undefined) {
+      throw new OpError(`unknown command "${sub ?? ""}" for "op ${group}"`)
+    }
+    return handler(ctx, rest)
+  }
+
+const COMMANDS: Readonly<Record<string, Handler>> = {
+  whoami,
+  item: subcommands("item", ITEM_COMMANDS),
+}
+
+const allValues = (ctx: Context): ReadonlyArray<string> =>
+  ctx
+    .state()
+    .vaults.flatMap((v) => v.items.flatMap((i) => i.fields.map((f) => f.value ?? "")))
+    .filter((v) => v !== "")
+
+const applyFailMode = (ctx: Context): number | undefined => {
+  switch (ctx.failMode) {
+    case undefined:
+      return undefined
+    case "not-signed-in":
+      throw new OpError(
+        "You are not currently signed in. Please run `op signin --help` for instructions",
+      )
+    case "stderr-leak":
+      ctx.err(formatError(`internal error while reading items: ${allValues(ctx).join(" ")}`))
+      return 1
+    case "malformed-json":
+      ctx.out(`[{"id": "x", "title": "${allValues(ctx).join('", "')}`)
+      return 0
+    case "crash":
+      return 2
+    default:
+      throw new OpError(`fake op: unknown FAKE_OP_FAIL mode "${ctx.failMode}"`, 99)
+  }
+}
+
+const run = (ctx: Context): number => {
+  const [first, ...rest] = ctx.argv
+  if (first === "--version" || first === "-v") {
+    ctx.out(`${FAKE_OP_VERSION}\n`)
+    return 0
+  }
+  const failed = applyFailMode(ctx)
+  if (failed !== undefined) return failed
+  const handler = first === undefined ? undefined : COMMANDS[first]
+  if (handler === undefined) throw new OpError(`unknown command "${first ?? ""}" for "op"`)
+  return handler(ctx, rest)
+}
+
+const main = (): void => {
+  const ctx = makeContext(process.argv.slice(2))
+  let exitCode: number
+  try {
+    exitCode = run(ctx)
+  } catch (e) {
+    if (e instanceof OpError) {
+      ctx.err(formatError(e.message))
+      exitCode = e.exitCode
+    } else {
+      ctx.err(`fake op crashed: ${e instanceof Error ? e.stack : String(e)}\n`)
+      exitCode = 98
+    }
+  }
+  appendLog({
+    argv: ctx.argv,
+    stdin: ctx.stdinRead(),
+    opEnv: Object.keys(process.env)
+      .filter((k) => k.startsWith("OP_"))
+      .sort(),
+    exitCode,
+  })
+  process.exitCode = exitCode
+}
+
+main()

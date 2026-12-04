@@ -1,0 +1,314 @@
+/**
+ * E2E harness: run the real `secrets mcp` and drive it with the official MCP
+ * SDK client over stdio.
+ *
+ * - Runs the source entrypoint (`bun src/bin.ts mcp`) by default, or the
+ *   compiled binary when `SECRETS_BIN` is set.
+ * - Each server gets a temp dir with a fake `op` first on PATH, a fake-op
+ *   state file (seeded from `seed`) and an invocation log.
+ * - Every byte the server writes to stdout and stderr is recorded.
+ * - After every test (see ./setup.ts), each server started in that test is
+ *   closed and its transcript checked: no canary in any S2 form on stdout or
+ *   stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, and
+ *   every scripted elicitation answer was used. Any problem fails the test.
+ *
+ * Elicitation: pass `elicitation.answers` to script the user's replies in
+ * order. A request that arrives with no answer left is declined (fail closed)
+ * and fails the test.
+ */
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { homedir, tmpdir } from "node:os"
+import { delimiter, dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import {
+  type CallToolResult,
+  CallToolResultSchema,
+  type ClientCapabilities,
+  type ElicitRequest,
+  ElicitRequestSchema,
+  type ElicitResult,
+} from "@modelcontextprotocol/sdk/types.js"
+import { makeCanary } from "../canary.ts"
+import {
+  type FailMode,
+  type FakeOp,
+  type LogRecord,
+  type SeedItem,
+  type SeedState,
+  setupFakeOp,
+} from "../fake-op/index.ts"
+import { scanForLeaks } from "../leak-scanner.ts"
+import { RecordingStdioTransport, type Transcript } from "./transport.ts"
+
+export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
+
+// ---------------------------------------------------------------------------
+// Which server to run
+// ---------------------------------------------------------------------------
+
+const findOnPath = (name: string): string | undefined => {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    const candidate = join(dir, name)
+    if (dir !== "" && existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
+export const bunExecutable = (): string => {
+  const found =
+    process.env.SECRETS_E2E_BUN ?? findOnPath("bun") ?? join(homedir(), ".bun", "bin", "bun")
+  if (!existsSync(found))
+    throw new Error(`e2e: cannot find bun (set SECRETS_E2E_BUN); tried ${found}`)
+  return found
+}
+
+export type ServerMode = "source" | "binary"
+
+export const serverMode = (): ServerMode =>
+  process.env.SECRETS_BIN === undefined || process.env.SECRETS_BIN === "" ? "source" : "binary"
+
+/** argv for `secrets mcp` in the current mode. */
+export const secretsCommand = (): ReadonlyArray<string> => {
+  if (serverMode() === "binary") {
+    const bin = resolve(process.env.SECRETS_BIN as string)
+    if (!existsSync(bin)) throw new Error(`e2e: SECRETS_BIN does not exist: ${bin}`)
+    return [bin, "mcp"]
+  }
+  return [bunExecutable(), join(REPO_ROOT, "src", "bin.ts"), "mcp"]
+}
+
+// ---------------------------------------------------------------------------
+// Elicitation scripting
+// ---------------------------------------------------------------------------
+
+export type ElicitationAnswer =
+  | { readonly action: "accept"; readonly content: ElicitResult["content"] }
+  | { readonly action: "decline" }
+  | { readonly action: "cancel" }
+  /** Reply with a JSON-RPC error instead of a result. */
+  | { readonly action: "error"; readonly message?: string }
+  /** Decide from the request (for example to answer based on its message). */
+  | ((params: ElicitRequest["params"]) => ElicitResult | Promise<ElicitResult>)
+
+export interface ElicitationOptions {
+  /** `false`: the client declares no elicitation capability at all. Default `true`. */
+  readonly supported?: boolean
+  /** Elicitation modes to declare. Default `["form"]`. */
+  readonly modes?: ReadonlyArray<"form" | "url">
+  /** The user's replies, consumed in order. */
+  readonly answers?: ReadonlyArray<ElicitationAnswer>
+  /** Do not fail the test when scripted answers are left over. */
+  readonly allowUnused?: boolean
+}
+
+export interface ReceivedElicitation {
+  readonly params: ElicitRequest["params"]
+  /** What the scripted user answered; `"unexpected"` if no answer was left. */
+  readonly answer: ElicitationAnswer | "unexpected"
+}
+
+// ---------------------------------------------------------------------------
+// Starting servers
+// ---------------------------------------------------------------------------
+
+export interface StartOptions {
+  /** Fake-op state. Default: an empty `Agents` vault. */
+  readonly seed?: SeedState
+  /** SECRETS_VAULT. Default `Agents`. */
+  readonly vault?: string
+  /** Extra environment for the server process. */
+  readonly env?: Readonly<Record<string, string>>
+  readonly failMode?: FailMode
+  readonly elicitation?: ElicitationOptions
+  /** Run this argv instead of `secrets mcp` (test fixtures only). */
+  readonly command?: ReadonlyArray<string>
+}
+
+export interface E2EServer {
+  readonly client: Client
+  readonly transport: RecordingStdioTransport
+  readonly transcript: Transcript
+  readonly fakeOp: FakeOp
+  readonly dir: string
+  readonly elicitations: ReadonlyArray<ReceivedElicitation>
+  /** The fake `op` invocation log. */
+  readonly opLog: () => ReadonlyArray<LogRecord>
+  readonly callTool: (name: string, args?: Record<string, unknown>) => Promise<CallToolResult>
+  /** Close the client and wait for the server process to exit. Idempotent. */
+  readonly close: () => Promise<void>
+}
+
+interface Active {
+  readonly server: E2EServer
+  readonly unusedAnswers: () => number
+  readonly unexpected: () => number
+  readonly allowUnused: boolean
+}
+
+const active: Array<Active> = []
+
+export const startServer = async (options: StartOptions = {}): Promise<E2EServer> => {
+  // SECRETS_E2E_TMPDIR lets a caller (the negative-control meta-test) collect
+  // and remove the dirs kept for failing tests.
+  const dir = mkdtempSync(join(process.env.SECRETS_E2E_TMPDIR || tmpdir(), "secrets-e2e-"))
+  const home = join(dir, "home")
+  mkdirSync(home)
+  const fakeOp = setupFakeOp(options.seed ?? { vaults: { Agents: [] } }, dir)
+  if (options.failMode !== undefined) fakeOp.setFailMode(options.failMode)
+
+  const [command, ...args] = options.command ?? secretsCommand()
+  if (command === undefined) throw new Error("e2e: empty command")
+  const transport = new RecordingStdioTransport({
+    command,
+    args,
+    cwd: dir,
+    // A clean environment: no inherited OP_* credentials, fake op first on PATH.
+    env: {
+      PATH: [fakeOp.binDir, "/usr/bin", "/bin"].join(delimiter),
+      HOME: home,
+      TMPDIR: dir,
+      LANG: "C.UTF-8",
+      SECRETS_VAULT: options.vault ?? "Agents",
+      ...fakeOp.env,
+      ...(options.env ?? {}),
+    },
+  })
+
+  const elicitation = options.elicitation ?? {}
+  const supported = elicitation.supported ?? true
+  const answers = [...(elicitation.answers ?? [])]
+  const received: Array<ReceivedElicitation> = []
+  let unexpected = 0
+
+  const capabilities: ClientCapabilities = supported
+    ? {
+        elicitation: Object.fromEntries((elicitation.modes ?? ["form"]).map((m) => [m, {}])),
+      }
+    : {}
+  const client = new Client({ name: "secrets-e2e", version: "0.0.0" }, { capabilities })
+
+  if (supported) {
+    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+      const answer = answers.shift()
+      received.push({ params: request.params, answer: answer ?? "unexpected" })
+      if (answer === undefined) {
+        unexpected++
+        return { action: "decline" }
+      }
+      if (typeof answer === "function") return answer(request.params)
+      if (answer.action === "error") throw new Error(answer.message ?? "scripted elicitation error")
+      return answer
+    })
+  }
+
+  let closed: Promise<void> | undefined
+  const server: E2EServer = {
+    client,
+    transport,
+    transcript: transport.transcript,
+    fakeOp,
+    dir,
+    elicitations: received,
+    opLog: () => fakeOp.log(),
+    callTool: async (name, toolArgs = {}) =>
+      (await client.callTool(
+        { name, arguments: toolArgs },
+        CallToolResultSchema,
+      )) as CallToolResult,
+    close: () => {
+      closed ??= (async () => {
+        try {
+          await client.close()
+        } finally {
+          await transport.close()
+        }
+      })()
+      return closed
+    },
+  }
+  active.push({
+    server,
+    unusedAnswers: () => answers.length,
+    unexpected: () => unexpected,
+    allowUnused: elicitation.allowUnused ?? false,
+  })
+
+  await client.connect(transport)
+  return server
+}
+
+/**
+ * Close every server started since the last call and check its transcript.
+ * Returns the problems found (empty when clean). Called from ./setup.ts after
+ * every e2e test; exported for the harness's own tests.
+ */
+export const finishServers = async (): Promise<ReadonlyArray<string>> => {
+  const problems: Array<string> = []
+  const servers = active.splice(0, active.length)
+  for (const entry of servers) {
+    const { server } = entry
+    try {
+      await server.close()
+    } catch (error) {
+      problems.push(`closing the server failed: ${String(error)}`)
+    }
+    problems.push(...checkServer(entry))
+    if (problems.length === 0) rmSync(server.dir, { recursive: true, force: true })
+    else problems.push(`(transcript and fake-op files kept in ${server.dir})`)
+  }
+  return problems
+}
+
+const checkServer = (entry: Active): ReadonlyArray<string> => {
+  const { server } = entry
+  const problems: Array<string> = []
+  const describeLeaks = (where: string, bytes: Buffer | string) => {
+    const findings = scanForLeaks(bytes)
+    if (findings.length > 0) {
+      const forms = [...new Set(findings.map((f) => f.form))].join(", ")
+      problems.push(`LEAK DETECTED in ${where}: ${findings.length} occurrence(s); forms: ${forms}`)
+    }
+  }
+  describeLeaks("server stdout", server.transcript.bytes("stdout"))
+  describeLeaks("server stderr", server.transcript.bytes("stderr"))
+  for (const rec of server.opLog())
+    describeLeaks(`op argv ${JSON.stringify(rec.argv[0])}`, rec.argv.join("\0"))
+  for (const p of server.transcript.frameProblems()) problems.push(`INVALID STDOUT: ${p}`)
+  if (entry.unexpected() > 0) {
+    problems.push(
+      `UNEXPECTED ELICITATION: ${entry.unexpected()} request(s) with no scripted answer`,
+    )
+  }
+  if (!entry.allowUnused && entry.unusedAnswers() > 0) {
+    problems.push(
+      `UNUSED ELICITATION ANSWERS: ${entry.unusedAnswers()} scripted answer(s) never requested`,
+    )
+  }
+  return problems
+}
+
+// ---------------------------------------------------------------------------
+// Seeding helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * A fake-op item whose every field value is a fresh canary.
+ * Returns the item and its values by field label.
+ */
+export const canaryItem = (
+  title: string,
+  fields: ReadonlyArray<string> = ["value"],
+): { readonly item: SeedItem; readonly values: Readonly<Record<string, string>> } => {
+  const values = Object.fromEntries(
+    fields.map((f) => [f, makeCanary(`${title}.${f}`.replace(/[^A-Za-z0-9]/g, ""))]),
+  )
+  return { item: { title, fields: values }, values }
+}
+
+/** Text of every text content block in a tool result. */
+export const resultText = (result: CallToolResult): string =>
+  result.content
+    .filter((c): c is { type: "text"; text: string } => c.type === "text")
+    .map((c) => c.text)
+    .join("\n")

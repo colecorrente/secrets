@@ -1,0 +1,8 @@
+[install]
+# Supply-chain caution: refuse package versions published less than 14 days
+# ago. Effect is pinned to a fresh release on purpose (project requirement);
+# ws and undici are excluded only because effect 4.2.0 requires their latest
+# releases (ws via @effect/platform-node-shared, undici via platform-node).
+exact = true
+minimumReleaseAge = 1209600
+minimumReleaseAgeExcludes = ["effect", "@effect/platform-bun", "@effect/platform-node", "@effect/platform-node-shared", "@effect/vitest", "ws", "undici"]

@@ -1,0 +1,168 @@
+/**
+ * An MCP stdio client transport that spawns the server itself and records
+ * every raw byte it writes to stdout and stderr, before any parsing.
+ *
+ * The official SDK's StdioClientTransport parses stdout as it arrives, so a
+ * byte that fails to parse (or is written between frames) would never be
+ * seen by a scan of parsed messages. Recording here closes that gap.
+ */
+import { type ChildProcess, spawn } from "node:child_process"
+import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js"
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
+import { type JSONRPCMessage, JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js"
+
+export interface TranscriptChunk {
+  readonly stream: "stdout" | "stderr" | "stdin"
+  readonly bytes: Buffer
+}
+
+export class Transcript {
+  readonly chunks: Array<TranscriptChunk> = []
+
+  record(stream: TranscriptChunk["stream"], bytes: Buffer): void {
+    this.chunks.push({ stream, bytes: Buffer.from(bytes) })
+  }
+
+  /** Every byte the server wrote to the given stream. */
+  bytes(stream: "stdout" | "stderr" | "stdin"): Buffer {
+    return Buffer.concat(this.chunks.filter((c) => c.stream === stream).map((c) => c.bytes))
+  }
+
+  stdout(): string {
+    return this.bytes("stdout").toString("utf8")
+  }
+
+  stderr(): string {
+    return this.bytes("stderr").toString("utf8")
+  }
+
+  /**
+   * Problems with stdout as an MCP stdio stream: every byte must belong to a
+   * newline-terminated line holding exactly one valid JSON-RPC message.
+   */
+  frameProblems(): ReadonlyArray<string> {
+    const text = this.stdout()
+    if (text === "") return []
+    const problems: Array<string> = []
+    const lines = text.split("\n")
+    const last = lines.pop()
+    if (last !== "") problems.push(`stdout ends with an unterminated line (${last?.length} bytes)`)
+    lines.forEach((line, i) => {
+      let parsed: unknown
+      try {
+        parsed = JSON.parse(line)
+      } catch {
+        problems.push(`stdout line ${i + 1} is not JSON (${line.length} bytes)`)
+        return
+      }
+      if (!JSONRPCMessageSchema.safeParse(parsed).success) {
+        problems.push(`stdout line ${i + 1} is not a JSON-RPC message`)
+      }
+    })
+    return problems
+  }
+
+  /** All stdout frames, parsed (only valid once `frameProblems()` is empty). */
+  frames(): ReadonlyArray<JSONRPCMessage> {
+    return this.stdout()
+      .split("\n")
+      .filter((l) => l !== "")
+      .map((l) => JSON.parse(l) as JSONRPCMessage)
+  }
+}
+
+export interface SpawnSpec {
+  readonly command: string
+  readonly args: ReadonlyArray<string>
+  readonly env: Readonly<Record<string, string>>
+  readonly cwd: string
+}
+
+export class RecordingStdioTransport implements Transport {
+  onclose?: () => void
+  onerror?: (error: Error) => void
+  onmessage?: (message: JSONRPCMessage) => void
+
+  readonly transcript = new Transcript()
+  private child: ChildProcess | undefined
+  private readonly readBuffer = new ReadBuffer()
+  private exited: Promise<{ code: number | null; signal: NodeJS.Signals | null }> | undefined
+  exitStatus: { code: number | null; signal: NodeJS.Signals | null } | undefined
+
+  private readonly spec: SpawnSpec
+
+  constructor(spec: SpawnSpec) {
+    this.spec = spec
+  }
+
+  start(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.spec.command, [...this.spec.args], {
+        env: { ...this.spec.env },
+        cwd: this.spec.cwd,
+        stdio: ["pipe", "pipe", "pipe"],
+      })
+      this.child = child
+      this.exited = new Promise((done) => {
+        child.on("close", (code, signal) => {
+          this.exitStatus = { code, signal }
+          done({ code, signal })
+          this.onclose?.()
+        })
+      })
+      child.on("error", (error) => {
+        reject(error)
+        this.onerror?.(error)
+      })
+      child.on("spawn", () => resolve())
+      child.stdout?.on("data", (chunk: Buffer) => {
+        this.transcript.record("stdout", chunk)
+        this.readBuffer.append(chunk)
+        for (;;) {
+          let message: JSONRPCMessage | null
+          try {
+            message = this.readBuffer.readMessage()
+          } catch (error) {
+            this.onerror?.(error as Error)
+            continue
+          }
+          if (message === null) break
+          this.onmessage?.(message)
+        }
+      })
+      child.stderr?.on("data", (chunk: Buffer) => this.transcript.record("stderr", chunk))
+      child.stdin?.on("error", (error) => this.onerror?.(error))
+    })
+  }
+
+  send(message: JSONRPCMessage): Promise<void> {
+    const data = serializeMessage(message)
+    this.transcript.record("stdin", Buffer.from(data))
+    return new Promise((resolve) => {
+      if (this.child?.stdin?.write(data)) resolve()
+      else this.child?.stdin?.once("drain", resolve)
+    })
+  }
+
+  /**
+   * Close stdin and wait for the server to exit, escalating to SIGTERM and
+   * SIGKILL if it does not. Resolves once all output has been recorded.
+   */
+  async close(): Promise<void> {
+    const child = this.child
+    if (child === undefined || this.exited === undefined) return
+    if (this.exitStatus !== undefined) return
+    child.stdin?.end()
+    const timeout = (ms: number) =>
+      new Promise<"timeout">((r) => setTimeout(() => r("timeout"), ms))
+    if ((await Promise.race([this.exited, timeout(5000)])) === "timeout") {
+      child.kill("SIGTERM")
+      if ((await Promise.race([this.exited, timeout(2000)])) === "timeout") child.kill("SIGKILL")
+      await this.exited
+    }
+  }
+
+  get pid(): number | undefined {
+    return this.child?.pid
+  }
+}

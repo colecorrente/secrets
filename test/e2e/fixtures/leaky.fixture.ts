@@ -1,0 +1,43 @@
+/**
+ * Negative-control specs, run only by ../harness-negative.test.ts through
+ * ./vitest.fixtures.config.ts. Every test here except the control MUST fail
+ * through the harness's automatic after-each check; none asserts anything
+ * itself.
+ */
+import { join } from "node:path"
+import { it } from "vitest"
+import { canaryItem, REPO_ROOT, startServer } from "../../support/e2e/harness.ts"
+
+const leaky = (mode: string) => async () => {
+  const { item } = canaryItem("LEAKY")
+  const server = await startServer({
+    seed: { vaults: { Agents: [item] } },
+    command: [
+      process.execPath,
+      "--no-warnings",
+      join(REPO_ROOT, "test/e2e/fixtures/leaky-server.ts"),
+    ],
+    env: { LEAKY_MODE: mode },
+  })
+  await server.callTool("secrets_list")
+}
+
+it("control: clean", leaky("clean"))
+it("leak: raw", leaky("raw"))
+it("leak: base64", leaky("base64"))
+it("leak: base64-offset", leaky("base64-offset"))
+it("leak: hex", leaky("hex"))
+it("leak: stderr", leaky("stderr"))
+it("leak: argv", leaky("argv"))
+it("invalid: noise", leaky("noise"))
+
+it("unexpected: unused elicitation answer", async () => {
+  await startServer({
+    command: [
+      process.execPath,
+      "--no-warnings",
+      join(REPO_ROOT, "test/e2e/fixtures/leaky-server.ts"),
+    ],
+    elicitation: { answers: [{ action: "decline" }] },
+  })
+})

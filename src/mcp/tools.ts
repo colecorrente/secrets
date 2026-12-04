@@ -1,0 +1,58 @@
+/**
+ * MCP tool definitions and handlers.
+ *
+ * Tool results and errors are what the model sees, so neither may carry a
+ * secret value (S1, S7). Handlers map provider errors to `SecretsToolError`,
+ * whose message is built only from fixed text and validated names.
+ */
+import { Effect, Schema } from "effect"
+import { Tool, Toolkit } from "effect/ai"
+import type { ProviderError } from "../domain/errors.ts"
+import { SecretProvider } from "../provider/SecretProvider.ts"
+
+/** The failure every tool reports. `message` is safe to show the model. */
+export class SecretsToolError extends Schema.TaggedError<SecretsToolError>()("SecretsToolError", {
+  message: Schema.String,
+}) {}
+
+export const toToolError = (error: ProviderError): SecretsToolError =>
+  new SecretsToolError({ message: error.message })
+
+export const SecretSummary = Schema.Struct({
+  name: Schema.String,
+  fields: Schema.Array(Schema.String),
+  updatedAt: Schema.optional(Schema.String),
+})
+
+export const SecretsList = Tool.make("secrets_list", {
+  description:
+    "List the secrets available to `run`: names, field names and last-updated times. " +
+    "Never returns values. Reference a secret as NAME (its `value` field) or NAME.field.",
+  success: Schema.Struct({ secrets: Schema.Array(SecretSummary) }),
+  failure: SecretsToolError,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+
+export const SecretsToolkit = Toolkit.make(SecretsList)
+
+export const SecretsToolkitHandlers = SecretsToolkit.toLayer(
+  Effect.gen(function* () {
+    const provider = yield* SecretProvider
+    return SecretsToolkit.of({
+      secrets_list: () =>
+        provider.list.pipe(
+          Effect.map((secrets) => ({
+            secrets: secrets.map((s) => ({
+              name: s.name,
+              fields: [...s.fields],
+              ...(s.updatedAt === undefined ? {} : { updatedAt: s.updatedAt }),
+            })),
+          })),
+          Effect.mapError(toToolError),
+        ),
+    })
+  }),
+)

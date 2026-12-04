@@ -1,0 +1,33 @@
+{
+  "name": "secrets",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "secrets": "dist/secrets"
+  },
+  "scripts": {
+    "check": "tsc -p . && biome check .",
+    "format": "biome check --write .",
+    "test": "vitest run --project unit",
+    "test:e2e": "vitest run --project e2e",
+    "build": "bun build --compile src/bin.ts --outfile dist/secrets",
+    "test:e2e:bin": "SECRETS_BIN=dist/secrets vitest run --project e2e",
+    "verify": "bun run check && bun run test && bun run test:e2e && bun run build && bun run test:e2e:bin"
+  },
+  "dependencies": {
+    "effect": "4.2.0",
+    "@effect/platform-bun": "4.2.0"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "4.2.0",
+    "@effect/vitest": "4.2.0",
+    "vitest": "5.1.1",
+    "fast-check": "4.10.3",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "typescript": "7.0.2",
+    "@biomejs/biome": "2.6.8",
+    "@types/bun": "1.4.4",
+    "@types/node": "24.19.2"
+  }
+}
