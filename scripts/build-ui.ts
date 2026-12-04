@@ -56,6 +56,7 @@ const bundle = async (entry: string): Promise<Bundle> => {
     throw new Error(`build-ui: bundling ${entry} failed`)
   }
   const [output] = result.outputs
+  if (output === undefined) throw new Error(`build-ui: bundling ${entry} produced no output`)
   // Typed as a JSON string; Bun 1.4 returns the parsed object.
   const raw: unknown = result.metafile
   const meta = (typeof raw === "string" ? JSON.parse(raw) : (raw ?? {})) as {
@@ -67,7 +68,7 @@ const bundle = async (entry: string): Promise<Bundle> => {
   if (inputs.length === 0 || inputs.some((path) => path.startsWith(".."))) {
     throw new Error(`build-ui: unexpected bundle inputs for ${entry}`)
   }
-  return { code: (await output!.text()).trim(), inputs }
+  return { code: (await output.text()).trim(), inputs }
 }
 
 /** Inline `<script>`/`<style>` text must not be able to close its element early. */

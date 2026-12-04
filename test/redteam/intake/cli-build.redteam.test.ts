@@ -61,7 +61,7 @@ const loadAssertNoEval = (): ((label: string, text: string) => void) => {
   const fn = source
     .slice(start, end + 2)
     .replace("const assertNoEval = (label: string, text: string) =>", "return (label, text) =>")
-  // biome-ignore lint/security/noGlobalEval: test-only extraction of the build's own check
+  // oxlint-disable-next-line eslint/no-new-func -- test-only extraction of the build's own check
   return new Function(fn)() as (label: string, text: string) => void
 }
 

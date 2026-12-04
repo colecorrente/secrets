@@ -172,7 +172,7 @@ export const layerWith = (
           list: p(provider.list),
           exists: (name) => p(provider.exists(name)),
           resolve: (ref) => p(provider.resolve(ref)),
-          put: (name, fields, options) => p(provider.put(name, fields, options)),
+          put: (name, fields, putOptions) => p(provider.put(name, fields, putOptions)),
         }),
       ).pipe(
         Context.add(

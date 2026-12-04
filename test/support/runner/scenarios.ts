@@ -151,7 +151,7 @@ export const scenarios: Record<string, Scenario> = {
       "\\n",
       "line\nbreak",
       "&& echo pwned",
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: must reach the child literally
+      // oxlint-disable-next-line eslint/no-template-curly-in-string -- must reach the child literally
       "${PATH}",
       "\u{FC}n\u{EF}code \u{1F511}",
     ]

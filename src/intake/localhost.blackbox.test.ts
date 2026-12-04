@@ -805,14 +805,14 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
           .map(([k, v]) => `${k}: ${k === "content-security-policy" || k === "date" ? "*" : v}`)
           .sort(),
       })
-      for (const send of [
+      for (const request of [
         (s: CreatedSession) => post(s, { value: makeCanary() }),
         (s: CreatedSession) => get(s),
         (s: CreatedSession) => postTo(s, "/hello", JSON.stringify({ challenge: challenge() })),
         (s: CreatedSession) => postTo(s, "/cancel", JSON.stringify({ challenge: challenge() })),
       ]) {
         const all = await Promise.all(
-          [unknown, nearMiss, used, expired, cancelled].map((s) => send(s)),
+          [unknown, nearMiss, used, expired, cancelled].map((s) => request(s)),
         )
         const shapes = all.map(shape)
         for (const x of shapes) expect(x).toEqual(shapes[0])

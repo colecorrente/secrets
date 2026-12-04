@@ -222,8 +222,8 @@ describe("install.sh", () => {
     "http://localhost:80@example.invalid/releases",
   ])(
     "FINDING install: SECRETS_DOWNLOAD_BASE=%s passes the 'https, or http to 127.0.0.1/localhost' check and downloads over plain http from another host",
-    async (base) => {
-      const r = await run(SHELL, [SCRIPT, "v0.1.0"], { SECRETS_DOWNLOAD_BASE: base })
+    async (hostileBase) => {
+      const r = await run(SHELL, [SCRIPT, "v0.1.0"], { SECRETS_DOWNLOAD_BASE: hostileBase })
       expect(r.code).not.toBe(0)
       // Refused up front, not after trying example.invalid over plain http.
       expect(r.stderr).toMatch(/must be an https URL/)

@@ -4,6 +4,7 @@
  * that Bun offers, then one line through the protocol writer. Only that line
  * may reach the real fd 1 (S1).
  */
+// oxlint-disable-next-line import/no-unassigned-import -- the real startup, loaded for its side effects
 import "../../../../src/cli/startup.ts"
 import { spawnSync } from "node:child_process"
 import { Console } from "node:console"

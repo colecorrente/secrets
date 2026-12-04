@@ -309,7 +309,7 @@ describe("Masker: hard inputs", () => {
   })
 
   it("S2: regex metacharacters are matched literally", () => {
-    // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal metacharacter string
+    // oxlint-disable-next-line eslint/no-template-curly-in-string -- a literal metacharacter string
     const v = ".*+?^${}()|[]\\/"
     const m = build(["K", v])
     expect(maskText(m, `a${v}b`)).toBe("a[secret:K]b")

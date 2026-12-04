@@ -1,0 +1,56 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "vitest"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error"
+  },
+  "env": { "builtin": true },
+  "ignorePatterns": ["dist/", "node_modules/", "coverage/", "src/ui/generated/"],
+  "options": {
+    // A disable comment that no longer suppresses anything is an error, so
+    // each one keeps earning its place.
+    "reportUnusedDisableDirectives": "error"
+  },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "eslint/no-eval": "error",
+    "eslint/no-implied-eval": "error",
+    "eslint/no-new-func": "error",
+    "eslint/no-template-curly-in-string": "error",
+
+    // Effect's `_tag`, `_id` and friends.
+    "eslint/no-underscore-dangle": "off",
+    // `fc.oneof` etc. on fast-check's default export.
+    "import/no-named-as-default-member": "off",
+    // Style only: local helpers stay next to their only caller.
+    "unicorn/consistent-function-scoping": "off",
+    // Every `.sort()` here sorts a freshly built array.
+    "unicorn/no-array-sort": "off",
+
+    // These misread `it.effect`/`it.prop` (from @effect/vitest), helper-based
+    // assertions and Vitest's `expect(value, message)`.
+    "vitest/no-standalone-expect": "off",
+    "vitest/expect-expect": "off",
+    "vitest/no-conditional-expect": "off",
+    "vitest/valid-expect": "off",
+    "vitest/require-to-throw-message": "off"
+  },
+  "overrides": [
+    {
+      // S1: nothing but MCP frames may reach stdout in `secrets mcp`.
+      "files": ["src/**"],
+      "rules": {
+        "eslint/no-console": "error"
+      }
+    },
+    {
+      // Tests assert presence first and then use `!`; a wrong `!` fails the test.
+      "files": ["**/*.test.ts", "test/**"],
+      "rules": {
+        "typescript/no-non-null-assertion": "off"
+      }
+    }
+  ]
+}

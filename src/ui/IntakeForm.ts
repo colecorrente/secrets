@@ -207,7 +207,7 @@ const shownProblem = (model: IntakeFormModel, field: string): FieldProblem | und
 // Display of hostile text
 
 const BIDI_AND_CONTROL =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: matching them is the point
+  // oxlint-disable-next-line eslint/no-control-regex -- matching them is the point
   /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g
 
 const REPLACEMENT = "\uFFFD"
@@ -531,8 +531,8 @@ export const IntakeForm = Html.component({
               })
               .value(Redacted.value(value))
               .disabled(submitting)
-              .on("input", ({ value }) =>
-                IntakeFormMessage.ChangedField({ field: fieldName, value: Redacted.make(value) }),
+              .on("input", ({ value: typed }) =>
+                IntakeFormMessage.ChangedField({ field: fieldName, value: Redacted.make(typed) }),
               )
               .on("blur", IntakeFormMessage.LeftField({ field: fieldName }))
               // Enter submits. Not through the form's `submit` event: see the

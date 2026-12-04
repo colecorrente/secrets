@@ -225,7 +225,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
       LANG: "C.UTF-8",
       SECRETS_VAULT: options.vault ?? "Agents",
       ...fakeOp.env,
-      ...(options.env ?? {}),
+      ...options.env,
     },
   })
 

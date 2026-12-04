@@ -255,6 +255,7 @@ const installGuards = () => {
   }
   const GuardedFunction = guardConstructor("Function")
   if (GuardedFunction !== undefined) {
+    // oxlint-disable-next-line eslint/no-extend-native -- the guard replaces it on purpose
     Object.defineProperty(Function.prototype, "constructor", {
       configurable: true,
       writable: true,

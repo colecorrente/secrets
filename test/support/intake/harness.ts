@@ -174,8 +174,8 @@ export const startTarget = async (
       return status as unknown as ServerStatus
     },
     pending: async () => (await call("pending")).count as number,
-    sink: async (options) => {
-      await call("sink", options)
+    sink: async (sinkOptions) => {
+      await call("sink", sinkOptions)
     },
     stored: async () => {
       const reply = await call("stored")

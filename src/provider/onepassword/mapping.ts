@@ -210,10 +210,10 @@ const templateFields = (
     for (const f of fields) {
       if (chosen.has(f.name)) continue
       const b = builtIns.find(
-        (b) =>
-          !used.has(b.id) &&
-          b.sensitive === f.sensitive &&
-          (pass === 0 ? b.names[0] === f.name : b.names.includes(f.name)),
+        (candidate) =>
+          !used.has(candidate.id) &&
+          candidate.sensitive === f.sensitive &&
+          (pass === 0 ? candidate.names[0] === f.name : candidate.names.includes(f.name)),
       )
       if (b !== undefined) {
         used.add(b.id)

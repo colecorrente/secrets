@@ -25,7 +25,7 @@ const INPUT_FILES = ["scripts/build-ui.ts", "scripts/ui-source-hash.ts", "packag
 
 const isInput = (path: string) =>
   !path.includes(`${join("src", "ui", "generated")}`) &&
-  !/\.test\.ts$/.test(path) &&
+  !path.endsWith(".test.ts") &&
   /\.(ts|css)$/.test(path)
 
 const walk = (dir: string): Array<string> =>

@@ -42,12 +42,20 @@ under `docs/`.
 - Nothing but MCP frames may reach stdout in `secrets mcp`. Logs go to stderr
   (`References.LogToStderr`), and everything else that writes to stdout is
   redirected to stderr at the descriptor level (see "Process hardening").
-  Biome forbids `console` in `src/`.
+  oxlint forbids `console` in `src/` (`.oxlintrc.json`).
 - Commit with the `commit` skill (`.agents/skills/commit/SKILL.md`).
 
 ## Stack
 
 - TypeScript, strict. Bun for install, scripts and the compiled binary.
+- Lint: oxlint (`.oxlintrc.json`; warnings fail `check`). Format: oxfmt
+  (`.oxfmtrc.json`): TS, JSON and CSS only, imports sorted; Markdown, YAML
+  and TOML are left as written, shell scripts are not formatted. A
+  suppression is `// oxlint-disable-next-line <plugin>/<rule> -- <reason>`;
+  unused ones are errors. Import sorting keeps each side-effect import
+  (`import "./x.ts"`) in its slot but sorts the other imports around it, so
+  an import that must be evaluated first (`startup.ts` in `src/bin.ts` and
+  the red-team stdout fixture) goes at the very top.
 - Effect 4.2: `effect/ai` (`McpServer`), `effect/cli`, `effect/process`,
   `effect/http`, `effect/ui` + `effect/ui/html` for the intake form.
 - Tests: Vitest with `@effect/vitest`; property tests with fast-check
@@ -411,8 +419,8 @@ Runs:
 
 ```
 bun install
-bun run check        # typecheck (tsc 7) + lint/format check (biome)
-bun run format       # biome check --write
+bun run check        # typecheck (tsc 7) + lint (oxlint) + format check (oxfmt)
+bun run format       # oxfmt, then oxlint --fix
 bun run test         # unit + property + contract (Vitest project "unit")
 bun run test:e2e     # e2e against the source entrypoint (project "e2e")
 bun run build        # compile the standalone binary to dist/secrets

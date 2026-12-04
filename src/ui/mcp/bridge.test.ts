@@ -20,6 +20,8 @@ const fakeWindow = () => {
     removeEventListener: (_type, listener) => listeners.delete(listener),
   }
   const deliver = (data: unknown, from: { source?: unknown; origin?: string } = {}) => {
+    // A copy: a listener may remove itself while the message is delivered.
+    // oxlint-disable-next-line unicorn/no-useless-spread -- the copy is the point
     for (const listener of [...listeners]) {
       listener({
         source: "source" in from ? from.source : parent,

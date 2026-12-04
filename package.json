@@ -8,8 +8,8 @@
   },
   "scripts": {
     "build:ui": "bun scripts/build-ui.ts",
-    "check": "bun run build:ui && tsc -p . && biome check .",
-    "format": "biome check --write .",
+    "check": "bun run build:ui && tsc -p . && oxlint --deny-warnings && oxfmt --check",
+    "format": "oxfmt && oxlint --fix",
     "test": "bun run build:ui && vitest run --project unit",
     "test:e2e": "bun run build:ui && vitest run --project e2e",
     "build": "bun run build:ui && bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-tsconfig --no-compile-autoload-package-json src/bin.ts --outfile dist/secrets",
@@ -25,13 +25,14 @@
     "@effect/platform-bun": "4.2.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.8",
     "@effect/platform-node": "4.2.0",
     "@effect/vitest": "4.2.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/bun": "1.4.4",
     "@types/node": "24.19.2",
     "fast-check": "4.10.3",
+    "oxfmt": "0.79.0",
+    "oxlint": "1.94.0",
     "playwright-core": "1.64.1",
     "typescript": "7.0.2",
     "vitest": "5.1.1"
