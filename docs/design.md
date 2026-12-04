@@ -131,14 +131,14 @@ checked against the table. The imports the code actually has today:
 ```mermaid
 flowchart TD
   bin["bin.ts"] --> cli
-  cli --> mcp
+  cli --> process
   cli --> guard
-  cli --> intake
-  cli --> approval
+  cli --> mcp
   cli --> provider
   cli --> runner
+  cli --> intake
+  cli --> approval
   cli --> ui
-  cli --> process
   mcp --> approval
   mcp --> intake
   mcp --> provider
@@ -157,10 +157,10 @@ flowchart TD
 ```
 
 `*`: imports nothing of ours. Every module except `process` also imports
-`domain`; only the edges from the lowest row are drawn. `version.ts` may be imported by anyone. The rule in
-`ALLOWED` is slightly wider than what is used: it lets `mcp` import `guard`
-and `masking`, which it does not (only `cli/layers.ts` imports `guard`).
-`cli` imports `provider` for the pure list of 1Password variables
+`domain`; only the edges from the lowest row are drawn. `version.ts` may be
+imported by `mcp` and `cli`. `ALLOWED` lists exactly these edges, so adding a
+new one means editing the table on purpose. Only `cli/layers.ts` imports
+`guard`. `cli` imports `provider` for the pure list of 1Password variables
 (`provider/onepassword/env.ts`) that hardening and configuration need. The
 same test checks two closures that matter for security rather than
 structure:
