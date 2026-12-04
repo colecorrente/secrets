@@ -16,11 +16,12 @@
  * order. A request that arrives with no answer left is declined (fail closed)
  * and fails the test.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { delimiter, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
+import type { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js"
 import {
   type CallToolResult,
   CallToolResultSchema,
@@ -88,14 +89,38 @@ export type ElicitationAnswer =
   | { readonly action: "cancel" }
   /** Reply with a JSON-RPC error instead of a result. */
   | { readonly action: "error"; readonly message?: string }
-  /** Decide from the request (for example to answer based on its message). */
-  | ((params: ElicitRequest["params"]) => ElicitResult | Promise<ElicitResult>)
+  /**
+   * Send exactly this JSON as the response's `result`, bypassing the SDK
+   * client's own validation of elicitation results: a broken or hostile
+   * client. (The SDK sees a placeholder; the transport swaps it on the wire.)
+   */
+  | { readonly action: "raw"; readonly result: unknown }
+  /**
+   * Decide from the request (for example to answer based on its message).
+   * `context` gives a view of the server's state at the moment the request
+   * arrived (e.g. the fake `op` log, to prove nothing was resolved yet).
+   */
+  | ((
+      params: ElicitRequest["params"],
+      context: AnswerContext,
+    ) => ElicitResult | Promise<ElicitResult>)
+
+export interface AnswerContext {
+  /** The fake `op` invocation log, read now. */
+  readonly opLog: () => ReadonlyArray<LogRecord>
+  /** The server's temp dir (also its working directory). */
+  readonly dir: string
+  /** Aborted when the server cancels this elicitation (`notifications/cancelled`). */
+  readonly signal: AbortSignal
+}
 
 export interface ElicitationOptions {
   /** `false`: the client declares no elicitation capability at all. Default `true`. */
   readonly supported?: boolean
   /** Elicitation modes to declare. Default `["form"]`. */
   readonly modes?: ReadonlyArray<"form" | "url">
+  /** Declare `form.applyDefaults`: the SDK fills unset fields from schema defaults on accept. */
+  readonly applyDefaults?: boolean
   /** The user's replies, consumed in order. */
   readonly answers?: ReadonlyArray<ElicitationAnswer>
   /** Do not fail the test when scripted answers are left over. */
@@ -134,7 +159,15 @@ export interface E2EServer {
   readonly elicitations: ReadonlyArray<ReceivedElicitation>
   /** The fake `op` invocation log. */
   readonly opLog: () => ReadonlyArray<LogRecord>
-  readonly callTool: (name: string, args?: Record<string, unknown>) => Promise<CallToolResult>
+  /**
+   * Call a tool. `options.signal` aborts the call, which makes the SDK send
+   * `notifications/cancelled` for it (and reject with an AbortError).
+   */
+  readonly callTool: (
+    name: string,
+    args?: Record<string, unknown>,
+    options?: RequestOptions,
+  ) => Promise<CallToolResult>
   /** Close the client and wait for the server process to exit. Idempotent. */
   readonly close: () => Promise<void>
 }
@@ -183,21 +216,32 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
 
   const capabilities: ClientCapabilities = supported
     ? {
-        elicitation: Object.fromEntries((elicitation.modes ?? ["form"]).map((m) => [m, {}])),
+        elicitation: Object.fromEntries(
+          (elicitation.modes ?? ["form"]).map((m) => [
+            m,
+            m === "form" && elicitation.applyDefaults === true ? { applyDefaults: true } : {},
+          ]),
+        ),
       }
     : {}
   const client = new Client({ name: "secrets-e2e", version: "0.0.0" }, { capabilities })
 
   if (supported) {
-    client.setRequestHandler(ElicitRequestSchema, async (request) => {
+    client.setRequestHandler(ElicitRequestSchema, async (request, extra) => {
       const answer = answers.shift()
       received.push({ params: request.params, answer: answer ?? "unexpected" })
       if (answer === undefined) {
         unexpected++
         return { action: "decline" }
       }
-      if (typeof answer === "function") return answer(request.params)
+      if (typeof answer === "function") {
+        return answer(request.params, { opLog: () => fakeOp.log(), dir, signal: extra.signal })
+      }
       if (answer.action === "error") throw new Error(answer.message ?? "scripted elicitation error")
+      if (answer.action === "raw") {
+        transport.replaceResult(extra.requestId, answer.result)
+        return { action: "decline" }
+      }
       return answer
     })
   }
@@ -211,10 +255,11 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     dir,
     elicitations: received,
     opLog: () => fakeOp.log(),
-    callTool: async (name, toolArgs = {}) =>
+    callTool: async (name, toolArgs = {}, requestOptions) =>
       (await client.callTool(
         { name, arguments: toolArgs },
         CallToolResultSchema,
+        requestOptions,
       )) as CallToolResult,
     close: () => {
       closed ??= (async () => {
@@ -312,3 +357,35 @@ export const resultText = (result: CallToolResult): string =>
     .filter((c): c is { type: "text"; text: string } => c.type === "text")
     .map((c) => c.text)
     .join("\n")
+
+// ---------------------------------------------------------------------------
+// Processes and timing
+// ---------------------------------------------------------------------------
+
+/** Whether a process with this pid is running. A zombie (dead, not yet reaped) is not. */
+export const isProcessAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM"
+  }
+  try {
+    // Linux: field 3 of /proc/<pid>/stat is the state; Z = zombie, X = dead.
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3)
+    return state !== "Z" && state !== "X"
+  } catch (error) {
+    // Gone between the two checks, or no /proc (not Linux): trust kill(0).
+    return !((error as NodeJS.ErrnoException).code === "ENOENT" && existsSync("/proc/self"))
+  }
+}
+
+/** Poll `predicate` every 25 ms until it holds; false after `timeoutMs`. */
+export const waitFor = async (predicate: () => boolean, timeoutMs = 5000): Promise<boolean> => {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (predicate()) return true
+    if (Date.now() > deadline) return false
+    await new Promise((r) => setTimeout(r, 25))
+  }
+}

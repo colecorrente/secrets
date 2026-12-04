@@ -1,0 +1,111 @@
+/**
+ * C3/C4: validation and freezing of `run` requests.
+ */
+import { describe, expect, it } from "@effect/vitest"
+import { Result } from "effect"
+import {
+  DEFAULT_TIMEOUT_SECONDS,
+  type FreezeOptions,
+  freezeRunRequest,
+  type InvalidRunInputReason,
+  type RunInput,
+} from "./request.ts"
+
+const options: FreezeOptions = {
+  defaultCwd: "/srv/work",
+  providerEnvDenylist: ["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_*"],
+}
+
+const reason = (input: RunInput): InvalidRunInputReason | "ok" => {
+  const r = freezeRunRequest(input, options)
+  return Result.isSuccess(r) ? "ok" : r.failure.reason
+}
+
+describe("freezeRunRequest", () => {
+  it("C4: the result is deeply frozen and detached from the input", () => {
+    const command = ["echo", "hi"]
+    const env: Record<string, unknown> = { TOKEN: "GITHUB", DB: "db.password" }
+    const r = Result.getOrThrow(freezeRunRequest({ command, env }, options))
+    command[0] = "rm"
+    env.TOKEN = "OTHER"
+    expect(r.command).toEqual(["echo", "hi"])
+    expect(r.env.map((b) => [b.env, b.label])).toEqual([
+      ["TOKEN", "GITHUB"],
+      ["DB", "db.password"],
+    ])
+    expect(Object.isFrozen(r)).toBe(true)
+    expect(Object.isFrozen(r.command)).toBe(true)
+    expect(Object.isFrozen(r.env)).toBe(true)
+    for (const b of r.env) expect(Object.isFrozen(b)).toBe(true)
+    expect(r.cwd).toBe("/srv/work")
+    expect(r.timeoutSeconds).toBe(DEFAULT_TIMEOUT_SECONDS)
+    expect(r.prompt).toContain(' [1] "hi"')
+  })
+
+  it("C3 X4 X3 P2: hostile and malformed input is refused with a fixed reason", () => {
+    const nul = String.fromCharCode(0)
+    const lone = String.fromCharCode(0xdc00)
+    const cases: ReadonlyArray<readonly [RunInput, InvalidRunInputReason | "ok"]> = [
+      [{ command: ["true"] }, "ok"],
+      [{ command: "true" }, "invalid-command"],
+      [{ command: [] }, "invalid-command"],
+      [{ command: [1] }, "invalid-command"],
+      [{ command: [""] }, "empty-executable"],
+      [{ command: ["a", `x${nul}`] }, "argument-nul"],
+      [{ command: ["a", `x${lone}`] }, "argument-invalid-unicode"],
+      [{ command: Array(65).fill("a") }, "too-many-arguments"],
+      [{ command: ["a", "b".repeat(4097)] }, "argument-too-long"],
+      [{ command: ["a", String.fromCodePoint(0x202e).repeat(1000)] }, "too-large-to-display"],
+      [{ command: ["true"], env: [] }, "invalid-env"],
+      [{ command: ["true"], env: "X=Y" }, "invalid-env"],
+      [{ command: ["true"], env: { "1X": "A" } }, "invalid-env-name"],
+      [{ command: ["true"], env: { "X-Y": "A" } }, "invalid-env-name"],
+      [{ command: ["true"], env: JSON.parse('{"__proto__":"A"}') }, "invalid-env-name"],
+      [{ command: ["true"], env: { NODE_OPTIONS: "A" } }, "denied-env-name"],
+      [{ command: ["true"], env: { git_dir: "A" } }, "denied-env-name"],
+      [{ command: ["true"], env: { OP_SESSION_x: "A" } }, "provider-env-name"],
+      [{ command: ["true"], env: { OP_SERVICE_ACCOUNT_TOKEN: "A" } }, "provider-env-name"],
+      [{ command: ["true"], env: { a: "A", A: "A" } }, "duplicate-env-name"],
+      [{ command: ["true"], env: { A: "A", B: "A" } }, "ok"],
+      [{ command: ["true"], env: { A: "a.b.c" } }, "invalid-secret-ref"],
+      [{ command: ["true"], env: { A: "A.Field" } }, "invalid-secret-ref"],
+      [{ command: ["true"], env: { A: 1 } }, "invalid-secret-ref"],
+      [
+        {
+          command: ["true"],
+          env: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`V${i}`, "A"])),
+        },
+        "too-many-env",
+      ],
+      [{ command: ["true"], cwd: "relative" }, "invalid-cwd"],
+      [{ command: ["true"], cwd: "" }, "invalid-cwd"],
+      [{ command: ["true"], cwd: `/a${nul}` }, "invalid-cwd"],
+      [{ command: ["true"], cwd: `/a${lone}` }, "invalid-cwd"],
+      [{ command: ["true"], cwd: `/${"a".repeat(1024)}` }, "invalid-cwd"],
+      [{ command: ["true"], cwd: 5 }, "invalid-cwd"],
+      [{ command: ["true"], timeoutSeconds: 0 }, "invalid-timeout"],
+      [{ command: ["true"], timeoutSeconds: -1 }, "invalid-timeout"],
+      [{ command: ["true"], timeoutSeconds: 1.5 }, "invalid-timeout"],
+      [{ command: ["true"], timeoutSeconds: 1801 }, "invalid-timeout"],
+      [{ command: ["true"], timeoutSeconds: Number.NaN }, "invalid-timeout"],
+      [{ command: ["true"], timeoutSeconds: "10" }, "invalid-timeout"],
+      [{ command: ["true"], timeoutSeconds: 1800 }, "ok"],
+    ]
+    for (const [input, expected] of cases)
+      expect(reason(input), JSON.stringify(input)).toBe(expected)
+  })
+
+  it("C3: error messages never quote the input", () => {
+    const marker = "MARKER_SHOULD_NOT_APPEAR"
+    for (const input of [
+      { command: [`${marker}${String.fromCharCode(0)}`] },
+      { command: ["a"], env: { [`${marker}-x`]: "A" } },
+      { command: ["a"], env: { A: `${marker}.x.y` } },
+      { command: ["a"], cwd: marker },
+    ] satisfies ReadonlyArray<RunInput>) {
+      const r = freezeRunRequest(input, options)
+      expect(Result.isFailure(r)).toBe(true)
+      if (Result.isFailure(r)) expect(r.failure.message).not.toContain(marker)
+    }
+  })
+})

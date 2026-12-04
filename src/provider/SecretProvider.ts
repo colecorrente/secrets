@@ -1,4 +1,5 @@
 import { Context, Effect, Redacted, Result } from "effect"
+import type { EnvNamePattern } from "../domain/env.ts"
 import { InvalidInput, type ProviderError } from "../domain/errors.ts"
 import type { SecretMetadata } from "../domain/metadata.ts"
 import {
@@ -9,11 +10,7 @@ import {
   SecretRef,
 } from "../domain/names.ts"
 
-/**
- * A pattern for an environment variable name. A trailing `*` matches any
- * suffix (`OP_SESSION_*`); anything else is an exact, case-sensitive name.
- */
-export type EnvNamePattern = string
+export { type EnvNamePattern, matchesEnvNamePattern } from "../domain/env.ts"
 
 /** One field handed to `put`. */
 export interface PutField {
@@ -82,15 +79,6 @@ export interface SecretProviderService {
 export class SecretProvider extends Context.Service<SecretProvider, SecretProviderService>()(
   "secrets/provider/SecretProvider",
 ) {}
-
-/** Whether `name` matches any of the provider's child-env denylist patterns. */
-export const matchesEnvNamePattern = (
-  patterns: ReadonlyArray<EnvNamePattern>,
-  name: string,
-): boolean =>
-  patterns.some((pattern) =>
-    pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern,
-  )
 
 // ---------------------------------------------------------------------------
 // Input checks every provider runs before touching its backend (P2, P3).

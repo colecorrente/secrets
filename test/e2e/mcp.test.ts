@@ -9,13 +9,15 @@ describe(`secrets mcp (${serverMode()})`, () => {
     expect(server.client.getServerVersion()?.name).toBe("secrets")
     expect(server.client.getServerCapabilities()?.tools).toBeDefined()
     expect(server.client.getInstructions()).toMatch(/never shown/)
+    expect(server.client.getInstructions()).toMatch(/approves every run/)
+    expect(server.client.getInstructions()).toContain("[secret:NAME]")
   })
 
-  it("S7: tools/list shows secrets_list and nothing unexpected", async () => {
+  it("S7: tools/list shows secrets_list and run, and nothing unexpected (no reveal tool)", async () => {
     const server = await startServer()
     const { tools } = await server.client.listTools()
-    expect(tools.map((t) => t.name)).toEqual(["secrets_list"])
-    const list = tools[0]
+    expect(tools.map((t) => t.name).sort()).toEqual(["run", "secrets_list"])
+    const list = tools.find((t) => t.name === "secrets_list")
     expect(list?.annotations?.readOnlyHint).toBe(true)
     expect(list?.inputSchema.properties ?? {}).toEqual({})
   })

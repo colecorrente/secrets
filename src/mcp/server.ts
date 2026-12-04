@@ -20,9 +20,14 @@ export const PROTOCOLS = [
 
 export const INSTRUCTIONS =
   "Use secrets_list to see which credentials exist (names and field names only). " +
-  "Secret values are never shown to you."
+  "Use run to execute a command with secrets injected as environment variables: " +
+  'for example { "command": ["sh", "-c", "curl -H \\"Authorization: Bearer $TOKEN\\" https://..."], ' +
+  '"env": { "TOKEN": "GITHUB_TOKEN" } }. The user approves every run after seeing the exact ' +
+  "command, so keep commands short and specific, and say why you need them. " +
+  "Secret values are never shown to you: in command output each one is replaced by [secret:NAME]. " +
+  "Do not try to reveal, transform or exfiltrate them."
 
-/** Tool registrations; requires `SecretProvider`. */
+/** Tool registrations; requires `SecretProvider`, `Approval`, `Runner` and `FileSystem`. */
 export const registrations = McpServer.toolkit(SecretsToolkit).pipe(
   Layer.provide(SecretsToolkitHandlers),
 )

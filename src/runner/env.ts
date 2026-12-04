@@ -3,20 +3,10 @@
  * plus the injections. Nothing else is added or kept.
  */
 import type { Redacted } from "effect"
+import { matchesEnvNamePattern } from "../domain/env.ts"
 import type { EnvVarName } from "../domain/names.ts"
 
-/**
- * Whether `name` matches one of `patterns`: a trailing `*` matches any suffix
- * (`OP_SESSION_*`), anything else is an exact, case-sensitive name.
- *
- * Same semantics as `matchesEnvNamePattern` in `provider/SecretProvider.ts`;
- * duplicated so the runner does not depend on the provider module. Fold the
- * two together once it moves to `domain/`.
- */
-export const matchesEnvNamePattern = (patterns: ReadonlyArray<string>, name: string): boolean =>
-  patterns.some((pattern) =>
-    pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern,
-  )
+export { matchesEnvNamePattern } from "../domain/env.ts"
 
 export interface EnvInjection {
   readonly env: EnvVarName

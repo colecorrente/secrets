@@ -5,7 +5,14 @@
  */
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { REPO_ROOT, resultText, type StartOptions, startServer } from "../support/e2e/harness.ts"
+import {
+  isProcessAlive,
+  REPO_ROOT,
+  resultText,
+  type StartOptions,
+  startServer,
+  waitFor,
+} from "../support/e2e/harness.ts"
 
 const elicitServer = (options: Omit<StartOptions, "command"> = {}) =>
   startServer({
@@ -74,5 +81,86 @@ describe("harness: elicitation scripting", () => {
     })
     await server.callTool("ask")
     expect(server.elicitations).toHaveLength(1)
+  })
+
+  it("harness: a function answer gets the op log, the server dir and an abort signal", async () => {
+    let seen: { log: number; dir: string; aborted: boolean } | undefined
+    const server = await elicitServer({
+      elicitation: {
+        answers: [
+          (_params, ctx) => {
+            seen = { log: ctx.opLog().length, dir: ctx.dir, aborted: ctx.signal.aborted }
+            return { action: "decline" }
+          },
+        ],
+      },
+    })
+    await server.callTool("ask")
+    expect(seen).toEqual({ log: 0, dir: server.dir, aborted: false })
+  })
+
+  it("harness: a raw answer reaches the server unvalidated (a broken client)", async () => {
+    const server = await elicitServer({
+      elicitation: {
+        answers: [{ action: "raw", result: { action: "accept", content: { confirm: { x: 1 } } } }],
+      },
+    })
+    const text = resultText(await server.callTool("ask"))
+    // The SDK client would have refused to send this; the SDK server rejects it.
+    expect(text).toMatch(/^error: /)
+    const sent = server.transcript.bytes("stdin").toString("utf8")
+    expect(sent).toContain('"content":{"confirm":{"x":1}}')
+  })
+
+  it("harness: aborting callTool sends notifications/cancelled for that request", async () => {
+    let release: (() => void) | undefined
+    const server = await elicitServer({
+      elicitation: {
+        answers: [
+          () =>
+            new Promise((resolve) => {
+              release = () => resolve({ action: "decline" })
+            }),
+        ],
+      },
+    })
+    const controller = new AbortController()
+    const call = server.callTool("ask", {}, { signal: controller.signal })
+    await waitFor(() => server.elicitations.length === 1)
+    controller.abort()
+    await expect(call).rejects.toThrow()
+    release?.()
+    const frames = server.transcript
+      .bytes("stdin")
+      .toString("utf8")
+      .split("\n")
+      .filter((l) => l !== "")
+      .map(
+        (l) => JSON.parse(l) as { method?: string; id?: number; params?: { requestId?: number } },
+      )
+    const callId = frames.find((f) => f.method === "tools/call")?.id
+    const cancel = frames.find((f) => f.method === "notifications/cancelled")
+    expect(callId).toBeDefined()
+    expect(cancel?.params?.requestId).toBe(callId)
+  })
+
+  it("harness: applyDefaults is declared in the form capability when asked", async () => {
+    const server = await elicitServer({ elicitation: { applyDefaults: true } })
+    const init = server.transcript
+      .bytes("stdin")
+      .toString("utf8")
+      .split("\n")
+      .find((l) => l.includes('"initialize"'))
+    expect(JSON.parse(init ?? "{}").params.capabilities.elicitation).toEqual({
+      form: { applyDefaults: true },
+    })
+  })
+
+  it("harness: isProcessAlive and waitFor see a process exit", async () => {
+    const { spawn } = await import("node:child_process")
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 200)"])
+    const pid = child.pid as number
+    expect(isProcessAlive(pid)).toBe(true)
+    expect(await waitFor(() => !isProcessAlive(pid), 5000)).toBe(true)
   })
 })

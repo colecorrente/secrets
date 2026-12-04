@@ -7,16 +7,11 @@
  */
 import { Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
-import type { ProviderError } from "../domain/errors.ts"
 import { SecretProvider } from "../provider/SecretProvider.ts"
+import { SecretsToolError, toToolError } from "./errors.ts"
+import { makeRunHandler, Run, type RunToolConfig } from "./run.ts"
 
-/** The failure every tool reports. `message` is safe to show the model. */
-export class SecretsToolError extends Schema.TaggedError<SecretsToolError>()("SecretsToolError", {
-  message: Schema.String,
-}) {}
-
-export const toToolError = (error: ProviderError): SecretsToolError =>
-  new SecretsToolError({ message: error.message })
+export { SecretsToolError, toToolError } from "./errors.ts"
 
 export const FieldSummary = Schema.Struct({
   name: Schema.String,
@@ -44,23 +39,29 @@ export const SecretsList = Tool.make("secrets_list", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
 
-export const SecretsToolkit = Toolkit.make(SecretsList)
+export const SecretsToolkit = Toolkit.make(SecretsList, Run)
 
-export const SecretsToolkitHandlers = SecretsToolkit.toLayer(
-  Effect.gen(function* () {
-    const provider = yield* SecretProvider
-    return SecretsToolkit.of({
-      secrets_list: () =>
-        provider.list.pipe(
-          Effect.map((secrets) => ({
-            secrets: secrets.map((s) => ({
-              name: s.name,
-              fields: s.fields.map((f) => ({ name: f.name, sensitive: f.sensitive })),
-              ...(s.updatedAt === undefined ? {} : { updatedAt: s.updatedAt }),
+/** Handlers; require `SecretProvider`, `Approval`, `Runner` and `FileSystem`. */
+export const makeHandlers = (config: RunToolConfig = {}) =>
+  SecretsToolkit.toLayer(
+    Effect.gen(function* () {
+      const provider = yield* SecretProvider
+      const run = yield* makeRunHandler(config)
+      return SecretsToolkit.of({
+        secrets_list: () =>
+          provider.list.pipe(
+            Effect.map((secrets) => ({
+              secrets: secrets.map((s) => ({
+                name: s.name,
+                fields: s.fields.map((f) => ({ name: f.name, sensitive: f.sensitive })),
+                ...(s.updatedAt === undefined ? {} : { updatedAt: s.updatedAt }),
+              })),
             })),
-          })),
-          Effect.mapError(toToolError),
-        ),
-    })
-  }),
-)
+            Effect.mapError(toToolError),
+          ),
+        run: (params) => run(params),
+      })
+    }),
+  )
+
+export const SecretsToolkitHandlers = makeHandlers()

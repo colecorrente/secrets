@@ -7,7 +7,7 @@
  * seen by a scan of parsed messages. Recording here closes that gap.
  */
 import { type ChildProcess, spawn } from "node:child_process"
-import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js"
+import { ReadBuffer } from "@modelcontextprotocol/sdk/shared/stdio.js"
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js"
 import { type JSONRPCMessage, JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js"
 
@@ -135,8 +135,23 @@ export class RecordingStdioTransport implements Transport {
     })
   }
 
+  private readonly replacements = new Map<string | number, unknown>()
+
+  /**
+   * Send `result` instead of whatever the client answers to request `id`
+   * (once). Lets tests act as a client that skips the SDK's validation.
+   */
+  replaceResult(id: string | number, result: unknown): void {
+    this.replacements.set(id, result)
+  }
+
   send(message: JSONRPCMessage): Promise<void> {
-    const data = serializeMessage(message)
+    let outgoing: unknown = message
+    if ("result" in message && "id" in message && this.replacements.has(message.id)) {
+      outgoing = { ...message, result: this.replacements.get(message.id) }
+      this.replacements.delete(message.id)
+    }
+    const data = `${JSON.stringify(outgoing)}\n`
     this.transcript.record("stdin", Buffer.from(data))
     return new Promise((resolve) => {
       if (this.child?.stdin?.write(data)) resolve()

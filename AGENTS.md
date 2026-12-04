@@ -82,11 +82,9 @@ test/
   (unit tests sit next to the code as *.test.ts)
 ```
 
-`masking/`, `runner/`, `approval/`, `intake/` and `ui/` do not exist yet.
-
-Status: `secrets_list` works end to end against 1Password (via `op`). The
-1Password provider implements `list`, `exists`, `resolve` and `put`; nothing
-calls `resolve`/`put` yet (`run` and intake are in progress).
+Status: `secrets_list` and `run` work end to end against 1Password (via
+`op`). `secret_request` / `secret_submit` are not wired yet: `intake/` and
+`ui/` exist but nothing in `mcp/` uses them, and nothing calls `put`.
 
 Modules depend on service interfaces, not on each other's implementations, so
 each can be tested with a layer swapped in.
@@ -201,13 +199,14 @@ Check these with the live run (`SECRETS_LIVE_OP=1`, below):
 | Tool             | Input                                                                    | Result                                                        |
 | ---------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------- |
 | `secrets_list`   | none                                                                     | names, fields `{name, sensitive}` (hint), timestamps          |
-| `run`            | `command: string[]`, `env: { ENV_NAME: ref }`, `cwd?`, `timeoutSeconds?` | `exitCode`, masked `stdout`/`stderr`, `timedOut`, `truncated` |
+| `run`            | `command: string[]`, `env: { ENV_NAME: ref }`, `cwd?`, `timeoutSeconds?` | `exitCode`, `signal`, masked `stdout`/`stderr`, `timedOut`, `truncated`, `invalidUtf8`, `secrets` (`{env, secret, masked}`), `notes` |
 | `secret_request` | `name`, `fields`, `reason`                                               | `name`, field names, `stored` or `declined`                   |
 | `secret_submit`  | app-only; session token + values                                         | acknowledgement only                                          |
 
-`run` order of operations: validate input, check the refs exist (no value
-read), freeze the request, ask for approval, and only then resolve, spawn,
-mask, cap and return.
+`run` order of operations: validate and freeze the request (the prompt is
+rendered from the frozen values), check the cwd and that the refs exist (one
+metadata-only `list`), ask for approval, and only then resolve, spawn, mask,
+cap and return. See "Approval and run" below.
 
 `secret_request` uses the in-chat MCP App form when the client supports MCP
 Apps, and falls back to URL-mode elicitation pointing at the localhost page.
@@ -341,8 +340,22 @@ Runs:
   request. `server.elicitations` records what was asked. A request with no
   answer left is declined and fails the test; unused answers fail it too
   (`allowUnused` to opt out).
+- More answers: `{action:"raw", result}` puts exactly `result` on the wire,
+  bypassing the SDK client's validation (a broken or hostile client; the
+  transport swaps a placeholder, `RecordingStdioTransport.replaceResult`).
+  A function answer gets `(params, { opLog, dir, signal })`: the fake `op`
+  log as of that moment (C2 snapshots), the server's dir, and an
+  `AbortSignal` that fires when the server withdraws the request
+  (`notifications/cancelled`). `elicitation.applyDefaults` declares
+  `form.applyDefaults` (the SDK then fills schema defaults on accept).
+- `server.callTool(name, args, { signal, timeout })`: aborting the signal
+  makes the SDK send `notifications/cancelled` (X5 tests).
 - `canaryItem(title, fields)` seeds an item with canary values;
-  `server.opLog()` reads the fake `op` log; `resultText(result)`.
+  `server.opLog()` reads the fake `op` log; `resultText(result)`;
+  `server.fakeOp.setFailMode(mode, "item get")` fails only resolves;
+  `isProcessAlive(pid)` (a zombie counts as dead) and `waitFor(pred, ms)`.
+- `env: { SECRETS_APPROVAL_TIMEOUT_SECONDS: "1" }` shortens the approval
+  timeout for timeout tests.
 - `test/support/e2e/setup.ts` (a Vitest setup file) runs after **every** e2e
   test: closes its servers and fails the test on any canary in stdout, stderr
   or `op` argv, any non-JSON-RPC byte on stdout, or unscripted/unused
@@ -404,6 +417,10 @@ on anything else.
 - Protocols: `[McpProtocol.v2025_11_25, v2025_06_18, v2025_03_26]` (the SDK
   client's latest is 2025-11-25). Do not add `v2026_07_28`: it is sessionless,
   so handlers lose `McpServerClient` and `McpServer.elicit` is unavailable.
+- Request-level services in tools: declare `dependencies: [McpSchema.McpServerClient]`
+  on `Tool.make`; the stdio transport supplies it per call. A tool's
+  parameter decode failure becomes a JSON-RPC `InvalidParams` error whose
+  message quotes the (agent's own) input; handlers re-validate anyway.
 - Elicitation (verified against the SDK client over stdio):
   `McpServer.elicit({ message, schema })` returns the decoded content on
   accept; fails with `ElicitationDeclined` on decline **and** when the client
@@ -412,7 +429,13 @@ on anything else.
   the accepted content does not match the schema. Approval must treat all four
   non-accept outcomes as "do not run" (catch the interrupt and the defect, do
   not let the defect be logged with user content). `McpServer.clientCapabilities`
-  reads the client's declared capabilities.
+  reads the client's declared capabilities. `src/approval` therefore does not
+  use `McpServer.elicit`: it calls `(yield* McpSchema.McpServerClient).getClient`
+  → `client.elicit(new McpSchema.ElicitRequestFormParams(...))` (scoped) and
+  inspects the raw `ElicitResult` itself. A reply that fails Effect's own
+  `ElicitResult` decode arrives as a failure of that call (not logged).
+  Interrupting the call (our timeout, or the tool call being cancelled) sends
+  the client `notifications/cancelled` for the elicitation.
 - Logging: the default logger writes to **stdout** unless
   `References.LogToStderr` is `true` (set in `src/cli/main.ts`). Any test
   server built without it fails the harness's stdout check.
@@ -432,6 +455,60 @@ on anything else.
   `Command.run({ version })`, provided `BunServices.layer`, run with
   `BunRuntime.runMain`. The root command also gets `--log-level`,
   `--completions` and `--wizard` for free.
+
+## Approval and run
+
+`src/approval/` (C1, C3-C5):
+
+- `request.ts`: `freezeRunRequest(input, { defaultCwd, providerEnvDenylist })`
+  validates the raw tool input and returns one deeply frozen
+  `FrozenRunRequest` (`command`, `cwd`, `env: {env, ref, label}[]`,
+  `timeoutSeconds`, `prompt`). The prompt is rendered from the frozen values
+  at freeze time; the handler passes that same object on (C4). Limits: 64
+  arguments, 4096 chars per argument, cwd absolute and at most 1024 chars, 32
+  env vars, timeout whole seconds 1-1800 (default 120), prompt at most 8000
+  chars (larger requests are refused, never truncated). Refused outright: NUL
+  and unpaired surrogates in argv/cwd (what runs would differ from what is
+  shown), X4/X3 names, `__proto__`, env names equal ignoring case, invalid refs.
+- `prompt.ts`: `renderPrompt`, `quoteForPrompt`. Every agent string is shown
+  double-quoted with everything outside printable ASCII escaped (`\"`, `\\`,
+  `\n`, `\r`, `\t`, `\u{HEX}`), backtick included, inside a code fence, one
+  line per argument behind a ` ▸ [i] ` marker (U+25B8, which escaped text
+  can never contain; a line faked by soft wrapping lacks it). Agent text can never contain a
+  newline, a backtick or a non-ASCII character, so it cannot fake lines,
+  close the fence, or carry bidi/zero-width/look-alike/ANSI tricks.
+- `Approval.ts`: `Approval.ask(prompt)` → `{approved: true}` or
+  `{approved: false, reason}`; never fails. Form schema: one required boolean
+  `approve`, `default: false`; only `accept` with content exactly
+  `{approve: true}` approves. Not approved: `unsupported` (no form
+  elicitation declared: nothing is sent; or the server says unsupported),
+  `declined`, `cancelled`, `not-confirmed` (`approve: false`, e.g. a client
+  that auto-fills defaults), `invalid-reply`, `timed-out` (default 10 min,
+  `SECRETS_APPROVAL_TIMEOUT_SECONDS`, clamped 1-3600), `failed`. Only the
+  reason is logged. No caching.
+
+`src/mcp/run.ts` (`makeRunHandler`): freeze → cwd exists → one `list`
+(every ref's secret exists, S8) → `Approval.ask` → resolve each distinct
+ref once (C2) → refuse values with NUL/unpaired surrogates (S9) →
+`Runner.run` (masking plan S5, env X3, spawn X1/X5, mask then cap S2-S4).
+Labels in `[secret:LABEL]` are `NAME` for the `value` field, else
+`NAME.field`; one secret bound to two variables is resolved once. Output cap
+16 KiB per stream (`MAX_OUTPUT_BYTES`), chosen for the model's context.
+Every error is fixed text plus validated names, ending in "Nothing was run."
+where that holds. Cancelling the MCP call interrupts the handler: during
+approval nothing runs; during the run the runner's scope kills the group.
+
+E2E: `test/e2e/run.test.ts` (one test per non-accept outcome with a
+sentinel file, C2 log snapshots, C3 prompt round-trip of hostile argv/cwd,
+C5, X1, X3, X5 timeout and cancellation, S1/S2, S5, S9, provider fail modes
+during resolve, refusals before any prompt). Unit: `src/approval/*.test.ts`,
+`src/mcp/run.test.ts` (C4 and call order with fakes).
+
+Keep source files ASCII. Write test characters such as U+202E as `\u202E`
+escapes (or `String.fromCodePoint`), never as literal characters: an
+invisible character in source is a Trojan-Source hazard, and some editing
+tools silently turn `\uXXXX` escapes into literals (check with
+`grep -nP '[^\x00-\x7F]'`).
 
 ## Intake
 
