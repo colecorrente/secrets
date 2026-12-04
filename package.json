@@ -13,8 +13,9 @@
     "test": "bun run build:ui && vitest run --project unit",
     "test:e2e": "bun run build:ui && vitest run --project e2e",
     "build": "bun run build:ui && bun build --compile src/bin.ts --outfile dist/secrets",
-    "test:e2e:bin": "SECRETS_BIN=dist/secrets vitest run --project e2e",
-    "verify": "bun run check && bun run test && bun run test:e2e && bun run build && bun run test:e2e:bin"
+    "test:e2e:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e",
+    "verify": "bun install --frozen-lockfile && bun run check && bun run test && bun run test:e2e && bun run test:e2e:bin && bun run test:redteam",
+    "test:redteam": "bun run build:ui && (vitest run --config test/redteam/core/vitest.config.ts; core=$?; vitest run --config test/redteam/intake/vitest.config.ts && exit $core)"
   },
   "dependencies": {
     "effect": "4.2.0",

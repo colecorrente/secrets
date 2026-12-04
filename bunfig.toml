@@ -1,8 +1,28 @@
 [install]
 # Supply-chain caution: refuse package versions published less than 14 days
-# ago. Effect is pinned to a fresh release on purpose (project requirement);
-# ws and undici are excluded only because effect 4.2.0 requires their latest
-# releases (ws via @effect/platform-node-shared, undici via platform-node).
+# ago.
 exact = true
 minimumReleaseAge = 1209600
-minimumReleaseAgeExcludes = ["effect", "@effect/platform-bun", "@effect/platform-node", "@effect/platform-node-shared", "@effect/vitest", "ws", "undici"]
+# Exceptions, each for ONE exact version (`name@version`; Bun 1.4 matches the
+# version exactly: `ws@8.23.0` does not admit ws 8.23.1). Effect 4.2.0 is
+# pinned on purpose (project requirement) and requires the latest ws and
+# undici (ws via @effect/platform-node-shared, undici via platform-node), so
+# exactly those releases are admitted; any other new release of any of these
+# packages still waits 14 days.
+#
+# exclusions-expire: 2026-12-16
+# On that date every version below is older than 14 days (the newest,
+# effect 4.2.0 and its platform packages, was published 2026-12-02; ws 8.23.1
+# and undici 8.14.0 on 2026-11-27). Then empty the list (`= []`), run
+# `bun install --frozen-lockfile`, and remove this comment block.
+# test/redteam/intake/cli-build.redteam.test.ts fails after that date as a
+# reminder. Do not add a bare package name here.
+minimumReleaseAgeExcludes = [
+  "effect@4.2.0",
+  "@effect/platform-bun@4.2.0",
+  "@effect/platform-node@4.2.0",
+  "@effect/platform-node-shared@4.2.0",
+  "@effect/vitest@4.2.0",
+  "ws@8.23.1",
+  "undici@8.14.0",
+]
