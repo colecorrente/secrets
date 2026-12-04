@@ -1,12 +1,12 @@
 import { spawn, spawnSync } from "node:child_process"
 import { chmodSync, mkdtempSync, rmSync, symlinkSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { bunExecutable } from "../../test/support/bun.ts"
 import { fallbackDir, isPrivateDir, runtimeDirCandidates } from "./lock.ts"
 
 const REPO = join(import.meta.dirname, "..", "..")
-const BUN = process.env.SECRETS_E2E_BUN ?? join(homedir(), ".bun", "bin", "bun")
 const isUnix = process.platform === "linux" || process.platform === "darwin"
 const dir = (over: Partial<Parameters<typeof isPrivateDir>[0] & object>) => ({
   isDirectory: true,
@@ -51,7 +51,7 @@ describe("per-user provider lock (X6)", () => {
   }
   const probe = (env: Record<string, string>, code: string) =>
     spawnSync(
-      BUN,
+      bunExecutable(),
       [
         "-e",
         `const { openUserLock } = await import("./src/cli/lock.ts"); const o = openUserLock(); ${code}`,
@@ -69,7 +69,7 @@ describe("per-user provider lock (X6)", () => {
     async () => {
       const d = privateDir()
       const holder = spawn(
-        BUN,
+        bunExecutable(),
         [
           "-e",
           `const { openUserLock } = await import("./src/cli/lock.ts"); const o = openUserLock(); console.log(o.lock.tryLock()); setInterval(() => {}, 1000)`,
@@ -81,15 +81,20 @@ describe("per-user provider lock (X6)", () => {
         },
       )
       try {
-        const first = await new Promise<string>((r) =>
-          holder.stdout.once("data", (b: Buffer) => r(b.toString().trim())),
-        )
+        const first = await new Promise<string>((r, fail) => {
+          holder.stdout.once("data", (b: Buffer) => r(b.toString().trim()))
+          holder.once("error", fail)
+          holder.once("exit", (code, signal) =>
+            fail(new Error(`the lock holder exited early (${code ?? signal})`)),
+          )
+        })
         expect(first).toBe("acquired")
         const busy = probe({ XDG_RUNTIME_DIR: d }, "console.log(o.lock.path, o.lock.tryLock())")
         expect(busy.stdout.trim()).toBe(`${d} busy`)
       } finally {
         holder.kill("SIGKILL")
-        await new Promise((r) => holder.once("exit", r))
+        if (holder.exitCode === null && holder.signalCode === null)
+          await new Promise((r) => holder.once("exit", r))
       }
       const after = probe(
         { XDG_RUNTIME_DIR: d },
@@ -97,6 +102,8 @@ describe("per-user provider lock (X6)", () => {
       )
       expect(after.stdout.trim().split("\n")).toEqual(["acquired", "acquired"])
     },
+    // Three Bun start-ups that each load lock.ts: seconds on a slow CI runner.
+    30_000,
   )
 
   it.runIf(isUnix)(
@@ -126,14 +133,20 @@ describe("per-user provider lock (X6)", () => {
         expect(Number.parseInt(flags[0] as string, 8) & 0o2000000).not.toBe(0)
       }
     },
+    30_000,
   )
 
-  it.runIf(isUnix)("X6 (Bun): a directory owned by another user is refused", () => {
-    // /tmp itself: owned by root with mode 1777.
-    const r = probe(
-      { XDG_RUNTIME_DIR: "/tmp" },
-      "console.log(JSON.stringify(o.lock?.path ?? o.problem))",
-    )
-    expect(JSON.parse(r.stdout)).not.toBe("/tmp")
-  })
+  it.runIf(isUnix)(
+    "X6 (Bun): a directory owned by another user is refused",
+    () => {
+      // /tmp itself: owned by root with mode 1777.
+      const r = probe(
+        { XDG_RUNTIME_DIR: "/tmp" },
+        "console.log(JSON.stringify(o.lock?.path ?? o.problem))",
+      )
+      expect(r.status, r.stderr).toBe(0)
+      expect(JSON.parse(r.stdout)).not.toBe("/tmp")
+    },
+    30_000,
+  )
 })

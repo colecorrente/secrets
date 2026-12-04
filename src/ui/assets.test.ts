@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { describe, expect, it } from "vitest"
 import { uiSourceHash } from "../../scripts/ui-source-hash.ts"
-import { bunExecutable } from "../../test/support/e2e/harness.ts"
+import { bunExecutable } from "../../test/support/bun.ts"
 import {
   BUN_VERSION,
   BUNDLED_FILES,

@@ -7,10 +7,11 @@
  * `test/support/runner/bun-checks.ts` with `bun` and asserts on its JSON.
  */
 import { spawn } from "node:child_process"
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { mkdtempSync, realpathSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest"
+import { bunExecutable } from "../../test/support/bun.ts"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import { checks } from "../../test/support/runner/checks.ts"
@@ -19,13 +20,6 @@ import {
   type ScenarioContext,
   scenarios,
 } from "../../test/support/runner/scenarios.ts"
-
-const bunBinary = (): string => {
-  const fromEnv = process.env.SECRETS_E2E_BUN
-  if (fromEnv) return fromEnv
-  const home = join(homedir(), ".bun", "bin", "bun")
-  return existsSync(home) ? home : "bun"
-}
 
 const launcher = resolve(import.meta.dirname, "../../test/support/runner/bun-checks.ts")
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "secrets-runner-bun-")))
@@ -40,7 +34,7 @@ let parsed: { runtime: string; version: string; results: Record<string, Observat
 
 beforeAll(async () => {
   raw = await new Promise((done, fail) => {
-    const child = spawn(bunBinary(), [launcher], {
+    const child = spawn(bunExecutable(), [launcher], {
       cwd: resolve(import.meta.dirname, "../.."),
       stdio: ["pipe", "pipe", "pipe"],
     })

@@ -9,7 +9,7 @@ import { Redacted } from "effect"
 import { describe, expect, it } from "vitest"
 import type { FieldName } from "../../../src/domain/names.ts"
 import { validateSubmission } from "../../../src/intake/validate.ts"
-import { bunExecutable } from "../../support/e2e/harness.ts"
+import { bunExecutable } from "../../support/bun.ts"
 
 const ROOT = join(import.meta.dirname, "..", "..", "..")
 const PROBE = join(import.meta.dirname, "fixtures", "guard-probe.ts")

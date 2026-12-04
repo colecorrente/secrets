@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process"
 /**
  * Red-team: the runner (X1-X5, S6, S9) with real child processes.
  *
@@ -29,6 +30,8 @@ const tmp = realpathSync(mkdtempSync(join(tmpdir(), "secrets-redteam-runner-")))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
 
 const node = process.execPath
+/** util-linux `setsid -f` (Linux); macOS ships no `setsid` command. */
+const hasSetsidFork = spawnSync("setsid", ["-f", "true"], { stdio: "ignore" }).status === 0
 
 const run = (
   command: ReadonlyArray<string>,
@@ -153,7 +156,8 @@ describe("X5 withstood: hangs, floods and escapes", () => {
       }),
   )
 
-  it.live(
+  // Skipped where there is no `setsid -f` (macOS): the scenario needs it.
+  it.live.runIf(hasSetsidFork)(
     "X5: a setsid grandchild holding the pipes does not make the run hang (it survives: documented non-goal)",
     () =>
       Effect.gen(function* () {

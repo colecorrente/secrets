@@ -6,8 +6,8 @@
 import { spawn } from "node:child_process"
 import { connect, type Socket } from "node:net"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { bunExecutable } from "../../support/bun.ts"
 import { makeCanary } from "../../support/canary.ts"
-import { bunExecutable } from "../../support/e2e/harness.ts"
 import {
   type CreatedSession,
   challenge,

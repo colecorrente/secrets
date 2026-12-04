@@ -482,9 +482,12 @@ describe(`X6 withstood (${serverMode()})`, () => {
 
   it.runIf(isLinux)(
     "X6: an approved command cannot make the server dump core (SIGSEGV, SIGQUIT, SIGABRT with RLIMIT_CORE unlimited), so no core file holds the token",
-    async () => {
+    async ({ skip }) => {
       const pattern = readFileSync("/proc/sys/kernel/core_pattern", "utf8").trim()
-      if (pattern.startsWith("|")) return // piped to a collector: not observable here
+      // Ubuntu (and GitHub's runners) pipe cores to apport or systemd-coredump:
+      // no core file appears in the cwd, so nothing here could be observed.
+      if (pattern.startsWith("|"))
+        skip(`core_pattern pipes cores to a collector (${pattern.split(" ")[0]})`)
       const [cmd, ...args] = secretsCommand()
       for (const signal of ["SIGSEGV", "SIGQUIT", "SIGABRT"] as const) {
         const dir = mkdtempSync(join(tmpdir(), "secrets-rt-core-"))
@@ -496,10 +499,26 @@ describe(`X6 withstood (${serverMode()})`, () => {
             {
               cwd: dir,
               env: { PATH: "/usr/bin:/bin", HOME: dir, OP_SERVICE_ACCOUNT_TOKEN: token },
-              stdio: ["pipe", "ignore", "ignore"],
+              stdio: ["pipe", "pipe", "ignore"],
             },
           )
-          await new Promise((r) => setTimeout(r, 1500))
+          // Wait until the server answers `initialize`: hardening runs before it
+          // reads stdin, so a fixed sleep could signal it too early on a slow runner.
+          child.stdin.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "rt", version: "0" } } })}\n`,
+          )
+          const ready = await new Promise<boolean>((r) => {
+            const t = setTimeout(() => r(false), 20_000)
+            child.stdout.once("data", () => {
+              clearTimeout(t)
+              r(true)
+            })
+            child.once("exit", () => {
+              clearTimeout(t)
+              r(false)
+            })
+          })
+          expect(ready, `${signal}: the server never answered initialize`).toBe(true)
           child.kill(signal)
           await new Promise((r) => child.once("exit", r))
           await new Promise((r) => setTimeout(r, 500))

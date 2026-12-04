@@ -30,6 +30,7 @@ import {
   type SeedState,
 } from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
+import { withoutOsInjected } from "../support/os-env.ts"
 
 const NODE = process.execPath
 const APPROVE: ElicitationAnswer = { action: "accept", content: { approve: true } }
@@ -1001,7 +1002,10 @@ describe(`run (${serverMode()})`, () => {
         command: js("process.stdout.write(JSON.stringify(Object.keys(process.env).sort()))"),
       }),
     )
-    const names: ReadonlyArray<string> = JSON.parse(out.stdout)
+    // Names the OS adds to every process by itself (../support/os-env.ts) are
+    // not the server's; the server's environment (the harness's, plus `env`
+    // above) sets none of them.
+    const names: ReadonlyArray<string> = withoutOsInjected(JSON.parse(out.stdout), {})
     expect(names).toEqual(expect.arrayContaining(["HOME", "LANG", "PATH", "TZ"]))
     for (const n of names) {
       expect(DEFAULT_PASS_ENV, `${n} reached the child`).toContain(n)

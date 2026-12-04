@@ -19,7 +19,7 @@
  * and fails the test.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { tmpdir } from "node:os"
 import { delimiter, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
@@ -32,6 +32,7 @@ import {
   ElicitRequestSchema,
   type ElicitResult,
 } from "@modelcontextprotocol/sdk/types.js"
+import { bunExecutable } from "../bun.ts"
 import { makeCanary } from "../canary.ts"
 import {
   type FailMode,
@@ -50,21 +51,8 @@ export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..
 // Which server to run
 // ---------------------------------------------------------------------------
 
-const findOnPath = (name: string): string | undefined => {
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-    const candidate = join(dir, name)
-    if (dir !== "" && existsSync(candidate)) return candidate
-  }
-  return undefined
-}
-
-export const bunExecutable = (): string => {
-  const found =
-    process.env.SECRETS_E2E_BUN ?? findOnPath("bun") ?? join(homedir(), ".bun", "bin", "bun")
-  if (!existsSync(found))
-    throw new Error(`e2e: cannot find bun (set SECRETS_E2E_BUN); tried ${found}`)
-  return found
-}
+/** Re-exported: the single way to find Bun (../bun.ts). */
+export { bunExecutable }
 
 export type ServerMode = "source" | "binary"
 

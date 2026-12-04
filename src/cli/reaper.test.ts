@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process"
-import { homedir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
+import { bunExecutable } from "../../test/support/bun.ts"
 import {
   type ClearOps,
   clearWith,
@@ -11,7 +11,6 @@ import {
 } from "./reaper.ts"
 
 const REPO = join(import.meta.dirname, "..", "..")
-const BUN = process.env.SECRETS_E2E_BUN ?? join(homedir(), ".bun", "bin", "bun")
 
 describe("descendant sweep (X5 X6)", () => {
   it("parses /proc/<pid>/stat with spaces and parentheses in comm", () => {
@@ -111,7 +110,11 @@ describe("descendant sweep (X5 X6)", () => {
         const result = await clearDescendants(3000)
         console.log(JSON.stringify({ subreaper: report.childSubreaper, pids, adopted, result, after: pids.filter(alive), left: directChildren(process.pid).length }))
       `
-      const r = spawnSync(BUN, ["-e", code], { cwd: REPO, encoding: "utf8", timeout: 30_000 })
+      const r = spawnSync(bunExecutable(), ["-e", code], {
+        cwd: REPO,
+        encoding: "utf8",
+        timeout: 30_000,
+      })
       expect(r.status, r.stderr).toBe(0)
       const out = JSON.parse(r.stdout) as {
         subreaper: boolean
@@ -130,5 +133,7 @@ describe("descendant sweep (X5 X6)", () => {
       expect(out.after).toEqual([])
       expect(out.left).toBe(0)
     },
+    // A Bun start-up, a 200 ms settle and a sweep bounded at 3 s.
+    30_000,
   )
 })

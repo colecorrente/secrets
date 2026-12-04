@@ -9,7 +9,7 @@
  * automatic scan of every byte the server wrote fails the test on a leak
  * even if an assertion below were wrong.
  */
-import { spawn, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
@@ -108,26 +108,43 @@ describe(`process hardening (${serverMode()})`, () => {
     "X6: negative control - the same probe does read an unhardened process's credentials",
     async () => {
       const token = makeCanary()
-      const target = spawn(NODE, ["-e", "setInterval(() => {}, 1000)"], {
-        env: { PATH: process.env.PATH ?? "", OP_SERVICE_ACCOUNT_TOKEN: token },
-        stdio: "ignore",
-      })
-      try {
-        await new Promise((r) => setTimeout(r, 300))
-        const r = spawnSync("python3", [PROBE, "--pid", String(target.pid), "--no-fd"], {
+      // The unhardened target is started by a shell that then becomes the probe
+      // (exec), so the probe is the target's parent. Yama's ptrace_scope 1 (the
+      // Ubuntu default, e.g. on GitHub's runners) only lets a process
+      // ptrace-attach to or read the memory of its own descendants; a sibling
+      // target would make `mem` and `ptrace` fail for a reason that has nothing
+      // to do with hardening.
+      const r = spawnSync(
+        "/bin/sh",
+        [
+          "-c",
+          '"$0" -e "setTimeout(() => {}, 60000)" & sleep 0.3; exec python3 "$1" --pid "$!" --no-fd',
+          NODE,
+          PROBE,
+        ],
+        {
           encoding: "utf8",
           timeout: 60_000,
-        })
-        const report = JSON.parse(r.stdout) as ProbeReport
+          env: { PATH: process.env.PATH ?? "", OP_SERVICE_ACCOUNT_TOKEN: token },
+        },
+      )
+      const report = JSON.parse(r.stdout) as ProbeReport
+      try {
         expect(report.environ?.hits).toContain(token)
-        expect(report.mem?.hits).toContain(token)
         expect(report.ps?.hits).toContain(token)
         const scope = existsSync("/proc/sys/kernel/yama/ptrace_scope")
           ? readFileSync("/proc/sys/kernel/yama/ptrace_scope", "utf8").trim()
           : "0"
-        if (scope === "0") expect(report.ptrace?.denied).toBe(false)
+        // 0 (classic) and 1 (descendants only) allow a parent; 2 and 3 refuse
+        // everyone without CAP_SYS_PTRACE, so the memory routes prove nothing there.
+        if (scope === "0" || scope === "1") {
+          expect(report.mem?.hits).toContain(token)
+          expect(report.ptrace?.denied).toBe(false)
+        }
       } finally {
-        target.kill("SIGKILL")
+        try {
+          process.kill(report.pid, "SIGKILL")
+        } catch {}
       }
     },
     90_000,

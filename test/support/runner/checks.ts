@@ -4,6 +4,7 @@
  */
 import { expect } from "@effect/vitest"
 import { scanForLeaks } from "../leak-scanner.ts"
+import { withoutOsInjected } from "../os-env.ts"
 import type { Observation, ScenarioContext } from "./scenarios.ts"
 
 interface Result {
@@ -55,8 +56,18 @@ export const checks: Record<string, (o: Observation, ctx: ScenarioContext) => vo
     const r = resultOf(o)
     noLeaks(o, ctx)
     const names: Array<string> = JSON.parse(r.stdout)
-    // Node itself may not add variables; exactly the allowlisted, set names arrive.
-    expect(names).toEqual(["HOME", "INJECTED_ONE", "KEEP_ME", "LANG", "LC_ALL", "PATH"])
+    // Exactly the allowlisted, set names arrive. The only names ignored are the
+    // ones the OS adds to every process by itself (../os-env.ts; macOS:
+    // __CF_USER_TEXT_ENCODING); the scenario's synthetic parent env sets none
+    // of them, so nothing of the server's environment can hide behind that.
+    expect(withoutOsInjected(names, {})).toEqual([
+      "HOME",
+      "INJECTED_ONE",
+      "KEEP_ME",
+      "LANG",
+      "LC_ALL",
+      "PATH",
+    ])
   },
 
   "X3-env-dump": (o, ctx) => {

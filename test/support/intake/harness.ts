@@ -10,7 +10,7 @@ import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { Redacted } from "effect"
 import { type ProofPurpose, type ProofResult, prove } from "../../../src/intake/proof.ts"
-import { bunExecutable } from "../e2e/harness.ts"
+import { bunExecutable } from "../bun.ts"
 import type { SinkMode, StoredDigest } from "./fakes.ts"
 
 export type Runtime = "node" | "bun"

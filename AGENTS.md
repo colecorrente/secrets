@@ -432,8 +432,16 @@ bun run test:release     # test/release/ (install.sh, release tooling)
 bun run verify       # frozen install, then all of the above, red team last
 ```
 
-Bun is expected at `~/.bun/bin/bun` or on PATH (`SECRETS_E2E_BUN` overrides
-it for the e2e harness).
+Tests that launch Bun (the source server, the Bun runner checks, the real
+`flock`/subreaper probes, the intake launcher) find it only through
+`bunExecutable()` in `test/support/bun.ts`: `SECRETS_E2E_BUN`, then the first
+executable `bun` on PATH (CI installs the pinned Bun into `$RUNNER_TEMP/bun`),
+then `~/.bun/bin/bun`; none of them is a thrown error naming what was tried.
+Never hardcode a Bun path in a test or support file.
+
+Exact environment-name checks of a child (X3/X7) ignore only the names the
+OS adds to every process by itself, listed per platform in
+`test/support/os-env.ts` (macOS: `__CF_USER_TEXT_ENCODING`; Linux: none).
 
 ## Effect notes (4.2, verified)
 
