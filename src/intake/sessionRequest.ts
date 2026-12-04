@@ -1,0 +1,94 @@
+/**
+ * What `IntakeSessions.create` accepts, and its own check of it (I1, I6, S5,
+ * P2). Pure: no state, no I/O.
+ *
+ * The MCP tool parses the agent's arguments first (`src/mcp/intake/args.ts`)
+ * with model-facing messages. This second check is deliberate: the types are
+ * branded, but a cast is one keystroke away, and the port must hold for any
+ * caller. Both use the limits from `src/domain/limits.ts`, so they agree on
+ * every bound.
+ */
+import { Duration, Result } from "effect"
+import {
+  INTAKE_TTL_DEFAULT_SECONDS,
+  INTAKE_TTL_MAX_SECONDS,
+  INTAKE_TTL_MIN_SECONDS,
+  MAX_FIELDS,
+  MAX_REASON_LENGTH,
+  MAX_REMOVED_FIELDS,
+} from "../domain/limits.ts"
+import {
+  FIELD_NAME_PATTERN,
+  type FieldName,
+  SECRET_NAME_PATTERN,
+  type SecretName,
+} from "../domain/names.ts"
+import { InvalidIntakeRequest } from "./errors.ts"
+
+export const DEFAULT_TTL = Duration.seconds(INTAKE_TTL_DEFAULT_SECONDS)
+export const MIN_TTL = Duration.seconds(INTAKE_TTL_MIN_SECONDS)
+export const MAX_TTL = Duration.seconds(INTAKE_TTL_MAX_SECONDS)
+
+export interface IntakeRequest {
+  readonly name: SecretName
+  /**
+   * 1 to 16 distinct field names. Names only: whether a field is sensitive is
+   * the user's choice in the form, never the agent's (S5).
+   */
+  readonly fields: ReadonlyArray<FieldName>
+  /** Agent-supplied and hostile. Stored as is; the page must render it as text only. */
+  readonly reason: string
+  /**
+   * I6: `true` only when the user explicitly approved overwriting an existing
+   * secret of this name. Defaults to `false`, in which case an existing secret
+   * ends the session with outcome `exists`.
+   */
+  readonly overwrite?: boolean | undefined
+  /**
+   * I6, overwrite only: the existing item's other fields as far as its
+   * metadata knows them (the overwrite removes them). Shown in the form.
+   */
+  readonly removedFields?: ReadonlyArray<FieldName> | undefined
+  /** Default 10 minutes; must be between 1 second and 30 minutes. */
+  readonly ttl?: Duration.Input | undefined
+}
+
+/** The first problem with a request's name, fields, removed fields and reason, if any. */
+export const checkRequest = (request: IntakeRequest): InvalidIntakeRequest | undefined => {
+  const fail = (reason: InvalidIntakeRequest["reason"]) => new InvalidIntakeRequest({ reason })
+  if (typeof request.name !== "string" || !SECRET_NAME_PATTERN.test(request.name)) {
+    return fail("invalid-name")
+  }
+  if (!Array.isArray(request.fields)) return fail("invalid-field-name")
+  if (request.fields.length === 0) return fail("no-fields")
+  for (const field of request.fields) {
+    if (typeof field !== "string" || !FIELD_NAME_PATTERN.test(field)) {
+      return fail("invalid-field-name")
+    }
+  }
+  if (request.fields.length > MAX_FIELDS) return fail("too-many-fields")
+  if (new Set(request.fields).size !== request.fields.length) return fail("duplicate-field")
+  const removed: unknown = request.removedFields ?? []
+  if (
+    !Array.isArray(removed) ||
+    removed.length > MAX_REMOVED_FIELDS ||
+    removed.some((f) => typeof f !== "string" || !FIELD_NAME_PATTERN.test(f)) ||
+    new Set(removed).size !== removed.length
+  ) {
+    return fail("invalid-field-name")
+  }
+  if (typeof request.reason !== "string") return fail("reason-not-text")
+  if (request.reason.length > MAX_REASON_LENGTH) return fail("reason-too-long")
+  return undefined
+}
+
+/** The session lifetime: the request's `ttl` (default 10 minutes), within 1 s..30 min (I1). */
+export const resolveTtl = (
+  request: IntakeRequest,
+): Result.Result<Duration.Duration, InvalidIntakeRequest> => {
+  const ttl = Duration.fromInputUnsafe(request.ttl ?? DEFAULT_TTL)
+  if (Duration.isLessThan(ttl, MIN_TTL) || Duration.isGreaterThan(ttl, MAX_TTL)) {
+    return Result.fail(new InvalidIntakeRequest({ reason: "ttl-out-of-range" }))
+  }
+  return Result.succeed(ttl)
+}

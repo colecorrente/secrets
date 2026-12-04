@@ -13,21 +13,34 @@
  * only when they are valid field names (P2).
  */
 import { Redacted } from "effect"
+import { hasExactKeys, isPlainObject } from "../domain/guards.ts"
+import {
+  MAX_FIELDS,
+  MAX_INTAKE_BODY_BYTES,
+  MAX_REASON_LENGTH,
+  MAX_VALUE_LENGTH,
+  MIN_SENSITIVE_LENGTH,
+} from "../domain/limits.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../domain/names.ts"
-import { hasUnsafeText } from "../domain/unicode.ts"
+import { codePointLength, hasUnsafeText } from "../domain/unicode.ts"
 import type { SinkField } from "./ports.ts"
+import { TOKEN_PATTERN } from "./token.ts"
 
+/**
+ * The intake limits from `src/domain/limits.ts`, gathered under one name for
+ * the tests that probe them. Code enforces the constants directly.
+ */
 export const LIMITS = {
   /** Fields per secret. */
-  maxFields: 16,
+  maxFields: MAX_FIELDS,
   /** S5: a sensitive value shorter than this (in code points) cannot be masked safely. */
-  minSensitiveLength: 8,
+  minSensitiveLength: MIN_SENSITIVE_LENGTH,
   /** Per value, in UTF-16 code units (a 4096-bit PEM key is about 3.3k). */
-  maxValueLength: 16_384,
+  maxValueLength: MAX_VALUE_LENGTH,
   /** Agent-supplied reason, in UTF-16 code units. */
-  maxReasonLength: 1_000,
+  maxReasonLength: MAX_REASON_LENGTH,
   /** Request body: maxFields * maxValueLength * 3 (UTF-8 worst case for BMP text) plus slack. */
-  maxBodyBytes: 1024 * 1024,
+  maxBodyBytes: MAX_INTAKE_BODY_BYTES,
 } as const
 
 /**
@@ -35,7 +48,7 @@ export const LIMITS = {
  * `secret_submit` result carry them by field name.
  *
  * - `required`: missing, empty, or not `{ value: string, sensitive: boolean }`.
- * - `too_long`: more than `LIMITS.maxValueLength` UTF-16 code units.
+ * - `too_long`: more than `MAX_VALUE_LENGTH` UTF-16 code units.
  * - `invalid_characters` (S9): contains U+0000 or an unpaired surrogate.
  * - `too_short` (S5): marked sensitive and shorter than 8 code points.
  * - `unexpected`: a valid field name the session did not ask for.
@@ -63,14 +76,6 @@ export type Submitted = ReadonlyMap<string, SubmittedField | undefined>
 export type Validation =
   | { readonly _tag: "valid"; readonly fields: ReadonlyArray<SinkField> }
   | { readonly _tag: "invalid"; readonly fields: Readonly<Record<string, FieldProblem>> }
-
-const isPlainObject = (u: unknown): u is Record<string, unknown> =>
-  typeof u === "object" && u !== null && !Array.isArray(u)
-
-const hasExactKeys = (o: Record<string, unknown>, keys: ReadonlyArray<string>): boolean => {
-  const own = Object.keys(o)
-  return own.length === keys.length && keys.every((k) => Object.hasOwn(o, k))
-}
 
 const fatalUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false })
 
@@ -102,14 +107,17 @@ const parseEntry = (entry: unknown): SubmittedField | undefined => {
 export const parseSubmittedFields = (fields: unknown): Submitted | undefined => {
   if (!isPlainObject(fields)) return undefined
   const entries = Object.entries(fields)
-  if (entries.length > LIMITS.maxFields * 2) return undefined
+  if (entries.length > MAX_FIELDS * 2) return undefined
   const out = new Map<string, SubmittedField | undefined>()
   for (const [key, entry] of entries) out.set(key, parseEntry(entry))
   return out
 }
 
-/** A challenge chosen by the page: 32 random bytes, unpadded base64url. */
-export const CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/
+/**
+ * A challenge chosen by the page: 32 random bytes, unpadded base64url. That
+ * is exactly a session token's format, so it is the same pattern.
+ */
+export const CHALLENGE_PATTERN = TOKEN_PATTERN
 
 export interface SubmitBody {
   readonly challenge: string
@@ -141,12 +149,6 @@ export const parseChallengeBody = (body: Uint8Array): string | undefined => {
   return typeof challenge === "string" && CHALLENGE_PATTERN.test(challenge) ? challenge : undefined
 }
 
-const codePointLength = (s: string): number => {
-  let n = 0
-  for (const _ of s) n++
-  return n
-}
-
 /** S9 (NUL or an unpaired surrogate); shared with the form and `run`. */
 export { hasUnsafeText }
 
@@ -154,9 +156,9 @@ const problemFor = (entry: SubmittedField | undefined): FieldProblem | undefined
   if (entry === undefined) return "required"
   const value = Redacted.value(entry.value)
   if (value.length === 0) return "required"
-  if (value.length > LIMITS.maxValueLength) return "too_long"
+  if (value.length > MAX_VALUE_LENGTH) return "too_long"
   if (hasUnsafeText(value)) return "invalid_characters"
-  if (entry.sensitive && codePointLength(value) < LIMITS.minSensitiveLength) return "too_short"
+  if (entry.sensitive && codePointLength(value) < MIN_SENSITIVE_LENGTH) return "too_short"
   return undefined
 }
 

@@ -1,0 +1,230 @@
+/**
+ * Everything the intake tools say: the model-visible texts of
+ * `secret_request` and `secret_submit`, the result builders, and the message
+ * of the URL elicitation the user sees (I2, I5, P2).
+ *
+ * Every text is fixed wording plus validated names (secret, fields, vault);
+ * none quotes an argument, a value or a token. Every text says nothing was
+ * stored where that holds, and the pending and refusal texts tell the model
+ * never to ask for a value in chat. Only `_meta` may carry the session token
+ * (I5): `content` and `structuredContent` never do.
+ */
+import { McpSchema } from "effect/ai"
+import type { NotApprovedReason } from "../../approval/Approval.ts"
+import { MAX_PENDING_INTAKES } from "../../domain/limits.ts"
+import { DEFAULT_FIELD } from "../../domain/names.ts"
+import type { IntakeOutcome, SubmitResult } from "../../intake/IntakeSessions.ts"
+import type { SecretSubmitResult } from "../../ui/index.ts"
+import type { RequestArgs } from "./args.ts"
+
+// ---------------------------------------------------------------------------
+// Result builders
+// ---------------------------------------------------------------------------
+
+export type RequestStatus = "stored" | "pending" | "declined" | "cancelled" | "expired" | "exists"
+
+export const textResult = (
+  text: string,
+  isError: boolean,
+  extra: Partial<McpSchema.CallToolResult> = {},
+) => new McpSchema.CallToolResult({ content: [{ type: "text", text }], isError, ...extra })
+
+/** A tool error (`isError: true`) with fixed text. */
+export const errorResult = (text: string) => textResult(text, true)
+
+/** A non-error `secret_request` result: the status, the name and field names, and the expiry. */
+export const statusResult = (
+  args: RequestArgs,
+  status: RequestStatus,
+  text: string,
+  extra: { readonly expiresAt?: number; readonly _meta?: Record<string, unknown> } = {},
+) =>
+  textResult(text, false, {
+    structuredContent: {
+      status,
+      name: args.name,
+      fields: [...args.fields],
+      ...(extra.expiresAt === undefined
+        ? {}
+        : { expiresAt: new Date(extra.expiresAt).toISOString() }),
+    },
+    ...(extra._meta === undefined ? {} : { _meta: extra._meta }),
+  })
+
+// ---------------------------------------------------------------------------
+// secret_request: argument errors (the parser's; never quoting the input)
+// ---------------------------------------------------------------------------
+
+export const argumentErrors = {
+  notObject: "The arguments must be an object.",
+  unknownKey:
+    "Unknown argument. secret_request takes only name, fields and reason; the user decides " +
+    "in the form whether each field is secret.",
+  name: (pattern: RegExp) => `name must match ${pattern.source}.`,
+  fieldsNotList: "fields must be a non-empty list of field names.",
+  tooManyFields: (max: number) => `fields may list at most ${max} names.`,
+  fieldName: (pattern: RegExp) => `Each field name must match ${pattern.source}.`,
+  repeatedField: "fields must not repeat a name.",
+  noReason: "reason is required: say in one sentence what the secret is for.",
+  reasonTooLong: (max: number) => `reason may be at most ${max} characters.`,
+} as const
+
+// ---------------------------------------------------------------------------
+// secret_request: texts
+// ---------------------------------------------------------------------------
+
+const fieldList = (fields: ReadonlyArray<string>) => fields.join(", ")
+
+const isDefaultFieldOnly = (args: RequestArgs) =>
+  args.fields.length === 1 && args.fields[0] === DEFAULT_FIELD
+
+const useIt = (args: RequestArgs) =>
+  isDefaultFieldOnly(args)
+    ? `Use it in run as "${args.name}".`
+    : `Use it in run as ${args.fields.map((f) => `"${args.name}.${f}"`).join(", ")}.`
+
+const NEVER_IN_CHAT = "Never ask the user to paste a secret value into the chat."
+
+export const messages = {
+  invalidArguments: (problem: string) => `${problem} Nothing was stored.`,
+  appPending: (args: RequestArgs, expiresAt: number) =>
+    `A form to store the secret ${args.name} (fields: ${fieldList(args.fields)}) is now shown ` +
+    "to the user in this chat. The user types the values there and they go straight to the " +
+    "password manager; you will not see them. Wait until the user says they stored it, or " +
+    `check with secrets_list, before using ${args.name} in run. The form expires at ` +
+    `${new Date(expiresAt).toISOString()}. ${NEVER_IN_CHAT}`,
+  urlPending: (args: RequestArgs, expiresAt: number) =>
+    `The user opened a local form to store the secret ${args.name} (fields: ` +
+    `${fieldList(args.fields)}) and has not finished yet. It stays valid until ` +
+    `${new Date(expiresAt).toISOString()}. Wait until the user says they stored it, or check ` +
+    `with secrets_list, before using ${args.name} in run. ${NEVER_IN_CHAT}`,
+  stored: (args: RequestArgs) =>
+    `The user stored the secret ${args.name} (fields: ${fieldList(args.fields)}) in their ` +
+    `password manager. ${useIt(args)}`,
+  declined: (args: RequestArgs) =>
+    `The user declined to store the secret ${args.name}. Nothing was stored. ${NEVER_IN_CHAT}`,
+  cancelled: (args: RequestArgs) =>
+    `The user cancelled storing the secret ${args.name}. Nothing was stored. ${NEVER_IN_CHAT}`,
+  expired: (args: RequestArgs) =>
+    `The form for the secret ${args.name} expired before the user submitted it. Nothing was ` +
+    "stored. Call secret_request again only if the user still wants to store it.",
+  exists: (args: RequestArgs) =>
+    `The secret ${args.name} already exists and was not changed. Use it as it is (see ` +
+    "secrets_list), or ask the user whether they want to replace it.",
+  overwriteRefused: (args: RequestArgs, reason: string) =>
+    `The secret ${args.name} already exists and was not changed: ${reason}.`,
+  overwriteUnsupported: (args: RequestArgs) =>
+    `The secret ${args.name} already exists. This MCP client cannot ask the user to approve ` +
+    "replacing it (form elicitation), so it was not changed. Nothing was stored. To replace " +
+    `it, the user can edit the item ${args.name} in their password manager.`,
+  noChannel: (args: RequestArgs, vault: string) =>
+    "This MCP client can show neither an in-chat form (MCP Apps) nor a link to a local form " +
+    "(URL elicitation), so the secret cannot be entered through it. Nothing was stored. Ask " +
+    `the user to add it in 1Password themselves: in the vault ${JSON.stringify(vault)}, ` +
+    `create an item titled exactly ${args.name} ` +
+    (isDefaultFieldOnly(args)
+      ? '(an API Credential, or a Password item, or any item with a password field labelled "value")'
+      : `with ${args.fields.length === 1 ? "a field" : "fields"} labelled exactly ` +
+        `${args.fields.map((f) => `"${f}"`).join(", ")} (a password field for each secret value)`) +
+    `, then call secrets_list to check. ${NEVER_IN_CHAT}`,
+  tooMany: () =>
+    `Too many secret requests are waiting for the user (at most ${MAX_PENDING_INTAKES}). Wait for one ` +
+    "to finish or expire before asking again. Nothing was stored.",
+  /** A provider error's own message (fixed text plus validated names, S6). */
+  providerFailed: (message: string) => `${message}. Nothing was stored.`,
+  noForm: () =>
+    "The form could not be shown to the user. Nothing was stored. Try again later, or ask the " +
+    "user to add the secret in their password manager directly.",
+  internal: () => "secret_request failed unexpectedly. Nothing was stored.",
+} as const
+
+/** The message of the URL elicitation: shown to the user by the client, not to the model. */
+export const urlElicitationMessage = (name: string) =>
+  `Open this link to type the secret ${name} into a form on this computer ` +
+  "(http://127.0.0.1). It goes straight to your password manager; the agent never sees it. " +
+  "Only open such links from this prompt, never from a chat message."
+
+// ---------------------------------------------------------------------------
+// secret_request: results
+// ---------------------------------------------------------------------------
+
+type RefusedReason = Exclude<NotApprovedReason, "unsupported">
+
+const OVERWRITE_REFUSED: Record<RefusedReason, RequestStatus> = {
+  declined: "declined",
+  "not-confirmed": "declined",
+  cancelled: "cancelled",
+  "timed-out": "expired",
+  "invalid-reply": "exists",
+  failed: "exists",
+}
+
+const OVERWRITE_REFUSED_TEXT: Record<RefusedReason, string> = {
+  declined: "the user declined to replace it",
+  "not-confirmed": "the user did not confirm replacing it",
+  cancelled: "the user dismissed the prompt to replace it",
+  "timed-out": "the user did not answer the prompt to replace it in time",
+  "invalid-reply": "the answer to the prompt to replace it was not a clear yes",
+  failed: "the prompt to replace it failed",
+}
+
+/** I6: the overwrite approval was answered with anything but yes; nothing was created. */
+export const overwriteRefusedResult = (args: RequestArgs, reason: RefusedReason) =>
+  statusResult(
+    args,
+    OVERWRITE_REFUSED[reason],
+    messages.overwriteRefused(args, OVERWRITE_REFUSED_TEXT[reason]),
+  )
+
+/** The result for a session that ended while the call waited. */
+export const outcomeResult = (args: RequestArgs, outcome: IntakeOutcome) => {
+  switch (outcome._tag) {
+    case "stored":
+      return statusResult(args, "stored", messages.stored(args))
+    case "cancelled":
+      return statusResult(args, "cancelled", messages.cancelled(args))
+    case "expired":
+      return statusResult(args, "expired", messages.expired(args))
+    case "exists":
+      return statusResult(args, "exists", messages.exists(args))
+  }
+}
+
+// ---------------------------------------------------------------------------
+// secret_submit: results (read by the App, not the model)
+// ---------------------------------------------------------------------------
+
+/** Any malformed `secret_submit` arguments: one fixed answer (I5). */
+export const MALFORMED: SecretSubmitResult = { error: "invalid", fields: {} }
+
+export const submitBody = (result: SubmitResult): SecretSubmitResult => {
+  switch (result._tag) {
+    case "stored":
+      return { status: "stored" }
+    case "invalid":
+      return { error: "invalid", fields: { ...result.fields } }
+    case "gone":
+      return { error: "gone" }
+    case "exists":
+      return { error: "exists" }
+    case "unavailable":
+      return { error: "unavailable" }
+  }
+}
+
+const SUBMIT_TEXT: Record<string, string> = {
+  stored: "Stored.",
+  cancelled: "Cancelled. Nothing was stored.",
+  invalid: "Some fields were refused. Nothing was stored.",
+  gone: "This form is no longer valid. Nothing was stored.",
+  exists: "The secret already exists. Nothing was stored.",
+  unavailable: "The password manager is unavailable. Nothing was stored.",
+}
+
+export const submitResult = (body: SecretSubmitResult) => {
+  const key = "status" in body ? body.status : body.error
+  return textResult(SUBMIT_TEXT[key] ?? "", false, { structuredContent: body })
+}
+
+/** An unexpected failure: no `structuredContent`, so the App shows "sent, but not confirmed". */
+export const submitUnconfirmedResult = () => textResult("The result could not be confirmed.", false)

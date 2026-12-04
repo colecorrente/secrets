@@ -28,6 +28,10 @@
  * - Ended sessions are removed from the index immediately, so an unknown, an
  *   expired and a used token take the same path (a hash-indexed miss) and get
  *   the same answer (I5).
+ *
+ * `sessionRequest.ts` checks what `create` is given; `validate.ts` checks
+ * what a submit carries. This file is the session state machine: the
+ * public types, the entry index, and the operations on it.
  */
 import {
   Clock,
@@ -39,25 +43,26 @@ import {
   Layer,
   Option,
   Redacted,
+  Result,
   Scope,
   Semaphore,
 } from "effect"
-import {
-  FIELD_NAME_PATTERN,
-  type FieldName,
-  SECRET_NAME_PATTERN,
-  type SecretName,
-} from "../domain/names.ts"
-import { InvalidIntakeRequest, TooManyPendingIntakes } from "./errors.ts"
+import { MAX_PENDING_INTAKES } from "../domain/limits.ts"
+import type { FieldName, SecretName } from "../domain/names.ts"
+import { type InvalidIntakeRequest, TooManyPendingIntakes } from "./errors.ts"
 import { SecretSink } from "./ports.ts"
+import { checkRequest, type IntakeRequest, resolveTtl } from "./sessionRequest.ts"
 import { digestsEqual, digestToken, makePageKey, makeToken } from "./token.ts"
-import { type FieldProblem, LIMITS, type Submitted, validateSubmission } from "./validate.ts"
+import { type FieldProblem, type Submitted, validateSubmission } from "./validate.ts"
 
-export const DEFAULT_TTL = Duration.minutes(10)
-export const MIN_TTL = Duration.seconds(1)
-export const MAX_TTL = Duration.minutes(30)
+export type { IntakeRequest } from "./sessionRequest.ts"
+
 /** Pending sessions per process (I1). A user answers one request at a time. */
-export const MAX_PENDING = 8
+export const MAX_PENDING = MAX_PENDING_INTAKES
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
 
 export type IntakeOutcome =
   | { readonly _tag: "stored" }
@@ -65,30 +70,6 @@ export type IntakeOutcome =
   | { readonly _tag: "cancelled" }
   /** The secret exists and overwriting was not approved (I6). */
   | { readonly _tag: "exists" }
-
-export interface IntakeRequest {
-  readonly name: SecretName
-  /**
-   * 1 to 16 distinct field names. Names only: whether a field is sensitive is
-   * the user's choice in the form, never the agent's (S5).
-   */
-  readonly fields: ReadonlyArray<FieldName>
-  /** Agent-supplied and hostile. Stored as is; the page must render it as text only. */
-  readonly reason: string
-  /**
-   * I6: `true` only when the user explicitly approved overwriting an existing
-   * secret of this name. Defaults to `false`, in which case an existing secret
-   * ends the session with outcome `exists`.
-   */
-  readonly overwrite?: boolean | undefined
-  /**
-   * I6, overwrite only: the existing item's other fields as far as its
-   * metadata knows them (the overwrite removes them). Shown in the form.
-   */
-  readonly removedFields?: ReadonlyArray<FieldName> | undefined
-  /** Default 10 minutes; must be between 1 second and 30 minutes. */
-  readonly ttl?: Duration.Input | undefined
-}
 
 /** What the form shows. Never includes the token. */
 export interface SessionView {
@@ -147,6 +128,10 @@ export class IntakeSessions extends Context.Service<IntakeSessions, IntakeSessio
   "secrets/intake/IntakeSessions",
 ) {}
 
+// ---------------------------------------------------------------------------
+// Session state: one entry per pending session, indexed by token digest
+// ---------------------------------------------------------------------------
+
 interface Entry {
   readonly id: number
   readonly key: string
@@ -159,43 +144,14 @@ interface Entry {
   timer: Fiber.Fiber<void> | undefined
 }
 
-/** The most removed fields a session lists (I6; the form shows them all). */
-export const MAX_REMOVED_FIELDS = 64
-
-const checkRequest = (request: IntakeRequest): InvalidIntakeRequest | undefined => {
-  const fail = (reason: InvalidIntakeRequest["reason"]) => new InvalidIntakeRequest({ reason })
-  // The types are branded, but a cast is one keystroke away: re-check (P2).
-  if (typeof request.name !== "string" || !SECRET_NAME_PATTERN.test(request.name)) {
-    return fail("invalid-name")
-  }
-  if (!Array.isArray(request.fields)) return fail("invalid-field-name")
-  if (request.fields.length === 0) return fail("no-fields")
-  for (const field of request.fields) {
-    if (typeof field !== "string" || !FIELD_NAME_PATTERN.test(field)) {
-      return fail("invalid-field-name")
-    }
-  }
-  if (request.fields.length > LIMITS.maxFields) return fail("too-many-fields")
-  if (new Set(request.fields).size !== request.fields.length) return fail("duplicate-field")
-  const removed: unknown = request.removedFields ?? []
-  if (
-    !Array.isArray(removed) ||
-    removed.length > MAX_REMOVED_FIELDS ||
-    removed.some((f) => typeof f !== "string" || !FIELD_NAME_PATTERN.test(f)) ||
-    new Set(removed).size !== removed.length
-  ) {
-    return fail("invalid-field-name")
-  }
-  if (typeof request.reason !== "string") return fail("reason-not-text")
-  if (request.reason.length > LIMITS.maxReasonLength) return fail("reason-too-long")
-  return undefined
-}
-
 export const make = Effect.gen(function* () {
   const sink = yield* SecretSink
   const scope = yield* Effect.scope
+  /** Pending sessions by token digest (hex). An ended session is removed at once (I5). */
   const entries = new Map<string, Entry>()
   let nextId = 1
+
+  // --- Ending a session ------------------------------------------------------
 
   /** Ends a session. Call with `entry.lock` held (or from code that cannot race a store). */
   const finish = (entry: Entry, outcome: IntakeOutcome) =>
@@ -217,6 +173,8 @@ export const make = Effect.gen(function* () {
       }
       return ended
     })
+
+  // --- Token lookup ----------------------------------------------------------
 
   /**
    * The pending, unexpired entry for a candidate token, or none. Every
@@ -243,14 +201,15 @@ export const make = Effect.gen(function* () {
     ),
   )
 
+  // --- Operations ------------------------------------------------------------
+
   const create = (request: IntakeRequest) =>
     Effect.gen(function* () {
       const problem = checkRequest(request)
       if (problem !== undefined) return yield* problem
-      const ttl = Duration.fromInputUnsafe(request.ttl ?? DEFAULT_TTL)
-      if (Duration.isLessThan(ttl, MIN_TTL) || Duration.isGreaterThan(ttl, MAX_TTL)) {
-        return yield* new InvalidIntakeRequest({ reason: "ttl-out-of-range" })
-      }
+      const resolved = resolveTtl(request)
+      if (Result.isFailure(resolved)) return yield* resolved.failure
+      const ttl = resolved.success
       if (entries.size >= MAX_PENDING) {
         yield* Effect.logWarning("intake: refused a request (too many pending)")
         return yield* new TooManyPendingIntakes({ limit: MAX_PENDING })

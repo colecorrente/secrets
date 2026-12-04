@@ -48,14 +48,23 @@
  *
  * No response body contains a submitted value, the token, the page key, or
  * anything else from the request. Nothing here logs.
+ *
+ * Why this order: each step refuses on less information than the next, and
+ * session state is consulted last. A request that is not addressed to us
+ * (rebinding, smuggling), not on one of our paths, or not from our own
+ * origin is refused before its token is looked up, so such a request learns
+ * nothing about any session, and an unknown, ended or real token is told
+ * apart only after every header check has passed (I3, I5). The handler
+ * below calls one named function per step, in this order.
  */
 import { ByteSize, Effect, Option, Redacted } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
+import { MAX_INTAKE_BODY_BYTES } from "../domain/limits.ts"
 import type { IntakeSessionsService, SubmitResult } from "./IntakeSessions.ts"
 import type { IntakePageService } from "./ports.ts"
 import { type ProofResult, prove } from "./proof.ts"
 import { makeNonce } from "./token.ts"
-import { LIMITS, parseChallengeBody, parseSubmitBody } from "./validate.ts"
+import { parseChallengeBody, parseSubmitBody } from "./validate.ts"
 
 export interface HandlerDeps {
   readonly sessions: IntakeSessionsService
@@ -64,12 +73,14 @@ export interface HandlerDeps {
   readonly port: number
 }
 
-const PATH_PATTERN = /^\/s\/([A-Za-z0-9_-]{1,256})(?:\/(hello|cancel))?$/
+type ServerRequest = HttpServerRequest.HttpServerRequest
+type RequestHeaders = ServerRequest["headers"]
 
-/** Headers whose duplicates Node silently discards; a duplicate is refused outright. */
-const SINGLE_HEADERS = new Set(["host", "origin", "content-type", "content-length"])
+// ---------------------------------------------------------------------------
+// Responses (step 6: every one carries the security headers)
+// ---------------------------------------------------------------------------
 
-export const contentSecurityPolicy = (nonce: string): string =>
+const contentSecurityPolicy = (nonce: string): string =>
   [
     "default-src 'none'",
     `script-src 'nonce-${nonce}'`,
@@ -112,6 +123,38 @@ const GONE_PAGE = `<!doctype html>
 <title>Link no longer valid</title></head>
 <body><p>This link has expired or was already used. Return to your chat and ask again.</p></body></html>
 `
+
+const GONE_BODY = { error: "gone" }
+const MALFORMED_BODY = { error: "invalid", fields: {} }
+
+const submitStatus: Record<SubmitResult["_tag"], number> = {
+  stored: 200,
+  gone: 404,
+  invalid: 400,
+  exists: 409,
+  unavailable: 503,
+}
+
+/** The JSON body for an authenticated result, with its proof. */
+const provenBody = (result: ProofResult, proof: string): unknown => {
+  switch (result._tag) {
+    case "ready":
+    case "stored":
+    case "cancelled":
+      return { status: result._tag, proof }
+    case "invalid":
+      return { error: "invalid", fields: result.fields, proof }
+    default:
+      return { error: result._tag, proof }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Step 1: request line and Host
+// ---------------------------------------------------------------------------
+
+/** Headers whose duplicates Node silently discards; a duplicate is refused outright. */
+const SINGLE_HEADERS = new Set(["host", "origin", "content-type", "content-length"])
 
 type RawFacts =
   | {
@@ -168,12 +211,10 @@ const rawFacts = (source: object): RawFacts | undefined => {
   return undefined
 }
 
-/** Step 1: is this request addressed to us, by origin-form target and exact Host? */
-const addressedToUs = (
-  request: HttpServerRequest.HttpServerRequest,
-  facts: RawFacts,
-  host: string,
-): boolean => {
+/** Is this request addressed to us, by origin-form target and exact Host? */
+const addressedToUs = (request: ServerRequest, host: string): boolean => {
+  const facts = rawFacts(request.source)
+  if (facts === undefined) return false
   if (request.headers.host !== host) return false
   if (facts.kind === "node") {
     return (
@@ -198,35 +239,60 @@ const addressedToUs = (
   )
 }
 
-const isBodyTooLarge = (error: unknown): boolean => {
-  const reason = (error as { reason?: { reason?: unknown } } | undefined)?.reason
-  return reason?.reason === "BodyTooLarge"
+// ---------------------------------------------------------------------------
+// Step 2: path
+// ---------------------------------------------------------------------------
+
+const PATH_PATTERN = /^\/s\/([A-Za-z0-9_-]{1,256})(?:\/(hello|cancel))?$/
+
+interface Route {
+  readonly token: string
+  /** `undefined` for the page itself (`/s/<token>`). */
+  readonly action: "hello" | "cancel" | undefined
 }
 
-const submitStatus: Record<SubmitResult["_tag"], number> = {
-  stored: 200,
-  gone: 404,
-  invalid: 400,
-  exists: 409,
-  unavailable: 503,
+/** One of our three paths, or `undefined`. */
+const matchPath = (url: string): Route | undefined => {
+  const match = PATH_PATTERN.exec(url)
+  const token = match?.[1]
+  if (token === undefined) return undefined
+  return { token, action: match?.[2] as "hello" | "cancel" | undefined }
 }
 
-const GONE_BODY = { error: "gone" }
-const MALFORMED_BODY = { error: "invalid", fields: {} }
+// ---------------------------------------------------------------------------
+// Step 3: method
+// ---------------------------------------------------------------------------
 
-/** The JSON body for an authenticated result, with its proof. */
-const provenBody = (result: ProofResult, proof: string): unknown => {
-  switch (result._tag) {
-    case "ready":
-    case "stored":
-    case "cancelled":
-      return { status: result._tag, proof }
-    case "invalid":
-      return { error: "invalid", fields: result.fields, proof }
-    default:
-      return { error: result._tag, proof }
+type Operation = "page" | "submit" | "hello" | "cancel"
+
+/** What the request asks for, or the `Allow` header of a 405. */
+const operationFor = (
+  route: Route,
+  method: string,
+): { readonly operation: Operation } | { readonly allow: string } => {
+  if (route.action !== undefined) {
+    return method === "POST" ? { operation: route.action } : { allow: "POST" }
   }
+  if (method === "GET") return { operation: "page" }
+  if (method === "POST") return { operation: "submit" }
+  return { allow: "GET, POST" }
 }
+
+// ---------------------------------------------------------------------------
+// Step 4: GET is a top-level navigation
+// ---------------------------------------------------------------------------
+
+/** Whether a GET's headers are those of a top-level navigation not from another origin. */
+const isNavigation = (h: RequestHeaders, origin: string): boolean => {
+  if (h.origin !== undefined && h.origin !== origin) return false
+  if (h["sec-fetch-mode"] !== undefined && h["sec-fetch-mode"] !== "navigate") return false
+  if (h["sec-fetch-dest"] !== undefined && h["sec-fetch-dest"] !== "document") return false
+  return true
+}
+
+// ---------------------------------------------------------------------------
+// Step 5: POST is same-origin JSON with a bounded body
+// ---------------------------------------------------------------------------
 
 const isJsonContentType = (value: string | undefined): boolean => {
   if (value === undefined) return false
@@ -234,21 +300,46 @@ const isJsonContentType = (value: string | undefined): boolean => {
   return type.trim().toLowerCase() === "application/json"
 }
 
+/** The refusal status for a POST's headers (origin, fetch metadata, type, declared length), if any. */
+const postHeadersRefusal = (h: RequestHeaders, origin: string): number | undefined => {
+  if (h.origin !== origin) return 403
+  if (h["sec-fetch-site"] !== undefined && h["sec-fetch-site"] !== "same-origin") return 403
+  if (!isJsonContentType(h["content-type"])) return 415
+  const declared = h["content-length"]
+  if (declared !== undefined) {
+    if (!/^\d{1,10}$/.test(declared)) return 400
+    if (Number(declared) > MAX_INTAKE_BODY_BYTES) return 413
+  }
+  return undefined
+}
+
+const isBodyTooLarge = (error: unknown): boolean => {
+  const reason = (error as { reason?: { reason?: unknown } } | undefined)?.reason
+  return reason?.reason === "BodyTooLarge"
+}
+
+/** The body, read up to the limit; the refusal status if it is larger or unreadable. */
+const readBoundedBody = (request: ServerRequest) =>
+  request.arrayBuffer.pipe(
+    Effect.map((buffer) => ({ ok: true as const, bytes: new Uint8Array(buffer) })),
+    Effect.catch((error) =>
+      Effect.succeed({ ok: false as const, status: isBodyTooLarge(error) ? 413 : 400 }),
+    ),
+    Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.bytes(MAX_INTAKE_BODY_BYTES)),
+  )
+
+// ---------------------------------------------------------------------------
+// The handler
+// ---------------------------------------------------------------------------
+
 /** The request handler. Never fails: any unexpected cause becomes a bare 500. */
 export const makeHandler = (deps: HandlerDeps) => {
   const host = `127.0.0.1:${deps.port}`
   const origin = `http://${host}`
 
-  const handleGet = (nonce: string, request: HttpServerRequest.HttpServerRequest, token: string) =>
+  /** GET `/s/<t>`: the page (embedding the page key, I10), or the gone page. */
+  const servePage = (nonce: string, token: string) =>
     Effect.gen(function* () {
-      const h = request.headers
-      if (h.origin !== undefined && h.origin !== origin) return empty(nonce, 403)
-      if (h["sec-fetch-mode"] !== undefined && h["sec-fetch-mode"] !== "navigate") {
-        return empty(nonce, 403)
-      }
-      if (h["sec-fetch-dest"] !== undefined && h["sec-fetch-dest"] !== "document") {
-        return empty(nonce, 403)
-      }
       const view = yield* deps.sessions.view(token)
       if (Option.isNone(view)) return html(nonce, 404, GONE_PAGE)
       const v = view.value
@@ -265,53 +356,29 @@ export const makeHandler = (deps: HandlerDeps) => {
       return html(nonce, 200, body)
     })
 
-  /** Steps shared by every POST: origin, fetch metadata, content type, bounded body. */
-  const readPostBody = (nonce: string, request: HttpServerRequest.HttpServerRequest) =>
+  /** POST `/s/<t>`: validate and store, with a proof of the result. */
+  const answerSubmit = (nonce: string, token: string, bytes: Uint8Array) =>
     Effect.gen(function* () {
-      const h = request.headers
-      const refuse = (status: number) => ({ ok: false as const, response: empty(nonce, status) })
-      if (h.origin !== origin) return refuse(403)
-      if (h["sec-fetch-site"] !== undefined && h["sec-fetch-site"] !== "same-origin") {
-        return refuse(403)
-      }
-      if (!isJsonContentType(h["content-type"])) return refuse(415)
-      const declared = h["content-length"]
-      if (declared !== undefined) {
-        if (!/^\d{1,10}$/.test(declared)) return refuse(400)
-        if (Number(declared) > LIMITS.maxBodyBytes) return refuse(413)
-      }
-      const body = yield* request.arrayBuffer.pipe(
-        Effect.map((buffer) => ({ ok: true as const, bytes: new Uint8Array(buffer) })),
-        Effect.catch((error) =>
-          Effect.succeed({ ok: false as const, tooLarge: isBodyTooLarge(error) }),
-        ),
-        Effect.provideService(HttpServerRequest.MaxBodySize, ByteSize.bytes(LIMITS.maxBodyBytes)),
-      )
-      if (!body.ok) return refuse(body.tooLarge ? 413 : 400)
-      return { ok: true as const, bytes: body.bytes }
+      const parsed = parseSubmitBody(bytes)
+      if (parsed === undefined) return json(nonce, 400, MALFORMED_BODY)
+      // The key is read before the submit: a successful store ends the session.
+      const view = yield* deps.sessions.view(token)
+      if (Option.isNone(view)) return json(nonce, 404, GONE_BODY)
+      const result = yield* deps.sessions.submit(token, parsed.fields)
+      if (result._tag === "gone") return json(nonce, 404, GONE_BODY)
+      const proof = prove(view.value.pageKey, "submit", parsed.challenge, result)
+      return json(nonce, submitStatus[result._tag], provenBody(result, proof))
     })
 
-  const handlePost = (
+  /** POST `/s/<t>/hello` or `/s/<t>/cancel`: answer a challenge, with a proof. */
+  const answerChallenge = (
     nonce: string,
-    request: HttpServerRequest.HttpServerRequest,
     token: string,
-    action: "submit" | "hello" | "cancel",
+    bytes: Uint8Array,
+    action: "hello" | "cancel",
   ) =>
     Effect.gen(function* () {
-      const read = yield* readPostBody(nonce, request)
-      if (!read.ok) return read.response
-      if (action === "submit") {
-        const parsed = parseSubmitBody(read.bytes)
-        if (parsed === undefined) return json(nonce, 400, MALFORMED_BODY)
-        // The key is read before the submit: a successful store ends the session.
-        const view = yield* deps.sessions.view(token)
-        if (Option.isNone(view)) return json(nonce, 404, GONE_BODY)
-        const result = yield* deps.sessions.submit(token, parsed.fields)
-        if (result._tag === "gone") return json(nonce, 404, GONE_BODY)
-        const proof = prove(view.value.pageKey, "submit", parsed.challenge, result)
-        return json(nonce, submitStatus[result._tag], provenBody(result, proof))
-      }
-      const challenge = parseChallengeBody(read.bytes)
+      const challenge = parseChallengeBody(bytes)
       if (challenge === undefined) return json(nonce, 400, MALFORMED_BODY)
       const view = yield* deps.sessions.view(token)
       if (Option.isNone(view)) return json(nonce, 404, GONE_BODY)
@@ -336,19 +403,26 @@ export const makeHandler = (deps: HandlerDeps) => {
     const nonce = yield* makeNonce
     const request = yield* HttpServerRequest.HttpServerRequest
     return yield* Effect.gen(function* () {
-      const facts = rawFacts(request.source)
-      if (facts === undefined || !addressedToUs(request, facts, host)) return empty(nonce, 403)
-      const match = PATH_PATTERN.exec(request.url)
-      const token = match?.[1]
-      if (token === undefined) return empty(nonce, 404)
-      const action = match?.[2] as "hello" | "cancel" | undefined
-      if (action !== undefined) {
-        if (request.method === "POST") return yield* handlePost(nonce, request, token, action)
-        return empty(nonce, 405, { allow: "POST" })
+      // 1. Request line and Host.
+      if (!addressedToUs(request, host)) return empty(nonce, 403)
+      // 2. Path.
+      const route = matchPath(request.url)
+      if (route === undefined) return empty(nonce, 404)
+      // 3. Method.
+      const asked = operationFor(route, request.method)
+      if ("allow" in asked) return empty(nonce, 405, { allow: asked.allow })
+      // 4. GET: a top-level navigation.
+      if (asked.operation === "page") {
+        if (!isNavigation(request.headers, origin)) return empty(nonce, 403)
+        return yield* servePage(nonce, route.token)
       }
-      if (request.method === "GET") return yield* handleGet(nonce, request, token)
-      if (request.method === "POST") return yield* handlePost(nonce, request, token, "submit")
-      return empty(nonce, 405, { allow: "GET, POST" })
+      // 5. POST: same-origin JSON, bounded body.
+      const refusal = postHeadersRefusal(request.headers, origin)
+      if (refusal !== undefined) return empty(nonce, refusal)
+      const body = yield* readBoundedBody(request)
+      if (!body.ok) return empty(nonce, body.status)
+      if (asked.operation === "submit") return yield* answerSubmit(nonce, route.token, body.bytes)
+      return yield* answerChallenge(nonce, route.token, body.bytes, asked.operation)
     }).pipe(Effect.catchCause(() => Effect.succeed(empty(nonce, 500))))
   })
 }
