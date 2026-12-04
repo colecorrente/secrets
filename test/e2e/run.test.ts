@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { CallToolResult, ElicitResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
-import { DEFAULT_PASS_ENV } from "../../src/runner/env.ts"
+import { DEFAULT_PASS_ENV } from "../../src/domain/env.ts"
 import { makeCanary } from "../support/canary.ts"
 import {
   canaryItem,

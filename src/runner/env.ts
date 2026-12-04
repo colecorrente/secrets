@@ -20,21 +20,23 @@
  * there: X4 refuses that name before it gets this far.)
  */
 import { type Redacted, Result, Runtime, Schema } from "effect"
-import { DEFAULT_PASS_ENV, type EnvNamePattern, matchesEnvNamePattern } from "../domain/env.ts"
+import {
+  DEFAULT_PASS_ENV,
+  type EnvNamePattern,
+  isEnvVarNameSyntax,
+  matchesEnvNamePattern,
+} from "../domain/env.ts"
 import type { EnvVarName } from "../domain/names.ts"
-
-export { matchesEnvNamePattern } from "../domain/env.ts"
-/** The minimal-environment allowlist (X7); defined in `domain/env.ts` beside its prose. */
-export { DEFAULT_PASS_ENV } from "../domain/env.ts"
 
 /** Most extra names `SECRETS_PASS_ENV` may list (they are named in every prompt). */
 export const MAX_PASS_ENV = 32
 
-const PASS_ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
-
-/** A syntactically valid name for `SECRETS_PASS_ENV` (any case; at most 128 characters). */
-export const isPassEnvName = (name: unknown): name is string =>
-  typeof name === "string" && PASS_ENV_NAME.test(name) && name !== "__proto__"
+/**
+ * A syntactically valid name for `SECRETS_PASS_ENV`: X4 syntax only. The X4
+ * denylist does not apply: the list is the user's own configuration, and the
+ * prompt names every name on it.
+ */
+export const isPassEnvName: (name: unknown) => name is string = isEnvVarNameSyntax
 
 /**
  * `SECRETS_PASS_ENV` is malformed. The message never quotes an entry: a
@@ -94,9 +96,11 @@ export const parsePassEnv = (
 }
 
 /**
- * The extra names (`passEnv`, already parsed) that are set in `parent` and
- * would reach the child: not a default, not a provider credential, and not
- * replaced by an injection of the same name. Sorted; what the prompt names.
+ * The extra names (`passEnv`, already parsed by `parsePassEnv`, so their
+ * syntax is not checked again) that are set in `parent` and would reach the
+ * child: not a default, not a provider credential, and not replaced by an
+ * injection of the same name. Sorted; what the prompt names.
+ * `freezeRunRequest` filters the list again (see there).
  */
 export const presentPassEnv = (
   parent: Readonly<Record<string, string | undefined>>,
@@ -119,6 +123,7 @@ export interface EnvInjection {
   readonly value: Redacted.Redacted<string>
 }
 
+/** The child's whole environment (the numbered list at the top of this file). */
 export const buildChildEnv = (
   parent: Readonly<Record<string, string | undefined>>,
   denylist: ReadonlyArray<EnvNamePattern>,

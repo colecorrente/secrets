@@ -1,5 +1,5 @@
 /**
- * Validating and freezing a `run` request (C3, C4).
+ * Validating and freezing a `run` request (C3, C4, X4, X5, X7).
  *
  * Everything here is agent input and therefore hostile. `freezeRunRequest`
  * checks it against fixed limits and the domain types, renders the approval
@@ -11,15 +11,22 @@
  */
 
 import { Result, Schema } from "effect"
-import { type EnvNamePattern, matchesEnvNamePattern } from "../domain/env.ts"
+import { type EnvNamePattern, isEnvVarNameSyntax, matchesEnvNamePattern } from "../domain/env.ts"
+import { isPlainObject } from "../domain/guards.ts"
+import {
+  RUN_TIMEOUT_DEFAULT_SECONDS,
+  RUN_TIMEOUT_MAX_SECONDS,
+  RUN_TIMEOUT_MIN_SECONDS,
+} from "../domain/limits.ts"
 import {
   type EnvVarName,
   parseEnvVarName,
   parseSecretRef,
+  refLabel,
   type SecretRef,
 } from "../domain/names.ts"
-import { hasLoneSurrogate } from "../domain/unicode.ts"
-import { MAX_PROMPT_CHARS, refLabel, renderPrompt } from "./prompt.ts"
+import { hasLoneSurrogate, hasUnsafeText } from "../domain/unicode.ts"
+import { MAX_PROMPT_CHARS, renderPrompt } from "./prompt.ts"
 
 /** Most arguments a command may have. */
 export const MAX_ARGS = 64
@@ -29,10 +36,10 @@ export const MAX_ARG_LENGTH = 4096
 export const MAX_CWD_LENGTH = 1024
 /** Most environment variables one run may bind. */
 export const MAX_ENV = 32
-/** Timeout when the agent gives none. */
-export const DEFAULT_TIMEOUT_SECONDS = 120
-/** Longest timeout the agent may ask for. */
-export const MAX_TIMEOUT_SECONDS = 1800
+/** @deprecated Use `RUN_TIMEOUT_DEFAULT_SECONDS` (`domain/limits.ts`); kept while `mcp/run.ts` imports it. */
+export const DEFAULT_TIMEOUT_SECONDS = RUN_TIMEOUT_DEFAULT_SECONDS
+/** @deprecated Use `RUN_TIMEOUT_MAX_SECONDS` (`domain/limits.ts`); kept while `mcp/run.ts` imports it. */
+export const MAX_TIMEOUT_SECONDS = RUN_TIMEOUT_MAX_SECONDS
 
 const REASONS = {
   "invalid-command": "command must be a non-empty array of strings",
@@ -52,7 +59,7 @@ const REASONS = {
   "invalid-secret-ref":
     "a secret reference is invalid (use NAME or NAME.field; names match ^[A-Za-z][A-Za-z0-9_-]{0,63}$, fields ^[a-z][a-z0-9_]{0,31}$)",
   "invalid-cwd": `cwd must be an absolute path (starting with /) of at most ${MAX_CWD_LENGTH} characters, without NUL or unpaired surrogates`,
-  "invalid-timeout": `timeoutSeconds must be a whole number from 1 to ${MAX_TIMEOUT_SECONDS}`,
+  "invalid-timeout": `timeoutSeconds must be a whole number from ${RUN_TIMEOUT_MIN_SECONDS} to ${RUN_TIMEOUT_MAX_SECONDS}`,
   "too-large-to-display": `the request is too large to show the user in full (the approval prompt may be at most ${MAX_PROMPT_CHARS} characters); split it or shorten the arguments`,
 } as const
 
@@ -119,30 +126,25 @@ export interface FreezeOptions {
   readonly passEnv?: ReadonlyArray<string> | undefined
 }
 
-export { hasLoneSurrogate, hasUnsafeText } from "../domain/unicode.ts"
+/** @deprecated Import from `domain/unicode.ts`; kept while `mcp/run.ts` imports it from here. */
+export { hasUnsafeText } from "../domain/unicode.ts"
 
-const isPlainObject = (u: unknown): u is Record<string, unknown> =>
-  typeof u === "object" && u !== null && !Array.isArray(u)
+type Check<A> = Result.Result<A, InvalidRunInput>
 
-const checkPath = (p: unknown): p is string =>
-  typeof p === "string" &&
-  p.startsWith("/") &&
-  p.length <= MAX_CWD_LENGTH &&
-  !p.includes("\u0000") &&
-  !hasLoneSurrogate(p)
+const fail = (reason: InvalidRunInputReason): Check<never> =>
+  Result.fail(new InvalidRunInput({ reason }))
 
-export const freezeRunRequest = (
-  input: RunInput,
-  options: FreezeOptions,
-): Result.Result<FrozenRunRequest, InvalidRunInput> => {
-  const fail = (reason: InvalidRunInputReason) => Result.fail(new InvalidRunInput({ reason }))
-
-  // command: copy element by element, so later mutation of the input is moot.
-  const rawCommand = input.command
-  if (!Array.isArray(rawCommand) || rawCommand.length === 0) return fail("invalid-command")
-  if (rawCommand.length > MAX_ARGS) return fail("too-many-arguments")
+/**
+ * argv: a non-empty array of at most `MAX_ARGS` strings, each without NUL or
+ * a lone surrogate (S9: the child would see something else) and at most
+ * `MAX_ARG_LENGTH` long, and a non-empty executable. Copied element by
+ * element, so later mutation of the input is moot.
+ */
+const checkCommand = (raw: unknown): Check<readonly [string, ...Array<string>]> => {
+  if (!Array.isArray(raw) || raw.length === 0) return fail("invalid-command")
+  if (raw.length > MAX_ARGS) return fail("too-many-arguments")
   const command: Array<string> = []
-  for (const arg of rawCommand as ReadonlyArray<unknown>) {
+  for (const arg of raw as ReadonlyArray<unknown>) {
     if (typeof arg !== "string") return fail("invalid-command")
     if (arg.includes("\u0000")) return fail("argument-nul")
     if (hasLoneSurrogate(arg)) return fail("argument-invalid-unicode")
@@ -151,74 +153,116 @@ export const freezeRunRequest = (
   }
   const [executable, ...rest] = command
   if (executable === undefined || executable === "") return fail("empty-executable")
-
-  // env: names (X4, X3, case-insensitive duplicates) and references (P2).
-  const rawEnv = input.env ?? {}
-  if (!isPlainObject(rawEnv)) return fail("invalid-env")
-  const entries = Object.entries(rawEnv)
-  if (entries.length > MAX_ENV) return fail("too-many-env")
-  const env: Array<EnvBinding> = []
-  const seen = new Set<string>()
-  for (const [rawName, rawRef] of entries) {
-    // `__proto__` passes X4's pattern but is not an ordinary property name.
-    if (rawName === "__proto__") return fail("invalid-env-name")
-    const name = parseEnvVarName(rawName)
-    if (Result.isFailure(name)) {
-      return fail(
-        /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(rawName) ? "denied-env-name" : "invalid-env-name",
-      )
-    }
-    if (matchesEnvNamePattern(options.providerEnvDenylist, name.success)) {
-      return fail("provider-env-name")
-    }
-    const folded = name.success.toUpperCase()
-    if (seen.has(folded)) return fail("duplicate-env-name")
-    seen.add(folded)
-    const ref = parseSecretRef(rawRef)
-    if (Result.isFailure(ref)) return fail("invalid-secret-ref")
-    env.push(Object.freeze({ env: name.success, ref: ref.success, label: refLabel(ref.success) }))
-  }
-
-  const cwd = input.cwd ?? options.defaultCwd
-  if (!checkPath(cwd)) return fail("invalid-cwd")
-
-  const t = input.timeoutSeconds ?? DEFAULT_TIMEOUT_SECONDS
-  if (typeof t !== "number" || !Number.isInteger(t) || t < 1 || t > MAX_TIMEOUT_SECONDS) {
-    return fail("invalid-timeout")
-  }
-
-  const frozenCommand = Object.freeze([executable, ...rest]) as readonly [string, ...Array<string>]
-  const frozenEnv = Object.freeze(env)
-  const bound = new Set<string>(env.map((b) => b.env))
-  const passEnv = Object.freeze(
-    [...new Set(options.passEnv ?? [])]
-      .filter(
-        (n) =>
-          typeof n === "string" &&
-          /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(n) &&
-          n !== "__proto__" &&
-          !bound.has(n) &&
-          !matchesEnvNamePattern(options.providerEnvDenylist, n),
-      )
-      .sort(),
-  )
-  const prompt = renderPrompt({
-    command: frozenCommand,
-    cwd,
-    env: frozenEnv,
-    timeoutSeconds: t,
-    passEnv,
-  })
-  if (prompt.length > MAX_PROMPT_CHARS) return fail("too-large-to-display")
-
-  return Result.succeed(
-    Object.freeze({
-      command: frozenCommand,
-      cwd,
-      env: frozenEnv,
-      timeoutSeconds: t,
-      passEnv,
-      prompt,
-    }),
-  )
+  return Result.succeed([executable, ...rest])
 }
+
+/**
+ * One env name (X4, X3). A name that fails X4's syntax (including
+ * `__proto__`, which matches the pattern but is not an ordinary property
+ * name) is `invalid-env-name`; a well-formed name the X4 denylist refuses is
+ * `denied-env-name`.
+ */
+const checkEnvName = (
+  raw: string,
+  providerEnvDenylist: ReadonlyArray<EnvNamePattern>,
+): Check<EnvVarName> => {
+  if (!isEnvVarNameSyntax(raw)) return fail("invalid-env-name")
+  const name = parseEnvVarName(raw)
+  if (Result.isFailure(name)) return fail("denied-env-name")
+  if (matchesEnvNamePattern(providerEnvDenylist, name.success)) return fail("provider-env-name")
+  return Result.succeed(name.success)
+}
+
+/**
+ * env: a plain object of at most `MAX_ENV` bindings, each a valid name (see
+ * `checkEnvName`), unique ignoring case, bound to a valid reference (P2).
+ */
+const checkEnv = (
+  raw: unknown,
+  providerEnvDenylist: ReadonlyArray<EnvNamePattern>,
+): Check<Array<EnvBinding>> =>
+  Result.gen(function* () {
+    if (!isPlainObject(raw)) return yield* fail("invalid-env")
+    const entries = Object.entries(raw)
+    if (entries.length > MAX_ENV) return yield* fail("too-many-env")
+    const env: Array<EnvBinding> = []
+    const seen = new Set<string>()
+    for (const [rawName, rawRef] of entries) {
+      const name = yield* checkEnvName(rawName, providerEnvDenylist)
+      const folded = name.toUpperCase()
+      if (seen.has(folded)) return yield* fail("duplicate-env-name")
+      seen.add(folded)
+      const ref = parseSecretRef(rawRef)
+      if (Result.isFailure(ref)) return yield* fail("invalid-secret-ref")
+      env.push(Object.freeze({ env: name, ref: ref.success, label: refLabel(ref.success) }))
+    }
+    return env
+  })
+
+/** cwd: absolute, at most `MAX_CWD_LENGTH` long, without NUL or a lone surrogate. */
+const isValidCwd = (p: unknown): p is string =>
+  typeof p === "string" && p.startsWith("/") && p.length <= MAX_CWD_LENGTH && !hasUnsafeText(p)
+
+/** X5: whole seconds from `RUN_TIMEOUT_MIN_SECONDS` to `RUN_TIMEOUT_MAX_SECONDS`. */
+const isValidTimeout = (t: unknown): t is number =>
+  typeof t === "number" &&
+  Number.isInteger(t) &&
+  t >= RUN_TIMEOUT_MIN_SECONDS &&
+  t <= RUN_TIMEOUT_MAX_SECONDS
+
+/**
+ * X7: the pass-through names shown in the prompt and passed to the child.
+ * Defence in depth: the caller already filtered them with `presentPassEnv`
+ * (`runner/env.ts`), and they are filtered again here with the same domain
+ * helpers (name syntax, provider credentials, X3), because the frozen request
+ * is what is shown and run (C4) and must not trust its caller's list. One
+ * rule exists only here, where the bindings are known: a name bound to a
+ * secret in this request is not passed through (the secret replaces it).
+ */
+const promptPassEnv = (
+  passEnv: ReadonlyArray<string>,
+  bound: ReadonlyArray<EnvBinding>,
+  providerEnvDenylist: ReadonlyArray<EnvNamePattern>,
+): ReadonlyArray<string> => {
+  const boundNames = new Set<string>(bound.map((b) => b.env))
+  return [...new Set(passEnv)]
+    .filter(
+      (n) =>
+        isEnvVarNameSyntax(n) &&
+        !boundNames.has(n) &&
+        !matchesEnvNamePattern(providerEnvDenylist, n),
+    )
+    .sort()
+}
+
+/**
+ * Validate each part of the input (in this order: command, env, cwd,
+ * timeout), render the prompt from the validated parts, refuse it if it is
+ * too long to show in full (C3), then freeze everything into the one object
+ * that is shown and run (C4).
+ */
+export const freezeRunRequest = (
+  input: RunInput,
+  options: FreezeOptions,
+): Result.Result<FrozenRunRequest, InvalidRunInput> =>
+  Result.gen(function* () {
+    const command = yield* checkCommand(input.command)
+    const env = yield* checkEnv(input.env ?? {}, options.providerEnvDenylist)
+    const cwd = input.cwd ?? options.defaultCwd
+    if (!isValidCwd(cwd)) return yield* fail("invalid-cwd")
+    const timeoutSeconds = input.timeoutSeconds ?? RUN_TIMEOUT_DEFAULT_SECONDS
+    if (!isValidTimeout(timeoutSeconds)) return yield* fail("invalid-timeout")
+
+    const shown = {
+      command: Object.freeze(command),
+      cwd,
+      env: Object.freeze(env),
+      timeoutSeconds,
+      passEnv: Object.freeze(
+        promptPassEnv(options.passEnv ?? [], env, options.providerEnvDenylist),
+      ),
+    }
+    const prompt = renderPrompt(shown)
+    if (prompt.length > MAX_PROMPT_CHARS) return yield* fail("too-large-to-display")
+    return Object.freeze({ ...shown, prompt })
+  })

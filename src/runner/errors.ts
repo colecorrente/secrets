@@ -1,10 +1,15 @@
 /**
- * Runner errors. Every message is a fixed string plus, at most, a validated
- * label. None carries a secret value, an env dump, argv, or a platform error
- * (whose message can quote the command line).
+ * Runner errors (S3, S5, X1-X5). Every message is a fixed string plus, at
+ * most, a validated label. None carries a secret value, an env dump, argv, or
+ * a platform error (whose message can quote the command line).
  */
 import { Schema } from "effect"
-import { MAX_MASKABLE_TOTAL_BYTES, MAX_MASKABLE_VALUE_BYTES } from "../masking/Masker.ts"
+import {
+  MAX_MASKABLE_TOTAL_BYTES,
+  MAX_MASKABLE_VALUE_BYTES,
+  MIN_SENSITIVE_LENGTH,
+} from "../domain/limits.ts"
+import { LABEL_PATTERN } from "../masking/Masker.ts"
 
 const INVALID_REQUEST_REASONS = {
   "empty-command": "The command must be a non-empty list of arguments",
@@ -17,7 +22,7 @@ const INVALID_REQUEST_REASONS = {
   "invalid-env-name": "An injected environment variable name is not allowed (X4)",
   "denied-env-name": "An injected environment variable name is reserved for the provider (X3)",
   "duplicate-env-name": "The same environment variable is injected twice",
-  "invalid-label": "A secret label must match ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
+  "invalid-label": `A secret label must match ${LABEL_PATTERN.source}`,
   "nul-in-value": "A secret value contains a NUL character and cannot be passed in the environment",
   "lone-surrogate-in-value":
     "A secret value contains an unpaired UTF-16 surrogate and cannot be passed in the environment",
@@ -43,7 +48,7 @@ export class InvalidRunRequest extends Schema.TaggedError<InvalidRunRequest>()(
 
 /**
  * S5: the run is refused because a value cannot be masked: a sensitive value
- * shorter than 8 characters, a value too large to mask, or a value that
+ * shorter than `MIN_SENSITIVE_LENGTH` characters, a value too large to mask, or a value that
  * collides with the mask token.
  */
 export class UnmaskableSecret extends Schema.TaggedError<UnmaskableSecret>()("UnmaskableSecret", {
@@ -53,7 +58,7 @@ export class UnmaskableSecret extends Schema.TaggedError<UnmaskableSecret>()("Un
   override get message(): string {
     switch (this.reason) {
       case "too-short":
-        return `${this.label} is a sensitive value shorter than 8 characters; it cannot be masked, so the command was not run`
+        return `${this.label} is a sensitive value shorter than ${MIN_SENSITIVE_LENGTH} characters; it cannot be masked, so the command was not run`
       case "too-large":
         return `${this.label} is too large to mask (at most ${MAX_MASKABLE_VALUE_BYTES / 1024} KiB per value and ${MAX_MASKABLE_TOTAL_BYTES / 1024} KiB for all values of one run), so the command was not run`
       default:

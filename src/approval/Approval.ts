@@ -19,15 +19,15 @@
  * - `failed`: the request failed (a JSON-RPC error reply, a reply that does
  *   not decode, a transport failure) or anything unexpected.
  *
- * The raw reverse client is used instead of `McpServer.elicit`, which would
- * interrupt on cancel and die (with the reply quoted in a `SchemaError`) on a
- * content mismatch. Nothing the client sent is logged or kept (I8): only the
- * fixed reason leaves this module.
+ * The round trip itself is `elicit.ts`. Nothing the client sent is logged or
+ * kept (I8): only the fixed reason leaves this module.
  *
  * There is no caching (C5): every call asks.
  */
-import { Cause, Context, Duration, Effect, Exit, Layer } from "effect"
+import { Context, Duration, Effect, Layer } from "effect"
 import { McpSchema } from "effect/ai"
+import { APPROVAL_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
+import { elicit } from "./elicit.ts"
 import { APPROVE_FIELD } from "./prompt.ts"
 
 export type NotApprovedReason =
@@ -88,7 +88,7 @@ export interface ApprovalConfig {
   readonly timeout?: Duration.Input
 }
 
-export const DEFAULT_APPROVAL_TIMEOUT = Duration.minutes(10)
+export const DEFAULT_APPROVAL_TIMEOUT = Duration.seconds(APPROVAL_TIMEOUT_DEFAULT_SECONDS)
 
 /**
  * The form: one boolean the user must set. `default: false` so "accept with
@@ -121,6 +121,16 @@ export const supportsFormElicitation = (capabilities: McpSchema.ClientCapabiliti
   return modes.form !== undefined || modes.url === undefined
 }
 
+/** The form-mode elicitation that shows `prompt` with the `kind` checkbox. */
+const approvalRequest = (prompt: string, kind: ApprovalKind) =>
+  new McpSchema.ElicitRequestFormParams({
+    mode: "form",
+    message: prompt,
+    requestedSchema: approvalSchemaFor(
+      kind,
+    ) as unknown as McpSchema.ElicitRequestFormParams["requestedSchema"],
+  })
+
 /** Decide from the client's reply. Reads only the fields it needs; never echoes them. */
 export const decide = (reply: unknown): ApprovalDecision => {
   if (typeof reply !== "object" || reply === null) return notApproved("failed")
@@ -146,28 +156,17 @@ export const make = (config: ApprovalConfig = {}): ApprovalService => {
     Effect.gen(function* () {
       const session = yield* McpSchema.McpServerClient
       if (!supportsFormElicitation(session.clientCapabilities)) return notApproved("unsupported")
-      const request = new McpSchema.ElicitRequestFormParams({
-        mode: "form",
-        message: prompt,
-        requestedSchema: approvalSchemaFor(
-          kind,
-        ) as unknown as McpSchema.ElicitRequestFormParams["requestedSchema"],
-      })
-      const reply = yield* session.getClient.pipe(
-        Effect.flatMap((client) => client.elicit(request)),
-        Effect.scoped,
-        Effect.timeoutOption(timeout),
-        Effect.exit,
-      )
-      if (Exit.isFailure(reply)) {
-        // Interruption of this request (the MCP call was cancelled) propagates
-        // on its own; here it just means "not approved".
-        const failure = Cause.squash(reply.cause)
-        const tag = (failure as { readonly _tag?: unknown } | null)?._tag
-        return notApproved(tag === "McpReverseOperationUnsupported" ? "unsupported" : "failed")
+      const outcome = yield* elicit(session, approvalRequest(prompt, kind), timeout)
+      switch (outcome._tag) {
+        case "Replied":
+          return decide(outcome.reply)
+        case "TimedOut":
+          return notApproved("timed-out")
+        case "Unsupported":
+          return notApproved("unsupported")
+        default:
+          return notApproved("failed")
       }
-      if (reply.value._tag === "None") return notApproved("timed-out")
-      return decide(reply.value.value)
     }).pipe(
       // Defensive: no defect, and nothing from the client, escapes as a cause.
       Effect.catchCause(() => Effect.succeed(notApproved("failed"))),

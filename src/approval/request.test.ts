@@ -3,8 +3,8 @@
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
+import { RUN_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
 import {
-  DEFAULT_TIMEOUT_SECONDS,
   type FreezeOptions,
   freezeRunRequest,
   type InvalidRunInputReason,
@@ -38,7 +38,7 @@ describe("freezeRunRequest", () => {
     expect(Object.isFrozen(r.env)).toBe(true)
     for (const b of r.env) expect(Object.isFrozen(b)).toBe(true)
     expect(r.cwd).toBe("/srv/work")
-    expect(r.timeoutSeconds).toBe(DEFAULT_TIMEOUT_SECONDS)
+    expect(r.timeoutSeconds).toBe(RUN_TIMEOUT_DEFAULT_SECONDS)
     expect(r.prompt).toContain(' [1] "hi"')
   })
 

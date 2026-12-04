@@ -4,11 +4,10 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
 import fc from "fast-check"
-import { parseEnvVarName, parseSecretRef } from "../domain/names.ts"
+import { parseEnvVarName, parseSecretRef, refLabel } from "../domain/names.ts"
 import {
   LONG_ARGUMENT_CHARS,
   quoteForPrompt,
-  refLabel,
   renderOverwritePrompt,
   renderPrompt,
   SPACE_RUN_MIN,

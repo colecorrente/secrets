@@ -42,14 +42,6 @@ export const MAX_PROMPT_CHARS = 8000
 /** The form field the user must set to `true` to approve. */
 export const APPROVE_FIELD = "approve"
 
-const ESCAPES: Readonly<Record<string, string>> = {
-  '"': '\\"',
-  "\\": "\\\\",
-  "\n": "\\n",
-  "\r": "\\r",
-  "\t": "\\t",
-}
-
 /**
  * A run of this many spaces or more is shown as `\s{N}`. Raw, a long run is
  * invisible padding that pushes the rest of an argument off screen (or far
@@ -63,40 +55,77 @@ export const SPACE_RUN_MIN = 3
  */
 export const LONG_ARGUMENT_CHARS = 100
 
+// --- Quoting agent text -------------------------------------------------------
+
+const ESCAPES: Readonly<Record<string, string>> = {
+  '"': '\\"',
+  "\\": "\\\\",
+  "\n": "\\n",
+  "\r": "\\r",
+  "\t": "\\t",
+}
+
 /**
- * Quote a string for the prompt: printable ASCII except `"`, `\` and the
- * backtick is shown as is; everything else is escaped visibly, and a run of
- * `SPACE_RUN_MIN` or more spaces becomes `\s{N}`. Iterates by code point, so
- * an astral character is one `\u{...}` escape.
+ * One character as shown: printable ASCII except `"`, `\` and the backtick
+ * as is (the backtick could open or close a code span or fence); everything
+ * else as a visible escape, so no control, bidi, zero-width or look-alike
+ * character reaches the user raw.
+ */
+const escapeChar = (ch: string): string => {
+  const escaped = ESCAPES[ch]
+  if (escaped !== undefined) return escaped
+  const cp = ch.codePointAt(0) ?? 0
+  return cp >= 0x20 && cp <= 0x7e && ch !== "`" ? ch : `\\u{${cp.toString(16).toUpperCase()}}`
+}
+
+/** How many spaces start at `chars[i]`. */
+const spaceRunAt = (chars: ReadonlyArray<string>, i: number): number => {
+  let run = 0
+  while (chars[i + run] === " ") run++
+  return run
+}
+
+/**
+ * Quote a string for the prompt: each character through `escapeChar`, and a
+ * run of `SPACE_RUN_MIN` or more spaces as `\s{N}` (padding cannot push the
+ * rest out of view). Iterates by code point, so an astral character is one
+ * `\u{...}` escape.
  */
 export const quoteForPrompt = (s: string): string => {
   let out = '"'
   const chars = Array.from(s)
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i] as string
-    if (ch === " ") {
-      let run = 1
-      while (chars[i + run] === " ") run++
-      if (run >= SPACE_RUN_MIN) {
-        out += `\\s{${run}}`
-        i += run - 1
-      } else out += " "
+    if (ch !== " ") {
+      out += escapeChar(ch)
       continue
     }
-    const escaped = ESCAPES[ch]
-    if (escaped !== undefined) {
-      out += escaped
-      continue
-    }
-    const cp = ch.codePointAt(0) ?? 0
-    if (cp >= 0x20 && cp <= 0x7e && ch !== "`") out += ch
-    else out += `\\u{${cp.toString(16).toUpperCase()}}`
+    const run = spaceRunAt(chars, i)
+    if (run >= SPACE_RUN_MIN) {
+      out += `\\s{${run}}`
+      i += run - 1
+    } else out += " "
   }
   return `${out}"`
 }
 
-/** How a secret reference is shown and labelled in output masks (moved to `domain/names.ts`). */
-export { refLabel } from "../domain/names.ts"
+// --- Layout -------------------------------------------------------------------
+
+/**
+ * Starts every agent-influenced line inside the fence: fixed text with a
+ * glyph escaped agent text can never contain, so no line can pose as another
+ * item, start a fence or a heading.
+ */
+const MARK = " \u25B8 "
+
+const item = (text: string): string => `${MARK}${text}`
+
+/** A fenced code block: a Markdown client shows the lines literally. */
+const fenced = (lines: ReadonlyArray<string>): ReadonlyArray<string> => ["```", ...lines, "```"]
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+// --- The run prompt -------------------------------------------------------------
 
 export interface PromptInput {
   readonly command: ReadonlyArray<string>
@@ -111,74 +140,91 @@ export interface PromptInput {
   readonly passEnv?: ReadonlyArray<string> | undefined
 }
 
-const MARK = " \u25B8 "
+/** X7: what the child's environment holds, including the pass-through names. */
+const environmentSentence = (secretCount: number, passEnv: ReadonlyArray<string>): string => {
+  const secrets =
+    secretCount === 0
+      ? "no secrets"
+      : `the ${plural(secretCount, "secret", "secrets")} listed under SECRETS`
+  return (
+    "The agent asked to run the command below. It runs exactly as listed, without a shell, " +
+    `in a minimal environment: it gets ${secrets} and ${MINIMAL_ENV_TEXT}.` +
+    (passEnv.length === 0
+      ? ""
+      : " It also gets these variables, because your SECRETS_PASS_ENV setting passes them " +
+        `through: ${passEnv.join(", ")}. They are not secrets of this tool: their values are ` +
+        "not masked in the output the agent sees.")
+  )
+}
 
-/** How the default environment is described (defined in `domain/env.ts` beside `DEFAULT_PASS_ENV`). */
-export { MINIMAL_ENV_TEXT } from "../domain/env.ts"
+/** How to read the quoting (`quoteForPrompt`). */
+const QUOTING_LEGEND =
+  'Each argument is in double quotes; \\" is a quote, \\\\ a backslash, \\n a newline, \\t a tab, ' +
+  "\\s{N} N spaces in a row, and \\u{...} any other character outside printable ASCII."
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
-
-/** Render the approval prompt. Pure; the caller checks the length. */
-export const renderPrompt = (input: PromptInput): string => {
-  const n = input.command.length
-  const passEnv = input.passEnv ?? []
-  const shown = input.command.map((arg) => quoteForPrompt(arg))
+/**
+ * Names each argument longer than `LONG_ARGUMENT_CHARS` as shown, with its
+ * length, so the user knows to read it to its closing quote (a long argument
+ * can hide its tail past the screen edge). Empty when there is none.
+ */
+const longArgumentNotice = (shown: ReadonlyArray<string>): ReadonlyArray<string> => {
   const long = shown.flatMap((q, i) =>
     q.length > LONG_ARGUMENT_CHARS ? [`[${i}] (${q.length} characters)`] : [],
   )
-  const secrets =
-    input.env.length === 0
-      ? "no secrets"
-      : `the ${plural(input.env.length, "secret", "secrets")} listed under SECRETS`
-  const lines: Array<string> = [
+  return long.length === 0
+    ? []
+    : [
+        "",
+        "Some arguments are long and may run past the edge of the screen or wrap far down; " +
+          `read each one to its closing quote: ${long.join(", ")}.`,
+      ]
+}
+
+/** What the command can do with what it gets, then the decision. */
+const warning = (secretCount: number, passEnv: ReadonlyArray<string>): string =>
+  [
+    secretCount === 0
+      ? null
+      : "The command receives these secret values and could send them anywhere.",
+    passEnv.length === 0
+      ? null
+      : "It can also read and send the values of the variables SECRETS_PASS_ENV passes through.",
+    "Approve only if you expect exactly this command.",
+  ]
+    .filter((t) => t !== null)
+    .join(" ")
+
+/** Render the approval prompt. Pure; the caller checks the length. */
+export const renderPrompt = (input: PromptInput): string => {
+  const passEnv = input.passEnv ?? []
+  const shown = input.command.map((arg) => quoteForPrompt(arg))
+  return [
     "Run this command with your secrets?",
     "",
-    "The agent asked to run the command below. It runs exactly as listed, without a shell, " +
-      `in a minimal environment: it gets ${secrets} and ${MINIMAL_ENV_TEXT}.` +
-      (passEnv.length === 0
-        ? ""
-        : " It also gets these variables, because your SECRETS_PASS_ENV setting passes them " +
-          `through: ${passEnv.join(", ")}. They are not secrets of this tool: their values are ` +
-          "not masked in the output the agent sees."),
+    environmentSentence(input.env.length, passEnv),
     "",
-    'Each argument is in double quotes; \\" is a quote, \\\\ a backslash, \\n a newline, \\t a tab, ' +
-      "\\s{N} N spaces in a row, and \\u{...} any other character outside printable ASCII.",
-    ...(long.length === 0
-      ? []
-      : [
-          "",
-          "Some arguments are long and may run past the edge of the screen or wrap far down; " +
-            `read each one to its closing quote: ${long.join(", ")}.`,
-        ]),
+    QUOTING_LEGEND,
+    ...longArgumentNotice(shown),
     "",
-    "```",
-    `COMMAND (${plural(n, "argument", "arguments")})`,
-    ...shown.map((q, i) => `${MARK}[${i}] ${q}`),
-    "WORKING DIRECTORY",
-    `${MARK}${quoteForPrompt(input.cwd)}`,
-    "SECRETS (environment variable <- secret)",
-    ...(input.env.length === 0
-      ? [`${MARK}none`]
-      : input.env.map((b) => `${MARK}${b.env} <- ${refLabel(b.ref)}`)),
-    "TIMEOUT",
-    `${MARK}${plural(input.timeoutSeconds, "second", "seconds")}`,
-    "```",
+    ...fenced([
+      `COMMAND (${plural(shown.length, "argument", "arguments")})`,
+      ...shown.map((q, i) => item(`[${i}] ${q}`)),
+      "WORKING DIRECTORY",
+      item(quoteForPrompt(input.cwd)),
+      "SECRETS (environment variable <- secret)",
+      ...(input.env.length === 0
+        ? [item("none")]
+        : input.env.map((b) => item(`${b.env} <- ${refLabel(b.ref)}`))),
+      "TIMEOUT",
+      item(plural(input.timeoutSeconds, "second", "seconds")),
+    ]),
     "",
-    [
-      input.env.length === 0
-        ? null
-        : "The command receives these secret values and could send them anywhere.",
-      passEnv.length === 0
-        ? null
-        : "It can also read and send the values of the variables SECRETS_PASS_ENV passes through.",
-      "Approve only if you expect exactly this command.",
-    ]
-      .filter((t) => t !== null)
-      .join(" "),
+    warning(input.env.length, passEnv),
     `To run it, tick "${APPROVE_FIELD}" and accept. Decline or cancel to refuse.`,
-  ]
-  return lines.join("\n")
+  ].join("\n")
 }
+
+// --- The overwrite prompt (I6) ------------------------------------------------
 
 export interface OverwritePromptInput {
   /** Validated (P2): `[A-Za-z][A-Za-z0-9_-]*`. */
@@ -195,8 +241,11 @@ export interface OverwritePromptInput {
   readonly vault: string
 }
 
-/** I6: what an overwrite does to fields the form does not ask for (shared with the form). */
-export const OVERWRITE_REPLACES_TEXT =
+/**
+ * I6: what an overwrite does to fields the form does not ask for. Only this
+ * prompt uses it; the intake form states the same fact in its own words.
+ */
+const OVERWRITE_REPLACES_TEXT =
   "Submitting the form replaces the whole item: afterwards it holds only the fields the form " +
   "asks for. Every other field on the item is removed, both the ones listed as removed and " +
   "any field that list does not know about (it comes from the item's metadata and can be " +
@@ -220,18 +269,16 @@ export const renderOverwritePrompt = (input: OverwritePromptInput): string =>
     "The agent asked you to type new values for a secret that already exists in your " +
       "password manager. This replaces the whole item, not just the fields it asks for.",
     "",
-    "```",
-    "SECRET",
-    `${MARK}${input.name}`,
-    "VAULT",
-    `${MARK}${quoteForPrompt(input.vault)}`,
-    `FIELDS THE FORM WILL ASK FOR (${input.fields.length})`,
-    ...input.fields.map((f) => `${MARK}${f}`),
-    `FIELDS THAT WILL BE REMOVED (${input.removedFields.length} known, maybe more)`,
-    ...(input.removedFields.length === 0
-      ? [`${MARK}none known`]
-      : input.removedFields.map((f) => `${MARK}${f}`)),
-    "```",
+    ...fenced([
+      "SECRET",
+      item(input.name),
+      "VAULT",
+      item(quoteForPrompt(input.vault)),
+      `FIELDS THE FORM WILL ASK FOR (${input.fields.length})`,
+      ...input.fields.map(item),
+      `FIELDS THAT WILL BE REMOVED (${input.removedFields.length} known, maybe more)`,
+      ...(input.removedFields.length === 0 ? [item("none known")] : input.removedFields.map(item)),
+    ]),
     "",
     OVERWRITE_REPLACES_TEXT,
     "If you approve, a form opens next. Nothing changes unless you then type the values and " +

@@ -1,6 +1,6 @@
 /**
  * Runner: spawn an approved argv with secrets injected as env vars, and
- * return its output masked and capped (X1-X5, S2-S5).
+ * return its output masked and capped (X1-X5, X7, S2-S5).
  *
  * - X1: argv is spawned directly (`shell: false`); no shell string is built.
  * - X2: secret values reach the child only through its environment. They stay
@@ -17,8 +17,10 @@
  *   `killGrace`. A timeout and an output cap are always enforced.
  * - S4: each output stream is masked, then capped (`output.ts`).
  *
- * Non-zero exits and deaths by signal are results, not errors. Errors are
- * fixed-text tagged errors (`errors.ts`).
+ * A run is: validate the request and the injections, plan masking (S5),
+ * check the working directory, build the environment, spawn, collect the
+ * output, classify the result. Non-zero exits and deaths by signal are
+ * results, not errors. Errors are fixed-text tagged errors (`errors.ts`).
  */
 import {
   Context,
@@ -34,9 +36,11 @@ import {
   Stream,
 } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { isEnvVarNameSyntax, matchesEnvNamePattern } from "../domain/env.ts"
+import { RUNNER_OUTPUT_CEILING_BYTES, RUNNER_TIMEOUT_CEILING_SECONDS } from "../domain/limits.ts"
 import { type EnvVarName, parseEnvVarName } from "../domain/names.ts"
-import { hasLoneSurrogate } from "../domain/unicode.ts"
-import { buildChildEnv, isPassEnvName, matchesEnvNamePattern } from "./env.ts"
+import { hasLoneSurrogate, hasUnsafeText } from "../domain/unicode.ts"
+import { buildChildEnv } from "./env.ts"
 import {
   CommandNotFound,
   CommandPermissionDenied,
@@ -64,7 +68,7 @@ export interface Injection {
   /** Printed in mask tokens: `[secret:LABEL]`. */
   readonly label: string
   readonly value: Redacted.Redacted<string>
-  /** S5: sensitive values shorter than 8 characters refuse the run. */
+  /** S5: sensitive values shorter than `MIN_SENSITIVE_LENGTH` refuse the run. */
   readonly sensitive: boolean
 }
 
@@ -92,7 +96,7 @@ export interface RunResult {
   readonly truncated: boolean
   /** Either stream had invalid UTF-8, which was replaced with U+FFFD. */
   readonly invalidUtf8: boolean
-  /** Labels of non-sensitive values shorter than 8 characters, injected without masking (S5). */
+  /** Labels of non-sensitive values shorter than `MIN_SENSITIVE_LENGTH`, injected without masking (S5). */
   readonly unmasked: ReadonlyArray<string>
 }
 
@@ -119,8 +123,7 @@ export interface RunnerConfig {
   readonly drainGrace?: Duration.Input
 }
 
-export const MAX_TIMEOUT_SECONDS = 86_400
-export const MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+// --- Validation (pure) -------------------------------------------------------
 
 interface ValidRequest {
   readonly argv: readonly [string, ...Array<string>]
@@ -129,36 +132,43 @@ interface ValidRequest {
   readonly maxOutputBytes: number
 }
 
+const invalid = (reason: InvalidRunRequest["reason"]) =>
+  Result.fail(new InvalidRunRequest({ reason }))
+
 const isAbsolute = (p: string) => p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p)
 
+/**
+ * Copy and check the request. The caller (`approval/request.ts`) has already
+ * applied the agent-facing limits; these are the runner's own sanity bounds
+ * (`RUNNER_*_CEILING_*`), so a caller bug cannot spawn something nonsensical.
+ * Checked in this order: argv, cwd, timeout, output cap.
+ */
 const validateRequest = (request: RunRequest): Result.Result<ValidRequest, InvalidRunRequest> => {
-  const fail = (reason: InvalidRunRequest["reason"]) =>
-    Result.fail(new InvalidRunRequest({ reason }))
   const command: unknown = request.command
-  if (!Array.isArray(command) || command.length === 0) return fail("empty-command")
+  if (!Array.isArray(command) || command.length === 0) return invalid("empty-command")
   const argv: Array<string> = []
   for (const arg of command as ReadonlyArray<unknown>) {
-    if (typeof arg !== "string" || arg.includes("\u0000") || hasLoneSurrogate(arg)) {
-      return fail("invalid-argument")
-    }
+    if (typeof arg !== "string" || hasUnsafeText(arg)) return invalid("invalid-argument")
     argv.push(arg)
   }
   const [file, ...args] = argv
-  if (file === undefined || file.length === 0) return fail("empty-command")
+  if (file === undefined || file.length === 0) return invalid("empty-command")
   const cwd: unknown = request.cwd
-  if (
-    cwd !== undefined &&
-    (typeof cwd !== "string" || cwd.includes("\u0000") || hasLoneSurrogate(cwd) || !isAbsolute(cwd))
-  ) {
-    return fail("invalid-cwd")
+  if (cwd !== undefined && (typeof cwd !== "string" || hasUnsafeText(cwd) || !isAbsolute(cwd))) {
+    return invalid("invalid-cwd")
   }
   const t = request.timeoutSeconds
-  if (typeof t !== "number" || !Number.isFinite(t) || t <= 0 || t > MAX_TIMEOUT_SECONDS) {
-    return fail("invalid-timeout")
+  if (
+    typeof t !== "number" ||
+    !Number.isFinite(t) ||
+    t <= 0 ||
+    t > RUNNER_TIMEOUT_CEILING_SECONDS
+  ) {
+    return invalid("invalid-timeout")
   }
   const max = request.maxOutputBytes
-  if (!Number.isSafeInteger(max) || max <= 0 || max > MAX_OUTPUT_BYTES) {
-    return fail("invalid-max-output")
+  if (!Number.isSafeInteger(max) || max <= 0 || max > RUNNER_OUTPUT_CEILING_BYTES) {
+    return invalid("invalid-max-output")
   }
   return Result.succeed({
     argv: [file, ...args],
@@ -168,32 +178,69 @@ const validateRequest = (request: RunRequest): Result.Result<ValidRequest, Inval
   })
 }
 
+/**
+ * Copy and check each injection: X4 name, not a provider credential (X3),
+ * unique, and a value the child would see unchanged (S9).
+ */
 const validateInjections = (
   injections: ReadonlyArray<Injection>,
   denylist: ReadonlyArray<string>,
 ): Result.Result<ReadonlyArray<Injection>, InvalidRunRequest> => {
-  const fail = (reason: InvalidRunRequest["reason"]) =>
-    Result.fail(new InvalidRunRequest({ reason }))
   const seen = new Set<string>()
   const out: Array<Injection> = []
   for (const injection of injections) {
     // X4 again at runtime: the brand is only a compile-time promise.
-    if (Result.isFailure(parseEnvVarName(injection.env))) return fail("invalid-env-name")
-    if (matchesEnvNamePattern(denylist, injection.env)) return fail("denied-env-name")
-    if (seen.has(injection.env)) return fail("duplicate-env-name")
+    if (Result.isFailure(parseEnvVarName(injection.env))) return invalid("invalid-env-name")
+    if (matchesEnvNamePattern(denylist, injection.env)) return invalid("denied-env-name")
+    if (seen.has(injection.env)) return invalid("duplicate-env-name")
     seen.add(injection.env)
-    if (!Redacted.isRedacted(injection.value)) return fail("invalid-argument")
+    if (!Redacted.isRedacted(injection.value)) return invalid("invalid-argument")
     const value: unknown = Redacted.value(injection.value)
-    if (typeof value !== "string") return fail("invalid-argument")
+    if (typeof value !== "string") return invalid("invalid-argument")
     // S9: a NUL truncates the variable; a lone surrogate becomes U+FFFD. Either
-    // way the child would see something the masker is not looking for.
-    if (value.includes("\u0000")) return fail("nul-in-value")
-    if (hasLoneSurrogate(value)) return fail("lone-surrogate-in-value")
+    // way the child would see something the masker is not looking for. Two
+    // checks rather than `hasUnsafeText`, because each has its own reason.
+    if (value.includes("\u0000")) return invalid("nul-in-value")
+    if (hasLoneSurrogate(value)) return invalid("lone-surrogate-in-value")
     out.push({ ...injection })
   }
   return Result.succeed(out)
 }
 
+/**
+ * Copy and check the pass-through names (X7). They come from the server's
+ * configuration, already parsed; checked again so a bad name can never
+ * become an env key.
+ */
+const validatePassEnv = (
+  passEnv: ReadonlyArray<string> | undefined,
+): Result.Result<ReadonlyArray<string>, InvalidRunRequest> => {
+  const names = [...(passEnv ?? [])]
+  return names.every(isEnvVarNameSyntax) ? Result.succeed(names) : invalid("invalid-env-name")
+}
+
+// --- Spawning ----------------------------------------------------------------
+
+/** X1, X2, X5: argv without a shell, the given env only, no stdin, own process group. */
+const childCommand = (
+  request: ValidRequest,
+  env: Record<string, string | Redacted.Redacted<string>>,
+  killGrace: Duration.Duration,
+): ChildProcess.Command =>
+  ChildProcess.make(request.argv[0], request.argv.slice(1), {
+    cwd: request.cwd,
+    env,
+    extendEnv: false,
+    shell: false,
+    detached: true,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    killSignal: "SIGTERM",
+    forceKillAfter: killGrace,
+  })
+
+/** Platform errors carry the command line in their message: map to fixed text. */
 const mapSpawnError = (error: PlatformError.PlatformError): RunError => {
   switch (error.reason._tag) {
     case "NotFound":
@@ -206,6 +253,45 @@ const mapSpawnError = (error: PlatformError.PlatformError): RunError => {
       return new SpawnFailed({})
   }
 }
+
+interface Collectors {
+  readonly stdout: OutputCollector
+  readonly stderr: OutputCollector
+}
+
+/** Feed one output stream into its collector until it ends. */
+const pump = (stream: Stream.Stream<Uint8Array, unknown>, into: OutputCollector) =>
+  Stream.runForEach(stream, (chunk) => Effect.sync(() => into.push(chunk))).pipe(Effect.ignore)
+
+interface Execution {
+  readonly exit: Result.Result<ChildProcessSpawner.ExitStatus, unknown>
+  readonly timedOut: boolean
+}
+
+// --- Result ------------------------------------------------------------------
+
+/** Turn the exit status and the collected streams into the caller's result. */
+const toRunResult = (
+  { exit, timedOut }: Execution,
+  collectors: Collectors,
+  unmasked: ReadonlyArray<string>,
+): RunResult => {
+  const stdout = collectors.stdout.end()
+  const stderr = collectors.stderr.end()
+  const status = Result.isSuccess(exit) ? exit.success : undefined
+  return {
+    exitCode: status?._tag === "Exited" ? status.code : null,
+    signal: status?._tag === "Signaled" ? status.signal : null,
+    stdout: stdout.text,
+    stderr: stderr.text,
+    timedOut,
+    truncated: stdout.truncated || stderr.truncated,
+    invalidUtf8: stdout.invalidUtf8 || stderr.invalidUtf8,
+    unmasked,
+  }
+}
+
+// --- Service -----------------------------------------------------------------
 
 export const make = (
   config: RunnerConfig = {},
@@ -221,6 +307,7 @@ export const make = (
     const killGrace = Duration.fromInputUnsafe(config.killGrace ?? "2 seconds")
     const drainGrace = Duration.fromInputUnsafe(config.drainGrace ?? "500 millis")
 
+    /** The working directory exists and is a directory (fixed-text errors). */
     const checkCwd = (cwd: string) =>
       fs.stat(cwd).pipe(
         Effect.mapError((e) =>
@@ -235,17 +322,19 @@ export const make = (
         ),
       )
 
+    /**
+     * Spawn, pump both streams into the collectors, and wait for the exit
+     * (then at most `drainGrace` for the pipes to close) or the timeout,
+     * which kills the group. Closing the scope kills whatever of the group
+     * is left (X5).
+     */
     const execute = (
       command: ChildProcess.Command,
-      request: ValidRequest,
-      collectors: { readonly stdout: OutputCollector; readonly stderr: OutputCollector },
-    ) =>
+      timeout: Duration.Duration,
+      collectors: Collectors,
+    ): Effect.Effect<Execution, RunError> =>
       Effect.gen(function* () {
         const handle = yield* spawner.spawn(command).pipe(Effect.mapError(mapSpawnError))
-        const pump = (stream: Stream.Stream<Uint8Array, unknown>, into: OutputCollector) =>
-          Stream.runForEach(stream, (chunk) => Effect.sync(() => into.push(chunk))).pipe(
-            Effect.ignore,
-          )
         const pumps = [
           yield* Effect.forkScoped(pump(handle.stdout, collectors.stdout)),
           yield* Effect.forkScoped(pump(handle.stderr, collectors.stderr)),
@@ -257,7 +346,7 @@ export const make = (
           return s
         })
 
-        const finished = yield* status.pipe(Effect.timeoutOption(request.timeout))
+        const finished = yield* status.pipe(Effect.timeoutOption(timeout))
         let timedOut = false
         let exit: Result.Result<ChildProcessSpawner.ExitStatus, unknown>
         if (Option.isSome(finished)) {
@@ -275,52 +364,23 @@ export const make = (
 
     const run: RunnerService["run"] = (request, injections, options) =>
       Effect.gen(function* () {
-        const valid = validateRequest(request)
-        if (Result.isFailure(valid)) return yield* Effect.fail(valid.failure)
-        const req = valid.success
+        const valid = yield* Effect.fromResult(validateRequest(request))
         const denylist = [...options.childEnvDenylist]
-        const checked = validateInjections(injections, denylist)
-        if (Result.isFailure(checked)) return yield* Effect.fail(checked.failure)
-        const plan = planMasking(checked.success)
-        if (Result.isFailure(plan)) return yield* Effect.fail(plan.failure)
-        const { masker, unmasked } = plan.success
-        if (req.cwd !== undefined) yield* checkCwd(req.cwd)
-
-        const passEnv = [...(options.passEnv ?? [])]
-        if (passEnv.some((n) => !isPassEnvName(n))) {
-          return yield* new InvalidRunRequest({ reason: "invalid-env-name" })
+        const checked = yield* Effect.fromResult(validateInjections(injections, denylist))
+        const { masker, unmasked } = yield* Effect.fromResult(planMasking(checked))
+        if (valid.cwd !== undefined) yield* checkCwd(valid.cwd)
+        const passEnv = yield* Effect.fromResult(validatePassEnv(options.passEnv))
+        const env = buildChildEnv(parentEnv(), denylist, checked, passEnv)
+        const collectors: Collectors = {
+          stdout: new OutputCollector(masker, valid.maxOutputBytes),
+          stderr: new OutputCollector(masker, valid.maxOutputBytes),
         }
-        const env = buildChildEnv(parentEnv(), denylist, checked.success, passEnv)
-        const command = ChildProcess.make(req.argv[0], req.argv.slice(1), {
-          cwd: req.cwd,
-          env,
-          extendEnv: false,
-          shell: false,
-          detached: true,
-          stdin: "ignore",
-          stdout: "pipe",
-          stderr: "pipe",
-          killSignal: "SIGTERM",
-          forceKillAfter: killGrace,
-        })
-        const collectors = {
-          stdout: new OutputCollector(masker, req.maxOutputBytes),
-          stderr: new OutputCollector(masker, req.maxOutputBytes),
-        }
-        const { exit, timedOut } = yield* execute(command, req, collectors)
-        const stdout = collectors.stdout.end()
-        const stderr = collectors.stderr.end()
-        const status = Result.isSuccess(exit) ? exit.success : undefined
-        return {
-          exitCode: status?._tag === "Exited" ? status.code : null,
-          signal: status?._tag === "Signaled" ? status.signal : null,
-          stdout: stdout.text,
-          stderr: stderr.text,
-          timedOut,
-          truncated: stdout.truncated || stderr.truncated,
-          invalidUtf8: stdout.invalidUtf8 || stderr.invalidUtf8,
-          unmasked,
-        } satisfies RunResult
+        const execution = yield* execute(
+          childCommand(valid, env, killGrace),
+          valid.timeout,
+          collectors,
+        )
+        return toRunResult(execution, collectors, unmasked)
       })
 
     return Runner.of({ run })
@@ -333,6 +393,7 @@ export const layer: Layer.Layer<
   ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
 > = Layer.effect(Runner, make())
 
+/** `layer` with a non-default configuration. */
 export const layerWith = (
   config: RunnerConfig,
 ): Layer.Layer<Runner, never, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem> =>

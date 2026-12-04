@@ -17,14 +17,9 @@ import {
   type ScenarioContext,
   scenarios,
 } from "../../test/support/runner/scenarios.ts"
+import { DEFAULT_PASS_ENV, matchesEnvNamePattern } from "../domain/env.ts"
 import type { EnvVarName } from "../domain/names.ts"
-import {
-  buildChildEnv,
-  DEFAULT_PASS_ENV,
-  matchesEnvNamePattern,
-  parsePassEnv,
-  presentPassEnv,
-} from "./env.ts"
+import { buildChildEnv, parsePassEnv, presentPassEnv } from "./env.ts"
 import { planMasking } from "./policy.ts"
 import type { Injection } from "./Runner.ts"
 
