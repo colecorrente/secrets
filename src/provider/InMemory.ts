@@ -7,25 +7,43 @@
  */
 import { DateTime, Effect, Layer, Redacted, Ref } from "effect"
 import { FieldNotFound, SecretAlreadyExists, SecretNotFound } from "../domain/errors.ts"
-import { SecretMetadata } from "../domain/metadata.ts"
+import { FieldMetadata, SecretMetadata } from "../domain/metadata.ts"
 import type { FieldName, SecretName, SecretRef } from "../domain/names.ts"
-import { SecretProvider } from "./SecretProvider.ts"
+import {
+  checkName,
+  checkPutFields,
+  checkRef,
+  type PutField,
+  type PutOptions,
+  SecretProvider,
+} from "./SecretProvider.ts"
 
 export const IN_MEMORY_PROVIDER_MARKER = "secrets-in-memory-provider-do-not-ship"
 
+/** A seeded field: a plain string is a sensitive value. */
+export type SeedField = string | { readonly value: string; readonly sensitive: boolean }
+
 export interface SeedSecret {
   readonly name: SecretName
-  readonly fields: Readonly<Record<string, string>>
+  readonly fields: Readonly<Record<string, SeedField>>
   readonly updatedAt?: string
 }
 
+interface StoredField {
+  readonly value: Redacted.Redacted<string>
+  readonly sensitive: boolean
+}
+
 interface Stored {
-  readonly fields: ReadonlyMap<FieldName, Redacted.Redacted<string>>
+  readonly fields: ReadonlyMap<FieldName, StoredField>
   readonly updatedAt: string
 }
 
 const redact = (name: string, field: string, value: string) =>
   Redacted.make(value, { label: `${name}.${field}` })
+
+const byName = <A extends { readonly name: string }>(a: A, b: A) =>
+  a.name < b.name ? -1 : a.name > b.name ? 1 : 0
 
 export const make = (seed: ReadonlyArray<SeedSecret> = []) =>
   Effect.gen(function* () {
@@ -33,7 +51,10 @@ export const make = (seed: ReadonlyArray<SeedSecret> = []) =>
     for (const s of seed) {
       initial.set(s.name, {
         fields: new Map(
-          Object.entries(s.fields).map(([f, v]) => [f as FieldName, redact(s.name, f, v)]),
+          Object.entries(s.fields).map(([f, v]) => {
+            const { value, sensitive } = typeof v === "string" ? { value: v, sensitive: true } : v
+            return [f as FieldName, { value: redact(s.name, f, value), sensitive }]
+          }),
         ),
         updatedAt: s.updatedAt ?? new Date(0).toISOString(),
       })
@@ -45,47 +66,57 @@ export const make = (seed: ReadonlyArray<SeedSecret> = []) =>
         [...m.entries()]
           .map(
             ([name, s]) =>
-              new SecretMetadata({ name, fields: [...s.fields.keys()], updatedAt: s.updatedAt }),
+              new SecretMetadata({
+                name,
+                fields: [...s.fields.entries()]
+                  .map(([f, v]) => new FieldMetadata({ name: f, sensitive: v.sensitive }))
+                  .sort(byName),
+                updatedAt: s.updatedAt,
+              }),
           )
-          .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+          .sort(byName),
       ),
     )
 
-    const exists = (name: SecretName) => Effect.map(Ref.get(store), (m) => m.has(name))
+    const exists = (name: SecretName) =>
+      checkName(name).pipe(Effect.flatMap((n) => Effect.map(Ref.get(store), (m) => m.has(n))))
 
-    const resolve = Effect.fn("InMemory.resolve")(function* (ref: SecretRef) {
+    const resolve = Effect.fn("InMemory.resolve")(function* (input: SecretRef) {
+      const ref = yield* checkRef(input)
       const secret = (yield* Ref.get(store)).get(ref.name)
       if (secret === undefined) return yield* new SecretNotFound({ secret: ref.name })
-      const value = secret.fields.get(ref.field)
-      if (value === undefined) {
+      const field = secret.fields.get(ref.field)
+      if (field === undefined) {
         return yield* new FieldNotFound({ secret: ref.name, field: ref.field })
       }
-      return value
+      return { value: field.value, sensitive: field.sensitive }
     })
 
-    const put = (
-      name: SecretName,
-      fields: Readonly<Record<FieldName, Redacted.Redacted<string>>>,
-    ) =>
-      Effect.flatMap(nowIso, (now) =>
-        Ref.modify(store, (m) => {
-          if (m.has(name)) return [false, m] as const
-          const next = new Map(m)
-          next.set(name, {
-            fields: new Map(
-              (Object.entries(fields) as Array<[FieldName, Redacted.Redacted<string>]>).map(
-                ([f, v]) => [f, redact(name, f, Redacted.value(v))],
-              ),
-            ),
-            updatedAt: now,
-          })
-          return [true, next] as const
-        }),
-      ).pipe(
-        Effect.flatMap((created) =>
-          created ? Effect.void : Effect.fail(new SecretAlreadyExists({ secret: name })),
+    const put = Effect.fn("InMemory.put")(function* (
+      input: SecretName,
+      inputFields: ReadonlyArray<PutField>,
+      options: PutOptions,
+    ) {
+      const name = yield* checkName(input)
+      const fields = yield* checkPutFields(inputFields)
+      const now = yield* nowIso
+      const stored: Stored = {
+        fields: new Map(
+          fields.map((f) => [
+            f.name,
+            { value: redact(name, f.name, Redacted.value(f.value)), sensitive: f.sensitive },
+          ]),
         ),
-      )
+        updatedAt: now,
+      }
+      const written = yield* Ref.modify(store, (m) => {
+        if (m.has(name) && options.overwrite !== true) return [false, m] as const
+        const next = new Map(m)
+        next.set(name, stored)
+        return [true, next] as const
+      })
+      if (!written) return yield* new SecretAlreadyExists({ secret: name })
+    })
 
     return SecretProvider.of({ list, exists, resolve, put, childEnvDenylist: [] })
   })

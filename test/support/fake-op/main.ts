@@ -4,6 +4,8 @@
  *   FAKE_OP_STATE  JSON state file (vaults, items, sign-in), read and written
  *   FAKE_OP_LOG    JSONL file; one record per invocation: argv, stdin, OP_* env names
  *   FAKE_OP_FAIL   optional failure mode, see FAIL_MODES
+ *   FAKE_OP_FAIL_ON optional command path the failure applies to (e.g. "item get");
+ *                  every command when unset
  *
  * Run it with `node` (type stripping, no build step). `setupFakeOp()` in
  * ./index.ts writes an `op` shim that does so, so the CLI under test finds
@@ -29,9 +31,17 @@ export const FAKE_OP_VERSION = "2.32.0"
  *  - not-signed-in: fail as the real CLI does without a session
  *  - stderr-leak:   print every stored value on stderr, then fail (tests S6 sanitizing)
  *  - malformed-json: exit 0 with truncated JSON that contains stored values
+ *  - wrong-shape:   exit 0 with valid JSON of the wrong shape that contains stored values
+ *                   (a schema decode error would quote it)
  *  - crash:         exit 2 with no output
  */
-export const FAIL_MODES = ["not-signed-in", "stderr-leak", "malformed-json", "crash"] as const
+export const FAIL_MODES = [
+  "not-signed-in",
+  "stderr-leak",
+  "malformed-json",
+  "wrong-shape",
+  "crash",
+] as const
 
 type Handler = (ctx: Context, args: ReadonlyArray<string>) => number
 
@@ -72,6 +82,11 @@ const allValues = (ctx: Context): ReadonlyArray<string> =>
     .filter((v) => v !== "")
 
 const applyFailMode = (ctx: Context): number | undefined => {
+  const on = process.env.FAKE_OP_FAIL_ON
+  if (on !== undefined && on !== "") {
+    const path = on.split(" ")
+    if (!path.every((word, i) => ctx.argv[i] === word)) return undefined
+  }
   switch (ctx.failMode) {
     case undefined:
       return undefined
@@ -84,6 +99,9 @@ const applyFailMode = (ctx: Context): number | undefined => {
       return 1
     case "malformed-json":
       ctx.out(`[{"id": "x", "title": "${allValues(ctx).join('", "')}`)
+      return 0
+    case "wrong-shape":
+      ctx.out(json({ id: 1, title: 2, type: 3, values: allValues(ctx) }))
       return 0
     case "crash":
       return 2

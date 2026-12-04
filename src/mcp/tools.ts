@@ -18,16 +18,24 @@ export class SecretsToolError extends Schema.TaggedError<SecretsToolError>()("Se
 export const toToolError = (error: ProviderError): SecretsToolError =>
   new SecretsToolError({ message: error.message })
 
+export const FieldSummary = Schema.Struct({
+  name: Schema.String,
+  sensitive: Schema.Boolean,
+})
+
 export const SecretSummary = Schema.Struct({
   name: Schema.String,
-  fields: Schema.Array(Schema.String),
+  /** Best-effort hint from metadata (S8); may be empty. `run` is authoritative. */
+  fields: Schema.Array(FieldSummary),
   updatedAt: Schema.optional(Schema.String),
 })
 
 export const SecretsList = Tool.make("secrets_list", {
   description:
-    "List the secrets available to `run`: names, field names and last-updated times. " +
-    "Never returns values. Reference a secret as NAME (its `value` field) or NAME.field.",
+    "List the secrets available to `run`: names, known fields (name and whether the value is " +
+    "sensitive) and last-updated times. Never returns values. Field lists are a hint and may be " +
+    "empty for items created outside this tool. Reference a secret as NAME (its `value` field, " +
+    "or the item's primary secret) or NAME.field.",
   success: Schema.Struct({ secrets: Schema.Array(SecretSummary) }),
   failure: SecretsToolError,
 })
@@ -47,7 +55,7 @@ export const SecretsToolkitHandlers = SecretsToolkit.toLayer(
           Effect.map((secrets) => ({
             secrets: secrets.map((s) => ({
               name: s.name,
-              fields: [...s.fields],
+              fields: s.fields.map((f) => ({ name: f.name, sensitive: f.sensitive })),
               ...(s.updatedAt === undefined ? {} : { updatedAt: s.updatedAt }),
             })),
           })),

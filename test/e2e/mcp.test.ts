@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { canaryItem, resultText, serverMode, startServer } from "../support/e2e/harness.ts"
+import { isMetadataOnlyOpCall, type SeedItem } from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
 
 describe(`secrets mcp (${serverMode()})`, () => {
@@ -19,20 +20,69 @@ describe(`secrets mcp (${serverMode()})`, () => {
     expect(list?.inputSchema.properties ?? {}).toEqual({})
   })
 
-  it("S7: secrets_list returns names and field names for seeded items, never values", async () => {
+  /** A hand-made 1Password Login: field hints come from its category (S8). */
+  const loginItem = (title: string): SeedItem => {
+    const { values } = canaryItem(title, ["username", "password"])
+    return {
+      title,
+      category: "LOGIN",
+      fields: [
+        {
+          label: "username",
+          value: values.username as string,
+          type: "STRING",
+          purpose: "USERNAME",
+        },
+        {
+          label: "password",
+          value: values.password as string,
+          type: "CONCEALED",
+          purpose: "PASSWORD",
+        },
+      ],
+    }
+  }
+
+  it("S7: secrets_list returns names, field names and sensitivity for seeded items, never values", async () => {
     const token = canaryItem("GITHUB_TOKEN")
-    const login = canaryItem("db-login", ["username", "password"])
-    const server = await startServer({ seed: { vaults: { Agents: [token.item, login.item] } } })
+    const server = await startServer({
+      seed: { vaults: { Agents: [token.item, loginItem("db-login")] } },
+    })
     const result = await server.callTool("secrets_list")
     expect(result.isError ?? false).toBe(false)
     expect(result.structuredContent).toEqual({
       secrets: [
-        { name: "GITHUB_TOKEN", fields: ["value"], updatedAt: "2026-01-02T03:04:05Z" },
-        { name: "db-login", fields: ["password", "username"], updatedAt: "2026-01-02T03:04:05Z" },
+        {
+          name: "GITHUB_TOKEN",
+          fields: [{ name: "value", sensitive: true }],
+          updatedAt: "2026-01-02T03:04:05Z",
+        },
+        {
+          name: "db-login",
+          fields: [
+            { name: "password", sensitive: true },
+            { name: "username", sensitive: false },
+          ],
+          updatedAt: "2026-01-02T03:04:05Z",
+        },
       ],
     })
     // Explicit as well as automatic: the result itself carries no value (S1).
     assertNoLeaks("secrets_list result", JSON.stringify(result))
+  })
+
+  it("S8: secrets_list makes only metadata-only op calls (no value-returning call)", async () => {
+    const server = await startServer({
+      seed: { vaults: { Agents: [canaryItem("A_KEY").item, loginItem("b-login")] } },
+    })
+    const result = await server.callTool("secrets_list")
+    expect(result.isError ?? false).toBe(false)
+    const calls = server.opLog()
+    expect(calls.some((r) => r.argv[0] === "item" && r.argv[1] === "list")).toBe(true)
+    for (const rec of calls) {
+      expect(isMetadataOnlyOpCall(rec.argv), rec.argv.join(" ")).toBe(true)
+      expect(rec.stdin).toBeNull()
+    }
   })
 
   it("P1: every op call carries the configured vault; other vaults stay invisible", async () => {

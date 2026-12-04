@@ -17,6 +17,7 @@ export type OpFailureKind =
   | "not-signed-in"
   | "vault-not-found"
   | "item-not-found"
+  | "field-not-found"
   | "timed-out"
   | "output-too-large"
   | "failed"
@@ -35,6 +36,11 @@ export class OpFailure {
 export interface OpRunOptions {
   /** Written to the child's stdin, then stdin is closed. */
   readonly stdin?: Redacted.Redacted<string>
+  /**
+   * Drain stdout without keeping it. For commands whose output may echo values
+   * we just wrote (`item create`/`item edit`): nothing is parsed or buffered.
+   */
+  readonly discardStdout?: boolean
 }
 
 export interface OpCliConfig {
@@ -75,6 +81,7 @@ export const classifyStderr = (stderr: string): OpFailureKind => {
   }
   if (/isn't a vault in this account/i.test(stderr)) return "vault-not-found"
   if (/isn't an item/i.test(stderr)) return "item-not-found"
+  if (/isn't a field/i.test(stderr)) return "field-not-found"
   return "failed"
 }
 
@@ -105,7 +112,13 @@ export const makeOpCli = (config: OpCliConfig) =>
             ),
           )
         const [stdout, stderr, exitCode] = yield* Effect.all(
-          [collect(handle.stdout, MAX_STDOUT), collect(handle.stderr, MAX_STDERR), handle.exitCode],
+          [
+            options.discardStdout === true
+              ? Stream.runDrain(handle.stdout).pipe(Effect.as(Buffer.alloc(0)))
+              : collect(handle.stdout, MAX_STDOUT),
+            collect(handle.stderr, MAX_STDERR),
+            handle.exitCode,
+          ],
           { concurrency: "unbounded" },
         ).pipe(
           Effect.mapError((e) =>

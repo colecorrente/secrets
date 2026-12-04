@@ -11,9 +11,29 @@
 import { randomBytes } from "node:crypto"
 import { readFileSync, writeFileSync } from "node:fs"
 
-export type FieldType = "STRING" | "CONCEALED" | "EMAIL" | "URL" | "OTP" | "DATE" | "PHONE"
+export const FIELD_TYPES = [
+  "STRING",
+  "CONCEALED",
+  "EMAIL",
+  "URL",
+  "OTP",
+  "DATE",
+  "MONTH_YEAR",
+  "PHONE",
+  "MENU",
+] as const
+export type FieldType = (typeof FIELD_TYPES)[number]
 export type FieldPurpose = "USERNAME" | "PASSWORD" | "NOTES"
-export type Category = "API_CREDENTIAL" | "LOGIN" | "PASSWORD" | "SECURE_NOTE" | "DATABASE"
+export const CATEGORIES = [
+  "API_CREDENTIAL",
+  "LOGIN",
+  "PASSWORD",
+  "SECURE_NOTE",
+  "DATABASE",
+  "SERVER",
+  "SSH_KEY",
+] as const
+export type Category = (typeof CATEGORIES)[number]
 
 export interface FakeSection {
   readonly id: string
@@ -78,6 +98,48 @@ export const readState = (path: string): FakeOpState =>
 export const writeState = (path: string, state: FakeOpState): void =>
   writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
 
+/**
+ * Built-in fields of each category (ids and labels as `op item template get`
+ * shows them). ASSUMPTION, unverified against a real `op`: an item created or
+ * edited from a template that omits a built-in field gets that field back,
+ * empty. The fake does this so the provider is tested against the less
+ * convenient behaviour (empty built-ins next to custom fields).
+ */
+const BUILT_IN_FIELDS: Readonly<
+  Record<string, ReadonlyArray<Pick<FakeField, "id" | "type" | "label" | "purpose">>>
+> = {
+  LOGIN: [
+    { id: "username", type: "STRING", label: "username", purpose: "USERNAME" },
+    { id: "password", type: "CONCEALED", label: "password", purpose: "PASSWORD" },
+    { id: "notesPlain", type: "STRING", label: "notesPlain", purpose: "NOTES" },
+  ],
+  API_CREDENTIAL: [
+    { id: "username", type: "STRING", label: "username" },
+    { id: "credential", type: "CONCEALED", label: "credential" },
+    { id: "notesPlain", type: "STRING", label: "notesPlain", purpose: "NOTES" },
+  ],
+  PASSWORD: [
+    { id: "password", type: "CONCEALED", label: "password", purpose: "PASSWORD" },
+    { id: "notesPlain", type: "STRING", label: "notesPlain", purpose: "NOTES" },
+  ],
+  DATABASE: [
+    { id: "username", type: "STRING", label: "username" },
+    { id: "password", type: "CONCEALED", label: "password" },
+    { id: "notesPlain", type: "STRING", label: "notesPlain", purpose: "NOTES" },
+  ],
+  SECURE_NOTE: [{ id: "notesPlain", type: "STRING", label: "notesPlain", purpose: "NOTES" }],
+}
+
+/** `fields` plus any built-in field of `category` they leave out, empty. */
+export const withBuiltIns = (
+  category: string,
+  fields: ReadonlyArray<FakeField>,
+): ReadonlyArray<FakeField> => {
+  const ids = new Set(fields.map((f) => f.id))
+  const missing = (BUILT_IN_FIELDS[category] ?? []).filter((b) => !ids.has(b.id))
+  return [...missing.map((b) => ({ ...b })), ...fields]
+}
+
 // ---------------------------------------------------------------------------
 // Seeding helpers for tests
 // ---------------------------------------------------------------------------
@@ -88,12 +150,14 @@ export interface SeedField {
   readonly type?: FieldType
   readonly purpose?: FieldPurpose
   readonly section?: string
+  /** Defaults to a fresh random id. Use for built-in fields (`credential`, `password`). */
+  readonly id?: string
 }
 
 export interface SeedItem {
   readonly title: string
   readonly category?: Category
-  /** `{ label: value }` (all CONCEALED) or explicit fields. */
+  /** `{ label: value }` (all CONCEALED) or explicit fields. Seeds get no implicit built-ins. */
   readonly fields: Readonly<Record<string, string>> | ReadonlyArray<SeedField>
   readonly tags?: ReadonlyArray<string>
   readonly updatedAt?: string
@@ -123,7 +187,7 @@ export const buildItem = (seed: SeedItem): FakeItem => {
       sections.set(f.section, section)
     }
     return {
-      id: newId(),
+      id: f.id ?? newId(),
       type: f.type ?? "CONCEALED",
       label: f.label,
       value: f.value,

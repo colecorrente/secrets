@@ -1,13 +1,24 @@
 /**
  * `op item ...` subcommands.
  *
- * Implemented: `list`, `get`. To add `create` / `edit`, write a handler with
- * the same signature and register it in `ITEM_COMMANDS`. Values must arrive
- * over stdin (`op item create -` with a JSON template), so the log can prove
- * they never appear in argv.
+ * Implemented: `list`, `get`, `create`, `edit`, `delete`. Values arrive only
+ * over stdin (a JSON item template), so the log can prove they never appear
+ * in argv: assignment statements (`label=value` positionals) are refused.
  */
 import { type Context, flagBool, flagValue, isJson, json, OpError, parseArgs } from "../cli.ts"
-import type { FakeField, FakeItem, FakeOpState, FakeVault } from "../state.ts"
+import {
+  CATEGORIES,
+  type Category,
+  type FakeField,
+  type FakeItem,
+  type FakeOpState,
+  type FakeVault,
+  FIELD_TYPES,
+  type FieldPurpose,
+  type FieldType,
+  newId,
+  withBuiltIns,
+} from "../state.ts"
 
 /** The vaults a command may see: one if `--vault` was given, all otherwise. */
 export const selectVaults = (
@@ -149,10 +160,244 @@ const itemGet = (ctx: Context, args: ReadonlyArray<string>): number => {
   return 0
 }
 
+// ---------------------------------------------------------------------------
+// create / edit / delete
+// ---------------------------------------------------------------------------
+
+/** Replace one vault in the state. */
+const replaceVault = (state: FakeOpState, vault: FakeVault): FakeOpState => ({
+  ...state,
+  vaults: state.vaults.map((v) => (v.id === vault.id ? vault : v)),
+})
+
+/** The one vault named by `--vault` (create defaults to "Private", as op does). */
+const oneVault = (state: FakeOpState, vault: string | undefined): FakeVault =>
+  selectVaults(state, vault ?? "Private")[0] as FakeVault
+
+/** `--category Login` / `--category "API Credential"` / `LOGIN` -> `LOGIN`. */
+const normalizeCategory = (raw: string): Category => {
+  const c = raw.trim().toUpperCase().replace(/ /g, "_")
+  if (!(CATEGORIES as ReadonlyArray<string>).includes(c)) {
+    throw new OpError(
+      `"${raw}" isn't a valid category. Use \`op item template list\` to see categories.`,
+    )
+  }
+  return c as Category
+}
+
+interface Template {
+  readonly title?: string
+  readonly category?: string
+  readonly fields: ReadonlyArray<FakeField>
+}
+
+/**
+ * Parse a JSON item template (the shape of `op item template get`, which is
+ * also the shape of `op item get --format json`). Fields without an id get one.
+ */
+const parseTemplate = (text: string): Template => {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    throw new OpError("couldn't parse the item template: invalid JSON")
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new OpError("couldn't parse the item template: expected a JSON object")
+  }
+  const t = raw as Record<string, unknown>
+  const fields = (Array.isArray(t.fields) ? t.fields : []).map((f: unknown): FakeField => {
+    if (typeof f !== "object" || f === null) throw new OpError("invalid field in item template")
+    const r = f as Record<string, unknown>
+    const type = typeof r.type === "string" ? r.type : "STRING"
+    if (!(FIELD_TYPES as ReadonlyArray<string>).includes(type)) {
+      throw new OpError(`"${type}" isn't a valid field type`)
+    }
+    if (typeof r.label !== "string") throw new OpError("a field in the item template has no label")
+    return {
+      id: typeof r.id === "string" && r.id !== "" ? r.id : newId(),
+      type: type as FieldType,
+      label: r.label,
+      ...(typeof r.value === "string" ? { value: r.value } : {}),
+      ...(typeof r.purpose === "string" ? { purpose: r.purpose as FieldPurpose } : {}),
+    }
+  })
+  const ids = new Set<string>()
+  for (const f of fields) {
+    if (ids.has(f.id)) throw new OpError(`duplicate field ID "${f.id}" in item template`)
+    ids.add(f.id)
+  }
+  return {
+    ...(typeof t.title === "string" ? { title: t.title } : {}),
+    ...(typeof t.category === "string" ? { category: t.category } : {}),
+    fields,
+  }
+}
+
+const refuseAssignments = (positionals: ReadonlyArray<string>): void => {
+  if (positionals.length > 0) {
+    // Real op accepts `label=value` assignments; this project must never use
+    // them (values would be in argv, S6), so the fake refuses them loudly.
+    throw new OpError("fake op: assignment statements are not supported; pipe a JSON template")
+  }
+}
+
+const parseTags = (raw: string | undefined): ReadonlyArray<string> | undefined =>
+  raw === undefined
+    ? undefined
+    : raw
+        .split(",")
+        .map((t) => t.trim())
+        .filter((t) => t !== "")
+
+const itemOutput = (
+  ctx: Context,
+  p: ReturnType<typeof parseArgs>,
+  v: FakeVault,
+  item: FakeItem,
+) => {
+  // Like op: JSON output includes values; human output conceals them.
+  if (isJson(p)) ctx.out(json(itemFull(v, item)))
+  else ctx.out(`ID:          ${item.id}\nTitle:       ${item.title}\nVault:       ${v.name}\n`)
+}
+
+const itemCreate = (ctx: Context, args: ReadonlyArray<string>): number => {
+  const p = parseArgs(args, {
+    values: ["vault", "category", "tags", "title", "url", "template", "ssh-generate-key"],
+    booleans: ["dry-run", "favorite", "reveal", "generate-password"],
+  })
+  const [first, ...rest] = p.positionals
+  const piped = first === "-"
+  refuseAssignments(piped ? rest : p.positionals)
+  if (flagValue(p, "template") !== undefined) {
+    if (piped) {
+      throw new OpError("you can't use both piping and the --template flag in the same command")
+    }
+    throw new OpError("fake op: --template files are not supported; pipe the template on stdin")
+  }
+  const state = ctx.state()
+  requireSignedIn(state)
+  const vault = oneVault(state, flagValue(p, "vault"))
+  const template = piped ? parseTemplate(ctx.readStdin()) : { fields: [] }
+  const rawCategory = flagValue(p, "category") ?? template.category
+  if (rawCategory === undefined) throw new OpError("a category is required: use --category")
+  const category = normalizeCategory(rawCategory)
+  const title = flagValue(p, "title") ?? template.title
+  if (title === undefined || title === "") throw new OpError("a title is required: use --title")
+  const now = new Date().toISOString().replace(/\.\d+Z$/, "Z")
+  const tags = parseTags(flagValue(p, "tags"))
+  const item: FakeItem = {
+    id: newId(),
+    title,
+    version: 1,
+    category,
+    created_at: now,
+    updated_at: now,
+    last_edited_by: state.account.user_uuid,
+    ...(tags === undefined || tags.length === 0 ? {} : { tags }),
+    ...(flagBool(p, "favorite") ? { favorite: true } : {}),
+    fields: withBuiltIns(category, template.fields),
+  }
+  if (!flagBool(p, "dry-run")) {
+    ctx.save(replaceVault(state, { ...vault, items: [...vault.items, item] }))
+  }
+  itemOutput(ctx, p, vault, item)
+  return 0
+}
+
+/** Find exactly one item by ID or title, as `op item get/edit/delete` do. */
+const findItem = (
+  state: FakeOpState,
+  vaultFlag: string | undefined,
+  query: string,
+): readonly [FakeVault, FakeItem] => {
+  const matches = selectVaults(state, vaultFlag).flatMap((v) =>
+    v.items
+      .filter((i) => i.archived !== true && (i.id === query || i.title === query))
+      .map((i) => [v, i] as const),
+  )
+  if (matches.length === 0) {
+    throw new OpError(
+      vaultFlag === undefined
+        ? `"${query}" isn't an item. Specify the item with its UUID, name, or domain.`
+        : `"${query}" isn't an item in the "${vaultFlag}" vault. Specify the item with its UUID, name, or domain.`,
+    )
+  }
+  if (matches.length > 1) {
+    throw new OpError(
+      `More than one item matches "${query}". Try again and specify the item by its ID`,
+    )
+  }
+  return matches[0] as readonly [FakeVault, FakeItem]
+}
+
+const itemEdit = (ctx: Context, args: ReadonlyArray<string>): number => {
+  const p = parseArgs(args, {
+    values: ["vault", "tags", "title", "url", "template", "favorite"],
+    booleans: ["dry-run", "reveal", "generate-password"],
+  })
+  const [query, ...assignments] = p.positionals
+  if (query === undefined) throw new OpError("expected { <itemName> | <itemID> | <shareLink> }")
+  refuseAssignments(assignments)
+  if (flagValue(p, "template") !== undefined) {
+    throw new OpError("fake op: --template files are not supported; pipe the template on stdin")
+  }
+  const state = ctx.state()
+  requireSignedIn(state)
+  const [vault, item] = findItem(state, flagValue(p, "vault"), query)
+  // op reads a piped template from stdin.
+  const stdin = ctx.readStdin()
+  const template = stdin.trim() === "" ? undefined : parseTemplate(stdin)
+  if (template?.category !== undefined && normalizeCategory(template.category) !== item.category) {
+    throw new OpError("fake op: an item's category can't be changed")
+  }
+  const tags = parseTags(flagValue(p, "tags"))
+  const title = flagValue(p, "title") ?? template?.title ?? item.title
+  const next: FakeItem = {
+    ...item,
+    title,
+    version: item.version + 1,
+    updated_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+    ...(tags === undefined ? {} : { tags }),
+    fields: template === undefined ? item.fields : withBuiltIns(item.category, template.fields),
+  }
+  if (!flagBool(p, "dry-run")) {
+    ctx.save(
+      replaceVault(state, {
+        ...vault,
+        items: vault.items.map((i) => (i.id === item.id ? next : i)),
+      }),
+    )
+  }
+  itemOutput(ctx, p, vault, next)
+  return 0
+}
+
+const itemDelete = (ctx: Context, args: ReadonlyArray<string>): number => {
+  const p = parseArgs(args, { values: ["vault"], booleans: ["archive"] })
+  const [query, extra] = p.positionals
+  if (query === undefined || query === "-") {
+    throw new OpError("expected [{ <itemName> | <itemID> | <shareLink> }]")
+  }
+  if (extra !== undefined) throw new OpError(`unexpected argument "${extra}"`)
+  const state = ctx.state()
+  requireSignedIn(state)
+  const [vault, item] = findItem(state, flagValue(p, "vault"), query)
+  const items = flagBool(p, "archive")
+    ? vault.items.map((i) => (i.id === item.id ? { ...i, archived: true } : i))
+    : vault.items.filter((i) => i.id !== item.id)
+  ctx.save(replaceVault(state, { ...vault, items }))
+  return 0
+}
+
 export const ITEM_COMMANDS: Readonly<
   Record<string, (ctx: Context, args: ReadonlyArray<string>) => number>
 > = {
   list: itemList,
   ls: itemList,
   get: itemGet,
+  create: itemCreate,
+  edit: itemEdit,
+  delete: itemDelete,
+  rm: itemDelete,
 }

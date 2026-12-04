@@ -13,8 +13,22 @@ export type { LogRecord } from "./cli.ts"
 export * from "./state.ts"
 
 export const FAKE_OP_MAIN = join(dirname(fileURLToPath(import.meta.url)), "main.ts")
+export const OP_RECORDER_MAIN = join(dirname(fileURLToPath(import.meta.url)), "recorder.ts")
 
-export type FailMode = "not-signed-in" | "stderr-leak" | "malformed-json" | "crash"
+/**
+ * S8: `op` invocations that cannot return a secret value (an allowlist; the
+ * provider always puts the command path first). `item get`, `item create`,
+ * `item edit` (JSON output includes values) and `read` are not on it.
+ */
+export const isMetadataOnlyOpCall = (argv: ReadonlyArray<string>): boolean => {
+  const [a, b] = argv
+  if (a === "--version" || a === "whoami") return true
+  if (a === "item" && (b === "list" || b === "ls")) return true
+  if (a === "vault" && (b === "list" || b === "ls")) return true
+  return false
+}
+
+export type FailMode = "not-signed-in" | "stderr-leak" | "malformed-json" | "wrong-shape" | "crash"
 
 export interface FakeOp {
   /** Temp dir holding everything below; removed by `cleanup()`. */
@@ -29,13 +43,56 @@ export interface FakeOp {
   readonly env: Readonly<Record<string, string>>
   readonly state: () => FakeOpState
   readonly seed: (seed: SeedState) => FakeOpState
-  readonly setFailMode: (mode: FailMode | undefined) => void
+  /** Fail every command, or only those starting with `on` (e.g. "item get"). */
+  readonly setFailMode: (mode: FailMode | undefined, on?: string) => void
   /** Every invocation so far, oldest first. */
   readonly log: () => ReadonlyArray<LogRecord>
   readonly cleanup: () => void
 }
 
 const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+
+export interface OpRecorder {
+  readonly dir: string
+  /** Absolute path of the recording `op` shim. */
+  readonly opPath: string
+  readonly log: () => ReadonlyArray<LogRecord>
+  readonly cleanup: () => void
+}
+
+const readLog = (logPath: string): ReadonlyArray<LogRecord> =>
+  readFileSync(logPath, "utf8")
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => JSON.parse(l) as LogRecord)
+
+/**
+ * Wrap a real `op` so every invocation's argv is logged (for the live
+ * contract run). The log has the fake's `LogRecord` shape with `stdin: null`.
+ */
+export const setupOpRecorder = (realOp: string): OpRecorder => {
+  const dir = mkdtempSync(join(tmpdir(), "secrets-op-recorder-"))
+  const logPath = join(dir, "op-log.jsonl")
+  const opPath = join(dir, "op")
+  writeFileSync(logPath, "")
+  writeFileSync(
+    opPath,
+    [
+      "#!/bin/sh",
+      `OP_RECORDER_TARGET=${shellQuote(realOp)} FAKE_OP_LOG=${shellQuote(logPath)}`,
+      "export OP_RECORDER_TARGET FAKE_OP_LOG",
+      `exec ${shellQuote(process.execPath)} --no-warnings ${shellQuote(OP_RECORDER_MAIN)} "$@"`,
+      "",
+    ].join("\n"),
+  )
+  chmodSync(opPath, 0o755)
+  return {
+    dir,
+    opPath,
+    log: () => readLog(logPath),
+    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+  }
+}
 
 /**
  * Create a fake `op` environment.
@@ -59,7 +116,7 @@ export const setupFakeOp = (
   writeState(statePath, buildState(seed))
   writeFileSync(logPath, "")
 
-  const writeShim = (failMode: FailMode | undefined) => {
+  const writeShim = (failMode: FailMode | undefined, on?: string) => {
     writeFileSync(
       opPath,
       [
@@ -67,7 +124,8 @@ export const setupFakeOp = (
         `: "\${FAKE_OP_STATE:=${statePath}}"`,
         `: "\${FAKE_OP_LOG:=${logPath}}"`,
         failMode === undefined ? "" : `: "\${FAKE_OP_FAIL:=${failMode}}"`,
-        "export FAKE_OP_STATE FAKE_OP_LOG FAKE_OP_FAIL",
+        on === undefined ? "" : `: "\${FAKE_OP_FAIL_ON:=${on}}"`,
+        "export FAKE_OP_STATE FAKE_OP_LOG FAKE_OP_FAIL FAKE_OP_FAIL_ON",
         `exec ${shellQuote(process.execPath)} --no-warnings ${shellQuote(FAKE_OP_MAIN)} "$@"`,
         "",
       ].join("\n"),
@@ -89,14 +147,11 @@ export const setupFakeOp = (
       writeState(statePath, state)
       return state
     },
-    setFailMode: (mode) => {
-      writeShim(mode)
+    setFailMode: (mode, on) => {
+      if (on !== undefined && !/^[a-z]+( [a-z]+)*$/.test(on)) throw new Error("bad fail-on command")
+      writeShim(mode, on)
     },
-    log: () =>
-      readFileSync(logPath, "utf8")
-        .split("\n")
-        .filter((l) => l !== "")
-        .map((l) => JSON.parse(l) as LogRecord),
+    log: () => readLog(logPath),
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   }
 }
