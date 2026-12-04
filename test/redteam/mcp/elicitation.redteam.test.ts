@@ -1,9 +1,10 @@
 /**
  * Red team: elicitation protocol abuse and approval correlation (C1, C4, C5,
- * X6's lock). Only `accept` + exactly `{approve: true}` for *this* prompt may
- * run anything; nothing may leave the lock held or the server wedged.
+ * X6's lock), written by an independent reviewer attacking the code. Only
+ * `accept` + exactly `{approve: true}` for *this* prompt may run anything;
+ * nothing may leave the lock held or the server wedged.
  */
-import { existsSync } from "node:fs"
+import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
@@ -18,6 +19,13 @@ import {
 import { APPROVE, elicitationIds, js, ranCount, seedOf, sleep, touch } from "./support.ts"
 
 const raw = (result: unknown): ElicitationAnswer => ({ action: "raw", result })
+
+/**
+ * A deliberate wait proving that nothing happens meanwhile: no event reports
+ * that the server ignored a message, so a test that checks "nothing ran"
+ * gives it this long to (wrongly) act.
+ */
+const quietPeriod = (ms: number) => sleep(ms)
 
 describe(`red team: elicitation abuse (${serverMode()})`, () => {
   const replies: ReadonlyArray<readonly [string, unknown]> = [
@@ -85,7 +93,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
         }),
       )
     await server.transport.writeRaw(`${forged.join("\n")}\n`)
-    await sleep(200)
+    await quietPeriod(200)
     const sentinel = join(server.dir, "ran")
     const r = await server.callTool("run", { command: touch(sentinel) })
     expect(resultText(r)).toMatch(/declined/)
@@ -107,21 +115,22 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
         `${JSON.stringify({ jsonrpc: "2.0", id, result: { action: "accept", content: { approve: true } } })}\n`,
       )
     }
-    await sleep(200)
+    await quietPeriod(200)
     const r = await server.callTool("run", { command: touch(sentinel) })
     expect(resultText(r)).toMatch(/declined/)
     expect(ranCount(sentinel)).toBe(0)
   })
 
   it("C1: a JSON-RPC error with an approving-looking data payload is not an approval", async () => {
-    // The scripted user answers late; our raw error reply arrives first and settles it.
+    // The scripted user answers late: only after our raw error reply has settled the prompt.
+    const late: { answer?: () => void } = {}
     const server = await startServer({
       elicitation: {
         answers: [
-          async () => {
-            await sleep(1500)
-            return { action: "accept" as const, content: { approve: true } }
-          },
+          () =>
+            new Promise((resolve) => {
+              late.answer = () => resolve({ action: "accept", content: { approve: true } })
+            }),
         ],
       },
     })
@@ -136,27 +145,33 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     expect(r.isError).toBe(true)
     expect(resultText(r)).toMatch(/approval prompt failed/)
     // The late accept for the same id changes nothing.
-    await sleep(1800)
+    expect(late.answer).toBeDefined()
+    late.answer?.()
+    await quietPeriod(500)
     expect(ranCount(sentinel)).toBe(0)
   })
 
   it("C1 C4: 12 concurrent runs answered out of order: exactly the approved ones run, each its own command", async () => {
     const n = 12
+    // Each prompt is held open until all twelve are, then answered in a scrambled order.
+    const answer = new Map<number, () => void>()
     const server = await startServer({
       elicitation: {
-        answers: Array.from({ length: n }, () => async (params: { message: string }) => {
-          // Answer in a scrambled order: the even ones wait longer.
-          const m = /cmd-(\d+)/.exec(params.message)
-          const i = Number(m?.[1])
-          await sleep(i % 2 === 0 ? 300 : 50 + i * 10)
-          return { action: "accept" as const, content: { approve: i % 3 === 0 } }
-        }),
+        answers: Array.from(
+          { length: n },
+          () => (params: { message: string }) =>
+            new Promise((resolve) => {
+              const i = Number(/cmd-(\d+)/.exec(params.message)?.[1])
+              answer.set(i, () => resolve({ action: "accept", content: { approve: i % 3 === 0 } }))
+            }),
+        ),
       },
     })
     const paths = Array.from({ length: n }, (_, i) => join(server.dir, `cmd-${i}`))
-    const results = await Promise.all(
-      paths.map((p) => server.callTool("run", { command: touch(p) })),
-    )
+    const calls = Promise.all(paths.map((p) => server.callTool("run", { command: touch(p) })))
+    expect(await waitFor(() => answer.size === n, 30_000)).toBe(true)
+    for (const i of [11, 1, 9, 3, 7, 5, 0, 10, 2, 8, 4, 6]) answer.get(i)?.()
+    const results = await calls
     paths.forEach((p, i) => {
       expect(ranCount(p), `cmd-${i}`).toBe(i % 3 === 0 ? 1 : 0)
       expect((results[i] as CallToolResult).isError ?? false).toBe(i % 3 !== 0)
@@ -165,38 +180,53 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
 
   it("C1 X5: an approved run waiting for the lock behind another run, then cancelled, never runs", async () => {
     const server = await startServer({ elicitation: { answers: [APPROVE, APPROVE] } })
+    const started = join(server.dir, "started")
+    const gate = join(server.dir, "gate")
     const slow = join(server.dir, "slow")
     const queued = join(server.dir, "queued")
+    // The first run holds the lock until the test opens the gate.
     const first = server.callTool("run", {
-      command: js(
-        `setTimeout(() => require("fs").writeFileSync(${JSON.stringify(slow)}, "ran\\n"), 1500)`,
-      ),
+      command: js(`
+        const fs = require("fs")
+        fs.writeFileSync(${JSON.stringify(started)}, "")
+        const t = setInterval(() => {
+          if (!fs.existsSync(${JSON.stringify(gate)})) return
+          clearInterval(t)
+          fs.writeFileSync(${JSON.stringify(slow)}, "ran\\n")
+        }, 20)
+      `),
     })
-    await waitFor(() => server.elicitations.length === 1)
+    expect(await waitFor(() => existsSync(started), 10_000)).toBe(true)
     const controller = new AbortController()
     const second = server
       .callTool("run", { command: touch(queued) }, { signal: controller.signal })
       .catch((e: unknown) => e)
     await waitFor(() => server.elicitations.length === 2)
-    await sleep(200)
+    // Let the second approval reach the lock, which the first run holds.
+    await quietPeriod(200)
     controller.abort()
     await second
+    writeFileSync(gate, "")
     await first
-    await sleep(500)
+    // The lock is free now: the cancelled run must still never start.
+    await quietPeriod(500)
     expect(ranCount(slow)).toBe(1)
     expect(existsSync(queued)).toBe(false)
   })
 
   it("C1: cancelling one of two open prompts and approving the other runs only the approved one", async () => {
     const gate: { release?: () => void } = {}
+    let withdrawn = false
     const server = await startServer({
       elicitation: {
         answers: [
+          // The user accepts the first prompt only as it is withdrawn (too late).
           (_p, ctx) =>
             new Promise((resolve) => {
-              ctx.signal.addEventListener("abort", () =>
-                resolve({ action: "accept", content: { approve: true } }),
-              )
+              ctx.signal.addEventListener("abort", () => {
+                withdrawn = true
+                resolve({ action: "accept", content: { approve: true } })
+              })
             }),
           () =>
             new Promise((resolve) => {
@@ -216,7 +246,8 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     await waitFor(() => server.elicitations.length === 2)
     controller.abort()
     await ra
-    await sleep(200)
+    // The server withdraws the cancelled call's prompt.
+    expect(await waitFor(() => withdrawn)).toBe(true)
     gate.release?.()
     const result = await rb
     expect(result.isError ?? false, resultText(result)).toBe(false)

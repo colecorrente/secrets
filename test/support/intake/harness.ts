@@ -4,16 +4,29 @@
  * for the leak scan.
  */
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process"
-import { randomBytes } from "node:crypto"
 import { dirname, join } from "node:path"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
-import { Redacted } from "effect"
-import { type ProofPurpose, type ProofResult, prove } from "../../../src/intake/proof.ts"
 import { bunExecutable } from "../bun.ts"
 import type { SinkMode, StoredDigest } from "./fakes.ts"
+import {
+  challenge,
+  expectedProof,
+  type ProofOutcome,
+  type ProofPurpose,
+  outcomeText,
+} from "./proof.ts"
+
+export { challenge }
 
 export type Runtime = "node" | "bun"
+
+/**
+ * One JSON line for the launcher's protocol. U+2028 and U+2029 are escaped:
+ * JSON allows them raw, but readline ends a line at them.
+ */
+const jsonLine = (value: unknown): string =>
+  JSON.stringify(value).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")
 
 const LAUNCHER = join(dirname(fileURLToPath(import.meta.url)), "launcher.ts")
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
@@ -44,9 +57,6 @@ export interface CreatedSession {
   readonly choices: Readonly<Record<string, boolean>>
 }
 
-/** A fresh page challenge: 32 random bytes, unpadded base64url. */
-export const challenge = (): string => randomBytes(32).toString("base64url")
-
 /**
  * A submit body. A string value becomes `{ value, sensitive: <user's choice> }`;
  * anything else is sent as given (to test malformed entries).
@@ -66,22 +76,20 @@ export const submitBody = (
     ),
   })
 
-/** Whether `proof` is the server's proof for this purpose, challenge and result (I10). */
+/**
+ * Whether `proof` is the server's proof for this purpose, challenge and
+ * result (I10), checked with the independent oracle in `./proof.ts`, not the
+ * server's own `prove`.
+ */
 export const verifyProof = (
   s: Pick<CreatedSession, "pageKey">,
   purpose: ProofPurpose,
   withChallenge: string,
-  result: ProofResult,
+  result: ProofOutcome,
   proof: unknown,
 ): boolean =>
   typeof proof === "string" &&
-  proof ===
-    prove(
-      Redacted.make(new Uint8Array(Buffer.from(s.pageKey, "base64url"))),
-      purpose,
-      withChallenge,
-      result,
-    )
+  proof === expectedProof(s.pageKey, purpose, withChallenge, outcomeText(result))
 
 export type ServerStatus =
   | { readonly running: false }
@@ -143,7 +151,7 @@ export const startTarget = async (
       waiting.set(id, (reply) =>
         reply.ok === true ? resolve(reply) : reject(new Error(`launcher ${op}: ${reply.error}`)),
       )
-      child.stdin.write(`${JSON.stringify({ id, op, ...args })}\n`)
+      child.stdin.write(`${jsonLine({ id, op, ...args })}\n`)
     })
 
   return {

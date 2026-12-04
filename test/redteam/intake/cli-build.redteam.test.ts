@@ -1,6 +1,7 @@
 /**
- * Red team: the CLI's stdout discipline, the UI build's safety assertions,
- * and the supply-chain configuration. A failing test is a reproduced issue.
+ * Red team: the CLI's stdout discipline (S1), intake validation (S9), the UI
+ * build's safety assertions (I9) and the supply-chain configuration, written
+ * by an independent reviewer attacking the code.
  */
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
@@ -33,8 +34,8 @@ describe("red team: stdout guard (S1)", () => {
 })
 
 describe("red team: intake validation (S9, unit)", () => {
-  // Contract change: sessions carry field names only; each submitted value
-  // carries the user's sensitivity choice.
+  // Sessions carry field names only; each submitted value carries the user's
+  // sensitivity choice.
   const value = "value" as FieldName
   const user = "username" as FieldName
   const sub = (o: Record<string, string>, sensitive: boolean) =>
@@ -66,7 +67,7 @@ const loadAssertNoEval = (): ((label: string, text: string) => void) => {
 }
 
 describe("red team: UI build safety assertions (I9)", () => {
-  it("I9: the build's eval/storage check catches the plain spellings (regression)", () => {
+  it("I9: the build's eval/storage check catches the plain spellings", () => {
     const check = loadAssertNoEval()
     for (const code of [
       "eval('1')",
@@ -112,7 +113,7 @@ describe("red team: supply chain", () => {
   const direct = { ...pkg.dependencies, ...pkg.devDependencies }
   const lock = readFileSync(join(ROOT, "bun.lock"), "utf8")
 
-  it("every direct dependency is pinned exactly and locked at that version with an integrity hash (regression)", () => {
+  it("release: every direct dependency is pinned exactly and locked at that version with an integrity hash", () => {
     for (const [name, version] of Object.entries(direct)) {
       expect(version, name).toMatch(/^\d+\.\d+\.\d+$/)
       const entry = new RegExp(
@@ -124,15 +125,14 @@ describe("red team: supply chain", () => {
     expect(entries.every((l) => /"sha512-[A-Za-z0-9+/=]+"\],?$/.test(l))).toBe(true)
   })
 
-  // Originally: "exclusions cover only exactly-pinned direct dependencies".
-  // Effect 4.2.0 requires releases of ws and undici (transitive, caret
-  // ranges) younger than 14 days, so a transitive name must be excluded.
-  // Bun 1.4 accepts `name@version` exclusions and matches the version
-  // exactly (checked: `ws@8.23.0` does not admit 8.23.1), so the strongest
-  // check is that every exclusion names one exact version, that version is
-  // the one locked (and pinned, for a direct dependency), and the list
-  // carries an expiry that has not passed.
-  it("minimumReleaseAge exclusions each admit one exact, locked version (no name-wide exclusion lets future releases skip the quarantine)", () => {
+  // A transitive dependency may need an exclusion (Effect 4.2.0 requires ws
+  // and undici releases, by caret range, younger than 14 days). Bun 1.4
+  // accepts `name@version` exclusions and matches the version exactly
+  // (checked: `ws@8.23.0` does not admit 8.23.1), so the strongest check is
+  // that every exclusion names one exact version, that version is the one
+  // locked (and pinned, for a direct dependency), and the list carries an
+  // expiry that has not passed.
+  it("release: minimumReleaseAge exclusions each admit one exact, locked version (no name-wide exclusion lets future releases skip the quarantine)", () => {
     const bunfig = readFileSync(join(ROOT, "bunfig.toml"), "utf8")
     const list = /minimumReleaseAgeExcludes\s*=\s*\[([^\]]*)\]/.exec(bunfig)?.[1] ?? ""
     const excluded = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? "")

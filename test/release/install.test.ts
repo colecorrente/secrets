@@ -8,8 +8,7 @@
  * (symlinks to the host's), so a dependency on anything else fails here.
  * Shells: dash and `bash --posix` when installed, else /bin/sh.
  */
-import { execFileSync, spawn } from "node:child_process"
-import { createHash } from "node:crypto"
+import { execFileSync } from "node:child_process"
 import {
   existsSync,
   lstatSync,
@@ -21,26 +20,23 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs"
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http"
-import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import {
+  type Exited,
+  type FakeRelease,
+  fakeBinary,
+  type Route,
+  runProcess,
+  sha256,
+  startFakeRelease,
+  which,
+} from "../support/release/fake-release.ts"
 
 const ROOT = join(import.meta.dirname, "..", "..")
 const SCRIPT = join(ROOT, "scripts", "install.sh")
 const SCRIPT_TEXT = readFileSync(SCRIPT, "utf8")
-
-const which = (name: string): string | undefined => {
-  try {
-    const path = execFileSync("/bin/sh", ["-c", 'command -v "$0"', name], {
-      encoding: "utf8",
-    }).trim()
-    return path.startsWith("/") ? path : undefined
-  } catch {
-    return undefined
-  }
-}
 
 /** Every external command install.sh is allowed to use. */
 const ALLOWED = [
@@ -76,55 +72,15 @@ const SHELL = SHELLS[0]![1]
 const HOST_ASSET = `secrets-${process.platform}-${process.arch}`
 const PLATFORMS = ["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"]
 
-const fakeBinary = (version: string, extra = "") =>
-  Buffer.from(`#!/bin/sh\n${extra}echo "secrets v${version}"\n`)
-const sha256 = (data: Buffer) => createHash("sha256").update(data).digest("hex")
-
 // ---------------------------------------------------------------------------
 // The release server
 // ---------------------------------------------------------------------------
 
-type Route =
-  | { readonly kind: "body"; readonly body: Buffer }
-  | { readonly kind: "status"; readonly status: number }
-  /** Announces the full length, sends half, then drops the connection. */
-  | { readonly kind: "cut"; readonly body: Buffer }
-  /** Never answers (until the test ends). */
-  | { readonly kind: "hang" }
-
-const routes = new Map<string, Route>()
-const requests: Array<string> = []
-const hanging = new Set<ServerResponse>()
-let onRequest: ((path: string) => void) | undefined
-
-const server = createServer((req: IncomingMessage, res: ServerResponse) => {
-  const path = req.url ?? ""
-  requests.push(path)
-  onRequest?.(path)
-  const route = routes.get(path)
-  if (route === undefined) {
-    res.writeHead(404, { "content-type": "text/html" }).end("<html>Not Found</html>")
-  } else if (route.kind === "status") {
-    res.writeHead(route.status).end()
-  } else if (route.kind === "hang") {
-    hanging.add(res)
-  } else if (route.kind === "cut") {
-    res.writeHead(200, { "content-length": String(route.body.length) })
-    res.write(route.body.subarray(0, route.body.length >> 1), () => res.destroy())
-  } else {
-    res.writeHead(200, { "content-length": String(route.body.length) }).end(route.body)
-  }
-})
-let base = ""
-
+let release: FakeRelease
 beforeAll(async () => {
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/releases`
+  release = await startFakeRelease()
 })
-afterAll(async () => {
-  for (const res of hanging) res.destroy()
-  await new Promise<void>((resolve) => server.close(() => resolve()))
-})
+afterAll(() => release.close())
 
 const dirFor = (tag: string | "latest") =>
   tag === "latest" ? "/releases/latest/download" : `/releases/download/${tag}`
@@ -145,15 +101,16 @@ const publish = (
     .map(([name, body]) => `${sha256(body)}  ${name}\n`)
     .join("")
   files.set("SHA256SUMS", Buffer.from(sums))
-  for (const [name, body] of files) routes.set(`${dirFor(tag)}/${name}`, { kind: "body", body })
+  for (const [name, body] of files) release.serve(`${dirFor(tag)}/${name}`, body)
   for (const [name, route] of Object.entries(override)) {
-    routes.set(
+    release.routes.set(
       `${dirFor(tag)}/${name}`,
       Buffer.isBuffer(route) ? { kind: "body", body: route } : route,
     )
   }
 }
-const unpublish = (tag: string | "latest", name: string) => routes.delete(`${dirFor(tag)}/${name}`)
+const unpublish = (tag: string | "latest", name: string) =>
+  release.routes.delete(`${dirFor(tag)}/${name}`)
 
 // ---------------------------------------------------------------------------
 // Running the installer
@@ -165,9 +122,7 @@ let tmp = ""
 let installDir = ""
 
 beforeEach(() => {
-  routes.clear()
-  requests.length = 0
-  onRequest = undefined
+  release.reset()
   work = mkdtempSync(join(tmpdir(), "secrets-install-test-"))
   home = join(work, "home")
   tmp = join(work, "tmp")
@@ -176,8 +131,7 @@ beforeEach(() => {
   mkdirSync(tmp)
 })
 afterEach(() => {
-  for (const res of hanging) res.destroy()
-  hanging.clear()
+  release.reset()
   rmSync(work, { recursive: true, force: true })
 })
 
@@ -194,13 +148,6 @@ interface RunOptions {
   readonly extraPath?: ReadonlyArray<string>
   /** Called with the child's pid when the server sees this request path suffix. */
   readonly onRequest?: { readonly suffix: string; readonly act: (pid: number) => void }
-}
-
-interface RunResult {
-  readonly code: number | null
-  readonly signal: NodeJS.Signals | null
-  readonly stdout: string
-  readonly stderr: string
 }
 
 let sandboxCount = 0
@@ -223,42 +170,33 @@ const sandboxBin = (tools: ReadonlyArray<string>, uname?: readonly [string, stri
   return bin
 }
 
-const install = (options: RunOptions = {}): Promise<RunResult> => {
+const install = (options: RunOptions = {}): Promise<Exited> => {
   const tools = options.tools ?? [...HOST_TOOLS.keys()]
   const bin = sandboxBin(tools, options.uname)
-  const env: Record<string, string> = {
-    HOME: home,
-    PATH: [bin, ...(options.extraPath ?? [])].join(":"),
-    TMPDIR: tmp,
-    SECRETS_DOWNLOAD_BASE: base,
-    ...options.env,
-  }
   const shell = options.shell ?? SHELL
   const argv =
     options.stdin === undefined
-      ? [...shell.slice(1), SCRIPT, ...(options.args ?? [])]
-      : [...shell.slice(1), "-s", "--", ...(options.args ?? [])]
-  return new Promise((resolve, reject) => {
-    const child = spawn(shell[0]!, argv, { env, cwd: work, detached: true })
-    let stdout = ""
-    let stderr = ""
-    child.stdout.on("data", (d: Buffer) => {
-      stdout += d.toString()
-    })
-    child.stderr.on("data", (d: Buffer) => {
-      stderr += d.toString()
-    })
-    if (options.onRequest !== undefined) {
-      const { suffix, act } = options.onRequest
-      onRequest = (path) => {
-        if (path.endsWith(suffix) && child.pid !== undefined) act(child.pid)
+      ? [...shell, SCRIPT, ...(options.args ?? [])]
+      : [...shell, "-s", "--", ...(options.args ?? [])]
+  const hook = options.onRequest
+  return runProcess(argv, {
+    cwd: work,
+    env: {
+      HOME: home,
+      PATH: [bin, ...(options.extraPath ?? [])].join(":"),
+      TMPDIR: tmp,
+      SECRETS_DOWNLOAD_BASE: release.base,
+      ...options.env,
+    },
+    stdin: options.stdin,
+    detached: true,
+    onSpawn: (pid) => {
+      if (hook !== undefined) {
+        release.onRequest = (path) => {
+          if (path.endsWith(hook.suffix)) hook.act(pid)
+        }
       }
-    }
-    // The script may exit before reading stdin (a truncated script, an early refusal).
-    child.stdin.on("error", () => {})
-    child.stdin.end(options.stdin ?? "")
-    child.on("error", reject)
-    child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr }))
+    },
   })
 }
 
@@ -282,53 +220,57 @@ const installedVersion = () => execFileSync(dest(), ["--version"], { encoding: "
 // ---------------------------------------------------------------------------
 
 describe("install.sh", () => {
-  it("is POSIX sh: parses under every available shell with -n", () => {
+  it("install: is POSIX sh: parses under every available shell with -n", () => {
     for (const [, shell] of SHELLS) {
       execFileSync(shell[0]!, [...shell.slice(1), "-n", SCRIPT])
     }
   })
 
-  it("calls main only on its last line, inside braces, and nothing runs before it", () => {
+  it("install: calls main only on its last line, inside braces, and nothing runs before it", () => {
     const lines = SCRIPT_TEXT.trimEnd().split("\n")
     expect(lines.at(-1)).toBe('{ main "$@"; }')
     expect(lines.filter((l) => /^\{? ?main\b(?!\(\))/.test(l))).toEqual(['{ main "$@"; }'])
   })
 
-  it("a script cut right after `main` (or anywhere in the last line) runs nothing, so a pinned install never becomes a latest one", async () => {
+  it("install: a script cut right after `main` (or anywhere in the last line) runs nothing, so a pinned install never becomes a latest one", async () => {
     publish("latest", "0.2.0")
     publish("v0.1.0", "0.1.0")
     const lastLine = SCRIPT_TEXT.trimEnd().lastIndexOf("\n") + 1
     const end = SCRIPT_TEXT.trimEnd().length
     for (let at = lastLine; at < end; at++) {
       const r = await install({ stdin: SCRIPT_TEXT.slice(0, at), args: ["v0.1.0"] })
-      expect(requests, `cut at ${at}: ${JSON.stringify(SCRIPT_TEXT.slice(lastLine, at))}`).toEqual(
-        [],
-      )
+      expect(
+        release.requests,
+        `cut at ${at}: ${JSON.stringify(SCRIPT_TEXT.slice(lastLine, at))}`,
+      ).toEqual([])
       expect(r.code === 0 && existsSync(dest())).toBe(false)
       expectNothingInstalled()
     }
   })
 
-  it("defines the repository placeholder exactly once and refuses to run with it", async () => {
+  it("install: defines the repository exactly once, and a copy still holding the OWNER/ placeholder refuses to run", async () => {
     expect(SCRIPT_TEXT.match(/^SECRETS_REPO=/gm)).toHaveLength(1)
-    if (!/^SECRETS_REPO="OWNER\//m.test(SCRIPT_TEXT)) return // the owner has set it
+    // The shipped script names the real repository; a copy with the
+    // placeholder (a fork before its owner edits it) must refuse to download.
+    const placeholder = SCRIPT_TEXT.replace(/^SECRETS_REPO=.*$/m, 'SECRETS_REPO="OWNER/secrets"')
+    expect(placeholder).not.toBe(SCRIPT_TEXT)
     publish("latest", "0.1.0")
-    const r = await install({ env: { SECRETS_DOWNLOAD_BASE: "" } })
+    const r = await install({ stdin: placeholder, env: { SECRETS_DOWNLOAD_BASE: "" } })
     expect(r.code).toBe(1)
     expect(r.stderr).toContain("placeholder")
-    expect(requests).toEqual([])
+    expect(release.requests).toEqual([])
     expectNothingInstalled()
   })
 
   describe.each(SHELLS)("under %s", (_label, shell) => {
-    it("happy path: installs the latest release for this platform", async () => {
+    it("install: happy path: installs the latest release for this platform", async () => {
       publish("latest", "0.1.0")
       const r = await install({ shell })
       expect(r.stderr).toBe("")
       expect(r.code).toBe(0)
       expect(installedVersion()).toBe("secrets v0.1.0")
       expect(lstatSync(dest()).mode & 0o777).toBe(0o755)
-      expect(requests).toEqual([
+      expect(release.requests).toEqual([
         "/releases/latest/download/SHA256SUMS",
         `/releases/latest/download/${HOST_ASSET}`,
       ])
@@ -338,7 +280,7 @@ describe("install.sh", () => {
       expectClean()
     })
 
-    it("checksum mismatch: refuses and installs nothing", async () => {
+    it("install: checksum mismatch: refuses and installs nothing", async () => {
       publish("latest", "0.1.0", { [HOST_ASSET]: fakeBinary("0.1.0", "# tampered\n") })
       const r = await install({ shell })
       expect(r.code).toBe(1)
@@ -347,19 +289,19 @@ describe("install.sh", () => {
     })
   })
 
-  it("runs when piped to `sh -s` (curl | sh), with a pinned version as argument", async () => {
+  it("install: runs when piped to `sh -s` (curl | sh), with a pinned version as argument", async () => {
     publish("v0.2.0", "0.2.0")
     const r = await install({ stdin: SCRIPT_TEXT, args: ["v0.2.0"] })
     expect(r.code).toBe(0)
     expect(installedVersion()).toBe("secrets v0.2.0")
   })
 
-  it("a truncated script runs nothing: no request, nothing installed", async () => {
+  it("install: a truncated script runs nothing: no request, nothing installed", async () => {
     publish("latest", "0.1.0")
     const lastLine = SCRIPT_TEXT.trimEnd().lastIndexOf("\n")
     for (const at of [200, 1500, SCRIPT_TEXT.length >> 1, lastLine - 10, lastLine]) {
       await install({ stdin: SCRIPT_TEXT.slice(0, at) })
-      expect(requests, `cut at ${at}`).toEqual([])
+      expect(release.requests, `cut at ${at}`).toEqual([])
       expectNothingInstalled()
     }
   })
@@ -369,16 +311,16 @@ describe("install.sh", () => {
       ["SECRETS_VERSION=v0.2.0", { env: { SECRETS_VERSION: "v0.2.0" } }],
       ["SECRETS_VERSION=0.2.0 (v added)", { env: { SECRETS_VERSION: "0.2.0" } }],
       ["argument 0.2.0", { args: ["0.2.0"] }],
-    ])("%s downloads from that release", async (_label, options: RunOptions) => {
+    ])("install: %s downloads from that release", async (_label, options: RunOptions) => {
       publish("latest", "0.3.0")
       publish("v0.2.0", "0.2.0")
       const r = await install(options)
       expect(r.code).toBe(0)
       expect(installedVersion()).toBe("secrets v0.2.0")
-      expect(requests.every((p) => p.startsWith("/releases/download/v0.2.0/"))).toBe(true)
+      expect(release.requests.every((p) => p.startsWith("/releases/download/v0.2.0/"))).toBe(true)
     })
 
-    it("refuses a binary that reports a different version than requested", async () => {
+    it("install: refuses a binary that reports a different version than requested", async () => {
       publish("v0.2.0", "0.1.0")
       const r = await install({ args: ["v0.2.0"] })
       expect(r.code).toBe(1)
@@ -387,16 +329,16 @@ describe("install.sh", () => {
     })
 
     it.each(["latest", "v1.2", "v1.2.3/../../x", "v1.2.3?x", "v1.2.3 x"])(
-      "refuses the malformed version %j without any request",
+      "install: refuses the malformed version %j without any request",
       async (version) => {
         const r = await install({ args: [version] })
         expect(r.code).toBe(1)
-        expect(requests).toEqual([])
+        expect(release.requests).toEqual([])
         expectNothingInstalled()
       },
     )
 
-    it("refuses an unpublished version", async () => {
+    it("install: refuses an unpublished version", async () => {
       publish("latest", "0.1.0")
       const r = await install({ args: ["v9.9.9"] })
       expect(r.code).toBe(1)
@@ -406,7 +348,7 @@ describe("install.sh", () => {
   })
 
   describe("download failures (fail closed)", () => {
-    it("missing asset for this platform (404)", async () => {
+    it("install: missing asset for this platform (404)", async () => {
       publish("latest", "0.1.0")
       unpublish("latest", HOST_ASSET)
       const r = await install()
@@ -415,16 +357,16 @@ describe("install.sh", () => {
       expectNothingInstalled()
     })
 
-    it("missing SHA256SUMS (404): does not even fetch the binary", async () => {
+    it("install: missing SHA256SUMS (404): does not even fetch the binary", async () => {
       publish("latest", "0.1.0")
       unpublish("latest", "SHA256SUMS")
       const r = await install()
       expect(r.code).toBe(1)
-      expect(requests).toEqual(["/releases/latest/download/SHA256SUMS"])
+      expect(release.requests).toEqual(["/releases/latest/download/SHA256SUMS"])
       expectNothingInstalled()
     })
 
-    it("SHA256SUMS without an entry for this platform", async () => {
+    it("install: SHA256SUMS without an entry for this platform", async () => {
       publish("latest", "0.1.0", { SHA256SUMS: Buffer.from(`${"a".repeat(64)}  secrets-other\n`) })
       const r = await install()
       expect(r.code).toBe(1)
@@ -432,7 +374,7 @@ describe("install.sh", () => {
       expectNothingInstalled()
     })
 
-    it("SHA256SUMS with two entries for this platform", async () => {
+    it("install: SHA256SUMS with two entries for this platform", async () => {
       const body = fakeBinary("0.1.0")
       const line = `${sha256(body)}  ${HOST_ASSET}\n`
       publish("latest", "0.1.0", { SHA256SUMS: Buffer.from(line + line) })
@@ -442,7 +384,7 @@ describe("install.sh", () => {
       expectNothingInstalled()
     })
 
-    it("SHA256SUMS entry that is not a digest", async () => {
+    it("install: SHA256SUMS entry that is not a digest", async () => {
       publish("latest", "0.1.0", { SHA256SUMS: Buffer.from(`${"A".repeat(64)}  ${HOST_ASSET}\n`) })
       const r = await install()
       expect(r.code).toBe(1)
@@ -450,7 +392,7 @@ describe("install.sh", () => {
       expectNothingInstalled()
     })
 
-    it("an HTML error page (status 200) instead of the files", async () => {
+    it("install: an HTML error page (status 200) instead of the files", async () => {
       const html = Buffer.from("<!doctype html><html><body>Rate limited</body></html>\n")
       publish("latest", "0.1.0", { SHA256SUMS: html, [HOST_ASSET]: html })
       const r = await install()
@@ -459,7 +401,7 @@ describe("install.sh", () => {
       expectNothingInstalled()
     })
 
-    it("an HTML page instead of the binary only", async () => {
+    it("install: an HTML page instead of the binary only", async () => {
       publish("latest", "0.1.0", { [HOST_ASSET]: Buffer.from("<html>error</html>\n") })
       const r = await install()
       expect(r.code).toBe(1)
@@ -467,7 +409,7 @@ describe("install.sh", () => {
       expectNothingInstalled()
     })
 
-    it("an empty file", async () => {
+    it("install: an empty file", async () => {
       publish("latest", "0.1.0", { [HOST_ASSET]: Buffer.alloc(0) })
       const r = await install()
       expect(r.code).toBe(1)
@@ -475,14 +417,14 @@ describe("install.sh", () => {
       expectNothingInstalled()
     })
 
-    it("a server error (500)", async () => {
+    it("install: a server error (500)", async () => {
       publish("latest", "0.1.0", { [HOST_ASSET]: { kind: "status", status: 500 } })
       const r = await install()
       expect(r.code).toBe(1)
       expectNothingInstalled()
     })
 
-    it("a truncated file served whole (checksum mismatch)", async () => {
+    it("install: a truncated file served whole (checksum mismatch)", async () => {
       const body = fakeBinary("0.1.0", `# ${"x".repeat(200)}\n`)
       const sums = `${sha256(body)}  ${HOST_ASSET}\n`
       publish("latest", "0.1.0", {
@@ -495,23 +437,26 @@ describe("install.sh", () => {
       expectNothingInstalled()
     })
 
-    it.each([
+    it.for([
       ["curl", ["curl"]],
       ["wget", ["wget"]],
-    ])("a connection dropped mid-download (%s)", async (_label, fetcher) => {
-      if (!has(fetcher[0]!)) return
-      const body = fakeBinary("0.1.0", `# ${"x".repeat(4000)}\n`)
-      const tools = [...HOST_TOOLS.keys()].filter((t) => t !== "curl" && t !== "wget")
-      publish("latest", "0.1.0", {
-        SHA256SUMS: Buffer.from(`${sha256(body)}  ${HOST_ASSET}\n`),
-        [HOST_ASSET]: { kind: "cut", body },
-      })
-      const r = await install({ tools: [...tools, ...fetcher] })
-      expect(r.code).toBe(1)
-      expectNothingInstalled()
-    })
+    ] as const)(
+      "install: a connection dropped mid-download (%s)",
+      async ([_label, fetcher], { skip }) => {
+        if (!has(fetcher[0])) skip(`the host has no ${fetcher[0]}`)
+        const body = fakeBinary("0.1.0", `# ${"x".repeat(4000)}\n`)
+        const tools = [...HOST_TOOLS.keys()].filter((t) => t !== "curl" && t !== "wget")
+        publish("latest", "0.1.0", {
+          SHA256SUMS: Buffer.from(`${sha256(body)}  ${HOST_ASSET}\n`),
+          [HOST_ASSET]: { kind: "cut", body },
+        })
+        const r = await install({ tools: [...tools, ...fetcher] })
+        expect(r.code).toBe(1)
+        expectNothingInstalled()
+      },
+    )
 
-    it("refuses a non-https download base", async () => {
+    it("install: refuses a non-https download base", async () => {
       for (const url of [
         "http://example.com/releases",
         "ftp://127.0.0.1/x",
@@ -542,7 +487,7 @@ describe("install.sh", () => {
       expectNothingInstalled()
     })
 
-    it("Ctrl-C during the download: exits, removes its temporary files", async () => {
+    it("install: Ctrl-C during the download: exits, removes its temporary files", async () => {
       publish("latest", "0.1.0", { [HOST_ASSET]: { kind: "hang" } })
       const r = await install({
         onRequest: { suffix: `/${HOST_ASSET}`, act: (pid) => process.kill(-pid, "SIGINT") },
@@ -558,11 +503,11 @@ describe("install.sh", () => {
       [["Linux", "aarch64"], "secrets-linux-arm64"],
       [["Darwin", "arm64"], "secrets-darwin-arm64"],
       [["Darwin", "x86_64"], "secrets-darwin-x64"],
-    ] as const)("uname %j selects %s", async (uname, asset) => {
+    ] as const)("install: uname %j selects %s", async (uname, asset) => {
       publish("latest", "0.1.0")
       const r = await install({ uname })
       expect(r.code).toBe(0)
-      expect(requests).toContain(`/releases/latest/download/${asset}`)
+      expect(release.requests).toContain(`/releases/latest/download/${asset}`)
     })
 
     it.each([
@@ -571,16 +516,16 @@ describe("install.sh", () => {
       ["Linux", "riscv64", "unsupported CPU architecture: riscv64"],
       ["Linux", "armv7l", "unsupported CPU architecture: armv7l"],
       ["Darwin", "i386", "unsupported CPU architecture: i386"],
-    ])("refuses %s/%s before any download", async (os, arch, message) => {
+    ])("install: refuses %s/%s before any download", async (os, arch, message) => {
       publish("latest", "0.1.0")
       const r = await install({ uname: [os, arch] })
       expect(r.code).toBe(1)
       expect(r.stderr).toContain(message)
-      expect(requests).toEqual([])
+      expect(release.requests).toEqual([])
       expectNothingInstalled()
     })
 
-    it("refuses a binary that does not run here", async () => {
+    it("install: refuses a binary that does not run here", async () => {
       const broken = Buffer.from("#!/nonexistent/interpreter\n")
       const sums = `${sha256(broken)}  ${HOST_ASSET}\n`
       publish("latest", "0.1.0", { SHA256SUMS: Buffer.from(sums), [HOST_ASSET]: broken })
@@ -595,13 +540,13 @@ describe("install.sh", () => {
     const without = (...names: Array<string>) =>
       [...HOST_TOOLS.keys()].filter((t) => !names.includes(t))
 
-    it.each([
+    it.for([
       ["curl only", ["wget"], "curl"],
       ["wget only", ["curl"], "wget"],
       ["sha256sum only", ["shasum"], "sha256sum"],
       ["shasum only", ["sha256sum"], "shasum"],
-    ])("works with %s", async (_label, removed, needed) => {
-      if (!has(needed)) return
+    ] as const)("install: works with %s", async ([_label, removed, needed], { skip }) => {
+      if (!has(needed)) skip(`the host has no ${needed}`)
       publish("latest", "0.1.0")
       const r = await install({ tools: without(...removed) })
       expect(r.stderr).toBe("")
@@ -609,23 +554,23 @@ describe("install.sh", () => {
       expect(installedVersion()).toBe("secrets v0.1.0")
     })
 
-    it("refuses without a checksum tool, before downloading anything", async () => {
+    it("install: refuses without a checksum tool, before downloading anything", async () => {
       publish("latest", "0.1.0")
       const r = await install({ tools: without("sha256sum", "shasum") })
       expect(r.code).toBe(1)
       expect(r.stderr).toContain("cannot verify the download, refusing to install")
-      expect(requests).toEqual([])
+      expect(release.requests).toEqual([])
       expectNothingInstalled()
     })
 
-    it("refuses without curl and wget", async () => {
+    it("install: refuses without curl and wget", async () => {
       const r = await install({ tools: without("curl", "wget") })
       expect(r.code).toBe(1)
       expect(r.stderr).toContain("neither curl nor wget")
       expectNothingInstalled()
     })
 
-    it("says op is installed when it is on PATH", async () => {
+    it("install: says op is installed when it is on PATH", async () => {
       publish("latest", "0.1.0")
       const extra = join(work, "op-bin")
       mkdirSync(extra)
@@ -637,7 +582,7 @@ describe("install.sh", () => {
   })
 
   describe("destination", () => {
-    it("defaults to ~/.local/bin, creating it, and prints a PATH hint when it is not on PATH", async () => {
+    it("install: defaults to ~/.local/bin, creating it, and prints a PATH hint when it is not on PATH", async () => {
       publish("latest", "0.1.0")
       const r = await install()
       expect(r.code).toBe(0)
@@ -646,7 +591,7 @@ describe("install.sh", () => {
       expect(r.stdout).toContain(`claude mcp add secrets -- ${dest()} mcp`)
     })
 
-    it("no PATH hint, and the short command, when the directory is on PATH", async () => {
+    it("install: no PATH hint, and the short command, when the directory is on PATH", async () => {
       publish("latest", "0.1.0")
       mkdirSync(installDir, { recursive: true })
       const r = await install({ extraPath: [installDir] })
@@ -655,7 +600,7 @@ describe("install.sh", () => {
       expect(r.stdout).toContain("claude mcp add secrets -- secrets mcp")
     })
 
-    it("SECRETS_INSTALL_DIR overrides it", async () => {
+    it("install: SECRETS_INSTALL_DIR overrides it", async () => {
       publish("latest", "0.1.0")
       const other = join(work, "opt", "bin")
       const r = await install({ env: { SECRETS_INSTALL_DIR: other } })
@@ -664,13 +609,13 @@ describe("install.sh", () => {
       expect(existsSync(dest())).toBe(false)
     })
 
-    it("refuses a relative SECRETS_INSTALL_DIR", async () => {
+    it("install: refuses a relative SECRETS_INSTALL_DIR", async () => {
       const r = await install({ env: { SECRETS_INSTALL_DIR: "bin" } })
       expect(r.code).toBe(1)
       expect(r.stderr).toContain("not an absolute path")
     })
 
-    it("replaces a previous secrets binary and says so", async () => {
+    it("install: replaces a previous secrets binary and says so", async () => {
       publish("latest", "0.2.0")
       mkdirSync(installDir, { recursive: true })
       writeFileSync(dest(), fakeBinary("0.1.0"), { mode: 0o755 })
@@ -684,18 +629,21 @@ describe("install.sh", () => {
     it.each([
       ["a different program", "#!/bin/sh\necho 'other tool 1.0'\n", 0o755],
       ["a non-executable file", "my notes\n", 0o644],
-    ])("refuses to overwrite %s, and leaves it untouched", async (_label, content, mode) => {
-      publish("latest", "0.1.0")
-      mkdirSync(installDir, { recursive: true })
-      writeFileSync(dest(), content, { mode })
-      const r = await install()
-      expect(r.code).toBe(1)
-      expect(r.stderr).toContain("is not a secrets binary")
-      expect(readFileSync(dest(), "utf8")).toBe(content)
-      expectClean()
-    })
+    ])(
+      "install: refuses to overwrite %s, and leaves it untouched",
+      async (_label, content, mode) => {
+        publish("latest", "0.1.0")
+        mkdirSync(installDir, { recursive: true })
+        writeFileSync(dest(), content, { mode })
+        const r = await install()
+        expect(r.code).toBe(1)
+        expect(r.stderr).toContain("is not a secrets binary")
+        expect(readFileSync(dest(), "utf8")).toBe(content)
+        expectClean()
+      },
+    )
 
-    it("refuses to replace a symlink, even one to a secrets binary", async () => {
+    it("install: refuses to replace a symlink, even one to a secrets binary", async () => {
       publish("latest", "0.1.0")
       mkdirSync(installDir, { recursive: true })
       const real = join(work, "real-secrets")
@@ -715,7 +663,7 @@ describe("install.sh", () => {
       ],
       ["nothing (dangling)", () => {}],
     ])(
-      "refuses a symlink to %s at the destination even with SECRETS_OVERWRITE=1, and leaves nothing behind",
+      "install: refuses a symlink to %s at the destination even with SECRETS_OVERWRITE=1, and leaves nothing behind",
       async (_label, make) => {
         publish("latest", "0.1.0")
         mkdirSync(installDir, { recursive: true })
@@ -733,7 +681,7 @@ describe("install.sh", () => {
       },
     )
 
-    it("refuses a directory in the way, even with SECRETS_OVERWRITE=1", async () => {
+    it("install: refuses a directory in the way, even with SECRETS_OVERWRITE=1", async () => {
       publish("latest", "0.1.0")
       mkdirSync(dest(), { recursive: true })
       const r = await install({ env: { SECRETS_OVERWRITE: "1" } })
@@ -742,7 +690,7 @@ describe("install.sh", () => {
       expectClean()
     })
 
-    it("SECRETS_OVERWRITE=1 replaces another file, with a warning", async () => {
+    it("install: SECRETS_OVERWRITE=1 replaces another file, with a warning", async () => {
       publish("latest", "0.1.0")
       mkdirSync(installDir, { recursive: true })
       writeFileSync(dest(), "my notes\n")

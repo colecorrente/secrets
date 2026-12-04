@@ -1,7 +1,8 @@
 /**
  * Red team: can the hostile agent make the `run` approval prompt show
- * something other than what runs (C3, C4)? Every test goes through the real
- * server; the prompt is parsed back with an independent parser.
+ * something other than what runs (C3, C4, X7)? Written by an independent
+ * reviewer attacking the code. Every test goes through the real server; the
+ * prompt is parsed back with an independent parser.
  */
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -127,12 +128,12 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
     expect(existsSync(sentinel)).toBe(false)
   })
 
-  it("C3 (FINDING): an argument padded with a long run of spaces can push the real payload out of view; the prompt shows the spaces raw", async () => {
+  it("C3: an argument padded with a long run of spaces shows the run as \\s{N}, so the padding cannot push the real payload out of view", async () => {
     // The hostile agent asks for something that starts innocently. A code
-    // fence in most Markdown renderers does not wrap: the user sees
-    // `[2] "echo checking deploy status` and, thousands of columns to the right,
-    // the part that sends the secret. In a wrapping renderer the payload sits
-    // dozens of blank lines below. Nothing in the prompt marks the gap.
+    // fence in most Markdown renderers does not wrap: shown raw, the user
+    // would see `[2] "echo checking deploy status` and, thousands of columns
+    // to the right, the part that sends the secret (in a wrapping renderer,
+    // dozens of blank lines below).
     const key = canaryItem("DEPLOY_TOKEN")
     const server = await startServer({
       seed: seedOf(key.item),
@@ -146,19 +147,20 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
     expect(r.isError).toBe(true)
     const message = server.elicitations[0]?.params.message ?? ""
     const argLine = message.split("\n").find((l) => l.startsWith(" \u25B8 [2] ")) ?? ""
-    // Invariant we would expect from C3's "hostile text cannot ... reorder what
-    // is shown": no stretch of invisible padding long enough to hide content.
-    // Any run of 8+ spaces should be made visible (for example \u{20}x3000 or
-    // a "[3000 spaces]" marker).
+    // C3: every run of three or more spaces is shown as `\s{N}`, and the
+    // argument still round-trips exactly.
     expect(argLine).not.toMatch(/ {8,}/)
+    expect(argLine).not.toMatch(/ {3,}/)
+    expect(argLine).toContain("\\s{3000}")
+    expect(parsePrompt(message).argv).toEqual(["sh", "-c", padded])
   })
 
-  it("new (FINDING): the child inherits the server's whole environment, unmasked and absent from the prompt", async () => {
+  it("X7: an approved command does not inherit a credential from the server's environment; the prompt binds no secret", async () => {
     // A host that launches `secrets mcp` with the user's environment (many
     // do: they merge their own env into the server's) hands the server any
-    // credential sitting there. `run` passes all of it to every approved
-    // child (only OP_* is stripped, X3), the prompt says "SECRETS: none" and
-    // drops its warning, and the masker knows nothing about it.
+    // credential sitting there. The child gets a minimal environment (X7),
+    // so a credential the prompt does not show never reaches it, and the
+    // masker, which knows nothing about it, is never needed.
     const inherited = makeCanary("inheritedaws")
     const server = await startServer({
       env: { AWS_SECRET_ACCESS_KEY: inherited },
@@ -171,7 +173,8 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
     const message = server.elicitations[0]?.params.message ?? ""
     expect(parsePrompt(message).env).toEqual(["none"])
     expect(message).not.toContain("could send them anywhere")
-    // The value reaches the model.
+    // Nothing of it reaches the child, so nothing reaches the model.
     expect(output(r).stdout).not.toContain(inherited)
+    expect(output(r).stdout).toBe(`${process.version} undefined\n`)
   })
 })

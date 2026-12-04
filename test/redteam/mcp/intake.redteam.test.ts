@@ -1,7 +1,8 @@
 /**
  * Red team: `secret_request` / `secret_submit` from the hostile agent's side
- * (I1, I5, I6). App mode unless stated: the agent sees `content` and
- * `structuredContent`, never `_meta` (which the harness reads to play the App).
+ * (I1, I2, I5, I6), written by an independent reviewer attacking the code.
+ * App mode unless stated: the agent sees `content` and `structuredContent`,
+ * never `_meta` (which the harness reads to play the App).
  */
 import { createHash } from "node:crypto"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
@@ -44,11 +45,11 @@ const valuesOf = (server: E2EServer, title: string): Record<string, string> => {
 }
 
 describe(`red team: intake (${serverMode()})`, () => {
-  it("I6 (FINDING): an approved overwrite that asks for one field silently erases the item's other fields, which the prompt never names", async () => {
+  it("I6: an approved overwrite that asks for one field erases the item's other fields only after the prompt and the form say so (naming every field the metadata knows)", async () => {
     // The user's real login lives in the agents vault. The agent says "the
     // password was rotated, please type the new one" and asks only for
-    // `password`. The prompt lists one field; the user approves a password
-    // change. Submitting erases the username and the user's recovery codes.
+    // `password`. Submitting replaces the whole item, so the username and the
+    // recovery codes go; the user must have been told before approving.
     const username = makeCanary("siteuser")
     const password = makeCanary("sitepass")
     const recovery = makeCanary("siterecovery")
@@ -90,14 +91,13 @@ describe(`red team: intake (${serverMode()})`, () => {
     expect(stored.structuredContent).toEqual({ status: "stored" })
     const after = valuesOf(server, "SITE_LOGIN")
     expect(after.password).toBe(fresh)
-    // Design decision (I6, fix of this finding): an overwrite keeps replacing
-    // the whole item (merging would need a value-returning read outside an
-    // approved run, which S8 forbids), but the user must be told. Fields the
-    // item's metadata knows (here the Login's `username`) must be named as
-    // removed, in the prompt and in the form. A field metadata cannot know
-    // (`recovery_codes`, a custom field on a hand-made item) cannot be named
-    // without reading the item, so the prompt and the form must say that
-    // every other field is removed too.
+    // I6: an overwrite replaces the whole item (merging would need a
+    // value-returning read outside an approved run, which S8 forbids), and
+    // the user is told. Fields the item's metadata knows (here the Login's
+    // `username`) are named as removed, in the prompt and in the form. A
+    // field metadata cannot know (`recovery_codes`, a custom field on a
+    // hand-made item) cannot be named without reading the item, so the
+    // prompt and the form say that every other field is removed too.
     const erased = ["username", "recovery_codes"].filter(
       (f) => after[f] !== (f === "username" ? username : recovery),
     )

@@ -1,10 +1,14 @@
-import { spawnSync } from "node:child_process"
 /**
- * Red-team: the runner (X1-X5, S6, S9) with real child processes.
+ * Red team: the runner (X1-X5, S6, S9) with real child processes, written by
+ * an independent reviewer attacking the code. Tests use `NodeServices`.
  *
- * Tests use `NodeServices`. The X3 parent-environ attack is proven against
- * the real `secrets mcp` in test/e2e/process.test.ts (see the note below).
+ * The X3/X6 attack on the server's own environment (/proc/$PPID/environ)
+ * needs the process hardening done at CLI startup, so it is proven against
+ * the real `secrets mcp` (source and binary) by the e2e process-hardening
+ * tests and test/redteam/process/process.redteam.test.ts, not against the
+ * bare runner.
  */
+import { spawnSync } from "node:child_process"
 import {
   existsSync,
   mkdirSync,
@@ -55,19 +59,10 @@ interface Obs {
 }
 
 // ---------------------------------------------------------------------------
-// Reproduced vulnerabilities (these FAIL today)
+// X4: names whose value becomes a path, a URL or loader input
 // ---------------------------------------------------------------------------
 
-// X3 "a child cannot read the server's OP_SERVICE_ACCOUNT_TOKEN / OP_SESSION_*
-// from /proc/$PPID/environ" was retired here: it ran the bare runner (via
-// support/run-launcher.ts), below the layer where the fix lives. The fix is
-// process hardening at CLI startup (src/cli/startup.ts, src/process/harden.ts: scrub the
-// OP_* values in the environment block, PR_SET_DUMPABLE 0), so it is proven
-// against the real `secrets mcp` on source and binary by
-// test/e2e/process.test.ts (X3/X6, with a probe that tries every route and a
-// negative control against an unhardened process).
-
-describe("X4: denylist misses names whose value becomes a path or host", () => {
+describe("X4: names whose value becomes a path, a URL or loader input are refused", () => {
   const exfilNames = [
     "NODE_V8_COVERAGE", // node writes coverage into a directory named by the value
     "SSLKEYLOGFILE", // curl/openssl/node/firefox append TLS keys to the file named by the value
@@ -88,27 +83,38 @@ describe("X4: denylist misses names whose value becomes a path or host", () => {
   })
 
   it.live(
-    "X4 S6: binding a secret to NODE_V8_COVERAGE makes `node` write it to disk as a directory name",
+    "X4 S6: a secret cannot be bound to NODE_V8_COVERAGE (which would make `node` write it to disk as a directory name): the name is refused, and the runner refuses it again",
     () =>
       Effect.gen(function* () {
         const cwd = join(tmp, "v8cov")
         mkdirSync(cwd)
         const value = makeCanary()
-        const name = parseEnvVarName("NODE_V8_COVERAGE")
-        if (Result.isFailure(name)) return // refused: fixed
-        const o = (yield* run([node, "-e", "1"], [inject("NODE_V8_COVERAGE", value)], {
-          cwd,
-        })) as unknown as Obs
-        expect(o.result?.exitCode).toBe(0)
-        // A later, secret-free `ls` (nothing to mask) would show this to the agent.
+        expect(Result.isFailure(parseEnvVarName("NODE_V8_COVERAGE"))).toBe(true)
+        // An injection that skipped parsing (a forged brand) is refused by the runner itself.
+        const o = (yield* run(
+          [node, "-e", "1"],
+          [
+            {
+              env: "NODE_V8_COVERAGE" as never,
+              label: "K",
+              value: Redacted.make(value),
+              sensitive: true,
+            },
+          ],
+          { cwd },
+        )) as unknown as Obs
+        expect(o.error?._tag).toBe("InvalidRunRequest")
+        expect(o.result).toBeUndefined()
+        // Nothing was written: a later, secret-free `ls` (nothing to mask) shows no value.
         const listing = readdirSync(cwd).join("\n")
+        expect(listing).toBe("")
         expect(scanForLeaks(listing, [value])).toEqual([])
       }),
   )
 })
 
-describe("S9: the runner itself does not refuse lone surrogates", () => {
-  it.live("S9: a value with a lone surrogate is refused at run", () =>
+describe("S9: the runner itself refuses lone surrogates", () => {
+  it.live("S9: a value with a lone surrogate is refused by the runner", () =>
     Effect.gen(function* () {
       const o = (yield* run(
         [node, "-e", "1"],
@@ -120,10 +126,10 @@ describe("S9: the runner itself does not refuse lone surrogates", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Attacks the runner withstood (regressions; these pass)
+// X5: hangs, floods and escapes; S6/X2/X4 limits on what reaches the child
 // ---------------------------------------------------------------------------
 
-describe("X5 withstood: hangs, floods and escapes", () => {
+describe("hostile commands and requests: hangs, floods, escapes, oversized values, case games", () => {
   it.live("X5: a leader that closes stdout/stderr and keeps running is killed at the timeout", () =>
     Effect.gen(function* () {
       const o = (yield* run(["sh", "-c", "exec >&- 2>&-; trap '' TERM; sleep 30"], [], {

@@ -70,7 +70,7 @@ const makeMachO = (sig: Buffer): Buffer => {
 }
 
 describe("pinned Bun runtimes (supply chain)", () => {
-  it("pins a zip and a binary SHA-256 for every release target, for the Bun version CI and package.json use", () => {
+  it("release: pins a zip and a binary SHA-256 for every release target, for the Bun version CI and package.json use", () => {
     const pins = readPins()
     for (const t of ["bun-linux-x64", "bun-linux-arm64", "bun-darwin-arm64", "bun-darwin-x64"]) {
       const asset = assetFor(t)
@@ -81,7 +81,7 @@ describe("pinned Bun runtimes (supply chain)", () => {
     expect(types).toBe(pins.version)
   })
 
-  it("rejects malformed or duplicate pin lines", () => {
+  it("release: rejects malformed or duplicate pin lines", () => {
     const h = "a".repeat(64)
     expect(() =>
       readPins(`# version: 1.0.0\n${h}  bun-linux-x64.zip\n${h}  bun-linux-x64.zip\n`),
@@ -90,14 +90,14 @@ describe("pinned Bun runtimes (supply chain)", () => {
     expect(() => readPins(`${h}  bun-linux-x64.zip\n`)).toThrow(/version/)
   })
 
-  it.each([false, true])("extracts the runtime from a zip (deflated: %s)", (deflate) => {
+  it.each([false, true])("release: extracts the runtime from a zip (deflated: %s)", (deflate) => {
     const data = Buffer.from("#!/bin/sh\necho runtime\n".repeat(50))
     const zip = makeZip("bun-linux-x64/bun", data, deflate)
     expect(Buffer.from(unzipEntry(zip, "bun-linux-x64/bun")).equals(data)).toBe(true)
     expect(() => unzipEntry(zip, "bun-linux-x64/other")).toThrow(/not in the zip/)
   })
 
-  it("no workflow downloads Bun unverified (no setup-bun; ci-install-bun.sh everywhere)", () => {
+  it("release: no workflow downloads Bun unverified (no setup-bun; ci-install-bun.sh everywhere)", () => {
     for (const wf of ["ci.yml", "release.yml"]) {
       const text = read(`.github/workflows/${wf}`)
       expect(text, wf).not.toMatch(/uses:\s*oven-sh\/setup-bun/)
@@ -108,7 +108,7 @@ describe("pinned Bun runtimes (supply chain)", () => {
     expect(installer).toContain("does not match the pinned")
   })
 
-  it("the release build compiles against verified runtimes and signs/sums in the right order", () => {
+  it("release: the release build compiles against verified runtimes and signs/sums in the right order", () => {
     const build = read("scripts/release-build.ts")
     expect(build).toContain("--compile-executable-path=")
     expect(build).toContain("hostBunIsPinned")
@@ -125,7 +125,7 @@ describe("pinned Bun runtimes (supply chain)", () => {
 })
 
 describe("Mach-O signatures (release signing)", () => {
-  it("strips a code signature at the end of the file and fixes the headers", () => {
+  it("release: strips a code signature at the end of the file and fixes the headers", () => {
     // An empty SuperBlob (magic, length, zero blobs), padded.
     const blob = Buffer.alloc(300)
     blob.writeUInt32BE(0xfade0cc0, 0)
@@ -147,30 +147,32 @@ describe("Mach-O signatures (release signing)", () => {
   const darwin = existsSync(rel)
     ? readdirSync(rel).filter((f) => f.startsWith("secrets-darwin-"))
     : []
-  it.runIf(darwin.length > 0)(
-    "built darwin binaries are either validly signed or (built off macOS) unsigned and listed in UNSIGNED, never with Bun's stale signature",
-    () => {
-      const unsigned = existsSync(join(rel, "UNSIGNED")) ? read("dist/release/UNSIGNED") : ""
-      for (const f of darwin) {
-        const sig = codeSignature(readFileSync(join(rel, f)))
-        if (sig.signed) {
-          expect(sig.valid, f).toBe(true)
-          expect(sig.ident, f).not.toBe("bun")
-        } else {
-          expect(unsigned.split("\n"), f).toContain(f)
-          expect(existsSync(join(rel, "SHA256SUMS"))).toBe(false)
-        }
+  it("release: built darwin binaries are either validly signed or (built off macOS) unsigned and listed in UNSIGNED, never with Bun's stale signature", ({
+    skip,
+  }) => {
+    if (darwin.length === 0) {
+      skip("no dist/release/secrets-darwin-* (only `bun run build:release` makes them)")
+    }
+    const unsigned = existsSync(join(rel, "UNSIGNED")) ? read("dist/release/UNSIGNED") : ""
+    for (const f of darwin) {
+      const sig = codeSignature(readFileSync(join(rel, f)))
+      if (sig.signed) {
+        expect(sig.valid, f).toBe(true)
+        expect(sig.ident, f).not.toBe("bun")
+      } else {
+        expect(unsigned.split("\n"), f).toContain(f)
+        expect(existsSync(join(rel, "SHA256SUMS"))).toBe(false)
       }
-      if (existsSync(join(rel, "SHA256SUMS"))) {
-        for (const line of read("dist/release/SHA256SUMS").trim().split("\n")) {
-          const [hash, file] = line.split("  ")
-          expect(
-            createHash("sha256")
-              .update(readFileSync(join(rel, file as string)))
-              .digest("hex"),
-          ).toBe(hash)
-        }
+    }
+    if (existsSync(join(rel, "SHA256SUMS"))) {
+      for (const line of read("dist/release/SHA256SUMS").trim().split("\n")) {
+        const [hash, file] = line.split("  ")
+        expect(
+          createHash("sha256")
+            .update(readFileSync(join(rel, file as string)))
+            .digest("hex"),
+        ).toBe(hash)
       }
-    },
-  )
+    }
+  })
 })

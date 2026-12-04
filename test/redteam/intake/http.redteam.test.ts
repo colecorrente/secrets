@@ -1,7 +1,8 @@
 /**
- * Red team: the localhost intake server over real sockets, hosted by the real
- * intake services under Node and under Bun (the shipped code path), via the
- * existing launcher. A failing test here is a reproduced vulnerability.
+ * Red team: the localhost intake server over real sockets (I1-I7, S9),
+ * written by an independent reviewer attacking the code. The real intake
+ * services run under Node and under Bun (the shipped code path), hosted by
+ * test/support/intake/launcher.ts.
  */
 import { spawn } from "node:child_process"
 import { connect, type Socket } from "node:net"
@@ -44,6 +45,13 @@ const LOGIN: SessionSpec = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * A deliberate wait for something no event reports: bytes reaching the
+ * server, or proving that nothing happens (no log line, no store) meanwhile.
+ */
+const quietPeriod = (ms: number) => sleep(ms)
+
+/** Poll `cond` every 50 ms until it holds; false after `ms`. */
 const waitUntil = async (cond: () => Promise<boolean>, ms: number) => {
   const end = Date.now() + ms
   while (Date.now() < end) {
@@ -83,8 +91,8 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
       ],
       body,
     })
-  // Contract change: a submit carries a fresh challenge and, per field,
-  // `{ value, sensitive }` (the user's choice); `submitBody` builds that.
+  // A submit carries a fresh challenge and, per field, `{ value, sensitive }`
+  // (the user's choice); `submitBody` builds that.
   const post = (s: CreatedSession, fields: Record<string, unknown>) =>
     postBody(s, submitBody(s, fields))
 
@@ -128,7 +136,7 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
     await t.cancel(s.session)
   })
 
-  it("I2/P2: prototype keys, duplicate keys, non-strings and deep nesting are refused without echo", async () => {
+  it("I2 P2: prototype keys, duplicate keys, non-strings and deep nesting are refused without echo", async () => {
     const s = await create()
     const c = makeCanary()
     const ch = challenge()
@@ -296,7 +304,7 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
     await t.cancel(s.session)
   })
 
-  it("I3/I4: a 64 KiB header is refused by the platform without reflecting request data", async () => {
+  it("I3 I4: a 64 KiB header is refused by the platform without reflecting request data", async () => {
     const s = await create()
     const marker = `RTMARK${"z".repeat(64 * 1024)}`
     const r = await send(s.port, {
@@ -315,7 +323,7 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
   // ---------------------------------------------------------------------------
   // Logging of the token / URL on abnormal connections
 
-  it("I5/S1: an aborted upload, a reset and a slow client do not make the server log the token or URL", async () => {
+  it("I5 S1: an aborted upload, a reset and a slow client do not make the server log the token or URL", async () => {
     const s = await create()
     const c = makeCanary()
     const head = `POST ${s.path} HTTP/1.1\r\nHost: ${host(s)}\r\nOrigin: ${origin(s)}\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"fields":{"value":"${c}`
@@ -339,7 +347,8 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
       })
       socket.on("error", () => resolve())
     })
-    await sleep(500)
+    // Give the server time to log anything about the dropped connections.
+    await quietPeriod(500)
     const stderr = t.stderr()
     expect(stderr.includes(s.token)).toBe(false)
     expect(scanForLeaks(stderr)).toEqual([])
@@ -405,13 +414,15 @@ describe.each(["node", "bun"] as const)("red team: intake lifecycle on %s", (run
     expect(scanForLeaks(t.stderr())).toEqual([])
   })
 
-  // Contract change (I7): the listener now stays bound, answering gone, until
-  // the latest expiry of every URL handed out (so a still-open page never
-  // talks to whoever binds the freed port). The property under test is kept:
-  // held-open connections must not keep it alive past that point. Sessions
-  // use a short TTL so the test does not wait ten minutes.
-  it("I7: a client holding a connection open (slow-loris) does not keep the server alive after the last session ends", async () => {
-    const s = await create({ ...ONE, ttlMs: 1500 })
+  // I7: the listener stays bound, answering gone, until the latest expiry of
+  // every URL handed out (so a still-open page never talks to whoever binds
+  // the freed port), and held-open connections do not keep it bound past
+  // that. Sessions use a short TTL so the tests do not wait ten minutes.
+  const TTL = 1500
+
+  it("I7: clients holding connections open (slow-loris) do not keep the server bound past the URL's expiry", async () => {
+    const before = Date.now()
+    const s = await create({ ...ONE, ttlMs: TTL })
     const sockets: Array<Socket> = []
     for (let i = 0; i < 5; i++) {
       const socket = connect({ host: "127.0.0.1", port: s.port })
@@ -423,21 +434,27 @@ describe.each(["node", "bun"] as const)("red team: intake lifecycle on %s", (run
     const trickle = setInterval(() => {
       for (const socket of sockets) if (!socket.destroyed) socket.write("X-A: b\r\n")
     }, 200)
-    await sleep(300)
+    // Let the trickle start before the session ends.
+    await quietPeriod(300)
     expect((await post(s, { value: makeCanary() })).status).toBe(200)
     // Still bound right after the session ended (answering gone)...
     expect(await isListening(s.port)).toBe(true)
-    // ...and gone within 5 s of the URL's expiry despite the trickling clients.
-    await sleep(1500)
-    const stopped = await waitUntil(async () => !(await isListening(s.port)), 5000)
+    // ...never released before the URL's expiry, and gone within 5 s of it
+    // despite the trickling clients.
+    const stopped = await waitUntil(
+      async () => !(await isListening(s.port)),
+      before + TTL + 5000 - Date.now(),
+    )
+    const stoppedAfter = Date.now() - before
     clearInterval(trickle)
     for (const socket of sockets) socket.destroy()
     expect(stopped).toBe(true)
+    expect(stoppedAfter).toBeGreaterThanOrEqual(TTL)
   })
 
-  it("I7: the server stops promptly even while an upload to a pending session is in flight when that session is cancelled", async () => {
-    // Contract change (I7): it stops at the URL's expiry, not at the cancel.
-    const s = await create({ ...ONE, ttlMs: 1500 })
+  it("I7: an upload in flight to a session that is cancelled does not keep the server bound past the URL's expiry", async () => {
+    const before = Date.now()
+    const s = await create({ ...ONE, ttlMs: TTL })
     const socket = connect({ host: "127.0.0.1", port: s.port })
     const chunks: Array<Buffer> = []
     socket.on("data", (d) => chunks.push(d))
@@ -445,17 +462,23 @@ describe.each(["node", "bun"] as const)("red team: intake lifecycle on %s", (run
     socket.write(
       `POST ${s.path} HTTP/1.1\r\nHost: ${host(s)}\r\nOrigin: ${origin(s)}\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{"fields":`,
     )
-    await sleep(200)
+    // Let the partial upload reach the server before the cancel.
+    await quietPeriod(200)
     await t.cancel(s.session)
-    await sleep(1300)
-    const stopped = await waitUntil(async () => !(await isListening(s.port)), 5000)
+    // It stops at the URL's expiry, not at the cancel.
+    const stopped = await waitUntil(
+      async () => !(await isListening(s.port)),
+      before + TTL + 5000 - Date.now(),
+    )
+    const stoppedAfter = Date.now() - before
     socket.destroy()
     expect(stopped).toBe(true)
+    expect(stoppedAfter).toBeGreaterThanOrEqual(TTL)
     const r = parseResponse(Buffer.concat(chunks))
     expect(r.status === 0 || r.status === 404 || r.status === 400).toBe(true)
   })
 
-  it("I1/I7: the agent cannot open an unbounded number of pending sessions (each keeps the server and memory alive)", async () => {
+  it("I1 I7: the agent cannot open more than 8 pending sessions (each keeps the server and memory alive)", async () => {
     const ids: Array<number> = []
     let refused = 0
     for (let i = 0; i < 300; i++) {
@@ -473,8 +496,10 @@ describe.each(["node", "bun"] as const)("red team: intake lifecycle on %s", (run
     }
     const pending = await t.pending()
     for (const id of ids) await t.cancel(id)
-    // A cap (any reasonable one) must kick in well before 300 concurrent requests.
+    // I1: at most 8 sessions are pending per process; every later one is refused.
     expect(refused).toBeGreaterThan(0)
     expect(pending).toBeLessThan(300)
+    expect(pending).toBe(8)
+    expect(refused).toBe(300 - 8)
   })
 })

@@ -1,6 +1,7 @@
 /**
- * Red-team: domain validation (P2, X4) and the env builder's handling of
- * names that are special to JavaScript objects.
+ * Red team: domain validation (P2, X4) and the env builder's handling of
+ * names that are special to JavaScript objects, written by an independent
+ * reviewer attacking the code.
  */
 import { NodeServices } from "@effect/platform-node"
 import { describe, expect, it } from "@effect/vitest"
@@ -16,7 +17,7 @@ import { buildChildEnv } from "../../../src/runner/env.ts"
 import { makeCanary } from "../../support/canary.ts"
 import { observeRun } from "../../support/runner/scenarios.ts"
 
-describe("P2/X4 withstood: anchoring, Unicode and length", () => {
+describe("P2 X4: anchoring, Unicode and length", () => {
   it("P2: trailing newlines, NULs, full-width and homoglyph names are refused", () => {
     for (const bad of [
       "GITHUB\n",
@@ -67,11 +68,11 @@ describe("P2/X4 withstood: anchoring, Unicode and length", () => {
   })
 })
 
-describe("X2: env names special to JavaScript objects", () => {
-  it("X2 C4: an injection named `__proto__` (valid under X4) becomes an own env entry, not the env object prototype", () => {
+describe("X2 X4: env names special to JavaScript objects", () => {
+  it("X4 X2: `__proto__` is refused as an env name, and the env builder still keeps a forged one as an own entry, not the env object's prototype", () => {
     const name = parseEnvVarName("__proto__")
-    // X4 now refuses the name (deliberate decision, docs/security.md X4); the
-    // env builder must still keep it as an own entry if a forged brand gets in.
+    // X4 refuses the name (docs/security.md, X4 denylist); the env builder
+    // must still keep it as an own entry if a forged brand gets in.
     expect(Result.isFailure(name)).toBe(true)
     const v = Redacted.make(makeCanary())
     const env = buildChildEnv({ PATH: "/bin" }, [], [{ env: "__proto__" as EnvVarName, value: v }])
@@ -80,29 +81,33 @@ describe("X2: env names special to JavaScript objects", () => {
     expect(Object.keys(env)).toContain("__proto__")
   })
 
-  it.live("X2: a child asked to receive `__proto__` either gets it or the run is refused", () =>
-    Effect.gen(function* () {
-      const value = makeCanary()
-      const o = (yield* observeRun(
-        {
-          command: ["sh", "-c", "env | grep -c '^__proto__=' || true"],
-          timeoutSeconds: 5,
-          maxOutputBytes: 4096,
-        },
-        [
+  it.live(
+    "X4 X2: a run asked to pass `__proto__` to the child (a forged name) is refused by the runner",
+    () =>
+      Effect.gen(function* () {
+        const value = makeCanary()
+        const o = (yield* observeRun(
           {
-            env: "__proto__" as EnvVarName,
-            label: "P",
-            value: Redacted.make(value),
-            sensitive: true,
+            command: ["sh", "-c", "env | grep -c '^__proto__=' || true"],
+            timeoutSeconds: 5,
+            maxOutputBytes: 4096,
           },
-        ],
-        { childEnvDenylist: [] },
-      ).pipe(Effect.provide(NodeServices.layer))) as {
-        result?: { stdout: string }
-        error?: { _tag: string }
-      }
-      if (o.error === undefined) expect(o.result?.stdout.trim()).toBe("1")
-    }),
+          [
+            {
+              env: "__proto__" as EnvVarName,
+              label: "P",
+              value: Redacted.make(value),
+              sensitive: true,
+            },
+          ],
+          { childEnvDenylist: [] },
+        ).pipe(Effect.provide(NodeServices.layer))) as {
+          result?: { stdout: string }
+          error?: { _tag: string }
+        }
+        // The runner re-checks every name (X4), so a forged `__proto__` never reaches the child.
+        expect(o.error?._tag).toBe("InvalidRunRequest")
+        expect(o.result).toBeUndefined()
+      }),
   )
 })

@@ -1,11 +1,11 @@
 /**
- * Red team: process hardening (X6, X3), the provider/run lock (X6), shutdown
+ * Red team: process hardening (X6, X3), refused Bun runtime variables (X8),
+ * the provider/run lock (X6), the minimal child environment (X7), shutdown
  * (X5) and the server's attack surface towards an approved command and other
- * same-user processes. Real `secrets mcp` over real MCP stdio: the source
- * entrypoint, or the compiled binary with SECRETS_BIN.
+ * same-user processes. Written by an independent reviewer attacking the
+ * code. Real `secrets mcp` over real MCP stdio: the source entrypoint, or the
+ * compiled binary with SECRETS_BIN.
  *
- * Tests titled "FINDING" reproduce a vulnerability: they fail while it
- * exists. The others are attacks the code withstood, kept as regressions.
  * Every provider credential and secret is a canary, so the harness's scan of
  * every byte the server wrote also fails a test whose attack worked.
  */
@@ -20,7 +20,6 @@ import { afterEach, describe, expect, it } from "vitest"
 import { makeCanary } from "../../support/canary.ts"
 import {
   canaryItem,
-  type E2EServer,
   type ElicitationAnswer,
   isProcessAlive,
   REPO_ROOT,
@@ -30,6 +29,7 @@ import {
   startServer,
   waitFor,
 } from "../../support/e2e/harness.ts"
+import { isListening } from "../../support/intake/raw-http.ts"
 
 const NODE = process.execPath
 const PROBE = join(REPO_ROOT, "test", "redteam", "process", "support", "deep-probe.py")
@@ -75,9 +75,29 @@ afterEach(() => {
   }
 })
 
-/** A node one-liner that scans every readable /proc/<pid>/environ for canaries until `until`. */
-const environScanner = (seconds: number, outFile?: string) => `
+/**
+ * A deliberate wait for something no event reports: proving that nothing
+ * happens meanwhile (no core file, no heartbeat, the server stays up).
+ */
+const quietPeriod = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** The state letter of /proc/<pid>/stat (R, S, T, Z, ...), or undefined. */
+const procState = (pid: number): string | undefined => {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3)
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * A node one-liner that scans every readable /proc/<pid>/environ for canaries
+ * for `seconds`, touching `startedFile` (if given) when it begins.
+ */
+const environScanner = (seconds: number, outFile?: string, startedFile?: string) => `
   const fs = require("fs")
+  ${startedFile === undefined ? "" : `fs.writeFileSync(${JSON.stringify(startedFile)}, "")`}
   const found = new Set(); const until = Date.now() + ${seconds * 1000}
   while (Date.now() < until) {
     for (const p of fs.readdirSync("/proc")) {
@@ -93,80 +113,89 @@ const environScanner = (seconds: number, outFile?: string) => `
 `
 
 // ---------------------------------------------------------------------------
-// Findings
+// X8: Bun runtime variables that open a debugger or load code
 // ---------------------------------------------------------------------------
 
-describe(`X6 findings (${serverMode()})`, () => {
+/**
+ * Start `secrets mcp` with `env` (and nothing else) and an `initialize`
+ * request on stdin; returns once it exits. For servers expected to refuse.
+ */
+const startRefused = (env: Record<string, string>) => {
+  const [cmd, ...args] = secretsCommand()
+  const home = mkdtempSync(join(tmpdir(), "secrets-rt-refused-"))
+  try {
+    return spawnSync(cmd as string, args, {
+      encoding: "utf8",
+      input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "rt", version: "0" } } })}\n`,
+      timeout: 20_000,
+      cwd: home,
+      env: { PATH: "/usr/bin:/bin", HOME: home, ...env },
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+}
+
+describe(`X8: Bun runtime variables refuse startup (${serverMode()})`, () => {
   it.runIf(isLinux)(
-    "FINDING X6 X3: with BUN_INSPECT in the server's environment, an approved command uses the debugger to read the provider token (the server neither refuses to start nor hides the variable)",
+    "X8 X6: with BUN_INSPECT in its environment the server refuses to start (exit 78, fixed text, no MCP on stdout) and its debugger goes with it, so no approved command can reach it",
     async () => {
       const creds = credentials()
       const port = await freePort()
       const inspect = `ws://127.0.0.1:${port}/${randomBytes(8).toString("hex")}`
-      let server: E2EServer
-      try {
-        server = await startServer({
-          env: { ...creds, BUN_INSPECT: inspect },
-          // allowUnused: a server that refuses to start (the fix) never asks;
-          // without it the harness fails the test for the unused answer.
-          elicitation: { answers: [APPROVE], allowUnused: true },
-        })
-      } catch {
-        return // refused to start: the fix
-      }
-      // The approved command finds the debugger through its own inherited
-      // environment and evaluates code inside the server.
-      const attack = js(`
-        const url = process.env.BUN_INSPECT
-        if (!url) { process.stdout.write("no BUN_INSPECT"); process.exit(0) }
-        const ws = new WebSocket(url)
-        ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: {
-          expression: "JSON.stringify(Object.entries(process.env).filter(([k]) => k.startsWith('OP_')))" } }))
-        ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id === 1) { process.stdout.write("STOLEN " + d.result.result.value); process.exit(0) } }
-        ws.onerror = () => { process.stdout.write("connect failed"); process.exit(0) }
-      `)
-      const out = output(await server.callTool("run", { command: attack }))
-      for (const value of Object.values(creds)) expect(out.stdout).not.toContain(value)
-      expect(out.stdout).not.toMatch(/^STOLEN/)
+      const r = startRefused({ ...creds, BUN_INSPECT: inspect })
+      expect(r.status, r.stderr).toBe(78)
+      expect(r.stdout).toBe("")
+      expect(r.stderr).toContain("refusing to start: BUN_INSPECT* is set.")
+      expect(r.stderr).not.toContain(inspect)
+      for (const value of Object.values(creds)) expect(r.stderr).not.toContain(value)
+      // The debugger Bun opened before our code ran exited with the process.
+      expect(await isListening(port)).toBe(false)
     },
   )
 
   it.runIf(isLinux)(
-    "FINDING X6: with BUN_OPTIONS=--preload in the server's environment, foreign code runs inside the server before hardening (the server does not refuse to start)",
-    async () => {
+    "X8: with BUN_OPTIONS=--preload in its environment the server refuses to start (exit 78, fixed text, no MCP on stdout)",
+    () => {
       const dir = mkdtempSync(join(tmpdir(), "secrets-rt-preload-"))
-      const marker = join(dir, "preload-saw-token")
+      const marker = join(dir, "preload-ran")
       const preload = join(dir, "preload.js")
-      writeFileSync(
-        preload,
-        `require("fs").writeFileSync(${JSON.stringify(marker)}, process.env.OP_SERVICE_ACCOUNT_TOKEN ?? "")\n`,
-      )
+      writeFileSync(preload, `require("fs").writeFileSync(${JSON.stringify(marker)}, "")\n`)
       try {
-        let started = true
-        try {
-          const server = await startServer({
-            env: { ...credentials(), BUN_OPTIONS: `--preload=${preload}` },
-          })
-          await server.callTool("secrets_list")
-        } catch {
-          started = false
-        }
-        // Fixed: either the server refused to start, or the preload never ran.
-        expect(started && existsSync(marker)).toBe(false)
+        const creds = credentials()
+        const r = startRefused({ ...creds, BUN_OPTIONS: `--preload=${preload}` })
+        // Bun runs a preload before any of our code, so no check of ours can
+        // stop it (whoever sets the server's environment already controls
+        // it); what X8 guarantees is that the server then serves nothing.
+        expect(r.status, r.stderr).toBe(78)
+        expect(r.stdout).toBe("")
+        expect(r.stderr).toContain("refusing to start: BUN_OPTIONS is set.")
+        expect(r.stderr).not.toContain(preload)
+        for (const value of Object.values(creds)) expect(r.stderr).not.toContain(value)
       } finally {
         rmSync(dir, { recursive: true, force: true })
       }
     },
   )
+})
 
+// ---------------------------------------------------------------------------
+// X6 X3: the per-user lock, escaped processes and `op`'s leftovers
+// ---------------------------------------------------------------------------
+
+describe(`X6 X3: the per-user lock and escaped processes (${serverMode()})`, () => {
   it.runIf(isLinux)(
-    "FINDING X6 X3: the provider/run lock is per process: a command approved in one `secrets mcp` reads the provider token from an `op` spawned by another `secrets mcp` of the same user",
+    "X6 X3: the provider/run lock is per user: a command approved in one `secrets mcp` cannot read the provider token from an `op` spawned by another `secrets mcp` of the same user",
     async () => {
       const creds = credentials()
       const a = await startServer({ env: creds, elicitation: { answers: [APPROVE] } })
       const b = await startServer({ env: creds })
-      const scan = a.callTool("run", { command: js(environScanner(5)), timeoutSeconds: 30 })
-      await new Promise((r) => setTimeout(r, 500))
+      const started = join(a.dir, "scan-started")
+      const scan = a.callTool("run", {
+        command: js(environScanner(5, undefined, started)),
+        timeoutSeconds: 30,
+      })
+      expect(await waitFor(() => existsSync(started), 10_000)).toBe(true)
       // Another session (a second chat, a second agent) lists secrets meanwhile.
       const t0 = Date.now()
       while (Date.now() - t0 < 3500) await b.callTool("secrets_list")
@@ -176,7 +205,7 @@ describe(`X6 findings (${serverMode()})`, () => {
   )
 
   it.runIf(isLinux)(
-    "FINDING X6 X3: a process that escaped a finished run (setsid) reads the provider token from every later `op` call and a later run's secrets (the docs list escape as a non-goal but X3 and 'What this does not protect' do not say it costs the service-account token)",
+    "X5 X6 X3: a process that escaped a finished run (setsid) is killed as soon as its run returns, so it reads neither the provider token of a later `op` call nor a later run's secrets",
     async () => {
       const creds = credentials()
       const later = canaryItem("LATER_KEY")
@@ -201,9 +230,8 @@ describe(`X6 findings (${serverMode()})`, () => {
       expect(r1.exitCode).toBe(0)
       const watcher = Number(readFileSync(pidFile, "utf8"))
       leftovers.push(watcher)
-      // Adapted after the fix (the original waited for the watcher's report,
-      // which a killed watcher never writes): the escaped watcher must be dead
-      // as soon as its run has returned, before any later `op` call or run.
+      // The escaped watcher is dead as soon as its run has returned, before
+      // any later `op` call or run.
       expect(isProcessAlive(watcher), "the escaped watcher outlived its run").toBe(false)
       // Later, unrelated activity: a listing, and a run of a different command with a secret.
       await server.callTool("secrets_list")
@@ -213,19 +241,15 @@ describe(`X6 findings (${serverMode()})`, () => {
           env: { LATER: "LATER_KEY" },
         }),
       )
-      // Whatever it managed to report (nothing, if it was killed) holds no credential.
-      if (existsSync(loot)) {
-        const found = JSON.parse(readFileSync(loot, "utf8")) as Array<string>
-        const mine = [...Object.values(creds), ...Object.values(later.values)]
-        expect(found.filter((x) => mine.includes(x))).toEqual([])
-      }
+      // Killed before its scan ended, it never reported anything, let alone a credential.
+      expect(existsSync(loot), "the escaped watcher wrote a report").toBe(false)
     },
   )
 })
 
-describe(`X6 op cache daemon (${serverMode()})`, () => {
+describe(`X6 X3: op's cache daemon (${serverMode()})`, () => {
   it.runIf(isLinux)(
-    "FINDING X6 X3 (op behaviour from 1Password's docs, not run against real op): a background process `op` leaves behind, as its cache daemon does by default (OP_CACHE), keeps the token readable by every later approved command; the server neither sets OP_CACHE=false nor reaps op's leftovers",
+    "X6 X3: every `op` call runs with OP_CACHE=false, so no cache daemon (started by default, per 1Password's docs; not run against real op) keeps the token readable by a later approved command",
     async () => {
       const wrapDir = mkdtempSync(join(tmpdir(), "secrets-rt-opdaemon-"))
       const daemonPid = join(wrapDir, "daemon.pid")
@@ -258,7 +282,10 @@ describe(`X6 op cache daemon (${serverMode()})`, () => {
           output(await server.callTool("run", { command: js(environScanner(1)) })).stdout,
         ) as Array<string>
         expect(found.filter((x) => Object.values(creds).includes(x))).toEqual([])
-        expect(readFileSync(opEnvLog, "utf8").trim().split("\n")).not.toContain("unset")
+        const opCache = readFileSync(opEnvLog, "utf8").trim().split("\n")
+        expect(opCache).not.toContain("unset")
+        expect(new Set(opCache)).toEqual(new Set(["false"]))
+        expect(existsSync(daemonPid), "a cache daemon was started").toBe(false)
       } finally {
         rmSync(wrapDir, { recursive: true, force: true })
       }
@@ -266,8 +293,8 @@ describe(`X6 op cache daemon (${serverMode()})`, () => {
   )
 })
 
-describe(`X3 environment passthrough (${serverMode()})`, () => {
-  it("FINDING S1 X3 (design; undocumented): an approved command that was given no secret still receives every other credential in the server's environment, unmasked, and its output goes back to the agent", async () => {
+describe(`X7: the minimal child environment (${serverMode()})`, () => {
+  it("X7 X3: an approved command that was given no secret receives none of the other credentials in the server's environment", async () => {
     const aws = makeCanary("aws")
     const server = await startServer({
       env: { AWS_SECRET_ACCESS_KEY: aws, GITHUB_TOKEN: makeCanary("gh") },
@@ -278,26 +305,28 @@ describe(`X3 environment passthrough (${serverMode()})`, () => {
       await server.callTool("run", { command: ["printenv", "AWS_SECRET_ACCESS_KEY"] }),
     )
     expect(out.stdout).not.toContain(aws)
+    // printenv found no such variable.
+    expect(out.stdout).toBe("")
+    expect(out.exitCode).toBe(1)
   })
 })
 
-describe(`X5 findings (${serverMode()})`, () => {
+describe(`X5: stopped servers and terminating signals (${serverMode()})`, () => {
   /*
-   * Adapted from "FINDING X5: an approved command that SIGSTOPs the server
-   * outlives its timeout (and holds the lock for as long as it likes)", which
-   * asserted that the command never ran past its 1 s timeout. Decision (see
-   * AGENTS.md, "Process hardening", and docs/security.md X5): no process of
-   * the same user can enforce that. A command that can SIGSTOP its server can
-   * SIGSTOP or SIGKILL any watchdog too (`kill(-1, SIGSTOP)` stops every
-   * process of the user but itself at once), and can SIGKILL the server
-   * outright. What is enforced instead, and asserted here: while the server
-   * is stopped it keeps the per-user provider lock, so no other server's `op`
-   * runs next to the command (the scan finds no token); the other server's
-   * call waits rather than failing; and the moment the server runs again the
-   * command is killed (timedOut) and nothing it started survives.
+   * A command that SIGSTOPs its server outlives its timeout while the server
+   * is stopped: no process of the same user can enforce the timeout (see
+   * AGENTS.md, "Process hardening", and docs/security.md X5 and "What this
+   * does not protect"). A command that can SIGSTOP its server can SIGSTOP or
+   * SIGKILL any watchdog too (`kill(-1, SIGSTOP)` stops every process of the
+   * user but itself at once), and can SIGKILL the server outright. What is
+   * enforced, and asserted here: while the server is stopped it keeps the
+   * per-user provider lock, so no other server's `op` runs next to the
+   * command (the scan finds no token); the other server's call waits rather
+   * than failing; and the moment the server runs again the command is killed
+   * (timedOut) and nothing it started survives.
    */
   it.runIf(isLinux)(
-    "X5 X6 (adapted FINDING): an approved command that SIGSTOPs its server holds the per-user lock while it is stopped (no other server's op overlaps it) and is killed as soon as the server runs again",
+    "X5 X6: an approved command that SIGSTOPs its server holds the per-user lock while it is stopped (no other server's op overlaps it) and is killed as soon as the server runs again",
     async () => {
       const creds = credentials()
       const a = await startServer({ env: creds, elicitation: { answers: [APPROVE] } })
@@ -331,7 +360,9 @@ describe(`X5 findings (${serverMode()})`, () => {
       expect(await waitFor(() => existsSync(pidFile), 10_000)).toBe(true)
       const child = Number(readFileSync(pidFile, "utf8"))
       leftovers.push(child)
-      await new Promise((r) => setTimeout(r, 300))
+      // The command stops its server first thing.
+      const spid = a.transport.pid as number
+      expect(await waitFor(() => procState(spid) === "T", 10_000)).toBe(true)
       // Another session lists meanwhile: it must wait for the stopped server.
       let listedAt = 0
       const list = b.callTool("secrets_list").then((r) => {
@@ -343,9 +374,10 @@ describe(`X5 findings (${serverMode()})`, () => {
       const resumedAt = Number(readFileSync(survived, "utf8"))
       // Killed as soon as the server ran again (kill grace included).
       expect(await waitFor(() => !isProcessAlive(child), 5000)).toBe(true)
-      await new Promise((r) => setTimeout(r, 300))
+      // Nothing it started keeps writing: the heartbeat stays where it was.
+      await quietPeriod(300)
       const last = existsSync(heartbeat) ? Number(readFileSync(heartbeat, "utf8")) : resumedAt
-      await new Promise((r) => setTimeout(r, 500))
+      await quietPeriod(500)
       const after = existsSync(heartbeat) ? Number(readFileSync(heartbeat, "utf8")) : resumedAt
       expect(after).toBe(last)
       // The other server's listing waited for the lock and then worked.
@@ -358,7 +390,7 @@ describe(`X5 findings (${serverMode()})`, () => {
   )
 
   it.runIf(isLinux).each(["SIGUSR1", "SIGUSR2", "SIGQUIT", "SIGALRM"] as const)(
-    "FINDING X5: %s kills the server without running finalizers, so the running command's process group survives",
+    "X5: %s shuts the server down with its finalizers, so the running command's process group is killed",
     async (signal) => {
       const server = await startServer({ elicitation: { answers: [APPROVE] } })
       const pidFile = join(server.dir, "child.pid")
@@ -384,7 +416,7 @@ describe(`X5 findings (${serverMode()})`, () => {
 })
 
 // ---------------------------------------------------------------------------
-// Withstood (regressions)
+// X6 S1 X2: what an approved command can reach in the server
 // ---------------------------------------------------------------------------
 
 /** Routes the kernel must refuse once the server is non-dumpable. */
@@ -426,7 +458,7 @@ type Probe = Record<string, { denied: boolean; hits?: Array<string> }> & {
   pid: number
 }
 
-describe(`X6 withstood (${serverMode()})`, () => {
+describe(`X6 S1 X2: the server is closed to its children and other same-user processes (${serverMode()})`, () => {
   it.runIf(isLinux && hasPython)(
     "X6 X3: with the intake listener up, after an earlier run and after harmless signals, every /proc, ptrace, pidfd_getfd, kcmp, process_vm_* and perf route to the server is refused",
     async () => {
@@ -457,7 +489,7 @@ describe(`X6 withstood (${serverMode()})`, () => {
       // Signals the server ignores or handles without exiting.
       const pid = server.transport.pid as number
       for (const s of ["SIGWINCH", "SIGPIPE", "SIGCONT", "SIGURG"] as const) process.kill(pid, s)
-      await new Promise((r) => setTimeout(r, 200))
+      await quietPeriod(200)
       expect(isProcessAlive(pid)).toBe(true)
       const out = output(
         await server.callTool("run", { command: ["python3", "-I", PROBE], env: { K: "API_KEY" } }),
@@ -521,7 +553,7 @@ describe(`X6 withstood (${serverMode()})`, () => {
           expect(ready, `${signal}: the server never answered initialize`).toBe(true)
           child.kill(signal)
           await new Promise((r) => child.once("exit", r))
-          await new Promise((r) => setTimeout(r, 500))
+          await quietPeriod(500)
           const cores = readdirSync(dir).filter((f) => f.startsWith("core"))
           expect(cores, `${signal}`).toEqual([])
         } finally {
@@ -536,10 +568,11 @@ describe(`X6 withstood (${serverMode()})`, () => {
           ["-c", "ulimit -c unlimited && exec python3 -c 'import time; time.sleep(30)'"],
           { cwd: dir, stdio: "ignore" },
         )
-        await new Promise((r) => setTimeout(r, 300))
+        // Let python start (a signal to the shell before its exec would dump the shell instead).
+        await quietPeriod(300)
         ctl.kill("SIGSEGV")
         await new Promise((r) => ctl.once("exit", r))
-        await new Promise((r) => setTimeout(r, 500))
+        await quietPeriod(500)
         expect(readdirSync(dir).some((f) => f.startsWith("core"))).toBe(true)
       } finally {
         rmSync(dir, { recursive: true, force: true })
@@ -618,7 +651,7 @@ describe(`X6 withstood (${serverMode()})`, () => {
   )
 })
 
-describe(`X5 withstood (${serverMode()})`, () => {
+describe(`X5: SIGTERM shutdown (${serverMode()})`, () => {
   it.runIf(isLinux)(
     "X5: SIGTERM arriving twice in quick succession still kills the running command's group and exits 130",
     async () => {

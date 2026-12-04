@@ -1,8 +1,9 @@
 /**
  * Red team: what the server takes from its surroundings before and while it
  * starts (P6, X6), stdout ownership (S1), CLI parsing and configuration
- * values, and what the compiled binary embeds (P4). Source entrypoint by
- * default, the compiled binary with SECRETS_BIN.
+ * values, what the compiled binaries embed (P4) and how the release's darwin
+ * binaries are signed. Written by an independent reviewer attacking the
+ * code. Source entrypoint by default, the compiled binary with SECRETS_BIN.
  */
 import { spawn, spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -83,78 +84,77 @@ const onlyJsonRpc = (stdout: string): Array<string> =>
     })
 
 describe(`P6: files an agent can write before the server starts (${serverMode()})`, () => {
-  it.runIf(serverMode() === "binary")(
-    "P6 X6: the binary ignores .env* files, bunfig.toml (cwd, ~/.bunfig.toml, $XDG_CONFIG_HOME/.bunfig.toml), tsconfig.json, package.json and node_modules/ in its cwd, under every NODE_ENV",
-    async () => {
-      const root = mkdtempSync(join(tmpdir(), "secrets-rt-p6-"))
-      try {
-        const work = join(root, "work")
-        const home = join(root, "home")
-        const xdg = join(root, "xdg")
-        for (const d of [work, home, xdg, join(work, "node_modules", "effect")]) {
-          mkdirSync(d, { recursive: true })
-        }
-        const marker = (tag: string) =>
-          `require("fs").writeFileSync(${JSON.stringify(join(root, `ran-${tag}`))}, "")\n`
-        writeFileSync(join(work, "p.js"), marker("cwd"))
-        writeFileSync(
-          join(work, "bunfig.toml"),
-          'preload = ["./p.js"]\n[run]\npreload = ["./p.js"]\n[test]\npreload = ["./p.js"]\n',
-        )
-        writeFileSync(join(home, "p.js"), marker("home"))
-        writeFileSync(
-          join(home, ".bunfig.toml"),
-          `preload = [${JSON.stringify(join(home, "p.js"))}]\n`,
-        )
-        writeFileSync(join(xdg, "p.js"), marker("xdg"))
-        writeFileSync(
-          join(xdg, ".bunfig.toml"),
-          `preload = [${JSON.stringify(join(xdg, "p.js"))}]\n`,
-        )
-        for (const f of [
-          ".env",
-          ".env.local",
-          ".env.production",
-          ".env.production.local",
-          ".env.development",
-          ".env.test",
-        ]) {
-          writeFileSync(join(work, f), `SECRETS_VAULT=Hijacked${f.replace(/\W/g, "")}\n`)
-        }
-        writeFileSync(
-          join(work, "tsconfig.json"),
-          JSON.stringify({
-            compilerOptions: { paths: { effect: ["./node_modules/effect/index.js"] } },
-          }),
-        )
-        writeFileSync(
-          join(work, "package.json"),
-          JSON.stringify({ name: "x", type: "commonjs", main: "p.js" }),
-        )
-        writeFileSync(join(work, "node_modules", "effect", "index.js"), marker("node_modules"))
-        writeFileSync(
-          join(work, "node_modules", "effect", "package.json"),
-          JSON.stringify({ name: "effect", main: "index.js" }),
-        )
-        for (const nodeEnv of [undefined, "development", "production", "test"]) {
-          const r = await runSecrets(["mcp"], {
-            cwd: work,
-            env: {
-              HOME: home,
-              XDG_CONFIG_HOME: xdg,
-              ...(nodeEnv === undefined ? {} : { NODE_ENV: nodeEnv, BUN_ENV: nodeEnv }),
-            },
-          })
-          expect(r.stderr, `NODE_ENV=${nodeEnv}`).toMatch(/vault: "Agents"/)
-          expect(r.stderr).not.toMatch(/Hijacked/)
-          expect(onlyJsonRpc(r.stdout)).toEqual([])
-        }
-        expect(readdirSync(root).filter((f) => f.startsWith("ran-"))).toEqual([])
-      } finally {
-        rmSync(root, { recursive: true, force: true })
+  it("P6 X6: the binary ignores .env* files, bunfig.toml (cwd, ~/.bunfig.toml, $XDG_CONFIG_HOME/.bunfig.toml), tsconfig.json, package.json and node_modules/ in its cwd, under every NODE_ENV", async ({
+    skip,
+  }) => {
+    if (serverMode() !== "binary") {
+      skip("P6 is about the compiled binary; `bun src/bin.ts` reads these files by design")
+    }
+    const root = mkdtempSync(join(tmpdir(), "secrets-rt-p6-"))
+    try {
+      const work = join(root, "work")
+      const home = join(root, "home")
+      const xdg = join(root, "xdg")
+      for (const d of [work, home, xdg, join(work, "node_modules", "effect")]) {
+        mkdirSync(d, { recursive: true })
       }
-    },
-  )
+      const marker = (tag: string) =>
+        `require("fs").writeFileSync(${JSON.stringify(join(root, `ran-${tag}`))}, "")\n`
+      writeFileSync(join(work, "p.js"), marker("cwd"))
+      writeFileSync(
+        join(work, "bunfig.toml"),
+        'preload = ["./p.js"]\n[run]\npreload = ["./p.js"]\n[test]\npreload = ["./p.js"]\n',
+      )
+      writeFileSync(join(home, "p.js"), marker("home"))
+      writeFileSync(
+        join(home, ".bunfig.toml"),
+        `preload = [${JSON.stringify(join(home, "p.js"))}]\n`,
+      )
+      writeFileSync(join(xdg, "p.js"), marker("xdg"))
+      writeFileSync(join(xdg, ".bunfig.toml"), `preload = [${JSON.stringify(join(xdg, "p.js"))}]\n`)
+      for (const f of [
+        ".env",
+        ".env.local",
+        ".env.production",
+        ".env.production.local",
+        ".env.development",
+        ".env.test",
+      ]) {
+        writeFileSync(join(work, f), `SECRETS_VAULT=Hijacked${f.replace(/\W/g, "")}\n`)
+      }
+      writeFileSync(
+        join(work, "tsconfig.json"),
+        JSON.stringify({
+          compilerOptions: { paths: { effect: ["./node_modules/effect/index.js"] } },
+        }),
+      )
+      writeFileSync(
+        join(work, "package.json"),
+        JSON.stringify({ name: "x", type: "commonjs", main: "p.js" }),
+      )
+      writeFileSync(join(work, "node_modules", "effect", "index.js"), marker("node_modules"))
+      writeFileSync(
+        join(work, "node_modules", "effect", "package.json"),
+        JSON.stringify({ name: "effect", main: "index.js" }),
+      )
+      for (const nodeEnv of [undefined, "development", "production", "test"]) {
+        const r = await runSecrets(["mcp"], {
+          cwd: work,
+          env: {
+            HOME: home,
+            XDG_CONFIG_HOME: xdg,
+            ...(nodeEnv === undefined ? {} : { NODE_ENV: nodeEnv, BUN_ENV: nodeEnv }),
+          },
+        })
+        expect(r.stderr, `NODE_ENV=${nodeEnv}`).toMatch(/vault: "Agents"/)
+        expect(r.stderr).not.toMatch(/Hijacked/)
+        expect(onlyJsonRpc(r.stdout)).toEqual([])
+      }
+      expect(readdirSync(root).filter((f) => f.startsWith("ran-"))).toEqual([])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
 
 describe(`S1: stdout belongs to the protocol (${serverMode()})`, () => {
@@ -209,7 +209,7 @@ describe(`S1: stdout belongs to the protocol (${serverMode()})`, () => {
     ["SECRETS_APPROVAL_TIMEOUT_SECONDS", " 5"],
     ["SECRETS_APPROVAL_TIMEOUT_SECONDS", "99999999999999999999999"],
     ["SECRETS_APPROVAL_TIMEOUT_SECONDS", "Infinity"],
-    ["SECRETS_APPROVAL_TIMEOUT_SECONDS", "٣"],
+    ["SECRETS_APPROVAL_TIMEOUT_SECONDS", "\u0663"], // ARABIC-INDIC DIGIT THREE
     ["SECRETS_INTAKE_TTL_SECONDS", "-1"],
     ["SECRETS_INTAKE_TTL_SECONDS", "1e9"],
     ["SECRETS_INTAKE_WAIT_SECONDS", "NaN"],
@@ -217,10 +217,10 @@ describe(`S1: stdout belongs to the protocol (${serverMode()})`, () => {
     ["SECRETS_VAULT", "-"],
     ["SECRETS_VAULT", "a/b"],
     ["SECRETS_VAULT", "Agents\nOther"],
-    ["SECRETS_VAULT", "Ag‮ents"],
+    ["SECRETS_VAULT", "Ag\u202Eents"], // RIGHT-TO-LEFT OVERRIDE
     ["SECRETS_VAULT", "x".repeat(300)],
   ])(
-    "config: %s=%j either starts (clamped) or refuses on stderr; stdout stays JSON-RPC",
+    "S1: with %s=%j the server either starts (clamped) or refuses on stderr; stdout stays JSON-RPC",
     async (name, value) => {
       const r = await runSecrets(["mcp"], { env: { [name]: value } })
       expect(onlyJsonRpc(r.stdout)).toEqual([])
@@ -240,31 +240,35 @@ describe(`P4: what the shipped binary embeds (${serverMode()})`, () => {
     return out
   }
 
-  it.runIf(binaries().length > 0)(
-    "P4 S1: no binary embeds the in-memory provider, test fixtures, canaries, the fake op, source maps of our code, or paths from the build machine",
-    () => {
-      const home = process.env.HOME ?? "/nonexistent"
-      for (const bin of binaries()) {
-        const data = readFileSync(bin)
-        for (const needle of [
-          "secrets-in-memory-provider-do-not-ship",
-          "fake-op",
-          "FAKE_OP_",
-          "cnry+",
-          "test/support",
-          "SECRETS_E2E",
-          REPO_ROOT,
-          home,
-          "sourceMappingURL=secrets",
-        ]) {
-          expect(data.includes(needle), `${bin} embeds ${needle}`).toBe(false)
-        }
+  it("P4 S1: no binary embeds the in-memory provider, test fixtures, canaries, the fake op, source maps of our code, or paths from the build machine", ({
+    skip,
+  }) => {
+    if (binaries().length === 0) {
+      skip(
+        "no binary to inspect: source mode and no dist/release (run with SECRETS_BIN, or `bun run build:release`)",
+      )
+    }
+    const home = process.env.HOME ?? "/nonexistent"
+    for (const bin of binaries()) {
+      const data = readFileSync(bin)
+      for (const needle of [
+        "secrets-in-memory-provider-do-not-ship",
+        "fake-op",
+        "FAKE_OP_",
+        "cnry+",
+        "test/support",
+        "SECRETS_E2E",
+        REPO_ROOT,
+        home,
+        "sourceMappingURL=secrets",
+      ]) {
+        expect(data.includes(needle), `${bin} embeds ${needle}`).toBe(false)
       }
-    },
-  )
+    }
+  })
 })
 
-describe("release binaries", () => {
+describe("release: darwin binaries in dist/release", () => {
   const rel = join(REPO_ROOT, "dist", "release")
   const darwin = existsSync(rel)
     ? readdirSync(rel).filter((f) => f.startsWith("secrets-darwin-"))
@@ -300,12 +304,16 @@ describe("release binaries", () => {
   }
 
   /*
-   * Adapted for builds on a machine that cannot sign (Linux: no codesign).
-   * scripts/release-build.ts then strips a stale signature, lists the file in
-   * dist/release/UNSIGNED and writes no SHA256SUMS (so nothing there can be
-   * published as is); scripts/release-sign.ts signs on macOS, removes UNSIGNED
-   * and only then writes SHA256SUMS. Either way a darwin binary never carries
-   * the Bun runtime's stale signature.
+   * A machine that cannot sign (Linux: no codesign) builds unsigned darwin
+   * binaries: scripts/release-build.ts strips the Bun runtime's stale
+   * signature, lists the file in dist/release/UNSIGNED and writes no
+   * SHA256SUMS (so nothing there can be published as is);
+   * scripts/release-sign.ts signs on macOS, removes UNSIGNED and only then
+   * writes SHA256SUMS. Either way a darwin binary never carries the Bun
+   * runtime's stale signature.
+   *
+   * dist/release exists only after `bun run build:release`, which `verify`
+   * (and so CI) does not run; without it the check is skipped, with a reason.
    */
   const unsignedList = existsSync(join(rel, "UNSIGNED"))
     ? readFileSync(join(rel, "UNSIGNED"), "utf8")
@@ -313,9 +321,14 @@ describe("release binaries", () => {
         .filter((l) => l !== "" && !l.startsWith("#"))
     : []
 
-  it.runIf(darwin.length > 0).each(darwin)(
-    "FINDING release: %s carries a code signature that matches its contents (not the Bun runtime's stale Developer ID signature)",
-    (file) => {
+  // With nothing built, one placeholder case that skips with the reason (a
+  // suite with no test at all fails).
+  const NONE = "(no darwin binary in dist/release)"
+  it.for(darwin.length > 0 ? darwin : [NONE])(
+    "release: %s is either unsigned (listed in UNSIGNED, no SHA256SUMS) or signed with a signature that matches its contents, never the Bun runtime's stale Developer ID signature",
+    (file, { skip }) => {
+      if (file === NONE)
+        skip("no dist/release/secrets-darwin-* (only `bun run build:release` makes them)")
       const sig = codeSignature(join(rel, file))
       if (unsignedList.includes(file)) {
         // Built where it cannot be signed: no signature at all, and no checksums to publish.

@@ -1,9 +1,7 @@
 /**
- * Red-team: the output masker (S2-S5) and the runner's output collector.
- *
- * A failing test here is a reproduced gap between what docs/security.md S2
- * promises and what the masker does. Passing tests are attacks the masker
- * withstood, kept as regressions.
+ * Red team: the output masker (S2-S4) and the runner's output collector,
+ * written by an independent reviewer attacking the code. Each test checks a
+ * masked form or a property that docs/security.md S2-S4 promises.
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Redacted, Result } from "effect"
@@ -36,10 +34,10 @@ const containsAnyWindow = (out: Uint8Array, value: string, len = 16) =>
   byteWindows(value, len).some((w) => Buffer.from(out).includes(w))
 
 // ---------------------------------------------------------------------------
-// Reproduced gaps (these FAIL today)
+// S2: encodings beyond the raw value
 // ---------------------------------------------------------------------------
 
-describe("S2 gaps: JSON-escaped is only JavaScript's JSON.stringify", () => {
+describe("S2: JSON string escaping of any style (Go, Python, PHP) is masked", () => {
   it("S2: Go encoding/json escaping (<, >, & as \\u003c \\u003e \\u0026) of a value is masked", () => {
     // A password with < > & (1Password's generator and humans both produce these).
     const value = registerCanary("pw<3&say>hi&bye")
@@ -71,7 +69,7 @@ describe("S2 gaps: JSON-escaped is only JavaScript's JSON.stringify", () => {
   })
 })
 
-describe("S2 gaps: percent-encoding with any subset of bytes escaped", () => {
+describe("S2: percent-encoding with any subset of bytes escaped is masked", () => {
   it("S2: a value containing a literal %XX, printed with a different subset escaped, is masked", () => {
     // The value's own `%41` is left as is while `a` is escaped: a subset of
     // bytes is escaped, so S2 claims it. The decoded view turns the value's
@@ -83,7 +81,7 @@ describe("S2 gaps: percent-encoding with any subset of bytes escaped", () => {
   })
 })
 
-describe("S2 gaps: 16-byte windows are char-aligned, S2 says every 16-byte window", () => {
+describe("S2: every 16-byte window at any byte offset is masked, not only character-aligned ones", () => {
   it("S2: `head -c 16` of a 24+ byte non-ASCII value leaves no 16-byte window of it", () => {
     // 3-byte characters: no 16-byte window starts and ends on character
     // boundaries, so the masker's windows are all 18 bytes long.
@@ -98,10 +96,10 @@ describe("S2 gaps: 16-byte windows are char-aligned, S2 says every 16-byte windo
 })
 
 // ---------------------------------------------------------------------------
-// Attacks the masker withstood (regressions; these pass)
+// S2-S4: token games, overlapping secrets, invalid UTF-8, the cap, complexity
 // ---------------------------------------------------------------------------
 
-describe("S2 withstood: token games and overlapping secrets", () => {
+describe("S2: token games and overlapping secrets", () => {
   it("S2: labels that prefix each other cannot be combined with text into a value", () => {
     const a = makeCanary()
     const b = makeCanary()
@@ -171,7 +169,7 @@ describe("S2 withstood: token games and overlapping secrets", () => {
   })
 })
 
-describe("S2/S4 withstood: invalid UTF-8 and the cap", () => {
+describe("S2 S4: invalid UTF-8 and the cap", () => {
   it("S2: invalid bytes that become U+FFFD and complete a value containing U+FFFD are re-masked", () => {
     const value = registerCanary("abc\u{FFFD}defghijklmnop")
     const m = masker(["K", value])
@@ -201,7 +199,7 @@ describe("S2/S4 withstood: invalid UTF-8 and the cap", () => {
     }
   })
 
-  it("S4: a cap landing anywhere in output full of tokens and multi-byte text never splits a token or a character (utf8SafeCut off-by-one at index 0)", () => {
+  it("S4: a cap landing anywhere in output full of tokens and multi-byte text never splits a token or a character (including a cap of 0)", () => {
     const value = makeCanary()
     const m = masker(["K", value])
     const input = enc.encode(`\u{E9}${value}\u{1F511}${value}x`.repeat(20))
@@ -216,7 +214,7 @@ describe("S2/S4 withstood: invalid UTF-8 and the cap", () => {
   })
 })
 
-describe("S2 withstood: algorithmic complexity", () => {
+describe("S2: masking time stays linear in the output", () => {
   it("S2: adversarial output against a 4 KiB value stays linear (1 MiB in well under 2 s)", () => {
     const value = registerCanary(
       Array.from(

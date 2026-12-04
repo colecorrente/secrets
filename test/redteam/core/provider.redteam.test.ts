@@ -1,8 +1,9 @@
 /**
- * Red-team: the 1Password provider against a HOSTILE `op` (P1, P3, P5, S6,
- * S8). The fake `op` in test/support is cooperative; here each test writes a
- * tiny `op` that prints whatever a compromised vault, a buggy `op` release or
- * a malicious executable earlier on PATH could print.
+ * Red team: the 1Password provider against a HOSTILE `op` (P1, P3, P5, S5,
+ * S6, S8), written by an independent reviewer attacking the code. The fake
+ * `op` in test/support is cooperative; here each test writes a tiny `op` that
+ * prints whatever a compromised vault, a buggy `op` release or a malicious
+ * executable earlier on PATH could print.
  */
 import {
   chmodSync,
@@ -102,10 +103,10 @@ const name = (s: string): SecretName => {
 }
 
 // ---------------------------------------------------------------------------
-// Reproduced weaknesses (these FAIL today)
+// S6: provider output is capped while streaming
 // ---------------------------------------------------------------------------
 
-describe("OpCli output caps are checked only after the stream ends", () => {
+describe("S6: OpCli checks its output caps while the stream runs", () => {
   it.live("S6 X5: an `op` printing 400 MB to stdout is refused without buffering it all", () =>
     Effect.gen(function* () {
       const op = hostileOp({ list: "head -c 400000000 /dev/zero" })
@@ -125,12 +126,12 @@ describe("OpCli output caps are checked only after the stream ends", () => {
 })
 
 // ---------------------------------------------------------------------------
-// Attacks the provider withstood (regressions; these pass)
+// P1 P3 P5 S5 S6 S8: hostile `op` output
 // ---------------------------------------------------------------------------
 
-describe("P1/P3/P5/S6/S8 withstood: hostile `op` output", () => {
+describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
   it.live(
-    "P3: hostile item IDs and titles from `op item list` never reach argv; other vaults are ignored",
+    "P3 P1: hostile item IDs and titles from `op item list` never reach argv; other vaults are ignored",
     () =>
       Effect.gen(function* () {
         const op = hostileOp({
@@ -153,25 +154,27 @@ describe("P1/P3/P5/S6/S8 withstood: hostile `op` output", () => {
       }),
   )
 
-  it.live("P5: two items with one title fail closed on resolve and put, and are not read", () =>
-    Effect.gen(function* () {
-      const op = hostileOp({ list: json([summary("DUP"), summary("DUP", ID2)]) })
-      const r = yield* Effect.result(withProvider(op.path, (p) => p.resolve(ref("DUP"))))
-      expect(Result.isFailure(r) && r.failure._tag).toBe("SecretAmbiguous")
-      const w = yield* Effect.result(
-        withProvider(op.path, (p) =>
-          p.put(
-            name("DUP"),
-            [{ name: "value" as never, sensitive: true, value: Redacted.make(makeCanary()) }],
-            {
-              overwrite: true,
-            },
+  it.live(
+    "P5: two items with one name fail closed (SecretAmbiguous) on resolve and on put, and neither is read",
+    () =>
+      Effect.gen(function* () {
+        const op = hostileOp({ list: json([summary("DUP"), summary("DUP", ID2)]) })
+        const r = yield* Effect.result(withProvider(op.path, (p) => p.resolve(ref("DUP"))))
+        expect(Result.isFailure(r) && r.failure._tag).toBe("SecretAmbiguous")
+        const w = yield* Effect.result(
+          withProvider(op.path, (p) =>
+            p.put(
+              name("DUP"),
+              [{ name: "value" as never, sensitive: true, value: Redacted.make(makeCanary()) }],
+              {
+                overwrite: true,
+              },
+            ),
           ),
-        ),
-      )
-      expect(Result.isFailure(w) && w.failure._tag).toBe("SecretAmbiguous")
-      expect(op.calls().every((a) => a[1] === "list")).toBe(true)
-    }),
+        )
+        expect(Result.isFailure(w) && w.failure._tag).toBe("SecretAmbiguous")
+        expect(op.calls().every((a) => a[1] === "list")).toBe(true)
+      }),
   )
 
   it.live(
@@ -214,19 +217,21 @@ describe("P1/P3/P5/S6/S8 withstood: hostile `op` output", () => {
       }),
   )
 
-  it.live("P5: `--fields label=` returning case-variant labels does not pick the wrong field", () =>
-    Effect.gen(function* () {
-      const v = makeCanary()
-      const op = hostileOp({
-        list: json([summary("TOKEN", ID, "Agents", { category: "LOGIN" })]),
-        get: json([
-          { id: "a", type: "CONCEALED", label: "Password", value: makeCanary() },
-          { id: "b", type: "CONCEALED", label: "password", value: v },
-        ]),
-      })
-      const r = yield* withProvider(op.path, (p) => p.resolve(ref("TOKEN.password")))
-      expect(Redacted.value(r.value)).toBe(v)
-    }),
+  it.live(
+    "P5: with case-variant field labels (`Password` beside `password`), resolving `password` returns exactly that field",
+    () =>
+      Effect.gen(function* () {
+        const v = makeCanary()
+        const op = hostileOp({
+          list: json([summary("TOKEN", ID, "Agents", { category: "LOGIN" })]),
+          get: json([
+            { id: "a", type: "CONCEALED", label: "Password", value: makeCanary() },
+            { id: "b", type: "CONCEALED", label: "password", value: v },
+          ]),
+        })
+        const r = yield* withProvider(op.path, (p) => p.resolve(ref("TOKEN.password")))
+        expect(Redacted.value(r.value)).toBe(v)
+      }),
   )
 
   it.live(

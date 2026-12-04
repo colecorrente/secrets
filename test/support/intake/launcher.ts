@@ -72,8 +72,10 @@ const runtime = ManagedRuntime.make(
 
 const sessions = new Map<number, IntakeSessions.IntakeSession>()
 
+/** U+2028 and U+2029 are escaped: JSON allows them raw, but readline ends a line at them. */
 const reply = (value: object) => {
-  process.stdout.write(`${JSON.stringify(value)}\n`)
+  const line = JSON.stringify(value).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029")
+  process.stdout.write(`${line}\n`)
 }
 
 type Command = { id: number; op: string } & Record<string, unknown>

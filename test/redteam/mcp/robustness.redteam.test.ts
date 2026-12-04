@@ -1,7 +1,8 @@
 /**
- * Red team: robustness as a security property (S1, C1, X5). Malformed,
- * giant, deep and concurrent input must not crash or wedge the server, put
- * non-JSON-RPC on stdout, keep the lock, or run anything.
+ * Red team: robustness as a security property (S1, C1, X5, X6), written by an
+ * independent reviewer attacking the code. Malformed, giant, deep and
+ * concurrent input must not crash or wedge the server, put non-JSON-RPC on
+ * stdout, keep the lock, or run anything.
  */
 import { existsSync } from "node:fs"
 import { join } from "node:path"
@@ -18,6 +19,9 @@ import {
 import { APPROVE, frames, ok, ranCount, seedOf, sleep, touch } from "./support.ts"
 
 const line = (o: unknown) => `${JSON.stringify(o)}\n`
+
+/** A deliberate wait for input that gets no reply (notifications, stray responses) to be handled. */
+const quietPeriod = (ms: number) => sleep(ms)
 
 describe(`red team: robustness (${serverMode()})`, () => {
   it("S1 I5: malformed tools/call envelopes holding values get generic errors that quote nothing; the server keeps working", async () => {
@@ -89,7 +93,7 @@ describe(`red team: robustness (${serverMode()})`, () => {
     const before = server.transcript.stdout().length
     for (const f of bad) await server.transport.writeRaw(line(f))
     await waitFor(() => server.transcript.stdout().slice(before).includes('"m8"'), 8000)
-    await sleep(300)
+    await quietPeriod(300)
     expect(isProcessAlive(server.transport.pid as number)).toBe(true)
     const r = ok(
       await server.callTool("run", { command: touch(join(server.dir, "ran")), env: { K: "K" } }),
