@@ -5,7 +5,8 @@
  * three byte alignments, with and without a trailing newline in the input;
  * lower/upper hex; percent-encoding) plus a few extra forms that would also
  * reveal a value in a JSON transcript (JSON string escaping) or reveal most of
- * it (any 16-character window of a long canary).
+ * it (any 16-byte window of a canary of 24+ bytes), and percent-encoding with
+ * any subset of bytes escaped (by searching a percent-decoded view).
  *
  * Detection only has to be sound for the forms above. A transformation not on
  * the list (rot13, reversal, ...) defeats it; see the non-goals in
@@ -27,6 +28,7 @@ export type LeakForm =
   | "percent-lower"
   | "percent-all-upper"
   | "percent-all-lower"
+  | "percent-decoded"
 
 export interface LeakPattern {
   readonly form: LeakForm
@@ -39,9 +41,10 @@ export interface LeakFinding {
   readonly offset: number
 }
 
-/** Minimum value length for the partial-window check. */
-const WINDOW_MIN_VALUE_LENGTH = 24
-const WINDOW_SIZE = 16
+/** Minimum value length, in UTF-8 bytes, for the partial-window check (S2: "a value of 24+ bytes"). */
+const WINDOW_MIN_VALUE_BYTES = 24
+/** S2: "every 16-byte window": bytes, at every byte offset, not UTF-16 code units. */
+const WINDOW_BYTES = 16
 
 /**
  * The part of `base64(prefix(offset) ++ data)` that depends only on `data`:
@@ -58,6 +61,52 @@ export const base64Core = (data: Buffer, offset: 0 | 1 | 2, url: boolean): strin
   return encoded.slice(firstGroup * 4, lastGroupExclusive * 4)
 }
 
+const isUriUnreserved = (b: number) =>
+  (b >= 0x30 && b <= 0x39) ||
+  (b >= 0x41 && b <= 0x5a) ||
+  (b >= 0x61 && b <= 0x7a) ||
+  "-_.!~*'()".includes(String.fromCharCode(b))
+
+/**
+ * `encodeURIComponent` computed on the UTF-8 bytes. Unlike the built-in it
+ * cannot throw on a lone surrogate (which would abort the whole scan); for
+ * well-formed strings it gives the same result.
+ */
+const percentComponent = (data: Buffer, upper: boolean): string =>
+  [...data]
+    .map((b) => {
+      if (isUriUnreserved(b)) return String.fromCharCode(b)
+      const hex = b.toString(16).padStart(2, "0")
+      return `%${upper ? hex.toUpperCase() : hex}`
+    })
+    .join("")
+
+const isHex = (b: number) =>
+  (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+
+/**
+ * The haystack with every `%XX` decoded once. S2 promises percent-encoding
+ * "with any subset of bytes escaped", which a fixed list of encodings cannot
+ * cover; searching the decoded view for the raw value does.
+ */
+export const percentDecodedView = (haystack: Buffer): Buffer => {
+  const out = Buffer.alloc(haystack.length)
+  let o = 0
+  for (let i = 0; i < haystack.length; i++) {
+    const b = haystack[i] as number
+    if (
+      b === 0x25 &&
+      i + 2 < haystack.length &&
+      isHex(haystack[i + 1] as number) &&
+      isHex(haystack[i + 2] as number)
+    ) {
+      out[o++] = Number.parseInt(haystack.subarray(i + 1, i + 3).toString("latin1"), 16)
+      i += 2
+    } else out[o++] = b
+  }
+  return out.subarray(0, o)
+}
+
 const percentAll = (data: Buffer, upper: boolean): string =>
   [...data]
     .map((b) => {
@@ -70,8 +119,9 @@ const percentAll = (data: Buffer, upper: boolean): string =>
 export const leakPatterns = (value: string): ReadonlyArray<LeakPattern> => {
   const data = Buffer.from(value, "utf8")
   const out: Array<LeakPattern> = []
-  const add = (form: LeakForm, text: string) => {
-    if (text.length >= 8) out.push({ form, bytes: Buffer.from(text, "utf8") })
+  const add = (form: LeakForm, text: string | Buffer) => {
+    const bytes = typeof text === "string" ? Buffer.from(text, "utf8") : text
+    if (bytes.length >= 8) out.push({ form, bytes })
   }
 
   add("raw", value)
@@ -90,20 +140,21 @@ export const leakPatterns = (value: string): ReadonlyArray<LeakPattern> => {
   add("hex-lower", data.toString("hex"))
   add("hex-upper", data.toString("hex").toUpperCase())
 
-  const component = encodeURIComponent(value)
+  const component = percentComponent(data, true)
   add("percent", component)
-  const componentLower = component.replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase())
+  const componentLower = percentComponent(data, false)
   if (componentLower !== component) add("percent-lower", componentLower)
   add("percent-all-upper", percentAll(data, true))
   add("percent-all-lower", percentAll(data, false))
 
-  if (value.length >= WINDOW_MIN_VALUE_LENGTH) {
-    // Windows over the value minus the windows that are a prefix of "raw"
-    // anyway; skip the first window since a raw match already covers it.
-    for (let i = 1; i + WINDOW_SIZE <= value.length; i++) {
-      add("raw-window", value.slice(i, i + WINDOW_SIZE))
+  if (data.length >= WINDOW_MIN_VALUE_BYTES) {
+    // Byte windows at every byte offset. Slicing the JS string instead would
+    // count UTF-16 units (so a window of a non-ASCII value is longer than 16
+    // bytes) and split surrogate pairs (so the window searched for contains
+    // U+FFFD and never matches).
+    for (let i = 0; i + WINDOW_BYTES <= data.length; i++) {
+      add("raw-window", data.subarray(i, i + WINDOW_BYTES))
     }
-    add("raw-window", value.slice(0, WINDOW_SIZE))
   }
 
   // Identical byte patterns under different forms are kept on purpose (for
@@ -121,6 +172,8 @@ export const scanForLeaks = (
   canaries: ReadonlyArray<string> = registeredCanaries(),
 ): ReadonlyArray<LeakFinding> => {
   const haystack = toBuffer(input)
+  const decoded = percentDecodedView(haystack)
+  const hasEscapes = decoded.length !== haystack.length
   const findings: Array<LeakFinding> = []
   for (const canary of canaries) {
     for (const pattern of leakPatterns(canary)) {
@@ -130,6 +183,14 @@ export const scanForLeaks = (
         if (offset === -1) break
         findings.push({ canary, form: pattern.form, offset })
         from = offset + 1
+      }
+      // Any subset of bytes percent-escaped: the raw value (or a window of
+      // it) shows up once the escapes are decoded. Offsets are in the decoded view.
+      if (hasEscapes && (pattern.form === "raw" || pattern.form === "raw-window")) {
+        const offset = decoded.indexOf(pattern.bytes)
+        if (offset !== -1 && haystack.indexOf(pattern.bytes) === -1) {
+          findings.push({ canary, form: "percent-decoded", offset })
+        }
       }
     }
   }

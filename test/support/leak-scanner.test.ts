@@ -221,3 +221,55 @@ describe("assertNoLeaks", () => {
     expect(() => assertNoLeaks("x", "nothing to see", [makeCanary()])).not.toThrow()
   })
 })
+
+describe("leak scanner: red-team fixes", () => {
+  it("S2: a 16-byte window of a non-BMP canary is detected (windows are UTF-8 bytes, not UTF-16 units)", () => {
+    const value = registerCanary("🔑🔐🗝️🔒🔓🛡️⚿-cnry-🔑🔐🗝️🔒🔓")
+    const bytes = Buffer.from(value)
+    for (let i = 0; i + 16 <= bytes.length; i += 3) {
+      expect(
+        detected(
+          Buffer.concat([Buffer.from("x"), bytes.subarray(i, i + 16), Buffer.from("y")]),
+          value,
+        ),
+      ).toBe(true)
+    }
+  })
+
+  it("S2: a 16-byte window of a 3-byte-per-character canary is detected (`head -c 16`)", () => {
+    const value = registerCanary("密碼密碼鑰匙鑰匙秘密秘密口令口令")
+    expect(detected(Buffer.from(value).subarray(0, 16), value)).toBe(true)
+  })
+
+  it("S9: a canary with a lone surrogate does not make the scanner throw, and its raw form is found", () => {
+    const value = registerCanary("cnry+lone\uD800surrogate-0123456789")
+    expect(() => scanForLeaks("nothing here", [value])).not.toThrow()
+    expect(detected(Buffer.from(value), value)).toBe(true)
+  })
+
+  it("S2: percent-encoding with an arbitrary subset of bytes escaped is detected", () => {
+    const canary = makeCanary()
+    const b = Buffer.from(canary)
+    const subsets = [
+      [...b].map((x, i) => (i % 3 === 0 ? `%${x.toString(16)}` : String.fromCharCode(x))).join(""),
+      [...b]
+        .map((x, i) => (i === 7 ? `%${x.toString(16).toUpperCase()}` : String.fromCharCode(x)))
+        .join(""),
+      // `+` lowercase-escaped and one letter escaped, by position.
+      [...b]
+        .map((x, i) =>
+          x === 0x2b ? "%2b" : i === 10 ? `%${x.toString(16)}` : String.fromCharCode(x),
+        )
+        .join(""),
+    ]
+    for (const s of subsets) {
+      const f = forms(`GET /?k=${s}&x=1`, canary)
+      expect(f.has("percent-decoded"), s).toBe(true)
+    }
+  })
+
+  it("S1: the percent-decoded view adds no false alarms for unrelated escaped text", () => {
+    const canary = makeCanary()
+    expect(detected(`${encodeURIComponent("hello world/äöü?&=")}%zz%4`, canary)).toBe(false)
+  })
+})
