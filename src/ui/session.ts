@@ -1,39 +1,35 @@
 /**
- * The data the intake form is given (`IntakeSession`) and what a submit can
- * come back with (`SubmitOutcome`). Host-neutral: no DOM, no I/O.
+ * What the intake form is given (`IntakeFormProps`) and what a submit can
+ * come back with (`SubmitOutcome`). Host-neutral (no DOM, no I/O): bundled
+ * into both browser documents and imported by the server side.
  *
  * Both hosts decode what they receive with these Schemas before rendering:
- * the localhost page reads the session from a JSON data block the server
+ * the localhost page reads the props from a JSON data block the server
  * wrote, the MCP App from a tool result's `_meta` relayed by the chat host.
  * Neither channel is trusted to be well formed, and `reason` is written by
- * the agent, so it is hostile text (rendered strictly as text, see `view`).
+ * the agent, so it is hostile text (rendered strictly as text, I9: see
+ * `form/text.ts`).
  *
- * The session carries field names only. Whether a field is secret is the
- * user's choice in the form (default: secret), never the agent's (S5).
+ * The props carry field names only. Whether a field is secret is the user's
+ * choice in the form (default: secret), never the agent's (S5).
+ *
+ * The name patterns come from `domain/patterns.ts`, not `domain/names.ts`:
+ * the latter carries server-only policy (the env-name denylist) that must not
+ * end up in a browser bundle.
  */
 import { Option, Schema } from "effect"
-import { FIELD_NAME_PATTERN, SECRET_NAME_PATTERN } from "../domain/names.ts"
+import { MAX_FIELDS, MAX_REMOVED_FIELDS } from "../domain/limits.ts"
+import { FIELD_NAME_PATTERN, SECRET_NAME_PATTERN } from "../domain/patterns.ts"
 
-/** S5: a secret value shorter than this is refused (code points). */
-export const MIN_SENSITIVE_LENGTH = 8
-
-/** The most fields one intake may ask for. The server enforces its own cap. */
-export const MAX_FIELDS = 16
-
-/** The most removed fields the form lists (the server never sends more). */
-export const MAX_REMOVED_FIELDS = 64
-
-/** Longer reasons are cut for display (the form says so). */
-export const MAX_REASON_DISPLAY = 1000
-
-export const FieldName = Schema.String.check(Schema.isPattern(FIELD_NAME_PATTERN))
+/** P2 syntax only; the server brands field names itself. */
+const FormFieldName = Schema.String.check(Schema.isPattern(FIELD_NAME_PATTERN))
 
 const uniqueNames = (fields: ReadonlyArray<string>) => new Set(fields).size === fields.length
 
 /** What the form shows and asks for. The contract with `src/intake`. */
-export const IntakeSession = Schema.Struct({
+export const IntakeFormProps = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(SECRET_NAME_PATTERN)),
-  fields: Schema.Array(FieldName).check(
+  fields: Schema.Array(FormFieldName).check(
     Schema.makeFilter(
       (fields) => fields.length >= 1 && fields.length <= MAX_FIELDS && uniqueNames(fields),
     ),
@@ -46,19 +42,20 @@ export const IntakeSession = Schema.Struct({
    * them, which the overwrite removes. May be incomplete (the form says so).
    */
   removedFields: Schema.optional(
-    Schema.Array(FieldName).check(
+    Schema.Array(FormFieldName).check(
       Schema.makeFilter((fields) => fields.length <= MAX_REMOVED_FIELDS && uniqueNames(fields)),
     ),
   ),
 })
-export type IntakeSession = typeof IntakeSession.Type
+export type IntakeFormProps = typeof IntakeFormProps.Type
 
 /**
- * Decodes untrusted session data. Returns `None` on any mismatch and never
- * says why: a SchemaError message could quote the input.
+ * Decodes untrusted session data into the form's props. Returns `None` on
+ * any mismatch and never says why: a SchemaError message could quote the
+ * input.
  */
-export const decodeSession = (input: unknown): Option.Option<IntakeSession> =>
-  Schema.decodeUnknownOption(IntakeSession)(input)
+export const decodeSession = (input: unknown): Option.Option<IntakeFormProps> =>
+  Schema.decodeUnknownOption(IntakeFormProps)(input)
 
 /** Why the server refused a field (the localhost 400 body / submit tool result). */
 export const FieldProblem = Schema.Literals([

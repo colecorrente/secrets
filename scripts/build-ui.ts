@@ -27,6 +27,7 @@
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
+import { APP_ELEMENT_ID } from "../src/ui/ids.ts"
 import { repoRoot, uiSourceHash } from "./ui-source-hash.ts"
 
 const out = join(repoRoot, "src/ui/generated")
@@ -153,7 +154,7 @@ const main = async () => {
     `<style>${styles}</style>`,
     "</head>",
     "<body>",
-    '<div id="app"><main class="intake"><section class="outcome outcome-neutral" role="status">',
+    `<div id="${APP_ELEMENT_ID}"><main class="intake"><section class="outcome outcome-neutral" role="status">`,
     "<h2>Waiting for the request\u2026</h2>",
     "<p>The form appears once the agent's request arrives.</p>",
     "</section></main></div>",

@@ -1,10 +1,16 @@
 /**
- * Public surface of the intake UI for the server side (`src/intake`,
- * `src/mcp`). Importing this module pulls in only the prebuilt documents and
- * small helpers, never the browser bundles' sources.
+ * The intake UI's server-side surface: the only module server code
+ * (`src/mcp`, the intake server, tests) imports from `src/ui`. Runs on the
+ * server, never in a browser.
  *
- * Requires `src/ui/generated/assets.ts` (`bun scripts/build-ui.ts`; every
- * package script that needs it runs it first).
+ * It exposes the prebuilt documents and the constants and `_meta` objects
+ * around them; importing it pulls in no browser source (the bundles are
+ * strings in `generated/assets.ts`, built by `bun run build:ui`; every
+ * package script that needs them runs that first).
+ *
+ * - Localhost page: `renderLocalPage` (I4, I10).
+ * - MCP App: the resource (`intakeAppHtml`, `intakeAppResourceContents`), the
+ *   tools' `_meta`, and `secret_submit`'s result shape (I5).
  */
 import { MCP_APP_HTML } from "./generated/assets.ts"
 import {
@@ -13,6 +19,7 @@ import {
   INTAKE_META_KEY,
   type IntakeAppSession,
 } from "./mcp/contract.ts"
+import type { FieldProblem } from "./session.ts"
 
 export {
   INTAKE_APP_MIME_TYPE,
@@ -21,14 +28,14 @@ export {
   IntakeAppSession,
   SUBMIT_TOOL_NAME,
 } from "./mcp/contract.ts"
+
+// ---------------------------------------------------------------------------
+// Localhost page
+
 export { LocalPageError, type LocalPageInput, renderLocalPage } from "./page.ts"
-export {
-  type FieldProblem,
-  IntakeSession,
-  MIN_SENSITIVE_LENGTH,
-  outcomeFromBody,
-  type SubmitOutcome,
-} from "./session.ts"
+
+// ---------------------------------------------------------------------------
+// MCP App
 
 /** The complete HTML document of the MCP App resource. */
 export const intakeAppHtml: string = MCP_APP_HTML
@@ -62,7 +69,10 @@ export const secretRequestToolMeta = {
   ui: { resourceUri: INTAKE_APP_URI, visibility: ["model", "app"] },
 } as const
 
-/** `_meta` for the `secret_submit` tool definition: app-only, hidden from the model. */
+/**
+ * `_meta` for the `secret_submit` tool definition: app-only, hidden from the
+ * model. Its arguments are described at `SUBMIT_TOOL_NAME`.
+ */
 export const secretSubmitToolMeta = {
   ui: { resourceUri: INTAKE_APP_URI, visibility: ["app"] },
 } as const
@@ -76,24 +86,6 @@ export const secretRequestResultMeta = (
 ): { readonly [INTAKE_META_KEY]: IntakeAppSession } => ({ [INTAKE_META_KEY]: session })
 
 /**
- * `secret_submit`'s arguments, from the App (validate them; the App is
- * hostile-tolerant but the host may be buggy):
- *
- * - submit: `{ token, fields: { <field>: { value: string, sensitive: boolean } } }`
- *   (`sensitive` is the user's choice; parse `fields` with
- *   `parseSubmittedFields` from `src/intake`, then `IntakeSessions.submit`);
- * - cancel: `{ token, cancel: true }` (`IntakeSessions.cancel`).
- */
-export type SecretSubmitArguments =
-  | {
-      readonly token: string
-      readonly fields: Readonly<
-        Record<string, { readonly value: string; readonly sensitive: boolean }>
-      >
-    }
-  | { readonly token: string; readonly cancel: true }
-
-/**
  * The `structuredContent` `secret_submit` returns; mirrors the localhost
  * responses without the proof (the App talks through the host, not HTTP).
  */
@@ -102,7 +94,5 @@ export type SecretSubmitResult =
   | { readonly status: "cancelled" }
   | {
       readonly error: "invalid" | "gone" | "exists" | "unavailable"
-      readonly fields?: Readonly<
-        Record<string, "too_short" | "required" | "too_long" | "invalid_characters" | "unexpected">
-      >
+      readonly fields?: Readonly<Record<string, FieldProblem>>
     }

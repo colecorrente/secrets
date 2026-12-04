@@ -1,0 +1,105 @@
+/**
+ * The intake form's definition: its Schemas (Model, messages, events) and the
+ * element refs `update` focuses. Browser code (bundled into both documents);
+ * no DOM access, no I/O.
+ *
+ * I9: every typed value is `Redacted` in the Model and in messages, so the
+ * message log and devtools show `<redacted>`. A `Redacted` in the Model also
+ * keeps the whole state out of `history.state` and server page state (we use
+ * neither).
+ *
+ * The component is written in pieces (Effect UI's `Def` pattern): `view.ts`
+ * is typed against `IntakeFormDef`, and `../IntakeForm.ts` finishes it with
+ * `init`, `update` and `subscriptions`.
+ */
+import { Redacted, Schema } from "effect"
+import { UiSchema } from "effect/ui"
+import { Html } from "effect/ui/html"
+import { FieldProblems, IntakeFormProps, SubmitOutcome } from "../session.ts"
+
+/** A typed value. */
+export const Secret = Schema.Redacted(Schema.String)
+export type Secret = typeof Secret.Type
+
+/** The value of an empty field. */
+export const EMPTY_VALUE: Secret = Redacted.make("")
+
+const Phase = Schema.Literals([
+  "editing",
+  "submitting",
+  "cancelling",
+  "stored",
+  "gone",
+  "exists",
+  "expired",
+  "cancelled",
+  "notRunning",
+])
+export type Phase = typeof Phase.Type
+
+/** A phase that replaces the form with a result; the values are gone by then. */
+export type FinalPhase = Exclude<Phase, "editing" | "submitting" | "cancelling">
+
+/** A retryable problem shown above the actions while still editing. */
+const Notice = Schema.NullOr(Schema.Literals(["unavailable", "unconfirmed", "rejected"]))
+export type Notice = Exclude<typeof Notice.Type, null>
+
+export const IntakeFormMessage = UiSchema.TaggedEnum({
+  ChangedField: { field: Schema.String, value: Secret },
+  LeftField: { field: Schema.String },
+  ToggledReveal: { field: Schema.String },
+  ToggledSecret: { field: Schema.String },
+  SubmittedForm: {},
+  Submitted: { outcome: SubmitOutcome },
+  ClickedCancel: {},
+  FinishedCancel: {},
+  ReachedExpiry: {},
+  HidPage: {},
+})
+export type IntakeFormMessage = typeof IntakeFormMessage.Type
+
+/** Reported to the host, which may tell the conversation (MCP App). */
+export const IntakeFormEvents = UiSchema.TaggedEnum({
+  Stored: {},
+  Cancelled: {},
+})
+export type IntakeFormEvents = typeof IntakeFormEvents.Type
+
+export const IntakeFormModel = Schema.Struct({
+  values: Schema.Record(Schema.String, Secret),
+  /** The user's choice per field; every field starts `true` (S5). */
+  secret: Schema.Record(Schema.String, Schema.Boolean),
+  revealed: Schema.Array(Schema.String),
+  touched: Schema.Array(Schema.String),
+  attempted: Schema.Boolean,
+  rejected: FieldProblems,
+  phase: Phase,
+  notice: Notice,
+  /** An earlier submit was sent without a trustworthy answer: it may have stored. */
+  uncertain: Schema.Boolean,
+})
+export type IntakeFormModel = typeof IntakeFormModel.Type
+
+/** Whether the user keeps `field` secret (S5: the default). */
+export const isSecret = (model: IntakeFormModel, field: string): boolean =>
+  model.secret[field] !== false
+
+/** One field as submitted: the value and the user's sensitivity choice. */
+export const SubmitField = Schema.Struct({ value: Secret, sensitive: Schema.Boolean })
+export type SubmitFields = Readonly<
+  Record<string, { readonly value: Redacted.Redacted<string>; readonly sensitive: boolean }>
+>
+
+/** The result heading, focused when a final outcome replaces the form. */
+export const OutcomeHeading = Html.ref("IntakeForm.outcome", "h2")
+
+/** The notice above the actions, focused when a retryable problem appears. */
+export const NoticeText = Html.ref("IntakeForm.notice", "p")
+
+export const IntakeFormDef = Html.component({
+  name: "IntakeForm",
+  props: IntakeFormProps,
+  model: IntakeFormModel,
+  message: IntakeFormMessage,
+  events: IntakeFormEvents,
+})

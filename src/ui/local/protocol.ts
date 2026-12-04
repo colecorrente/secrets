@@ -1,6 +1,7 @@
 /**
- * The localhost page's conversation with the server (I10), independent of
- * `fetch` so it can be tested without a browser.
+ * The localhost page's conversation with the server (I10). Browser code
+ * (the localhost bundle), independent of `fetch` so it can be tested without
+ * a browser.
  *
  * Submit:
  * 1. `POST <page>/hello {challenge}` with a fresh challenge. Unless the reply
@@ -20,12 +21,10 @@
  */
 
 import { Schema } from "effect"
+import { hasExactKeys, isPlainObject } from "../../domain/guards.ts"
+import type { WireFields } from "../browser/wire.ts"
 import { newChallenge, type ProofPurpose, type ProofResult, verifyProof } from "../proof.ts"
-import {
-  FieldProblem as FieldProblemSchema,
-  type FieldProblems,
-  SubmitOutcome,
-} from "../session.ts"
+import { FieldProblems, SubmitOutcome } from "../session.ts"
 
 export interface Reply {
   readonly status: number
@@ -36,19 +35,13 @@ export interface Reply {
 /** POSTs JSON to a path relative to the page (`""`, `"/hello"`, `"/cancel"`). Rejects on network errors. */
 export type Post = (suffix: "" | "/hello" | "/cancel", body: unknown) => Promise<Reply>
 
-const isObject = (u: unknown): u is Record<string, unknown> =>
-  typeof u === "object" && u !== null && !Array.isArray(u)
-
-const keysAre = (o: Record<string, unknown>, keys: ReadonlyArray<string>) =>
-  Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k))
-
 export const isGone = (reply: Reply): boolean =>
   reply.status === 404 &&
-  isObject(reply.body) &&
-  keysAre(reply.body, ["error"]) &&
+  isPlainObject(reply.body) &&
+  hasExactKeys(reply.body, ["error"]) &&
   reply.body.error === "gone"
 
-const decodeProblems = Schema.decodeUnknownOption(Schema.Record(Schema.String, FieldProblemSchema))
+const decodeProblems = Schema.decodeUnknownOption(FieldProblems)
 
 /** What a reply claims, if its status and body agree; the proof is not checked here. */
 export const claimed = (
@@ -56,35 +49,43 @@ export const claimed = (
   reply: Reply,
 ): { readonly result: ProofResult; readonly proof: unknown } | undefined => {
   const body = reply.body
-  if (!isObject(body)) return undefined
+  if (!isPlainObject(body)) return undefined
   const proof = body.proof
   if (purpose === "hello") {
-    return reply.status === 200 && keysAre(body, ["status", "proof"]) && body.status === "ready"
+    return reply.status === 200 &&
+      hasExactKeys(body, ["status", "proof"]) &&
+      body.status === "ready"
       ? { result: { _tag: "ready" }, proof }
       : undefined
   }
   if (purpose === "cancel") {
-    return reply.status === 200 && keysAre(body, ["status", "proof"]) && body.status === "cancelled"
+    return reply.status === 200 &&
+      hasExactKeys(body, ["status", "proof"]) &&
+      body.status === "cancelled"
       ? { result: { _tag: "cancelled" }, proof }
       : undefined
   }
-  if (reply.status === 200 && keysAre(body, ["status", "proof"]) && body.status === "stored") {
+  if (reply.status === 200 && hasExactKeys(body, ["status", "proof"]) && body.status === "stored") {
     return { result: { _tag: "stored" }, proof }
   }
   if (
     reply.status === 400 &&
-    keysAre(body, ["error", "fields", "proof"]) &&
+    hasExactKeys(body, ["error", "fields", "proof"]) &&
     body.error === "invalid"
   ) {
     const fields = decodeProblems(body.fields)
     return fields._tag === "Some"
-      ? { result: { _tag: "invalid", fields: fields.value as FieldProblems }, proof }
+      ? { result: { _tag: "invalid", fields: fields.value }, proof }
       : undefined
   }
-  if (reply.status === 409 && keysAre(body, ["error", "proof"]) && body.error === "exists") {
+  if (reply.status === 409 && hasExactKeys(body, ["error", "proof"]) && body.error === "exists") {
     return { result: { _tag: "exists" }, proof }
   }
-  if (reply.status === 503 && keysAre(body, ["error", "proof"]) && body.error === "unavailable") {
+  if (
+    reply.status === 503 &&
+    hasExactKeys(body, ["error", "proof"]) &&
+    body.error === "unavailable"
+  ) {
     return { result: { _tag: "unavailable" }, proof }
   }
   return undefined
@@ -104,11 +105,6 @@ const verified = async (
 }
 
 const cases = SubmitOutcome.cases
-
-/** The values as the server expects them: `{ name: { value, sensitive } }`. */
-export type WireFields = Readonly<
-  Record<string, { readonly value: string; readonly sensitive: boolean }>
->
 
 /**
  * Runs the submit conversation. `fields` is a thunk so the plain values are

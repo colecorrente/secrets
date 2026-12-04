@@ -13,20 +13,13 @@ import { HtmlLocator, HtmlPlay, HtmlScene } from "effect/ui/html/testing"
 import { Locator, Story, TestHost } from "effect/ui/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
-import {
-  CancelSecret,
-  checkField,
-  displayText,
-  hostLayer,
-  IntakeForm,
-  IntakeFormEvents,
-  IntakeFormMessage,
-  type SubmitFields,
-  SubmitSecret,
-} from "./IntakeForm.ts"
-import { type IntakeSession, SubmitOutcome } from "./session.ts"
+import { checkField } from "./form/checks.ts"
+import { IntakeFormEvents, IntakeFormMessage, type SubmitFields } from "./form/model.ts"
+import { displayText } from "./form/text.ts"
+import { CancelSecret, hostLayer, IntakeForm, SubmitSecret } from "./IntakeForm.ts"
+import { type IntakeFormProps, SubmitOutcome } from "./session.ts"
 
-const token: IntakeSession = {
+const token: IntakeFormProps = {
   name: "GITHUB_TOKEN",
   fields: ["value"],
   reason: "Deploy the site",
@@ -34,7 +27,7 @@ const token: IntakeSession = {
   overwrite: false,
 }
 
-const login: IntakeSession = {
+const login: IntakeFormProps = {
   name: "STRIPE_LOGIN",
   fields: ["username", "password"],
   reason: "Check payouts",

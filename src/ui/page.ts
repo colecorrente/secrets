@@ -7,10 +7,10 @@
  */
 import { Option } from "effect"
 import { LOCAL_SCRIPT, STYLES } from "./generated/assets.ts"
-import { APP_ELEMENT_ID, SESSION_ELEMENT_ID } from "./local/ids.ts"
-import { decodeSession, type IntakeSession } from "./session.ts"
+import { APP_ELEMENT_ID, SESSION_ELEMENT_ID } from "./ids.ts"
+import { decodeSession, type IntakeFormProps } from "./session.ts"
 
-export interface LocalPageInput extends IntakeSession {
+export interface LocalPageInput extends IntakeFormProps {
   /** The CSP nonce of this response (base64 or base64url, at least 128 bits). */
   readonly nonce: string
   /** I10: the session's page key, unpadded base64url of 32 bytes. */

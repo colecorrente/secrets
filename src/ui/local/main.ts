@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 /**
- * Browser entry of the localhost intake page (`renderLocalPage`).
+ * Browser entry of the localhost intake page (`renderLocalPage`), bundled
+ * as `LOCAL_SCRIPT`.
  *
  * The server writes the session and the page key as a JSON data block, which
  * is read once and removed from the document. The key is imported as a
@@ -9,12 +10,14 @@
  * allows `connect-src 'self'` only) and follows `protocol.ts`: the page
  * authenticates the server before it sends any value (I10).
  */
-import { Effect, Redacted } from "effect"
+import { Effect } from "effect"
 import { mountIntake, showStatic } from "../browser/mount.ts"
-import { type CancelSecretFn, hostLayer, type SubmitFields } from "../IntakeForm.ts"
+import { toWireFields } from "../browser/wire.ts"
+import type { SubmitFields } from "../form/model.ts"
+import { APP_ELEMENT_ID, SESSION_ELEMENT_ID } from "../ids.ts"
+import { type CancelSecretFn, hostLayer } from "../IntakeForm.ts"
 import { canVerify, importPageKey } from "../proof.ts"
 import { decodeSession } from "../session.ts"
-import { APP_ELEMENT_ID, SESSION_ELEMENT_ID } from "./ids.ts"
 import { cancelWithProof, type Post, submitWithProof } from "./protocol.ts"
 
 const post: Post = async (suffix, body) => {
@@ -75,17 +78,9 @@ const main = async () => {
     )
     return
   }
+  // The values are unwrapped only once the server has proved itself.
   const submit = (fields: SubmitFields) =>
-    Effect.promise(() =>
-      submitWithProof(key, post, () =>
-        Object.fromEntries(
-          Object.entries(fields).map(([name, field]) => [
-            name,
-            { value: Redacted.value(field.value), sensitive: field.sensitive },
-          ]),
-        ),
-      ),
-    )
+    Effect.promise(() => submitWithProof(key, post, () => toWireFields(fields)))
   const cancel: CancelSecretFn = () =>
     Effect.promise(() => cancelWithProof(key, post)).pipe(Effect.asVoid)
   void mountIntake({

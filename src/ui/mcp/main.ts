@@ -1,6 +1,8 @@
 /// <reference lib="dom" />
 /**
- * Browser entry of the MCP App (`ui://secrets/intake`).
+ * Browser entry of the MCP App (`ui://secrets/intake`), bundled into
+ * `MCP_APP_HTML`. Serves I9 (acts only on its parent window's messages, via
+ * `bridge.ts`; values only in the `secret_submit` call).
  *
  * 1. Handshake with the host (`ui/initialize`, see `bridge.ts`).
  * 2. Wait for `ui/notifications/tool-result` of `secret_request`; read the
@@ -15,9 +17,12 @@
  *    `ui/update-model-context` and `ui/message`: the secret's name and the
  *    outcome only.
  */
-import { Effect, Option, Redacted } from "effect"
+import { Effect, Option } from "effect"
 import { mountIntake, showStatic } from "../browser/mount.ts"
-import { hostLayer, type IntakeFormEvents, type SubmitFields } from "../IntakeForm.ts"
+import { toWireFields } from "../browser/wire.ts"
+import type { IntakeFormEvents, SubmitFields } from "../form/model.ts"
+import { APP_ELEMENT_ID } from "../ids.ts"
+import { hostLayer } from "../IntakeForm.ts"
 import { outcomeFromBody, SubmitOutcome } from "../session.ts"
 import { type Bridge, connect } from "./bridge.ts"
 import { type IntakeAppSession, SUBMIT_TOOL_NAME, sessionFromToolResult } from "./contract.ts"
@@ -37,15 +42,7 @@ const submitVia = (bridge: Bridge, token: string) => (fields: SubmitFields) =>
         "tools/call",
         {
           name: SUBMIT_TOOL_NAME,
-          arguments: {
-            token,
-            fields: Object.fromEntries(
-              Object.entries(fields).map(([name, field]) => [
-                name,
-                { value: Redacted.value(field.value), sensitive: field.sensitive },
-              ]),
-            ),
-          },
+          arguments: { token, fields: toWireFields(fields) },
         },
         SUBMIT_TIMEOUT_MS,
       ),
@@ -107,7 +104,7 @@ const reportSize = (bridge: Bridge) => {
 }
 
 const main = async () => {
-  const container = document.getElementById("app")
+  const container = document.getElementById(APP_ELEMENT_ID)
   if (container === null) return
   document.body.classList.add("embedded")
   if (window.parent === window) {

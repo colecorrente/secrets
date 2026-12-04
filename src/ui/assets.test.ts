@@ -34,6 +34,23 @@ describe("built UI documents", () => {
     expect(BUN_VERSION).toBe(bun)
   })
 
+  it("the bundles carry no server-side code: of src/ only src/ui and the browser-safe domain modules", () => {
+    // `domain/names.ts` would bring the env-name denylist (server-only policy)
+    // and the error classes into both documents; the form needs only the
+    // patterns, limits, Unicode checks and shape guards.
+    const browserSafeDomain = [
+      "src/domain/guards.ts",
+      "src/domain/limits.ts",
+      "src/domain/patterns.ts",
+      "src/domain/unicode.ts",
+    ]
+    const outside = BUNDLED_FILES.filter(
+      (f) => !f.startsWith("node_modules/") && !f.startsWith("src/ui/"),
+    )
+    expect(outside.filter((f) => !browserSafeDomain.includes(f))).toEqual([])
+    for (const code of [LOCAL_SCRIPT, MCP_APP_HTML]) expect(code).not.toContain("KUBECONFIG")
+  })
+
   it("I4: the MCP App's own CSP allows exactly its one script and one style, and no network", () => {
     const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(MCP_APP_HTML)
     expect(csp).not.toBeNull()

@@ -11,7 +11,7 @@
  * token: core MCP lets clients hand it to the model.
  */
 import { Option, Schema } from "effect"
-import { IntakeSession } from "../session.ts"
+import { IntakeFormProps } from "../session.ts"
 
 /** The UI resource URI (`_meta.ui.resourceUri` of `secret_request`). */
 export const INTAKE_APP_URI = "ui://secrets/intake"
@@ -19,7 +19,14 @@ export const INTAKE_APP_URI = "ui://secrets/intake"
 /** SEP-1865: the MIME type of an HTML MCP App resource. */
 export const INTAKE_APP_MIME_TYPE = "text/html;profile=mcp-app"
 
-/** The app-only tool the App calls to submit. */
+/**
+ * The app-only tool the App calls. Its arguments (the server validates them:
+ * the host relays whatever the App sends):
+ *
+ * - submit: `{ token, fields: { <field>: { value: string, sensitive: boolean } } }`
+ *   (`sensitive` is the user's choice; see `browser/wire.ts`);
+ * - cancel: `{ token, cancel: true }`.
+ */
 export const SUBMIT_TOOL_NAME = "secret_submit"
 
 /** The `_meta` key of `secret_request`'s result that carries `IntakeAppSession`. */
@@ -27,7 +34,7 @@ export const INTAKE_META_KEY = "secrets/intake"
 
 /** The session as the App receives it: the form's data plus the submit token. */
 export const IntakeAppSession = Schema.Struct({
-  ...IntakeSession.fields,
+  ...IntakeFormProps.fields,
   token: Schema.String.check(Schema.isMinLength(16), Schema.isMaxLength(512)),
 })
 export type IntakeAppSession = typeof IntakeAppSession.Type
