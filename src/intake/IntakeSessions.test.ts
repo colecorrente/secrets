@@ -1,0 +1,400 @@
+import { describe, expect, it } from "@effect/vitest"
+import { Duration, Effect, Fiber, Layer, Option, Redacted } from "effect"
+import { TestClock } from "effect/testing"
+import { makeCanary } from "../../test/support/canary.ts"
+import { makeFakeSink, sha256 } from "../../test/support/intake/fakes.ts"
+import { scanForLeaks } from "../../test/support/leak-scanner.ts"
+import type { FieldName, SecretName } from "../domain/names.ts"
+import * as IntakeSessions from "./IntakeSessions.ts"
+import { TOKEN_PATTERN } from "./token.ts"
+import type { Submitted } from "./validate.ts"
+
+const name = "API_KEY" as SecretName
+const value = "value" as FieldName
+const username = "username" as FieldName
+const password = "password" as FieldName
+
+const setup = () => {
+  const sink = makeFakeSink()
+  const layer = IntakeSessions.layer.pipe(Layer.provide(sink.layer))
+  return { sink, layer }
+}
+
+const submitted = (entries: Record<string, string | undefined>): Submitted =>
+  new Map(
+    Object.entries(entries).map(([k, v]) => [
+      k,
+      v === undefined ? undefined : Redacted.make(v, { label: "test" }),
+    ]),
+  )
+
+const tokenOf = (s: IntakeSessions.IntakeSession) => Redacted.value(s.token)
+
+describe("IntakeSessions", () => {
+  it.effect("I1: tokens are 256-bit base64url, unique, and never printed", () => {
+    const { layer } = setup()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const tokens = new Set<string>()
+      for (let i = 0; i < 200; i++) {
+        const s = yield* intake.create({
+          name,
+          fields: [{ name: value, sensitive: true }],
+          reason: "",
+        })
+        const t = tokenOf(s)
+        expect(t).toMatch(TOKEN_PATTERN)
+        expect(Buffer.from(t, "base64url")).toHaveLength(32)
+        expect(String(s.token)).not.toContain(t)
+        expect(JSON.stringify(s.token)).not.toContain(t)
+        tokens.add(t)
+      }
+      expect(tokens.size).toBe(200)
+      // Rough entropy check over all tokens: every base64url symbol shows up
+      // and none dominates (a constant or counter-based token would fail).
+      const counts = new Map<string, number>()
+      for (const t of tokens) for (const c of t) counts.set(c, (counts.get(c) ?? 0) + 1)
+      expect(counts.size).toBe(64)
+      const max = Math.max(...counts.values())
+      expect(max).toBeLessThan(((200 * 43) / 64) * 2)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("I1: a session is bound to its name, fields, reason and overwrite flag", () => {
+    const { layer } = setup()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const s = yield* intake.create({
+        name,
+        fields: [
+          { name: username, sensitive: false },
+          { name: password, sensitive: true },
+        ],
+        reason: "<script>alert(1)</script>",
+      })
+      expect(s.overwrite).toBe(false) // I6 default
+      const view = yield* intake.view(tokenOf(s))
+      expect(Option.getOrThrow(view)).toEqual({
+        name,
+        fields: [
+          { name: username, sensitive: false },
+          { name: password, sensitive: true },
+        ],
+        reason: "<script>alert(1)</script>",
+        expiresAt: s.expiresAt,
+        overwrite: false,
+      })
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("I1: default TTL is 10 minutes; the session expires at exactly that point", () => {
+    const { layer } = setup()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const s = yield* intake.create({
+        name,
+        fields: [{ name: value, sensitive: true }],
+        reason: "",
+      })
+      const outcome = yield* Effect.forkChild(s.outcome)
+      yield* TestClock.adjust(Duration.minutes(10).pipe(Duration.subtract(Duration.millis(1))))
+      expect(Option.isSome(yield* intake.view(tokenOf(s)))).toBe(true)
+      expect(yield* s.isPending).toBe(true)
+      yield* TestClock.adjust(Duration.millis(1))
+      expect(yield* Fiber.join(outcome)).toEqual({ _tag: "expired" })
+      expect(Option.isNone(yield* intake.view(tokenOf(s)))).toBe(true)
+      const c = makeCanary()
+      expect(yield* intake.submit(tokenOf(s), submitted({ value: c }))).toEqual({ _tag: "gone" })
+      expect(yield* intake.pendingCount).toBe(0)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect(
+    "I1, P2: TTL outside 1s..30min, bad names and malformed field lists are refused",
+    () => {
+      const { layer } = setup()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const base = { name, fields: [{ name: value, sensitive: true }], reason: "" }
+        const reasonOf = (e: Effect.Effect<unknown, { reason: string }>) =>
+          Effect.flip(e).pipe(Effect.map((x) => x.reason))
+        expect(yield* reasonOf(intake.create({ ...base, ttl: "500 millis" }))).toBe(
+          "ttl-out-of-range",
+        )
+        expect(yield* reasonOf(intake.create({ ...base, ttl: "31 minutes" }))).toBe(
+          "ttl-out-of-range",
+        )
+        expect(yield* reasonOf(intake.create({ ...base, fields: [] }))).toBe("no-fields")
+        expect(yield* reasonOf(intake.create({ ...base, name: "--vault=x" as SecretName }))).toBe(
+          "invalid-name",
+        )
+        expect(
+          yield* reasonOf(
+            intake.create({ ...base, fields: [{ name: "Value" as FieldName, sensitive: true }] }),
+          ),
+        ).toBe("invalid-field-name")
+        expect(
+          yield* reasonOf(
+            intake.create({
+              ...base,
+              fields: [
+                { name: value, sensitive: true },
+                { name: value, sensitive: false },
+              ],
+            }),
+          ),
+        ).toBe("duplicate-field")
+        expect(
+          yield* reasonOf(
+            intake.create({
+              ...base,
+              fields: Array.from({ length: 17 }, (_, i) => ({
+                name: `f${i}` as FieldName,
+                sensitive: true,
+              })),
+            }),
+          ),
+        ).toBe("too-many-fields")
+        expect(yield* reasonOf(intake.create({ ...base, reason: "x".repeat(1001) }))).toBe(
+          "reason-too-long",
+        )
+        expect(yield* intake.pendingCount).toBe(0)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect("I1, I2: single use; the value reaches the sink as given; a replay is gone", () => {
+    const { layer, sink } = setup()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const s = yield* intake.create({
+        name,
+        fields: [{ name: value, sensitive: true }],
+        reason: "",
+      })
+      const c = makeCanary()
+      const result = yield* intake.submit(tokenOf(s), submitted({ value: c }))
+      expect(result).toEqual({ _tag: "stored" })
+      expect(yield* s.outcome).toEqual({ _tag: "stored" })
+      expect(sink.storedDigests()).toEqual([
+        { name, overwrite: false, fields: [{ name: "value", sensitive: true, sha256: sha256(c) }] },
+      ])
+      const again = yield* intake.submit(tokenOf(s), submitted({ value: makeCanary() }))
+      expect(again).toEqual({ _tag: "gone" })
+      expect(sink.calls()).toBe(1)
+      expect(scanForLeaks(JSON.stringify([result, again]))).toEqual([])
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("I1: a validation failure leaves the session pending; the user can correct it", () => {
+    const { layer, sink } = setup()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const s = yield* intake.create({
+        name,
+        fields: [
+          { name: username, sensitive: false },
+          { name: password, sensitive: true },
+        ],
+        reason: "",
+      })
+      const bad = yield* intake.submit(
+        tokenOf(s),
+        submitted({ username: "", password: "short", extra: "x" }),
+      )
+      expect(bad).toEqual({
+        _tag: "invalid",
+        fields: { username: "required", password: "too_short", extra: "unexpected" },
+      })
+      expect(sink.calls()).toBe(0)
+      expect(yield* s.isPending).toBe(true)
+      const c = makeCanary()
+      expect(yield* intake.submit(tokenOf(s), submitted({ username: "me", password: c }))).toEqual({
+        _tag: "stored",
+      })
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect(
+    "S5: sensitive values need 8 code points; non-sensitive may be short, not empty",
+    () => {
+      const { layer } = setup()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({
+          name,
+          fields: [
+            { name: username, sensitive: false },
+            { name: password, sensitive: true },
+          ],
+          reason: "",
+        })
+        const t = tokenOf(s)
+        // 7 astral code points are 14 UTF-16 units: still too short.
+        const emoji7 = "\u{1F600}".repeat(7)
+        expect(yield* intake.submit(t, submitted({ username: "a", password: emoji7 }))).toEqual({
+          _tag: "invalid",
+          fields: { password: "too_short" },
+        })
+        expect(yield* intake.submit(t, submitted({ username: "a", password: "1234567" }))).toEqual({
+          _tag: "invalid",
+          fields: { password: "too_short" },
+        })
+        expect(
+          yield* intake.submit(t, submitted({ username: "a", password: "x".repeat(16_385) })),
+        ).toEqual({ _tag: "invalid", fields: { password: "too_long" } })
+        expect(
+          yield* intake.submit(t, submitted({ username: undefined, password: "12345678" })),
+        ).toEqual({ _tag: "invalid", fields: { username: "required" } })
+        expect(yield* intake.submit(t, submitted({ username: "a", password: "12345678" }))).toEqual(
+          {
+            _tag: "stored",
+          },
+        )
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect("I5: unknown, expired, used and cancelled tokens give the same answer", () => {
+    const { layer } = setup()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const fields = [{ name: value, sensitive: true }]
+      const used = yield* intake.create({ name, fields, reason: "" })
+      yield* intake.submit(tokenOf(used), submitted({ value: makeCanary() }))
+      const expired = yield* intake.create({ name, fields, reason: "", ttl: "1 second" })
+      yield* TestClock.adjust("1 second")
+      const cancelled = yield* intake.create({ name, fields, reason: "" })
+      yield* cancelled.cancel
+      expect(yield* cancelled.outcome).toEqual({ _tag: "cancelled" })
+      const unknown = Buffer.alloc(32, 7).toString("base64url")
+      for (const t of [
+        unknown,
+        tokenOf(used),
+        tokenOf(expired),
+        tokenOf(cancelled),
+        "",
+        "x".repeat(10_000),
+      ]) {
+        expect(yield* intake.submit(t, submitted({ value: makeCanary() }))).toEqual({
+          _tag: "gone",
+        })
+        expect(Option.isNone(yield* intake.view(t))).toBe(true)
+      }
+      // A near-miss (one character changed) is just as unknown.
+      const live = yield* intake.create({ name, fields, reason: "" })
+      const t = tokenOf(live)
+      const nearMiss = `${t.slice(0, -1)}${t.endsWith("A") ? "B" : "A"}`
+      expect(yield* intake.submit(nearMiss, submitted({ value: makeCanary() }))).toEqual({
+        _tag: "gone",
+      })
+      expect(yield* live.isPending).toBe(true)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("I6: an existing secret is not overwritten without approval; outcome is exists", () => {
+    const { layer, sink } = setup()
+    sink.seedExisting([name])
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const fields = [{ name: value, sensitive: true }]
+      const s = yield* intake.create({ name, fields, reason: "" })
+      expect(yield* intake.submit(tokenOf(s), submitted({ value: makeCanary() }))).toEqual({
+        _tag: "exists",
+      })
+      expect(yield* s.outcome).toEqual({ _tag: "exists" })
+      expect(sink.storedDigests()).toEqual([])
+      const approved = yield* intake.create({ name, fields, reason: "", overwrite: true })
+      expect(approved.overwrite).toBe(true)
+      const c = makeCanary()
+      expect(yield* intake.submit(tokenOf(approved), submitted({ value: c }))).toEqual({
+        _tag: "stored",
+      })
+      expect(sink.storedDigests()[0]?.overwrite).toBe(true)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect(
+    "I2: an unavailable or crashing sink leaves the session pending and leaks nothing",
+    () => {
+      const { layer, sink } = setup()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({
+          name,
+          fields: [{ name: value, sensitive: true }],
+          reason: "",
+        })
+        const c = makeCanary()
+        sink.setMode("unavailable")
+        const r1 = yield* intake.submit(tokenOf(s), submitted({ value: c }))
+        sink.setMode("defect")
+        const r2 = yield* intake.submit(tokenOf(s), submitted({ value: c }))
+        expect([r1, r2]).toEqual([{ _tag: "unavailable" }, { _tag: "unavailable" }])
+        expect(scanForLeaks(JSON.stringify([r1, r2]))).toEqual([])
+        expect(yield* s.isPending).toBe(true)
+        sink.setMode("ok")
+        expect(yield* intake.submit(tokenOf(s), submitted({ value: c }))).toEqual({
+          _tag: "stored",
+        })
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect("I1: concurrent submits on one session store exactly once", () => {
+    const { layer, sink } = setup()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const s = yield* intake.create({
+        name,
+        fields: [{ name: value, sensitive: true }],
+        reason: "",
+      })
+      const results = yield* Effect.all(
+        Array.from({ length: 10 }, () =>
+          intake.submit(tokenOf(s), submitted({ value: makeCanary() })),
+        ),
+        { concurrency: "unbounded" },
+      )
+      expect(results.filter((r) => r._tag === "stored")).toHaveLength(1)
+      expect(results.filter((r) => r._tag === "gone")).toHaveLength(9)
+      expect(sink.calls()).toBe(1)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("I1: cancel ends a pending session once; later cancels are no-ops", () => {
+    const { layer } = setup()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const s = yield* intake.create({
+        name,
+        fields: [{ name: value, sensitive: true }],
+        reason: "",
+      })
+      yield* s.cancel
+      yield* s.cancel
+      expect(yield* s.outcome).toEqual({ _tag: "cancelled" })
+      expect(yield* intake.pendingCount).toBe(0)
+      // The expiry timer must not overwrite the outcome later.
+      yield* TestClock.adjust("11 minutes")
+      expect(yield* s.outcome).toEqual({ _tag: "cancelled" })
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("I1: closing the service cancels pending sessions (no awaiter hangs)", () =>
+    Effect.gen(function* () {
+      const { layer } = setup()
+      const s = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const intake = yield* IntakeSessions.IntakeSessions
+          return yield* intake.create({
+            name,
+            fields: [{ name: value, sensitive: true }],
+            reason: "",
+          })
+        }).pipe(Effect.provide(layer)),
+      )
+      expect(yield* s.outcome).toEqual({ _tag: "cancelled" })
+    }),
+  )
+})

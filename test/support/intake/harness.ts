@@ -1,0 +1,128 @@
+/**
+ * Starts `launcher.ts` under Node or Bun and gives the black-box suite a
+ * small control handle. Everything the launcher writes to stderr is recorded
+ * for the leak scan.
+ */
+import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process"
+import { dirname, join } from "node:path"
+import { createInterface } from "node:readline"
+import { fileURLToPath } from "node:url"
+import { bunExecutable } from "../e2e/harness.ts"
+import type { SinkMode, StoredDigest } from "./fakes.ts"
+
+export type Runtime = "node" | "bun"
+
+const LAUNCHER = join(dirname(fileURLToPath(import.meta.url)), "launcher.ts")
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
+
+export interface SessionSpec {
+  readonly name: string
+  readonly fields: ReadonlyArray<{ readonly name: string; readonly sensitive: boolean }>
+  readonly reason?: string
+  readonly overwrite?: boolean
+  readonly ttlMs?: number
+}
+
+export interface CreatedSession {
+  readonly session: number
+  readonly url: string
+  readonly token: string
+  readonly port: number
+  /** `/s/<token>` */
+  readonly path: string
+}
+
+export type ServerStatus =
+  | { readonly running: false }
+  | { readonly running: true; readonly port: number; readonly sessions: number }
+
+export interface IntakeTarget {
+  readonly runtime: Runtime
+  create(spec: SessionSpec): Promise<CreatedSession>
+  outcome(session: number): Promise<string>
+  cancel(session: number): Promise<void>
+  status(): Promise<ServerStatus>
+  pending(): Promise<number>
+  sink(options: { mode?: SinkMode; existing?: ReadonlyArray<string> }): Promise<void>
+  stored(): Promise<{ stored: ReadonlyArray<StoredDigest>; calls: number }>
+  /** Everything written to stderr so far. */
+  stderr(): Buffer
+  close(): Promise<void>
+}
+
+export const startTarget = async (runtime: Runtime): Promise<IntakeTarget> => {
+  const command = runtime === "bun" ? bunExecutable() : process.execPath
+  const child: ChildProcessWithoutNullStreams = spawn(command, [LAUNCHER], {
+    cwd: REPO_ROOT,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+  })
+  const stderr: Array<Buffer> = []
+  child.stderr.on("data", (d: Buffer) => stderr.push(d))
+  const waiting = new Map<number, (reply: Record<string, unknown>) => void>()
+  let nextId = 1
+  let ready: (() => void) | undefined
+  const readyPromise = new Promise<void>((resolve, reject) => {
+    ready = resolve
+    child.on("exit", (code) => reject(new Error(`launcher exited early (${code})`)))
+    setTimeout(() => reject(new Error("launcher did not start")), 15_000)
+  })
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    const reply = JSON.parse(line) as Record<string, unknown> & { id: number }
+    if (reply.id === 0) return ready?.()
+    waiting.get(reply.id)?.(reply)
+    waiting.delete(reply.id)
+  })
+  await readyPromise
+
+  const call = (op: string, args: Record<string, unknown> = {}) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      const id = nextId++
+      waiting.set(id, (reply) =>
+        reply.ok === true ? resolve(reply) : reject(new Error(`launcher ${op}: ${reply.error}`)),
+      )
+      child.stdin.write(`${JSON.stringify({ id, op, ...args })}\n`)
+    })
+
+  return {
+    runtime,
+    create: async (spec) => {
+      const reply = await call("create", { reason: "test", ...spec })
+      const url = new URL(reply.url as string)
+      return {
+        session: reply.session as number,
+        url: reply.url as string,
+        token: reply.token as string,
+        port: Number(url.port),
+        path: url.pathname,
+      }
+    },
+    outcome: async (session) => (await call("outcome", { session })).outcome as string,
+    cancel: async (session) => {
+      await call("cancel", { session })
+    },
+    status: async () => {
+      const { id: _id, ok: _ok, ...status } = await call("status")
+      return status as unknown as ServerStatus
+    },
+    pending: async () => (await call("pending")).count as number,
+    sink: async (options) => {
+      await call("sink", options)
+    },
+    stored: async () => {
+      const reply = await call("stored")
+      return { stored: reply.stored as ReadonlyArray<StoredDigest>, calls: reply.calls as number }
+    },
+    stderr: () => Buffer.concat(stderr),
+    close: () =>
+      new Promise<void>((resolve) => {
+        if (child.exitCode !== null) return resolve()
+        const timer = setTimeout(() => child.kill("SIGKILL"), 5000)
+        child.on("exit", () => {
+          clearTimeout(timer)
+          resolve()
+        })
+        child.stdin.end()
+      }),
+  }
+}
