@@ -7,13 +7,17 @@ import {
   ENV_DENYLIST_PREFIXES,
   ENV_DENYLIST_SUFFIXES,
   ENV_TOOL_PREFIXES,
+} from "./envDenylist.ts"
+import {
   FIELD_NAME_PATTERN,
   parseEnvVarName,
   parseFieldName,
   parseSecretName,
   parseSecretRef,
+  refLabel,
   SECRET_NAME_PATTERN,
 } from "./names.ts"
+import * as Patterns from "./patterns.ts"
 
 const ok = <A, E>(r: Result.Result<A, E>): A => {
   if (Result.isFailure(r)) throw new Error("expected success")
@@ -428,5 +432,37 @@ describe("EnvVarName", () => {
       }),
       { numRuns: 2000 },
     )
+  })
+})
+
+describe("refLabel", () => {
+  it("S2 C3: NAME for the default field, NAME.field otherwise", () => {
+    expect(refLabel(ok(parseSecretRef("A")))).toBe("A")
+    expect(refLabel(ok(parseSecretRef("A.value")))).toBe("A")
+    expect(refLabel(ok(parseSecretRef("A.password")))).toBe("A.password")
+    expect(refLabel(ok(parseSecretRef("A.values")))).toBe("A.values")
+  })
+
+  it("S2 C3: is unambiguous: distinct references get distinct labels", () => {
+    fc.assert(
+      fc.property(
+        fc.stringMatching(SECRET_NAME_PATTERN),
+        fc.stringMatching(FIELD_NAME_PATTERN),
+        fc.stringMatching(SECRET_NAME_PATTERN),
+        fc.stringMatching(FIELD_NAME_PATTERN),
+        (n1, f1, n2, f2) => {
+          const a = ok(parseSecretRef(`${n1}.${f1}`))
+          const b = ok(parseSecretRef(`${n2}.${f2}`))
+          if (a.name !== b.name || a.field !== b.field) expect(refLabel(a)).not.toBe(refLabel(b))
+        },
+      ),
+    )
+  })
+})
+
+describe("patterns", () => {
+  it("P2 X4: names.ts re-exports the patterns of patterns.ts", () => {
+    expect(SECRET_NAME_PATTERN).toBe(Patterns.SECRET_NAME_PATTERN)
+    expect(FIELD_NAME_PATTERN).toBe(Patterns.FIELD_NAME_PATTERN)
   })
 })

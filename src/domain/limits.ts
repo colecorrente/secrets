@@ -1,0 +1,93 @@
+/**
+ * Numeric limits and defaults that more than one module enforces or states.
+ * One definition each, so the server, the browser form, the tool
+ * descriptions and the messages cannot drift apart. Plain numbers with the
+ * unit in the name (no Effect import), so the browser bundles can use them.
+ *
+ * Each comment names the invariant in `docs/security.md` that states the
+ * value. Changing one changes documented behaviour: update the doc with it.
+ */
+
+// --- Secret values (S5) -------------------------------------------------------
+
+/** S5: a sensitive value shorter than this many code points is refused (it cannot be masked safely). */
+export const MIN_SENSITIVE_LENGTH = 8
+
+/** S5: the largest value a masker accepts, in UTF-8 bytes (16 KiB); a larger one refuses the run. */
+export const MAX_MASKABLE_VALUE_BYTES = 16 * 1024
+
+/** S5: the largest sum of value sizes one masker (one run) accepts, in UTF-8 bytes (32 KiB). */
+export const MAX_MASKABLE_TOTAL_BYTES = 32 * 1024
+
+// --- Intake (I1, I3, I6) ------------------------------------------------------
+
+/** I1 (value not stated in the doc): the most fields one intake session may ask for. */
+export const MAX_FIELDS = 16
+
+/** I6 (value not stated in the doc): the most removed fields an overwrite session lists. */
+export const MAX_REMOVED_FIELDS = 64
+
+/** I9 (value not stated in the doc): longest agent-supplied reason, in UTF-16 code units. */
+export const MAX_REASON_LENGTH = 1_000
+
+/** I2 (value not stated in the doc): longest submitted value, in UTF-16 code units. */
+export const MAX_VALUE_LENGTH = 16_384
+
+/** I3: the largest localhost request body, in bytes (1 MiB). */
+export const MAX_INTAKE_BODY_BYTES = 1024 * 1024
+
+/** I1: intake session lifetime when none is configured, in seconds (10 minutes). */
+export const INTAKE_TTL_DEFAULT_SECONDS = 600
+
+/** I1: shortest intake session lifetime, in seconds. */
+export const INTAKE_TTL_MIN_SECONDS = 1
+
+/** I1: longest intake session lifetime, in seconds (30 minutes). */
+export const INTAKE_TTL_MAX_SECONDS = 1800
+
+/** I1: the most intake sessions pending at once, per process. */
+export const MAX_PENDING_INTAKES = 8
+
+/** (No invariant ID; URL mode) how long `secret_request` waits for the form before returning `pending`, in seconds. */
+export const INTAKE_WAIT_DEFAULT_SECONDS = 45
+
+/** (No invariant ID) shortest configurable intake wait, in seconds (0: return `pending` at once). */
+export const INTAKE_WAIT_MIN_SECONDS = 0
+
+/** (No invariant ID) longest configurable intake wait, in seconds: ends before common 60 s tool-call timeouts. */
+export const INTAKE_WAIT_MAX_SECONDS = 50
+
+// --- Approval (C1) ------------------------------------------------------------
+
+/** C1: how long an approval prompt waits for the user when none is configured, in seconds (10 minutes). */
+export const APPROVAL_TIMEOUT_DEFAULT_SECONDS = 600
+
+/** C1: shortest configurable approval timeout, in seconds. */
+export const APPROVAL_TIMEOUT_MIN_SECONDS = 1
+
+/** C1: longest configurable approval timeout, in seconds (1 hour). */
+export const APPROVAL_TIMEOUT_MAX_SECONDS = 3600
+
+// --- Run, as the agent sees it (X5) -------------------------------------------
+
+/** X5: `run` timeout when the agent gives none, in whole seconds. */
+export const RUN_TIMEOUT_DEFAULT_SECONDS = 120
+
+/** X5: shortest `run` timeout the agent may ask for, in whole seconds. */
+export const RUN_TIMEOUT_MIN_SECONDS = 1
+
+/** X5: longest `run` timeout the agent may ask for, in whole seconds (30 minutes). */
+export const RUN_TIMEOUT_MAX_SECONDS = 1800
+
+/** X5: `run` output kept per stream (stdout, stderr) after masking, in bytes (16 KiB). */
+export const RUN_OUTPUT_MAX_BYTES = 16 * 1024
+
+// --- Runner sanity bounds (X5) ------------------------------------------------
+// The runner's own input check, far above the agent-facing limits: it rejects
+// nonsense from a caller, it is not the policy. The policy is `RUN_*` above.
+
+/** X5: the largest timeout the runner accepts from any caller, in seconds (1 day). */
+export const RUNNER_TIMEOUT_CEILING_SECONDS = 86_400
+
+/** X5: the largest per-stream output cap the runner accepts from any caller, in bytes (64 MiB). */
+export const RUNNER_OUTPUT_CEILING_BYTES = 64 * 1024 * 1024

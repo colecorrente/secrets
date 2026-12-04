@@ -20,69 +20,12 @@
  * there: X4 refuses that name before it gets this far.)
  */
 import { type Redacted, Result, Runtime, Schema } from "effect"
-import { type EnvNamePattern, matchesEnvNamePattern } from "../domain/env.ts"
+import { DEFAULT_PASS_ENV, type EnvNamePattern, matchesEnvNamePattern } from "../domain/env.ts"
 import type { EnvVarName } from "../domain/names.ts"
 
 export { matchesEnvNamePattern } from "../domain/env.ts"
-
-/**
- * Passed to every child when set in the server's environment. Exact names
- * only (no prefixes, so `LC_SECRET_TOKEN` is not passed). Each is needed for
- * ordinary commands to work and none is a credential or a handle to one:
- *
- * - `PATH`: `command[0]` is resolved through it; without it `sh`, `curl` and
- *   friends are not found.
- * - `HOME`: tools read their configuration from it (and fail without it).
- *   This hands out no new access: the command runs as the same user and can
- *   read the same files by path anyway.
- * - `USER`, `LOGNAME`: the user's login name; tools default usernames to it.
- * - `SHELL`: the user's shell; some tools spawn it.
- * - `LANG`, `LANGUAGE`, `LC_*` (the POSIX and glibc categories by name):
- *   locale, so output and UTF-8 handling match the user's terminal.
- * - `TZ`: time zone.
- * - `TERM`: terminal type; some tools warn or refuse without it.
- * - `TMPDIR`: where to put temporary files (per user on macOS).
- *
- * Deliberately not passed (add them with `SECRETS_PASS_ENV` if a command
- * needs them; the prompt then names them):
- *
- * - `SSH_AUTH_SOCK`: the SSH agent's socket. Whoever holds it can sign with
- *   every key the agent holds (log into servers, push to repositories)
- *   without reading the key.
- * - `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`: lead to the user's session
- *   bus and runtime sockets, including the desktop keyring (Secret Service),
- *   which may hand out stored passwords while unlocked.
- * - `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`: on X11 any client may read
- *   the screen and inject keystrokes into other windows.
- * - `GPG_AGENT_INFO`, `GNUPGHOME`, proxies, CA bundles, tool settings: not
- *   credentials as such, but each changes where a command connects or what
- *   it trusts; the user opts in per name.
- */
-export const DEFAULT_PASS_ENV: ReadonlyArray<string> = [
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "SHELL",
-  "LANG",
-  "LANGUAGE",
-  "LC_ALL",
-  "LC_ADDRESS",
-  "LC_COLLATE",
-  "LC_CTYPE",
-  "LC_IDENTIFICATION",
-  "LC_MEASUREMENT",
-  "LC_MESSAGES",
-  "LC_MONETARY",
-  "LC_NAME",
-  "LC_NUMERIC",
-  "LC_PAPER",
-  "LC_TELEPHONE",
-  "LC_TIME",
-  "TZ",
-  "TERM",
-  "TMPDIR",
-]
+/** The minimal-environment allowlist (X7); defined in `domain/env.ts` beside its prose. */
+export { DEFAULT_PASS_ENV } from "../domain/env.ts"
 
 /** Most extra names `SECRETS_PASS_ENV` may list (they are named in every prompt). */
 export const MAX_PASS_ENV = 32

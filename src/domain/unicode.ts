@@ -21,3 +21,13 @@ export const hasLoneSurrogate = (s: string): boolean => LONE_SURROGATE.test(s)
  * would be stored as U+FFFD, a different value).
  */
 export const hasUnsafeText = (s: string): boolean => s.includes("\u0000") || hasLoneSurrogate(s)
+
+/**
+ * Length in code points (S5 counts lengths this way): an astral character is
+ * one, and so is an unpaired surrogate.
+ */
+export const codePointLength = (s: string): number => {
+  let n = 0
+  for (const _ of s) n++
+  return n
+}

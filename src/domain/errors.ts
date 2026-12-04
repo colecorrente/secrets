@@ -73,15 +73,6 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
   }
 }
 
-/** A provider operation that this build does not implement yet. */
-export class NotImplemented extends Schema.TaggedError<NotImplemented>()("NotImplemented", {
-  operation: Schema.String,
-}) {
-  override get message(): string {
-    return `${this.operation} is not implemented yet`
-  }
-}
-
 export type ProviderError =
   | InvalidInput
   | SecretNotFound
@@ -89,4 +80,3 @@ export type ProviderError =
   | SecretAlreadyExists
   | SecretAmbiguous
   | ProviderUnavailable
-  | NotImplemented

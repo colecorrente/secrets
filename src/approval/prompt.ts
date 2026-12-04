@@ -33,7 +33,8 @@
  * says that the command runs in a minimal environment (X7) and names the
  * extra variables the user's `SECRETS_PASS_ENV` passes through.
  */
-import type { EnvVarName, SecretRef } from "../domain/names.ts"
+import { MINIMAL_ENV_TEXT } from "../domain/env.ts"
+import { type EnvVarName, refLabel, type SecretRef } from "../domain/names.ts"
 
 /** The longest prompt we show. Longer requests are refused, never cut. */
 export const MAX_PROMPT_CHARS = 8000
@@ -94,9 +95,8 @@ export const quoteForPrompt = (s: string): string => {
   return `${out}"`
 }
 
-/** How a secret reference is shown and labelled in output masks: `NAME` or `NAME.field`. */
-export const refLabel = (ref: SecretRef): string =>
-  ref.field === "value" ? ref.name : `${ref.name}.${ref.field}`
+/** How a secret reference is shown and labelled in output masks (moved to `domain/names.ts`). */
+export { refLabel } from "../domain/names.ts"
 
 export interface PromptInput {
   readonly command: ReadonlyArray<string>
@@ -113,10 +113,8 @@ export interface PromptInput {
 
 const MARK = " \u25B8 "
 
-/** How the default environment is described (it is `DEFAULT_PASS_ENV` in `src/runner/env.ts`). */
-export const MINIMAL_ENV_TEXT =
-  "only these variables of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, " +
-  "TMPDIR, TERM, TZ, LANG, LANGUAGE and the LC_ locale variables"
+/** How the default environment is described (defined in `domain/env.ts` beside `DEFAULT_PASS_ENV`). */
+export { MINIMAL_ENV_TEXT } from "../domain/env.ts"
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
