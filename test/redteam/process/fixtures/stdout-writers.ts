@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process"
 import { Console } from "node:console"
 import { createWriteStream, writeFileSync, writeSync } from "node:fs"
 import { WriteStream } from "node:tty"
-import { protocolOutput } from "../../../../src/cli/stdout-guard.ts"
+import { protocolOutput } from "../../../../src/process/stdoutGuard.ts"
 
 const out = protocolOutput()
 if (out === undefined) {

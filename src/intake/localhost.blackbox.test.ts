@@ -156,7 +156,7 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
     t = await startTarget(runtime)
   })
 
-  // Stay under MAX_PENDING: end whatever a test left pending.
+  // Stay under MAX_PENDING_INTAKES: end whatever a test left pending.
   afterEach(async () => {
     for (const id of open.splice(0)) await t.cancel(id)
   })

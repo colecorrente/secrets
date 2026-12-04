@@ -10,7 +10,7 @@
  * one outcome: `stored`, `expired`, `cancelled` or `exists`.
  *
  * Lifecycle rules:
- * - At most `MAX_PENDING` sessions are pending at once; `create` fails with
+ * - At most `MAX_PENDING_INTAKES` sessions are pending at once; `create` fails with
  *   `TooManyPendingIntakes` beyond that.
  * - The first successful submit consumes the session.
  * - A submit that fails validation leaves the session pending, so the user can
@@ -56,9 +56,6 @@ import { digestsEqual, digestToken, makePageKey, makeToken } from "./token.ts"
 import { type FieldProblem, type Submitted, validateSubmission } from "./validate.ts"
 
 export type { IntakeRequest } from "./sessionRequest.ts"
-
-/** Pending sessions per process (I1). A user answers one request at a time. */
-export const MAX_PENDING = MAX_PENDING_INTAKES
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -210,9 +207,9 @@ export const make = Effect.gen(function* () {
       const resolved = resolveTtl(request)
       if (Result.isFailure(resolved)) return yield* resolved.failure
       const ttl = resolved.success
-      if (entries.size >= MAX_PENDING) {
+      if (entries.size >= MAX_PENDING_INTAKES) {
         yield* Effect.logWarning("intake: refused a request (too many pending)")
-        return yield* new TooManyPendingIntakes({ limit: MAX_PENDING })
+        return yield* new TooManyPendingIntakes({ limit: MAX_PENDING_INTAKES })
       }
       const token = yield* makeToken
       const digest = digestToken(token)

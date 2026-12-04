@@ -19,7 +19,7 @@ import {
 } from "../../test/support/runner/scenarios.ts"
 import { DEFAULT_PASS_ENV, matchesEnvNamePattern } from "../domain/env.ts"
 import type { EnvVarName } from "../domain/names.ts"
-import { buildChildEnv, parsePassEnv, presentPassEnv } from "./env.ts"
+import { buildChildEnv, presentPassEnv } from "./env.ts"
 import { planMasking } from "./policy.ts"
 import type { Injection } from "./Runner.ts"
 
@@ -227,28 +227,6 @@ describe("Runner: env and policy units", () => {
       expect(DEFAULT_PASS_ENV).not.toContain(name)
     }
     for (const name of DEFAULT_PASS_ENV) expect(name).toMatch(/^[A-Z][A-Z_]*$/)
-  })
-
-  it("X7: parsePassEnv takes comma-separated exact names and refuses anything else without quoting it", () => {
-    const deny = ["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_*"]
-    expect(Result.getOrThrow(parsePassEnv("", deny))).toEqual([])
-    expect(
-      Result.getOrThrow(parsePassEnv(" AWS_PROFILE , SSH_AUTH_SOCK,,PATH,AWS_PROFILE,", deny)),
-    ).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
-    const canary = makeCanary()
-    for (const raw of [`AWS_KEY=${canary}`, "A B", "1ABC", "A-B", "A*", "__proto__", "A\u00C9"]) {
-      const r = parsePassEnv(`OK,${raw}`, deny)
-      expect(Result.isFailure(r) && r.failure.reason).toBe("invalid-name")
-      expect(Result.isFailure(r) && r.failure.message).toMatch(/entry 2 is not/)
-      expect(Result.isFailure(r) && r.failure.message).not.toContain(canary)
-    }
-    for (const name of ["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_abc"]) {
-      const r = parsePassEnv(name, deny)
-      expect(Result.isFailure(r) && r.failure.reason).toBe("provider-credential")
-    }
-    const many = Array.from({ length: 33 }, (_, i) => `V${i}`).join(",")
-    expect(Result.isFailure(parsePassEnv(many, deny))).toBe(true)
-    expect(Result.isSuccess(parsePassEnv(many.split(",").slice(0, 32).join(","), deny))).toBe(true)
   })
 
   it("X7: presentPassEnv lists the set, non-default, non-credential, unbound names, sorted", () => {

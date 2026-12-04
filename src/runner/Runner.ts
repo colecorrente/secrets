@@ -73,7 +73,7 @@ export interface Injection {
 }
 
 export interface RunOptions {
-  /** Provider credential env names/patterns removed from the child's env (X3). */
+  /** The provider's env names/patterns (X3): removed from the child's env, refused as injection targets. */
   readonly childEnvDenylist: ReadonlyArray<string>
   /**
    * X7: exact names passed from the parent's environment on top of
@@ -179,7 +179,7 @@ const validateRequest = (request: RunRequest): Result.Result<ValidRequest, Inval
 }
 
 /**
- * Copy and check each injection: X4 name, not a provider credential (X3),
+ * Copy and check each injection: X4 name, not a name the provider reserves (X3),
  * unique, and a value the child would see unchanged (S9).
  */
 const validateInjections = (
@@ -307,8 +307,14 @@ export const make = (
     const killGrace = Duration.fromInputUnsafe(config.killGrace ?? "2 seconds")
     const drainGrace = Duration.fromInputUnsafe(config.drainGrace ?? "500 millis")
 
-    /** The working directory exists and is a directory (fixed-text errors). */
-    const checkCwd = (cwd: string) =>
+    /**
+     * The working directory exists and is a directory, checked right before
+     * the spawn (fixed-text `InvalidWorkingDirectory`). The `run` tool checks
+     * the same before its prompt (`requireWorkingDirectory` in
+     * `mcp/run.ts`); this one is the runner's own guarantee to every caller,
+     * and catches a directory removed while the prompt was open.
+     */
+    const checkCwdAtSpawn = (cwd: string) =>
       fs.stat(cwd).pipe(
         Effect.mapError((e) =>
           e.reason._tag === "NotFound"
@@ -368,7 +374,7 @@ export const make = (
         const denylist = [...options.childEnvDenylist]
         const checked = yield* Effect.fromResult(validateInjections(injections, denylist))
         const { masker, unmasked } = yield* Effect.fromResult(planMasking(checked))
-        if (valid.cwd !== undefined) yield* checkCwd(valid.cwd)
+        if (valid.cwd !== undefined) yield* checkCwdAtSpawn(valid.cwd)
         const passEnv = yield* Effect.fromResult(validatePassEnv(options.passEnv))
         const env = buildChildEnv(parentEnv(), denylist, checked, passEnv)
         const collectors: Collectors = {
@@ -387,14 +393,7 @@ export const make = (
   })
 
 /** Uses `ChildProcessSpawner` and `FileSystem` from the platform layer (Bun in the binary). */
-export const layer: Layer.Layer<
-  Runner,
-  never,
-  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem
-> = Layer.effect(Runner, make())
-
-/** `layer` with a non-default configuration. */
-export const layerWith = (
-  config: RunnerConfig,
+export const layer = (
+  config: RunnerConfig = {},
 ): Layer.Layer<Runner, never, ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem> =>
   Layer.effect(Runner, make(config))

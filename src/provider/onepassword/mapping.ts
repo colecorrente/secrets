@@ -16,7 +16,7 @@
  *   not a valid field name, so labels cannot collide).
  */
 import { Redacted, Result } from "effect"
-import { FieldMetadata } from "../../domain/metadata.ts"
+import { byName, FieldMetadata } from "../../domain/metadata.ts"
 import { DEFAULT_FIELD, type FieldName, parseFieldName } from "../../domain/names.ts"
 import type { PutField } from "../SecretProvider.ts"
 
@@ -59,17 +59,22 @@ const isHintTag = (tag: string) => tag.startsWith(HINT_TAG_PREFIX)
 
 /** Fields named by hint tags, or undefined if the item has none. */
 const hintsFromTags = (tags: ReadonlyArray<string>): Array<FieldMetadata> | undefined => {
-  const byName = new Map<FieldName, boolean>()
+  const sensitiveByName = new Map<FieldName, boolean>()
   for (const tag of tags) {
     const m = HINT_TAG_PATTERN.exec(tag)
     if (m === null) continue
     const name = parseFieldName(m[1])
     if (Result.isFailure(name)) continue
     // Conflicting tags for one field: assume sensitive.
-    byName.set(name.success, (byName.get(name.success) ?? false) || m[2] === "concealed")
+    sensitiveByName.set(
+      name.success,
+      (sensitiveByName.get(name.success) ?? false) || m[2] === "concealed",
+    )
   }
-  if (byName.size === 0) return undefined
-  return [...byName.entries()].map(([name, sensitive]) => new FieldMetadata({ name, sensitive }))
+  if (sensitiveByName.size === 0) return undefined
+  return [...sensitiveByName.entries()].map(
+    ([name, sensitive]) => new FieldMetadata({ name, sensitive }),
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -154,9 +159,6 @@ export const labelsToTry = (
   const primary = category === undefined ? undefined : PRIMARY_LABEL[category]
   return field === DEFAULT_FIELD && primary !== undefined ? [field, primary] : [field]
 }
-
-const byName = (a: FieldMetadata, b: FieldMetadata) =>
-  a.name < b.name ? -1 : a.name > b.name ? 1 : 0
 
 /** Field hints for listing, from metadata only (S8). Sorted by name; may be empty. */
 export const fieldHints = (item: {

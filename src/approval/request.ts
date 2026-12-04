@@ -36,10 +36,6 @@ export const MAX_ARG_LENGTH = 4096
 export const MAX_CWD_LENGTH = 1024
 /** Most environment variables one run may bind. */
 export const MAX_ENV = 32
-/** @deprecated Use `RUN_TIMEOUT_DEFAULT_SECONDS` (`domain/limits.ts`); kept while `mcp/run.ts` imports it. */
-export const DEFAULT_TIMEOUT_SECONDS = RUN_TIMEOUT_DEFAULT_SECONDS
-/** @deprecated Use `RUN_TIMEOUT_MAX_SECONDS` (`domain/limits.ts`); kept while `mcp/run.ts` imports it. */
-export const MAX_TIMEOUT_SECONDS = RUN_TIMEOUT_MAX_SECONDS
 
 const REASONS = {
   "invalid-command": "command must be a non-empty array of strings",
@@ -125,9 +121,6 @@ export interface FreezeOptions {
    */
   readonly passEnv?: ReadonlyArray<string> | undefined
 }
-
-/** @deprecated Import from `domain/unicode.ts`; kept while `mcp/run.ts` imports it from here. */
-export { hasUnsafeText } from "../domain/unicode.ts"
 
 type Check<A> = Result.Result<A, InvalidRunInput>
 

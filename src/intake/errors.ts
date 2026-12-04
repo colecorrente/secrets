@@ -48,7 +48,7 @@ export class InvalidIntakeRequest extends Schema.TaggedError<InvalidIntakeReques
 }
 
 /**
- * `IntakeSessions.create` refused because `MAX_PENDING` sessions are already
+ * `IntakeSessions.create` refused because `MAX_PENDING_INTAKES` sessions are already
  * waiting for the user (I1). Each one holds memory and keeps the localhost
  * listener bound, so an agent must not be able to open them without bound.
  */

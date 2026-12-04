@@ -7,11 +7,11 @@
  * token from the environment of every later `op` call, and the secrets of
  * every later run.
  *
- * - harden.ts makes the server a child subreaper (`PR_SET_CHILD_SUBREAPER`):
+ * - `harden.ts` makes the server a child subreaper (`PR_SET_CHILD_SUBREAPER`):
  *   an orphaned descendant is re-parented to the server instead of init, so
  *   every process started under the server stays in its tree for as long as
  *   the server lives.
- * - `clearDescendants` runs (under the provider/run lock, exclusive.ts)
+ * - `clearDescendants` runs (under the provider/run lock, `guard/Exclusive.ts`)
  *   before and after every `op` call and every run, when the server has no
  *   legitimate child. It SIGKILLs the server's direct children, reaps them,
  *   and repeats: the children of a killed process are re-parented to the
@@ -131,10 +131,6 @@ export const clearWith = async (ops: ClearOps, timeoutMs: number): Promise<Clear
     await ops.sleep(live.length > 0 ? 5 : 20)
   }
 }
-
-/** Whether the sweep is available (Linux under Bun, with libc). */
-export const reaperAvailable = (): boolean =>
-  process.platform === "linux" && native()?.platform === "linux"
 
 /**
  * Kill and reap every descendant of this process (Linux); `{ok: true}` once

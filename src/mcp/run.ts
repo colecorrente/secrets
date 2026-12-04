@@ -2,26 +2,26 @@
  * The `run` tool: run a command with secrets injected as environment
  * variables, after the user approved that exact request.
  *
- * Order of operations (each step fails closed with fixed text):
+ * The handler (`makeRunHandler`) is these steps, in this order; each fails
+ * closed with fixed text and nothing runs:
  *
- * 1. Validate and freeze the request (`freezeRunRequest`, C3/C4): domain
- *    types, limits, and the prompt rendered from the frozen values.
- * 2. Check the working directory and that every referenced secret exists,
- *    with metadata-only provider calls (S8, C2).
- * 3. Ask the user (C1). No caching (C5).
- * 4. Resolve exactly the referenced secrets, once each (C2).
- * 5. Refuse values with NUL or unpaired surrogates (S9).
- * 6. `Runner.run`: masking plan (S5), minimal env without provider
- *    credentials (X3, X7), spawn without a shell (X1), timeout and
+ * 1. `freeze`: validate the input and freeze it (`freezeRunRequest`, C3/C4):
+ *    domain types, limits, and the prompt rendered from the frozen values.
+ * 2. `requireWorkingDirectory`: the working directory exists.
+ * 3. `requireSecretsExist`: every referenced secret exists, by one
+ *    metadata-only listing (S8, C2).
+ * 4. `approve`: ask the user (C1). No caching (C5).
+ * 5. `resolveAll`: resolve exactly the referenced secrets, once each (C2),
+ *    and refuse values with NUL or unpaired surrogates (S9).
+ * 6. `execute`: `Runner.run`: masking plan (S5), minimal env without the
+ *    provider's variables (X3, X7), spawn without a shell (X1), timeout and
  *    process-group kill (X5), mask then cap (S2-S4).
+ * 7. The result, with `runNotes` saying what the agent should know about it.
  *
- * X7: the user's `SECRETS_PASS_ENV` is parsed when the handler is built; an
- * invalid value or a provider credential name stops the server from
- * starting. Which of those names are set is read per request, frozen into
- * the request and shown in the prompt; the runner passes exactly those.
+ * X7: the user's `SECRETS_PASS_ENV` arrives parsed (`cli/config.ts`). Which
+ * of those names are set is read per request, frozen into the request and
+ * shown in the prompt; the runner passes exactly those.
  *
- * Every error is a `SecretsToolError` whose message is fixed text plus
- * validated names. Provider and runner errors already follow that rule.
  * Interruption (an MCP `notifications/cancelled` for this call) propagates:
  * before step 6 nothing has run; during it the runner's scope kills the
  * process group.
@@ -30,23 +30,24 @@ import { Effect, FileSystem, Redacted, Result, Schema } from "effect"
 import { McpSchema, Tool } from "effect/ai"
 import { Approval, type NotApprovedReason } from "../approval/Approval.ts"
 import {
-  DEFAULT_TIMEOUT_SECONDS,
   type EnvBinding,
   type FrozenRunRequest,
   freezeRunRequest,
-  hasUnsafeText,
   MAX_ARGS,
   MAX_ENV,
-  MAX_TIMEOUT_SECONDS,
   type RunInput,
 } from "../approval/request.ts"
+import {
+  MIN_SENSITIVE_LENGTH,
+  RUN_OUTPUT_MAX_BYTES,
+  RUN_TIMEOUT_DEFAULT_SECONDS,
+  RUN_TIMEOUT_MAX_SECONDS,
+} from "../domain/limits.ts"
+import { hasUnsafeText } from "../domain/unicode.ts"
 import { SecretProvider } from "../provider/SecretProvider.ts"
-import { parsePassEnv, presentPassEnv } from "../runner/env.ts"
-import { type Injection, Runner } from "../runner/Runner.ts"
-import { SecretsToolError } from "./errors.ts"
-
-/** Output kept per stream (stdout, stderr), after masking. Sized for a model's context. */
-export const MAX_OUTPUT_BYTES = 16 * 1024
+import { presentPassEnv } from "../runner/env.ts"
+import { type Injection, Runner, type RunResult } from "../runner/Runner.ts"
+import { NOTHING_RUN, SecretsToolError, toolError, toToolError } from "./errors.ts"
 
 export const RunParameters = Schema.Struct({
   command: Schema.Array(Schema.String).annotate({
@@ -64,7 +65,7 @@ export const RunParameters = Schema.Struct({
     description: "Absolute working directory. Default: the server's working directory.",
   }),
   timeoutSeconds: Schema.optional(Schema.Number).annotate({
-    description: `Whole seconds before the command is killed. Default ${DEFAULT_TIMEOUT_SECONDS}, max ${MAX_TIMEOUT_SECONDS}.`,
+    description: `Whole seconds before the command is killed. Default ${RUN_TIMEOUT_DEFAULT_SECONDS}, max ${RUN_TIMEOUT_MAX_SECONDS}.`,
   }),
 })
 
@@ -88,13 +89,18 @@ export const RunOutput = Schema.Struct({
 })
 export type RunOutput = typeof RunOutput.Type
 
+/**
+ * The variable list in this description is hand-written prose for the
+ * agent; `run.test.ts` ties it to `DEFAULT_PASS_ENV`. (The prompt's own text,
+ * `MINIMAL_ENV_TEXT`, is worded for the user and is not reused here.)
+ */
 export const Run = Tool.make("run", {
   description:
     "Run a command with secrets injected as environment variables. The user sees the exact " +
     "command, working directory, variables and timeout and must approve every call; nothing " +
     "runs otherwise. You never see the secret values: in stdout/stderr every occurrence of an " +
     "injected value (raw, base64, hex, URL- or JSON-encoded) is replaced by [secret:NAME]. " +
-    `Output is capped at ${MAX_OUTPUT_BYTES} bytes per stream (\`truncated\`). The command runs ` +
+    `Output is capped at ${RUN_OUTPUT_MAX_BYTES} bytes per stream (\`truncated\`). The command runs ` +
     "without a shell, with stdin closed, in its own process group, which is killed on timeout " +
     "or cancellation. It gets a minimal environment: the injected secrets, PATH, HOME, USER, " +
     "LOGNAME, SHELL, TMPDIR, TERM, TZ and locale variables, plus any variables the user chose to " +
@@ -121,63 +127,109 @@ const NOT_APPROVED: Record<NotApprovedReason, string> = {
   failed: "The approval prompt failed",
 }
 
-const toolError = (message: string) => new SecretsToolError({ message })
-
+/** What the composition layer (`cli/layers.ts`) decides for the tool. */
 export interface RunToolConfig {
-  /** The working directory used when the agent gives none (default: the server's). */
-  readonly defaultCwd?: () => string
-  /**
-   * X7: the user's `SECRETS_PASS_ENV` as written (comma-separated names).
-   * Parsed and validated when the handler is built. Default: none.
-   */
-  readonly passEnv?: string | undefined
-  /** Where pass-through names are looked up for the prompt (default `process.env`). */
-  readonly parentEnv?: () => Readonly<Record<string, string | undefined>>
+  /** X7: the user's `SECRETS_PASS_ENV`, already parsed and validated. */
+  readonly passEnv: ReadonlyArray<string>
+  /** The working directory used when the agent gives none (read per request). */
+  readonly defaultCwd: () => string
+  /** Where pass-through names are looked up for the prompt (read per request). */
+  readonly parentEnv: () => Readonly<Record<string, string | undefined>>
+}
+
+/** Step 7: what the agent should know about the result, in a fixed order. */
+export const runNotes = (request: FrozenRunRequest, result: RunResult): ReadonlyArray<string> => {
+  const notes: Array<string> = []
+  if (request.env.length > 0) {
+    notes.push(
+      "Each occurrence of an injected secret value in stdout/stderr was replaced by [secret:NAME].",
+    )
+  }
+  if (result.unmasked.length > 0) {
+    notes.push(
+      `Not masked (non-sensitive and shorter than ${MIN_SENSITIVE_LENGTH} characters): ${[...new Set(result.unmasked)].join(", ")}.`,
+    )
+  }
+  if (result.timedOut) {
+    notes.push(
+      `The command was killed after ${request.timeoutSeconds} seconds (timedOut); output is partial.`,
+    )
+  }
+  if (result.truncated) {
+    notes.push(`Output was cut at ${RUN_OUTPUT_MAX_BYTES} bytes per stream (truncated).`)
+  }
+  if (result.invalidUtf8) {
+    notes.push("Output had invalid UTF-8, shown as U+FFFD.")
+  }
+  return notes
 }
 
 /** The handler, separated from MCP for unit tests. */
-export const makeRunHandler = (config: RunToolConfig = {}) =>
+export const makeRunHandler = (config: RunToolConfig) =>
   Effect.gen(function* () {
     const provider = yield* SecretProvider
     const approval = yield* Approval
     const runner = yield* Runner
     const fs = yield* FileSystem.FileSystem
-    const defaultCwd = config.defaultCwd ?? (() => process.cwd())
-    const parentEnv = config.parentEnv ?? (() => process.env)
-    const parsedPassEnv = parsePassEnv(config.passEnv ?? "", provider.childEnvDenylist)
-    if (Result.isFailure(parsedPassEnv)) return yield* parsedPassEnv.failure
-    const passEnv = parsedPassEnv.success
 
-    const checkCwd = (cwd: string) =>
+    /** Step 1 (C3, C4): validated, frozen, and the prompt rendered from it. */
+    const freeze = (input: RunInput) => {
+      const frozen = freezeRunRequest(input, {
+        defaultCwd: config.defaultCwd(),
+        providerEnvDenylist: provider.childEnvDenylist,
+        passEnv: presentPassEnv(config.parentEnv(), config.passEnv, provider.childEnvDenylist),
+      })
+      return Result.isFailure(frozen)
+        ? Effect.fail(toToolError(frozen.failure))
+        : Effect.succeed(frozen.success)
+    }
+
+    /**
+     * Step 2: checked before the prompt, so the user is never asked to approve
+     * a run that cannot start. The runner checks again at spawn time with its
+     * own errors (`checkCwdAtSpawn`), since the directory can go away while
+     * the prompt is open; this check's text is the tool's.
+     */
+    const requireWorkingDirectory = (cwd: string) =>
       fs.stat(cwd).pipe(
         Effect.mapError(() =>
-          toolError("The working directory does not exist or cannot be accessed. Nothing was run."),
+          toolError(`The working directory does not exist or cannot be accessed${NOTHING_RUN}`),
         ),
         Effect.flatMap((info) =>
           info.type === "Directory"
             ? Effect.void
-            : Effect.fail(toolError("The working directory is not a directory. Nothing was run.")),
+            : Effect.fail(toolError(`The working directory is not a directory${NOTHING_RUN}`)),
         ),
       )
 
-    /** S8/C2: one metadata-only listing; no value is read. */
-    const checkExists = (bindings: ReadonlyArray<EnvBinding>) =>
+    /** Step 3 (S8, C2): one metadata-only listing; no value is read. */
+    const requireSecretsExist = (bindings: ReadonlyArray<EnvBinding>) =>
       Effect.gen(function* () {
         if (bindings.length === 0) return
         const listed = yield* provider.list.pipe(
-          Effect.mapError((e) => toolError(`${e.message}. Nothing was run.`)),
+          Effect.mapError((e) => toToolError(e, NOTHING_RUN)),
         )
         const names = new Set<string>(listed.map((s) => s.name))
         for (const b of bindings) {
           if (!names.has(b.ref.name)) {
             return yield* toolError(
-              `Secret ${b.ref.name} was not found (see secrets_list). Nothing was run.`,
+              `Secret ${b.ref.name} was not found (see secrets_list)${NOTHING_RUN}`,
             )
           }
         }
       })
 
-    /** C2: resolve each distinct reference once, only after approval. S9 on each value. */
+    /** Step 4 (C1, C5): the user approves this exact prompt, every time. */
+    const approve = (request: FrozenRunRequest) =>
+      Effect.gen(function* () {
+        const decision = yield* approval.ask(request.prompt)
+        if (!decision.approved) {
+          yield* Effect.logInfo("run not approved", { reason: decision.reason })
+          return yield* toolError(`${NOT_APPROVED[decision.reason]}${NOTHING_RUN}`)
+        }
+      })
+
+    /** Step 5 (C2, S9): resolve each distinct reference once, only after approval. */
     const resolveAll = (bindings: ReadonlyArray<EnvBinding>) =>
       Effect.gen(function* () {
         const resolved = new Map<string, { value: Redacted.Redacted<string>; sensitive: boolean }>()
@@ -185,17 +237,17 @@ export const makeRunHandler = (config: RunToolConfig = {}) =>
           if (resolved.has(b.label)) continue
           const field = yield* provider
             .resolve(b.ref)
-            .pipe(Effect.mapError((e) => toolError(`${e.message}. Nothing was run.`)))
+            .pipe(Effect.mapError((e) => toToolError(e, NOTHING_RUN)))
           const value: unknown = Redacted.isRedacted(field.value)
             ? Redacted.value(field.value)
             : undefined
           if (typeof value !== "string" || typeof field.sensitive !== "boolean") {
-            return yield* toolError(`Secret ${b.label} could not be read. Nothing was run.`)
+            return yield* toolError(`Secret ${b.label} could not be read${NOTHING_RUN}`)
           }
           if (hasUnsafeText(value)) {
             return yield* toolError(
               `Secret ${b.label} cannot be passed in an environment variable: its value contains a ` +
-                "NUL character or an unpaired UTF-16 surrogate. Nothing was run.",
+                `NUL character or an unpaired UTF-16 surrogate${NOTHING_RUN}`,
             )
           }
           resolved.set(b.label, { value: field.value, sensitive: field.sensitive })
@@ -209,6 +261,7 @@ export const makeRunHandler = (config: RunToolConfig = {}) =>
         })
       })
 
+    /** Step 6: the runner's errors already say that nothing (or what) ran. */
     const execute = (request: FrozenRunRequest, injections: ReadonlyArray<Injection>) =>
       runner
         .run(
@@ -216,58 +269,23 @@ export const makeRunHandler = (config: RunToolConfig = {}) =>
             command: request.command,
             cwd: request.cwd,
             timeoutSeconds: request.timeoutSeconds,
-            maxOutputBytes: MAX_OUTPUT_BYTES,
+            maxOutputBytes: RUN_OUTPUT_MAX_BYTES,
           },
           injections,
           { childEnvDenylist: provider.childEnvDenylist, passEnv: request.passEnv },
         )
-        .pipe(Effect.mapError((e) => toolError(e.message)))
+        .pipe(Effect.mapError((e) => toToolError(e)))
 
     return (input: RunInput) =>
       Effect.gen(function* () {
-        const frozen = freezeRunRequest(input, {
-          defaultCwd: defaultCwd(),
-          providerEnvDenylist: provider.childEnvDenylist,
-          passEnv: presentPassEnv(parentEnv(), passEnv, provider.childEnvDenylist),
-        })
-        if (Result.isFailure(frozen)) return yield* toolError(frozen.failure.message)
-        const request = frozen.success
-
-        yield* checkCwd(request.cwd)
-        yield* checkExists(request.env)
-
-        const decision = yield* approval.ask(request.prompt)
-        if (!decision.approved) {
-          yield* Effect.logInfo("run not approved", { reason: decision.reason })
-          return yield* toolError(`${NOT_APPROVED[decision.reason]}. Nothing was run.`)
-        }
-
+        const request = yield* freeze(input)
+        yield* requireWorkingDirectory(request.cwd)
+        yield* requireSecretsExist(request.env)
+        yield* approve(request)
         const injections = yield* resolveAll(request.env)
         const result = yield* execute(request, injections)
 
         const unmasked = new Set(result.unmasked)
-        const notes: Array<string> = []
-        if (request.env.length > 0) {
-          notes.push(
-            "Each occurrence of an injected secret value in stdout/stderr was replaced by [secret:NAME].",
-          )
-        }
-        if (unmasked.size > 0) {
-          notes.push(
-            `Not masked (non-sensitive and shorter than 8 characters): ${[...unmasked].join(", ")}.`,
-          )
-        }
-        if (result.timedOut) {
-          notes.push(
-            `The command was killed after ${request.timeoutSeconds} seconds (timedOut); output is partial.`,
-          )
-        }
-        if (result.truncated) {
-          notes.push(`Output was cut at ${MAX_OUTPUT_BYTES} bytes per stream (truncated).`)
-        }
-        if (result.invalidUtf8) {
-          notes.push("Output had invalid UTF-8, shown as U+FFFD.")
-        }
         return {
           exitCode: result.exitCode,
           signal: result.signal,
@@ -281,7 +299,7 @@ export const makeRunHandler = (config: RunToolConfig = {}) =>
             secret: b.label,
             masked: !unmasked.has(b.label),
           })),
-          notes,
+          notes: runNotes(request, result),
         } satisfies RunOutput
       })
   })

@@ -9,8 +9,10 @@ import { Effect, Layer, Redacted } from "effect"
 import { McpSchema } from "effect/ai"
 import { makeCanary } from "../../test/support/canary.ts"
 import { Approval, type ApprovalDecision } from "../approval/Approval.ts"
+import { DEFAULT_PASS_ENV } from "../domain/env.ts"
 import type { SecretName } from "../domain/names.ts"
 import * as InMemory from "../provider/InMemory.ts"
+import { OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
 import { SecretProvider } from "../provider/SecretProvider.ts"
 import {
   type Injection,
@@ -19,7 +21,7 @@ import {
   type RunRequest,
   type RunResult,
 } from "../runner/Runner.ts"
-import { makeRunHandler } from "./run.ts"
+import { makeRunHandler, Run } from "./run.ts"
 
 interface Recorded {
   readonly events: Array<string>
@@ -30,7 +32,8 @@ interface Recorded {
 }
 
 interface SetupOptions {
-  readonly passEnv?: string
+  readonly childEnvDenylist?: ReadonlyArray<string>
+  readonly passEnv?: ReadonlyArray<string>
   readonly parentEnv?: Readonly<Record<string, string | undefined>>
 }
 
@@ -47,7 +50,7 @@ const setup = (
       const inner = yield* InMemory.make([{ name: "ALPHA" as SecretName, fields: { value } }])
       return SecretProvider.of({
         ...inner,
-        childEnvDenylist: ["OP_SESSION_*"],
+        childEnvDenylist: config.childEnvDenylist ?? ["OP_SESSION_*"],
         list: Effect.suspend(() => {
           rec.events.push("list")
           return inner.list
@@ -99,7 +102,7 @@ const setup = (
   const run = (input: Parameters<Effect.Success<ReturnType<typeof makeRunHandler>>>[0]) =>
     makeRunHandler({
       defaultCwd: () => process.cwd(),
-      passEnv: config.passEnv,
+      passEnv: config.passEnv ?? [],
       parentEnv: () => config.parentEnv ?? {},
     }).pipe(
       Effect.flatMap((handler) => handler(input)),
@@ -173,7 +176,7 @@ describe("run handler", () => {
     () =>
       Effect.gen(function* () {
         const { rec, run } = setup(() => ({ approved: true }), undefined, {
-          passEnv: "SSH_AUTH_SOCK, AWS_PROFILE,UNSET,A",
+          passEnv: ["SSH_AUTH_SOCK", "AWS_PROFILE", "UNSET", "A"],
           parentEnv: { SSH_AUTH_SOCK: "/tmp/s", AWS_PROFILE: "dev", A: "x", OTHER: "y" },
         })
         yield* run({ command: ["git", "push"], env: { A: "ALPHA" } })
@@ -200,20 +203,29 @@ describe("run handler", () => {
   )
 
   it.effect(
-    "X7: an invalid SECRETS_PASS_ENV or a provider credential in it stops the handler from being built",
+    "X3: an injection into any OP_ variable is refused before any provider call or prompt",
     () =>
       Effect.gen(function* () {
-        const canary = makeCanary("passenv")
-        for (const [passEnv, pattern] of [
-          [`GOOD,BAD=${canary}`, /entry 2 is not an environment variable name/],
-          ["OP_SESSION_abc", /OP_SESSION_abc is a password-manager credential/],
-        ] as const) {
-          const { rec, run } = setup(() => ({ approved: true }), undefined, { passEnv })
-          const error = yield* Effect.flip(run({ command: ["true"] }))
-          expect(error.message).toMatch(pattern)
-          expect(error.message).not.toContain(canary)
+        for (const target of ["OP_FORMAT", "OP_RANDOM_TOKEN", "OP_SERVICE_ACCOUNT_TOKEN"]) {
+          const { rec, run } = setup(() => ({ approved: true }), undefined, {
+            childEnvDenylist: OP_RESERVED_ENV,
+          })
+          const error = yield* Effect.flip(run({ command: ["true"], env: { [target]: "ALPHA" } }))
+          expect(error.message).toBe(
+            "Invalid run request: an environment variable name is reserved for the password manager. Nothing was run.",
+          )
           expect(rec.events).toEqual([])
         }
       }),
   )
+
+  it("X7: the tool description names every default variable, by name or as a locale variable", () => {
+    const description = Run.description ?? ""
+    const named = new Set(description.match(/\b[A-Z][A-Z_]+\b/g) ?? [])
+    expect(description).toContain("TZ and locale variables")
+    for (const name of DEFAULT_PASS_ENV) {
+      if (/^(LANG|LANGUAGE|LC_[A-Z]+)$/.test(name)) continue
+      expect(named.has(name), `${name} is passed but not named in the run description`).toBe(true)
+    }
+  })
 })

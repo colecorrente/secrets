@@ -20,7 +20,7 @@ import { NodeServices } from "@effect/platform-node"
 import { afterAll, describe, expect, it } from "@effect/vitest"
 import { Effect, Redacted, Result } from "effect"
 import { parseEnvVarName } from "../../../src/domain/names.ts"
-import { OP_CHILD_ENV_DENYLIST } from "../../../src/provider/onepassword/OnePassword.ts"
+import { OP_RESERVED_ENV } from "../../../src/provider/onepassword/env.ts"
 import type { Injection } from "../../../src/runner/Runner.ts"
 import { makeCanary } from "../../support/canary.ts"
 import { scanForLeaks } from "../../support/leak-scanner.ts"
@@ -39,7 +39,7 @@ const run = (
   extra: { timeoutSeconds?: number; maxOutputBytes?: number; cwd?: string } = {},
 ) =>
   observeRun({ command, timeoutSeconds: 10, maxOutputBytes: 1 << 20, ...extra }, injections, {
-    childEnvDenylist: [...OP_CHILD_ENV_DENYLIST],
+    childEnvDenylist: [...OP_RESERVED_ENV],
   }).pipe(Effect.provide(NodeServices.layer))
 
 interface Obs {
@@ -61,7 +61,7 @@ interface Obs {
 // X3 "a child cannot read the server's OP_SERVICE_ACCOUNT_TOKEN / OP_SESSION_*
 // from /proc/$PPID/environ" was retired here: it ran the bare runner (via
 // support/run-launcher.ts), below the layer where the fix lives. The fix is
-// process hardening at CLI startup (src/cli/startup.ts, harden.ts: scrub the
+// process hardening at CLI startup (src/cli/startup.ts, src/process/harden.ts: scrub the
 // OP_* values in the environment block, PR_SET_DUMPABLE 0), so it is proven
 // against the real `secrets mcp` on source and binary by
 // test/e2e/process.test.ts (X3/X6, with a probe that tries every route and a

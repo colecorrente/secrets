@@ -7,7 +7,7 @@
  */
 import { DateTime, Effect, Layer, Redacted, Ref } from "effect"
 import { FieldNotFound, SecretAlreadyExists, SecretNotFound } from "../domain/errors.ts"
-import { FieldMetadata, SecretMetadata } from "../domain/metadata.ts"
+import { byName, FieldMetadata, SecretMetadata } from "../domain/metadata.ts"
 import type { FieldName, SecretName, SecretRef } from "../domain/names.ts"
 import {
   checkName,
@@ -41,9 +41,6 @@ interface Stored {
 
 const redact = (name: string, field: string, value: string) =>
   Redacted.make(value, { label: `${name}.${field}` })
-
-const byName = <A extends { readonly name: string }>(a: A, b: A) =>
-  a.name < b.name ? -1 : a.name > b.name ? 1 : 0
 
 export const make = (seed: ReadonlyArray<SeedSecret> = []) =>
   Effect.gen(function* () {

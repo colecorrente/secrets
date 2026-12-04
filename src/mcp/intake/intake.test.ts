@@ -5,7 +5,9 @@
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
-import { channelFor, parseRequestArgs, requestTool, submitTool } from "./index.ts"
+import { parseRequestArgs } from "./args.ts"
+import { channelFor } from "./capabilities.ts"
+import { requestTool, submitTool } from "./descriptors.ts"
 
 const APPS = {
   extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },

@@ -1,11 +1,13 @@
 /**
- * Runs first, before the CLI or any Effect code is loaded (bin.ts imports it
- * before main.ts). Order matters:
+ * The boot sequence. Runs first, before the CLI or any Effect code is loaded
+ * (`bin.ts` imports it before `main.ts`), so it imports only modules that
+ * load nothing else: `src/process/` and the pure list of 1Password's
+ * variables. Order matters:
  *
  * 0. Refuse to start (exit 78) when a Bun runtime variable that opens a
  *    debugger, loads code or redirects module resolution is set
- *    (runtime-env.ts). The debugger is already listening by now, so exiting
- *    at once is the only safe answer.
+ *    (`process/runtimeEnv.ts`). The debugger is already listening by now, so
+ *    exiting at once is the only safe answer.
  * 1. Fatal-error handlers: an uncaught exception or unhandled rejection is
  *    reported on stderr as fixed text (never its message, which could quote
  *    a value) and shuts the server down. Every catchable signal whose default
@@ -13,21 +15,23 @@
  *    run, so a running command's process group is killed).
  * 2. For `secrets mcp`: refuse the interactive/printing flags that would use
  *    the protocol's stdin/stdout, then take stdout over for the protocol
- *    (stdout-guard.ts) before anything can write to it.
- * 3. Process hardening (harden.ts); refuse to start when it is incomplete in
- *    a way that exposes credentials (fail closed).
- * 4. For `secrets mcp`: open the per-user provider/run lock (lock.ts);
- *    refuse to start without it.
+ *    (`process/stdoutGuard.ts`) before anything can write to it.
+ * 3. Process hardening (`process/harden.ts`) with 1Password's variables;
+ *    refuse to start when it is incomplete in a way that exposes credentials
+ *    (fail closed).
+ * 4. For `secrets mcp`: open the per-user provider/run lock
+ *    (`process/userLock.ts`); refuse to start without it.
  */
 import { constants } from "node:os"
-import { hardenProcess, mustRefuse } from "./harden.ts"
-import { initUserLock } from "./lock.ts"
-import { refusalMessage, refusedRuntimeVariables } from "./runtime-env.ts"
-import { guardStdout } from "./stdout-guard.ts"
+import { hardenProcess, mustRefuse } from "../process/harden.ts"
+import { refusalMessage, refusedRuntimeVariables } from "../process/runtimeEnv.ts"
+import { guardStdout } from "../process/stdoutGuard.ts"
+import { initUserLock } from "../process/userLock.ts"
+import { isOnePasswordCredential, isOnePasswordVariable } from "../provider/onepassword/env.ts"
 
 /** Exit codes (sysexits.h). */
-export const EXIT_USAGE = 64
-export const EXIT_SOFTWARE = 70
+const EXIT_USAGE = 64
+const EXIT_SOFTWARE = 70
 export const EXIT_UNSAFE = 78
 
 const say = (line: string): void => {
@@ -94,7 +98,7 @@ process.on("unhandledRejection", (error) => fatal("unhandled rejection", error))
 
 /**
  * Catchable signals whose default action terminates the process, other than
- * SIGINT/SIGTERM (runMain) and SIGHUP (main.ts). Without a handler they
+ * SIGINT/SIGTERM (runMain) and SIGHUP (`main.ts`). Without a handler they
  * would kill the server without finalizers, leaving a running command's
  * process group alive. Deliberately not here: SIGPIPE and SIGXFSZ (Bun
  * ignores them), SIGILL/SIGTRAP/SIGABRT/SIGBUS/SIGFPE/SIGSEGV/SIGSYS/SIGPWR
@@ -102,7 +106,7 @@ process.on("unhandledRejection", (error) => fatal("unhandled rejection", error))
  * JavaScript handler exists for them), SIGKILL and SIGSTOP (cannot be
  * caught). See "Process hardening" in AGENTS.md.
  */
-export const SHUTDOWN_SIGNALS: ReadonlyArray<NodeJS.Signals> =
+const SHUTDOWN_SIGNALS: ReadonlyArray<NodeJS.Signals> =
   process.platform === "linux"
     ? [
         "SIGQUIT",
@@ -136,7 +140,7 @@ for (const signal of SHUTDOWN_SIGNALS) {
 
 const args = process.argv.slice(2)
 /** `mcp` can only be selected by this literal token; over-matching is harmless. */
-export const mcpMode = args.includes("mcp")
+const mcpMode = args.includes("mcp")
 
 if (mcpMode) {
   if (
@@ -152,7 +156,10 @@ if (mcpMode) {
 // 3. Hardening
 // ---------------------------------------------------------------------------
 
-export const hardening = hardenProcess()
+const hardening = hardenProcess({
+  isVariable: isOnePasswordVariable,
+  isCredential: isOnePasswordCredential,
+})
 
 if (mustRefuse(hardening)) {
   say(

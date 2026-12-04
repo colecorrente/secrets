@@ -23,7 +23,7 @@ import {
   SecretAmbiguous,
   SecretNotFound,
 } from "../../domain/errors.ts"
-import { SecretMetadata } from "../../domain/metadata.ts"
+import { byName, SecretMetadata } from "../../domain/metadata.ts"
 import { parseSecretName, type SecretName, type SecretRef } from "../../domain/names.ts"
 import {
   checkName,
@@ -34,6 +34,7 @@ import {
   type ResolvedField,
   SecretProvider,
 } from "../SecretProvider.ts"
+import { OP_RESERVED_ENV } from "./env.ts"
 import {
   categoryForShape,
   fieldHints,
@@ -56,25 +57,12 @@ export interface OnePasswordConfig {
   readonly vault: string
   /** The `op` executable, resolved through PATH. */
   readonly command?: string
-  /** Per-call timeout in milliseconds. */
+  /** Per-call timeout in milliseconds (default `OP_CALL_TIMEOUT_MS`). */
   readonly timeout?: number
 }
 
-/**
- * Provider credentials `op` reads from the environment (X3). The runner strips
- * these from every spawned command.
- */
-export const OP_CHILD_ENV_DENYLIST: ReadonlyArray<string> = [
-  "OP_SERVICE_ACCOUNT_TOKEN",
-  "OP_SESSION",
-  "OP_SESSION_*",
-  "OP_CONNECT_*",
-  "OP_ACCOUNT",
-  "OP_BIOMETRIC_UNLOCK_ENABLED",
-  "OP_CONFIG_DIR",
-  "OP_CACHE",
-  "OP_DEVICE",
-]
+/** How long one `op` call may run before it is killed and fails with `timed-out`. */
+export const OP_CALL_TIMEOUT_MS = 30_000
 
 /**
  * Vault names come from the user's configuration, not the agent, but are
@@ -125,9 +113,6 @@ const decodeJson = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, text
     : Effect.fail(unexpectedOutput())
 }
 
-const byTitle = <A>([a]: readonly [SecretName, A], [b]: readonly [SecretName, A]) =>
-  a < b ? -1 : a > b ? 1 : 0
-
 export const make = (config: OnePasswordConfig) =>
   Effect.gen(function* () {
     if (!VAULT_NAME_PATTERN.test(config.vault)) {
@@ -138,7 +123,7 @@ export const make = (config: OnePasswordConfig) =>
     }
     const op = yield* makeOpCli({
       command: config.command ?? "op",
-      timeout: config.timeout ?? 30_000,
+      timeout: config.timeout ?? OP_CALL_TIMEOUT_MS,
     })
 
     /**
@@ -169,17 +154,17 @@ export const make = (config: OnePasswordConfig) =>
         Effect.mapError(unavailable),
       )
       const items = yield* decodeJson(OpItemList, out)
-      const byName = new Map<SecretName, Array<OpItemSummary>>()
+      const byTitle = new Map<SecretName, Array<OpItemSummary>>()
       for (const item of items) {
         const name = parseSecretName(item.title)
         if (Result.isFailure(name) || !OP_ITEM_ID_PATTERN.test(item.id)) continue
         // Defence in depth: `--vault` already confines the listing (P1).
         if (item.vault.name !== config.vault && item.vault.id !== config.vault) continue
-        const group = byName.get(name.success) ?? []
+        const group = byTitle.get(name.success) ?? []
         group.push(item)
-        byName.set(name.success, group)
+        byTitle.set(name.success, group)
       }
-      return byName
+      return byTitle
     })
 
     /** The one item titled `name`, failing on none or several. */
@@ -192,10 +177,9 @@ export const make = (config: OnePasswordConfig) =>
       })
 
     const list = Effect.gen(function* () {
-      const byName = yield* index
-      const entries = [...byName.entries()].sort(byTitle)
+      const titled = [...(yield* index).entries()].map(([name, items]) => ({ name, items }))
       const out: Array<SecretMetadata> = []
-      for (const [name, items] of entries) {
+      for (const { name, items } of titled.sort(byName)) {
         if (items.length > 1) {
           yield* Effect.logWarning("two items share a title; listing the first", { secret: name })
         }
@@ -211,12 +195,10 @@ export const make = (config: OnePasswordConfig) =>
       return out
     }).pipe(Effect.withSpan("OnePassword.list"))
 
-    const exists = (input: SecretName) =>
-      Effect.gen(function* () {
-        const name = yield* checkName(input)
-        const byName = yield* index
-        return (byName.get(name)?.length ?? 0) > 0
-      }).pipe(Effect.withSpan("OnePassword.exists"))
+    const exists = Effect.fn("OnePassword.exists")(function* (input: SecretName) {
+      const name = yield* checkName(input)
+      return ((yield* index).get(name)?.length ?? 0) > 0
+    })
 
     /**
      * The value-returning call (S8): one field of one item, by label. Returns
@@ -247,56 +229,58 @@ export const make = (config: OnePasswordConfig) =>
         return fields.filter((f) => f.label === label && f.value !== undefined && f.value !== "")
       })
 
-    const resolve = (input: SecretRef) =>
-      Effect.gen(function* () {
-        const ref = yield* checkRef(input)
-        const item = yield* findOne(ref.name)
-        for (const label of labelsToTry(ref.field, item.category)) {
-          const matches = yield* readField(ref.name, item.id, label)
-          if (matches.length > 1) return yield* new SecretAmbiguous({ secret: ref.name })
-          const field = matches[0]
-          if (field?.value !== undefined) {
-            const resolved: ResolvedField = {
-              value: Redacted.make(field.value, { label: `${ref.name}.${ref.field}` }),
-              sensitive: isSensitiveType(field.type),
-            }
-            return resolved
+    const resolve = Effect.fn("OnePassword.resolve")(function* (input: SecretRef) {
+      const ref = yield* checkRef(input)
+      const item = yield* findOne(ref.name)
+      for (const label of labelsToTry(ref.field, item.category)) {
+        const matches = yield* readField(ref.name, item.id, label)
+        if (matches.length > 1) return yield* new SecretAmbiguous({ secret: ref.name })
+        const field = matches[0]
+        if (field?.value !== undefined) {
+          const resolved: ResolvedField = {
+            value: Redacted.make(field.value, { label: `${ref.name}.${ref.field}` }),
+            sensitive: isSensitiveType(field.type),
           }
+          return resolved
         }
-        return yield* new FieldNotFound({ secret: ref.name, field: ref.field })
-      }).pipe(Effect.withSpan("OnePassword.resolve"))
+      }
+      return yield* new FieldNotFound({ secret: ref.name, field: ref.field })
+    })
 
-    const put = (input: SecretName, inputFields: ReadonlyArray<PutField>, options: PutOptions) =>
-      Effect.gen(function* () {
-        const name = yield* checkName(input)
-        const fields = yield* checkPutFields(inputFields)
-        const existing = (yield* index).get(name) ?? []
-        if (existing.length > 1) return yield* new SecretAmbiguous({ secret: name })
-        const current = existing[0]
-        if (current === undefined) {
-          const category = categoryForShape(fields)
-          yield* itemCommand("create", ["-"], [`--tags=${tagsFor(fields)}`], {
-            stdin: itemTemplate(name, category, fields),
-            discardStdout: true,
-          }).pipe(Effect.mapError(unavailable))
-          return
-        }
-        if (options.overwrite !== true) return yield* new SecretAlreadyExists({ secret: name })
-        // I6: an approved overwrite edits the item in place, so 1Password
-        // keeps the previous version in its item history.
-        const category = current.category ?? categoryForShape(fields)
-        yield* itemCommand("edit", [current.id], [`--tags=${tagsFor(fields, current.tags)}`], {
+    const put = Effect.fn("OnePassword.put")(function* (
+      input: SecretName,
+      inputFields: ReadonlyArray<PutField>,
+      options: PutOptions,
+    ) {
+      const name = yield* checkName(input)
+      const fields = yield* checkPutFields(inputFields)
+      const existing = (yield* index).get(name) ?? []
+      if (existing.length > 1) return yield* new SecretAmbiguous({ secret: name })
+      const current = existing[0]
+      if (current === undefined) {
+        const category = categoryForShape(fields)
+        yield* itemCommand("create", ["-"], [`--tags=${tagsFor(fields)}`], {
           stdin: itemTemplate(name, category, fields),
           discardStdout: true,
         }).pipe(Effect.mapError(unavailable))
-      }).pipe(Effect.withSpan("OnePassword.put"))
+        return
+      }
+      if (options.overwrite !== true) return yield* new SecretAlreadyExists({ secret: name })
+      // I6: an approved overwrite edits the item in place, so 1Password
+      // keeps the previous version in its item history.
+      const category = current.category ?? categoryForShape(fields)
+      yield* itemCommand("edit", [current.id], [`--tags=${tagsFor(fields, current.tags)}`], {
+        stdin: itemTemplate(name, category, fields),
+        discardStdout: true,
+      }).pipe(Effect.mapError(unavailable))
+    })
 
     return SecretProvider.of({
       list,
       exists,
       resolve,
       put,
-      childEnvDenylist: OP_CHILD_ENV_DENYLIST,
+      childEnvDenylist: OP_RESERVED_ENV,
     })
   })
 

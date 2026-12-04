@@ -1,14 +1,19 @@
 /**
- * CLI entrypoint: `secrets mcp` serves MCP over stdio.
+ * The `secrets` command: `secrets mcp` serves MCP over stdio.
  *
- * stdout carries MCP frames and nothing else: startup.ts has already moved
- * every other writer to stderr, and the transport writes through the private
- * handle from `protocolOutput()`. Logs go to stderr and never include values
- * (S1). The process was hardened in startup.ts before this module loaded (X6).
+ * Loaded after `startup.ts` (see `bin.ts`), which has already refused unsafe
+ * runtime variables, installed the fatal-error handlers, taken stdout over,
+ * hardened the process (X6) and opened the per-user lock. This module reads
+ * top to bottom as: parse the command line, resolve the settings
+ * (`config.ts`), build the layers (`layers.ts`), run until stdin closes or a
+ * shutdown is requested.
+ *
+ * stdout carries MCP frames and nothing else: every other writer already
+ * lands on stderr, and the transport writes through the private handle from
+ * `protocolOutput()`. Logs go to stderr and never include values (S1).
  */
 import { BunRuntime, BunServices } from "@effect/platform-bun"
 import {
-  Duration,
   Effect,
   Layer,
   Logger,
@@ -20,28 +25,11 @@ import {
   Stdio,
 } from "effect"
 import { Command } from "effect/cli"
-import * as Approval from "../approval/Approval.ts"
-import { layerBun as intakeListenerBun } from "../intake/bun.ts"
-import * as IntakeServer from "../intake/IntakeServer.ts"
-import * as IntakeSessions from "../intake/IntakeSessions.ts"
-import { pageLayer, sinkLayer } from "../mcp/intakePorts.ts"
-import * as McpServerLive from "../mcp/server.ts"
-import * as OnePassword from "../provider/onepassword/OnePassword.ts"
-import * as Runner from "../runner/Runner.ts"
+import { type ProtocolOutput, protocolOutput } from "../process/stdoutGuard.ts"
 import { VERSION } from "../version.ts"
-import {
-  AppConfig,
-  clamp,
-  MAX_APPROVAL_TIMEOUT_SECONDS,
-  MAX_INTAKE_TTL_SECONDS,
-  MAX_INTAKE_WAIT_SECONDS,
-  MIN_APPROVAL_TIMEOUT_SECONDS,
-  MIN_INTAKE_TTL_SECONDS,
-  MIN_INTAKE_WAIT_SECONDS,
-} from "./config.ts"
-import * as Exclusive from "./exclusive.ts"
+import { AppConfig, resolveSettings } from "./config.ts"
+import { serverLayer } from "./layers.ts"
 import { EXIT_UNSAFE, onFatal } from "./startup.ts"
-import { type ProtocolOutput, protocolOutput } from "./stdout-guard.ts"
 
 /** The server stopped because of a signal or an internal error. Fixed text only. */
 class Shutdown extends Schema.TaggedError<Shutdown>()("Shutdown", {
@@ -93,7 +81,7 @@ const layerProtocolStdio = (out: ProtocolOutput): Layer.Layer<Stdio.Stdio, never
  * Completes with a `Shutdown` failure on SIGHUP (the terminal or client went
  * away; Bun's default would exit without running finalizers, leaving a
  * running command's process group alive) or on an uncaught error reported by
- * startup.ts. SIGINT and SIGTERM are handled by `runMain` (interrupt, exit
+ * `startup.ts`. SIGINT and SIGTERM are handled by `runMain` (interrupt, exit
  * 130). Either way the server's scope closes: running commands are killed.
  */
 const shutdownRequested = Effect.callback<never, Shutdown>((resume) => {
@@ -112,40 +100,9 @@ const mcp = Command.make("mcp", {}, () =>
     const out = protocolOutput()
     if (out === undefined) return yield* new StdoutNotGuarded()
     const config = yield* AppConfig
-    const approvalTimeout = clamp(
-      config.approvalTimeoutSeconds,
-      MIN_APPROVAL_TIMEOUT_SECONDS,
-      MAX_APPROVAL_TIMEOUT_SECONDS,
-    )
-    const intakeTtl = clamp(config.intakeTtlSeconds, MIN_INTAKE_TTL_SECONDS, MAX_INTAKE_TTL_SECONDS)
-    const intakeWait = clamp(
-      config.intakeWaitSeconds,
-      MIN_INTAKE_WAIT_SECONDS,
-      MAX_INTAKE_WAIT_SECONDS,
-    )
     yield* Effect.logInfo("starting MCP server on stdio", { vault: config.vault })
-    // One exclusive provider for the tools and for intake's sink (X6): a
-    // store takes the same lock as `op` calls and runs.
-    const exclusive = Exclusive.layer.pipe(
-      Layer.provide(Layer.mergeAll(OnePassword.layer({ vault: config.vault }), Runner.layer)),
-    )
-    // Sessions and the localhost server. Their finalizers end pending
-    // sessions (cancelled) and close the listener when the server stops
-    // (stdin closed, SIGINT/SIGTERM/SIGHUP, fatal error).
-    const intake = IntakeServer.layer.pipe(
-      Layer.provideMerge(IntakeSessions.layer),
-      Layer.provide(Layer.mergeAll(sinkLayer, pageLayer, intakeListenerBun)),
-    )
-    const services = Layer.mergeAll(
-      intake,
-      Approval.layer({ timeout: Duration.seconds(approvalTimeout) }),
-    ).pipe(Layer.provideMerge(exclusive))
-    const server = McpServerLive.layerStdio({
-      vault: config.vault,
-      ttl: Duration.seconds(intakeTtl),
-      wait: Duration.seconds(intakeWait),
-      passEnv: config.passEnv,
-    }).pipe(Layer.provide(services), Layer.provide(layerProtocolStdio(out)))
+    const settings = yield* resolveSettings(config)
+    const server = serverLayer(settings, layerProtocolStdio(out))
     return yield* Effect.raceFirst(Layer.launch(server), shutdownRequested)
   }),
 ).pipe(Command.withDescription("Serve the secrets MCP server over stdio"))

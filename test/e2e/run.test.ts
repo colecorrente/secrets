@@ -7,7 +7,9 @@
  * proves whether it ran. After every test the harness scans every byte the
  * server wrote (and every `op` argv) for every canary in every S2 form.
  */
+import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { CallToolResult, ElicitResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
@@ -19,6 +21,7 @@ import {
   type ElicitationAnswer,
   isProcessAlive,
   resultText,
+  secretsCommand,
   serverMode,
   startServer,
   waitFor,
@@ -1056,6 +1059,46 @@ describe(`run (${serverMode()})`, () => {
         }),
       ).rejects.toThrow()
     }
+  })
+
+  it("X7 X3: any OP_ name in SECRETS_PASS_ENV, not only a credential, stops the server (exit 78, fixed text)", () => {
+    const token = makeCanary("sa")
+    const [cmd, ...rest] = secretsCommand()
+    const r = spawnSync(cmd as string, rest, {
+      encoding: "utf8",
+      input: "",
+      timeout: 20_000,
+      cwd: tmpdir(),
+      env: {
+        PATH: process.env.PATH ?? "",
+        HOME: tmpdir(),
+        SECRETS_PASS_ENV: "AWS_PROFILE,OP_FORMAT",
+        OP_SERVICE_ACCOUNT_TOKEN: token,
+      },
+    })
+    expect(r.status, r.stderr).toBe(78)
+    expect(r.stdout).toBe("")
+    expect(r.stderr).toContain(
+      "SECRETS_PASS_ENV: OP_FORMAT is a password-manager variable and is never passed to commands",
+    )
+    expect(r.stderr).not.toContain(token)
+  })
+
+  it("X3: an injection into any OP_ variable is refused before any prompt or provider read, and nothing runs", async () => {
+    const key = canaryItem("API_KEY")
+    const server = await startServer({ seed: seedOf(key.item) })
+    const sentinel = join(server.dir, "sentinel")
+    const result = await server.callTool("run", {
+      command: touch(sentinel),
+      env: { OP_FORMAT: "API_KEY" },
+    })
+    expect(isError(result)).toBe(true)
+    expect(resultText(result)).toBe(
+      "Invalid run request: an environment variable name is reserved for the password manager. Nothing was run.",
+    )
+    expect(server.elicitations).toEqual([])
+    expect(existsSync(sentinel)).toBe(false)
+    expectNoValueRead(server)
   })
 
   it("X3: provider credential variables reach op but never the child", async () => {

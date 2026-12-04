@@ -17,8 +17,10 @@ import {
   providerContract,
   secretName,
 } from "../../../test/support/provider-contract.ts"
+import { matchesEnvNamePattern } from "../../domain/env.ts"
 import { parseSecretRef, type SecretRef } from "../../domain/names.ts"
 import { type PutField, SecretProvider } from "../SecretProvider.ts"
+import { OP_RESERVED_ENV } from "./env.ts"
 import { categoryForShape, itemTemplate, tagsFor } from "./mapping.ts"
 import * as OnePassword from "./OnePassword.ts"
 
@@ -587,14 +589,18 @@ describe("OnePassword provider: failures", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   )
 
-  it("X3: declares op credentials for the child env denylist", () => {
-    expect(OnePassword.OP_CHILD_ENV_DENYLIST).toEqual(
-      expect.arrayContaining([
-        "OP_SERVICE_ACCOUNT_TOKEN",
-        "OP_SESSION",
-        "OP_SESSION_*",
-        "OP_CONNECT_*",
-      ]),
-    )
+  it("X3: declares every op variable (the whole OP_ prefix) for the child env denylist", () => {
+    for (const name of [
+      "OP_SERVICE_ACCOUNT_TOKEN",
+      "OP_SESSION",
+      "OP_SESSION_abc",
+      "OP_CONNECT_TOKEN",
+      "OP_ACCOUNT",
+      "OP_FORMAT",
+      "OP_RANDOM_TOKEN",
+    ]) {
+      expect(matchesEnvNamePattern(OP_RESERVED_ENV, name), name).toBe(true)
+    }
+    expect(matchesEnvNamePattern(OP_RESERVED_ENV, "XOP_SESSION")).toBe(false)
   })
 })

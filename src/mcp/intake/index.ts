@@ -6,10 +6,9 @@
  * The user types a new secret into a form; the value goes from the form to
  * the password manager and never through the model (I2, I8).
  *
- * Both tools are added with `McpServer.addTool` rather than a `Toolkit`: a
- * Toolkit cannot put `_meta` on a result (I5), and it would decode the
- * arguments with a Schema whose `SchemaError` could quote a value. Both
- * handlers take the raw arguments and parse them by hand (`args.ts`).
+ * Both tools are added with `McpServer.addTool`, not a `Toolkit` (why: see
+ * `../server.ts`); both handlers take the raw arguments and parse them by
+ * hand (`args.ts`).
  */
 import { Context, Duration, Effect, Layer } from "effect"
 import { type McpSchema, McpServer } from "effect/ai"
@@ -23,18 +22,6 @@ import { appResource, requestTool, submitTool } from "./descriptors.ts"
 import { makeRequestHandler } from "./request.ts"
 import { handleSubmitSafely } from "./submit.ts"
 
-export { parseRequestArgs, parseSubmitArgs, type RequestArgs, type SubmitArgs } from "./args.ts"
-export {
-  type Channel,
-  channelFor,
-  MCP_APPS_EXTENSION,
-  supportsMcpApps,
-  supportsUrlElicitation,
-} from "./capabilities.ts"
-export { appResource, REQUEST_TOOL_NAME, requestTool, submitTool } from "./descriptors.ts"
-export { messages, type RequestStatus } from "./messages.ts"
-export { handleSubmit } from "./submit.ts"
-
 export interface IntakeToolConfig {
   /** The configured vault, for the overwrite prompt and the no-capability guidance. */
   readonly vault: string
@@ -44,7 +31,7 @@ export interface IntakeToolConfig {
   readonly wait?: Duration.Input
 }
 
-export const DEFAULT_WAIT = Duration.seconds(INTAKE_WAIT_DEFAULT_SECONDS)
+const DEFAULT_WAIT = Duration.seconds(INTAKE_WAIT_DEFAULT_SECONDS)
 
 const DEFAULT_TTL = Duration.seconds(INTAKE_TTL_DEFAULT_SECONDS)
 

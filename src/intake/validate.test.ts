@@ -3,10 +3,10 @@ import { Redacted } from "effect"
 import fc from "fast-check"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
+import { MAX_FIELDS, MAX_VALUE_LENGTH } from "../domain/limits.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../domain/names.ts"
+import { hasUnsafeText } from "../domain/unicode.ts"
 import {
-  hasUnsafeText,
-  LIMITS,
   parseChallengeBody,
   parseSubmitBody,
   type Submitted,
@@ -75,7 +75,7 @@ describe("parseSubmitBody", () => {
 
   it("I3: more than twice the field limit is refused as malformed", () => {
     const many = Object.fromEntries(
-      Array.from({ length: LIMITS.maxFields * 2 + 1 }, (_, i) => [
+      Array.from({ length: MAX_FIELDS * 2 + 1 }, (_, i) => [
         `f${i}`,
         { value: "x", sensitive: false },
       ]),
@@ -171,7 +171,7 @@ describe("validateSubmission", () => {
           withCanary.username.length > 0 &&
           !hasUnsafeText(withCanary.username) &&
           typeof withCanary.password === "string" &&
-          withCanary.password.length <= LIMITS.maxValueLength &&
+          withCanary.password.length <= MAX_VALUE_LENGTH &&
           !hasUnsafeText(withCanary.password)
         expect(result._tag === "valid").toBe(exact)
       }),

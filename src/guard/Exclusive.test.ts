@@ -1,8 +1,8 @@
 import { Effect, Exit } from "effect"
 import { describe, expect, it } from "vitest"
-import { makeGuard } from "./exclusive.ts"
-import type { TryLock, UserLock } from "./lock.ts"
-import type { ClearResult } from "./reaper.ts"
+import type { ClearResult } from "../process/reaper.ts"
+import type { TryLock, UserLock } from "../process/userLock.ts"
+import { makeGuard } from "./Exclusive.ts"
 
 class Refused {
   readonly kind: "busy" | "stuck"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { refusalMessage, refusedRuntimeVariables } from "./runtime-env.ts"
+import { refusalMessage, refusedRuntimeVariables } from "./runtimeEnv.ts"
 
 describe("Bun runtime variables (X6 startup refusal)", () => {
   it.each([

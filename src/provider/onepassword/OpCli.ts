@@ -13,7 +13,7 @@
  *   default `op` starts a background cache daemon on UNIX-like systems
  *   (1Password CLI reference, "Caching"; `--cache`, `OP_CACHE`) that would
  *   outlive the call holding what `op` holds. Anything `op` still leaves
- *   behind is killed by the descendant sweep (src/cli/reaper.ts).
+ *   behind is killed by the descendant sweep (src/process/reaper.ts).
  * - `op` leads its own process group and session (the spawner's default,
  *   `detached`): on scope release the whole group gets SIGTERM, then SIGKILL
  *   while any member remains.

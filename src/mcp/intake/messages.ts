@@ -15,6 +15,7 @@ import { MAX_PENDING_INTAKES } from "../../domain/limits.ts"
 import { DEFAULT_FIELD } from "../../domain/names.ts"
 import type { IntakeOutcome, SubmitResult } from "../../intake/IntakeSessions.ts"
 import type { SecretSubmitResult } from "../../ui/index.ts"
+import { NOTHING_STORED } from "../errors.ts"
 import type { RequestArgs } from "./args.ts"
 
 // ---------------------------------------------------------------------------
@@ -131,7 +132,7 @@ export const messages = {
     `Too many secret requests are waiting for the user (at most ${MAX_PENDING_INTAKES}). Wait for one ` +
     "to finish or expire before asking again. Nothing was stored.",
   /** A provider error's own message (fixed text plus validated names, S6). */
-  providerFailed: (message: string) => `${message}. Nothing was stored.`,
+  providerFailed: (message: string) => `${message}${NOTHING_STORED}`,
   noForm: () =>
     "The form could not be shown to the user. Nothing was stored. Try again later, or ask the " +
     "user to add the secret in their password manager directly.",

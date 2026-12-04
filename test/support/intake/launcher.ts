@@ -37,7 +37,7 @@ import { makeFakeSink, type SinkMode, testPageLayer } from "./fakes.ts"
 const isBun = typeof (globalThis as { Bun?: unknown }).Bun !== "undefined"
 
 const listenerLayer: Layer.Layer<IntakeListener> = isBun
-  ? (await import("../../../src/intake/bun.ts")).layerBun
+  ? (await import("../../../src/cli/layers.ts")).intakeListenerBun
   : (await import("./node-listener.ts")).layerNode
 
 const sink = makeFakeSink()

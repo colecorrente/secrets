@@ -14,34 +14,11 @@
  */
 import { Redacted } from "effect"
 import { hasExactKeys, isPlainObject } from "../domain/guards.ts"
-import {
-  MAX_FIELDS,
-  MAX_INTAKE_BODY_BYTES,
-  MAX_REASON_LENGTH,
-  MAX_VALUE_LENGTH,
-  MIN_SENSITIVE_LENGTH,
-} from "../domain/limits.ts"
+import { MAX_FIELDS, MAX_VALUE_LENGTH, MIN_SENSITIVE_LENGTH } from "../domain/limits.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../domain/names.ts"
 import { codePointLength, hasUnsafeText } from "../domain/unicode.ts"
 import type { SinkField } from "./ports.ts"
 import { TOKEN_PATTERN } from "./token.ts"
-
-/**
- * The intake limits from `src/domain/limits.ts`, gathered under one name for
- * the tests that probe them. Code enforces the constants directly.
- */
-export const LIMITS = {
-  /** Fields per secret. */
-  maxFields: MAX_FIELDS,
-  /** S5: a sensitive value shorter than this (in code points) cannot be masked safely. */
-  minSensitiveLength: MIN_SENSITIVE_LENGTH,
-  /** Per value, in UTF-16 code units (a 4096-bit PEM key is about 3.3k). */
-  maxValueLength: MAX_VALUE_LENGTH,
-  /** Agent-supplied reason, in UTF-16 code units. */
-  maxReasonLength: MAX_REASON_LENGTH,
-  /** Request body: maxFields * maxValueLength * 3 (UTF-8 worst case for BMP text) plus slack. */
-  maxBodyBytes: MAX_INTAKE_BODY_BYTES,
-} as const
 
 /**
  * Why a field was refused. Fixed codes; the localhost 400 body and the
@@ -148,9 +125,6 @@ export const parseChallengeBody = (body: Uint8Array): string | undefined => {
   const { challenge } = parsed
   return typeof challenge === "string" && CHALLENGE_PATTERN.test(challenge) ? challenge : undefined
 }
-
-/** S9 (NUL or an unpaired surrogate); shared with the form and `run`. */
-export { hasUnsafeText }
 
 const problemFor = (entry: SubmittedField | undefined): FieldProblem | undefined => {
   if (entry === undefined) return "required"

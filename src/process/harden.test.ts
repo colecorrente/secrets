@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest"
 import {
-  type HardenReport,
-  isProviderCredential,
-  isProviderVariable,
-  mustRefuse,
-  procArgsHoldProviderValue,
-} from "./harden.ts"
+  isOnePasswordCredential as isProviderCredential,
+  isOnePasswordVariable as isProviderVariable,
+} from "../provider/onepassword/env.ts"
+import { type HardenReport, mustRefuse, procArgsHoldProviderValue } from "./harden.ts"
+
+/** What `cli/startup.ts` passes: 1Password's variables. */
+const OP_VARIABLES = { isVariable: isProviderVariable, isCredential: isProviderCredential }
 
 const report = (over: Partial<HardenReport>): HardenReport => ({
   platform: "linux",
@@ -46,22 +47,24 @@ describe("hardening policy (X6)", () => {
         Buffer.from("/usr/local/bin/secrets\0\0\0secrets\0mcp\0"),
         ...env.flatMap((e) => [Buffer.from(e), Buffer.from([0])]),
       ])
-    expect(procArgsHoldProviderValue(block(["PATH=/bin", "OP_SERVICE_ACCOUNT_TOKEN=abc"]))).toBe(
-      true,
-    )
+    expect(
+      procArgsHoldProviderValue(block(["PATH=/bin", "OP_SERVICE_ACCOUNT_TOKEN=abc"]), OP_VARIABLES),
+    ).toBe(true)
     // A value that is not UTF-8.
     expect(
       procArgsHoldProviderValue(
         block([Buffer.concat([Buffer.from("OP_SESSION_x="), Buffer.from([0xff, 0xfe])])]),
+        OP_VARIABLES,
       ),
     ).toBe(true)
     // Scrubbed in place: the name and '=' remain, the value bytes are NULs.
     expect(
       procArgsHoldProviderValue(
         block(["PATH=/bin", Buffer.concat([Buffer.from("OP_SESSION_x="), Buffer.alloc(5)])]),
+        OP_VARIABLES,
       ),
     ).toBe(false)
-    expect(procArgsHoldProviderValue(block(["XOP_SESSION=abc"]))).toBe(false)
+    expect(procArgsHoldProviderValue(block(["XOP_SESSION=abc"]), OP_VARIABLES)).toBe(false)
   })
 
   it("X6: only warns for a missing PT_DENY_ATTACH on macOS or no hardening without credentials elsewhere", () => {

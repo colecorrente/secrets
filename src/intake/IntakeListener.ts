@@ -1,6 +1,6 @@
 /**
  * The platform port for the localhost server. Intake code stays
- * platform-neutral; the CLI provides the Bun implementation (`./bun.ts`) and
+ * platform-neutral; the CLI provides the Bun implementation (`cli/layers.ts`) and
  * tests provide Node's (`test/support/intake/node-listener.ts`).
  *
  * `listen` must bind `127.0.0.1` on an ephemeral port for the lifetime of the
@@ -9,6 +9,7 @@
  */
 import { Context, type Effect, type Scope } from "effect"
 import type { HttpServer, HttpServerError } from "effect/http"
+import { MAX_INTAKE_HEADER_BYTES } from "../domain/limits.ts"
 
 /** What every implementation must pass to its platform server. */
 export const LISTEN = {
@@ -25,7 +26,7 @@ export const LISTEN = {
    * larger header is refused with 431 (so a Bun upgrade that changes the
    * default fails a test rather than silently widening it).
    */
-  maxHeaderBytes: 16 * 1024,
+  maxHeaderBytes: MAX_INTAKE_HEADER_BYTES,
 } as const
 
 export interface IntakeListenerService {

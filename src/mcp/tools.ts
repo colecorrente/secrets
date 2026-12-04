@@ -1,17 +1,16 @@
 /**
- * MCP tool definitions and handlers.
+ * The Toolkit tools: `secrets_list` and `run` (`run.ts`), with their handlers.
  *
  * Tool results and errors are what the model sees, so neither may carry a
  * secret value (S1, S7). Handlers map provider errors to `SecretsToolError`,
- * whose message is built only from fixed text and validated names.
+ * whose message is built only from fixed text and validated names. Why the
+ * intake tools are not in this Toolkit: see `server.ts`.
  */
 import { Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import { SecretProvider } from "../provider/SecretProvider.ts"
 import { SecretsToolError, toToolError } from "./errors.ts"
 import { makeRunHandler, Run, type RunToolConfig } from "./run.ts"
-
-export { SecretsToolError, toToolError } from "./errors.ts"
 
 export const FieldSummary = Schema.Struct({
   name: Schema.String,
@@ -42,7 +41,7 @@ export const SecretsList = Tool.make("secrets_list", {
 export const SecretsToolkit = Toolkit.make(SecretsList, Run)
 
 /** Handlers; require `SecretProvider`, `Approval`, `Runner` and `FileSystem`. */
-export const makeHandlers = (config: RunToolConfig = {}) =>
+export const makeHandlers = (config: RunToolConfig) =>
   SecretsToolkit.toLayer(
     Effect.gen(function* () {
       const provider = yield* SecretProvider
@@ -57,11 +56,9 @@ export const makeHandlers = (config: RunToolConfig = {}) =>
                 ...(s.updatedAt === undefined ? {} : { updatedAt: s.updatedAt }),
               })),
             })),
-            Effect.mapError(toToolError),
+            Effect.mapError((e) => toToolError(e)),
           ),
         run: (params) => run(params),
       })
     }),
   )
-
-export const SecretsToolkitHandlers = makeHandlers()

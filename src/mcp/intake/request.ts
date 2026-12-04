@@ -34,6 +34,7 @@ import { randomBytes } from "node:crypto"
 import { Cause, Clock, Duration, Effect, Exit, Option, Redacted, Result, type Scope } from "effect"
 import { McpSchema, type McpServer } from "effect/ai"
 import { type Approval, OVERWRITE_APPROVAL } from "../../approval/Approval.ts"
+import { elicit } from "../../approval/elicit.ts"
 import { renderOverwritePrompt } from "../../approval/prompt.ts"
 import { MAX_PENDING_INTAKES, MAX_REMOVED_FIELDS } from "../../domain/limits.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../../domain/names.ts"
@@ -231,23 +232,19 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         url: Redacted.value(url.value),
       })
       const remaining = Math.max(1, session.expiresAt - (yield* Clock.currentTimeMillis))
-      const reply = yield* client.getClient.pipe(
-        Effect.flatMap((reverse) => reverse.elicit(request)),
-        Effect.scoped,
-        Effect.timeoutOption(Duration.millis(remaining)),
-        Effect.exit,
+      const reply = yield* elicit(client, request, Duration.millis(remaining)).pipe(
         // The tool call was cancelled before the user answered: end the session.
         Effect.onInterrupt(() => session.cancel),
       )
-      if (Exit.isFailure(reply)) {
+      if (reply._tag === "Unsupported" || reply._tag === "Failed") {
         yield* session.cancel
         return errorResult(messages.noForm())
       }
-      if (Option.isNone(reply.value)) {
+      if (reply._tag === "TimedOut") {
         yield* session.cancel
         return statusResult(args, "expired", messages.expired(args))
       }
-      const action: unknown = (reply.value.value as { readonly action?: unknown }).action
+      const action: unknown = (reply.reply as { readonly action?: unknown }).action
       if (action !== "accept") {
         yield* session.cancel
         return action === "decline"

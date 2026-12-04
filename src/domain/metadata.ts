@@ -23,3 +23,10 @@ export class SecretMetadata extends Schema.Class<SecretMetadata>("secrets/domain
   /** ISO-8601 timestamp of the last change, when the provider reports one. */
   updatedAt: Schema.optional(Schema.String),
 }) {}
+
+/**
+ * The order listings use ("sorted by name"): by name, code unit by code unit,
+ * independent of locale, so every provider lists in the same order.
+ */
+export const byName = <A extends { readonly name: string }>(a: A, b: A): number =>
+  a.name < b.name ? -1 : a.name > b.name ? 1 : 0

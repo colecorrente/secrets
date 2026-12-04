@@ -1,6 +1,18 @@
 /**
  * The MCP server: tool registrations plus the stdio transport.
  *
+ * Two registration styles, on purpose:
+ *
+ * - `secrets_list` and `run` go through a `Toolkit` (`tools.ts`): their
+ *   arguments are decoded with a Schema and their failures are a
+ *   `SecretsToolError`, which suits tools whose arguments carry no value.
+ * - `secret_request` and `secret_submit` are added with raw
+ *   `McpServer.addTool` (`intake/index.ts`): `secret_submit`'s arguments
+ *   carry secret values, so they must never be Schema-decoded (a
+ *   `SchemaError` can quote its input), both handlers parse their raw
+ *   arguments by hand, and their results need `_meta` (I5), which a Toolkit
+ *   result cannot carry.
+ *
  * Only stateful protocol revisions are offered. Approval (C1, I6) and URL-mode
  * elicitation need a client session (`McpServerClient`); the sessionless
  * 2026-07-28 revision does not provide one.
@@ -8,7 +20,8 @@
 import { Layer } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
 import { VERSION } from "../version.ts"
-import * as Intake from "./intake.ts"
+import * as Intake from "./intake/index.ts"
+import type { RunToolConfig } from "./run.ts"
 import { makeHandlers, SecretsToolkit } from "./tools.ts"
 
 export const SERVER_NAME = "secrets"
@@ -31,13 +44,8 @@ export const INSTRUCTIONS =
   "and it is stored in their password manager without you seeing it. Never ask the user to " +
   "paste a secret into the chat."
 
-export interface ServerConfig extends Intake.IntakeToolConfig {
-  /**
-   * X7: the user's `SECRETS_PASS_ENV` as written. Invalid values fail the
-   * layer (the server does not start).
-   */
-  readonly passEnv?: string | undefined
-}
+/** Everything the tools are configured with (resolved by `cli/config.ts`). */
+export interface ServerConfig extends Intake.IntakeToolConfig, RunToolConfig {}
 
 /**
  * Tool registrations; requires `SecretProvider`, `Approval`, `Runner`,
@@ -45,9 +53,7 @@ export interface ServerConfig extends Intake.IntakeToolConfig {
  */
 export const registrations = (config: ServerConfig) =>
   Layer.mergeAll(
-    McpServer.toolkit(SecretsToolkit).pipe(
-      Layer.provide(makeHandlers({ passEnv: config.passEnv })),
-    ),
+    McpServer.toolkit(SecretsToolkit).pipe(Layer.provide(makeHandlers(config))),
     Intake.layer(config),
   )
 

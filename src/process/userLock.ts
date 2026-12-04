@@ -5,7 +5,8 @@
  * lock around every `op` call and every run, because a command approved in
  * one server could otherwise read `op`'s environment (the provider token)
  * or another run's secrets while the other server runs them. An in-process
- * semaphore (exclusive.ts) orders fibers of one server; this orders servers.
+ * semaphore (`guard/Exclusive.ts`) orders fibers of one server; this orders
+ * servers.
  *
  * Mechanism: `flock(2)` on a private per-user **directory** (not a file in
  * it). A lock file in a directory the user can write can be deleted or
@@ -27,7 +28,7 @@
  * The descriptor is opened read-only with O_DIRECTORY | O_NOFOLLOW,
  * close-on-exec (checked), and checked again with `fstat` (owner, mode,
  * directory). The kernel releases the lock when the process dies, however it
- * dies. Waiting is done by polling with LOCK_NB (exclusive.ts bounds it): a
+ * dies. Waiting is done by polling with LOCK_NB (`guard/Exclusive.ts` bounds it): a
  * blocking `flock` would stop the event loop. A hostile process of the same
  * user can hold the lock forever; that denies service (every server reports
  * the fixed "busy" error after the bounded wait) and nothing else.
@@ -203,10 +204,10 @@ export const openUserLock = (): { readonly lock: UserLock } | { readonly problem
 
 let current: UserLock | undefined
 
-/** The lock opened at startup (startup.ts), if any. */
+/** The lock opened at startup (`cli/startup.ts`), if any. */
 export const userLock = (): UserLock | undefined => current
 
-/** Open the lock once (startup.ts, `secrets mcp`). Later calls return the first result. */
+/** Open the lock once (`cli/startup.ts`, `secrets mcp`). Later calls return the first result. */
 let opened: ReturnType<typeof openUserLock> | undefined
 export const initUserLock = (): ReturnType<typeof openUserLock> => {
   if (opened !== undefined) return opened

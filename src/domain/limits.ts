@@ -36,6 +36,9 @@ export const MAX_VALUE_LENGTH = 16_384
 /** I3: the largest localhost request body, in bytes (1 MiB). */
 export const MAX_INTAKE_BODY_BYTES = 1024 * 1024
 
+/** I3: the largest localhost request line plus header block, in bytes (16 KiB). */
+export const MAX_INTAKE_HEADER_BYTES = 16 * 1024
+
 /** I1: intake session lifetime when none is configured, in seconds (10 minutes). */
 export const INTAKE_TTL_DEFAULT_SECONDS = 600
 
@@ -81,6 +84,14 @@ export const RUN_TIMEOUT_MAX_SECONDS = 1800
 
 /** X5: `run` output kept per stream (stdout, stderr) after masking, in bytes (16 KiB). */
 export const RUN_OUTPUT_MAX_BYTES = 16 * 1024
+
+/** X7 (value not stated in the doc): the most extra names `SECRETS_PASS_ENV` may list (each is named in every prompt). */
+export const MAX_PASS_ENV = 32
+
+// --- The provider/run lock (X6) -----------------------------------------------
+
+/** X6: how long a provider call or run waits for the per-user lock before it is refused, in seconds. */
+export const USER_LOCK_WAIT_SECONDS = 60
 
 // --- Runner sanity bounds (X5) ------------------------------------------------
 // The runner's own input check, far above the agent-facing limits: it rejects

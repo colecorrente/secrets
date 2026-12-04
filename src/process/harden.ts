@@ -2,6 +2,10 @@
  * Process hardening, applied once at startup before any request is served
  * (X6). See "Process hardening" in AGENTS.md.
  *
+ * OS-level only: which variables belong to the password manager is the
+ * caller's knowledge (`cli/startup.ts` passes the provider's list as
+ * `ProviderVariables`), so this module imports nothing of the application.
+ *
  * The threat: a command the user approved runs as the same OS user as this
  * server and may have been written by the agent. Without hardening it can
  * read this process's original environment block (`/proc/$PPID/environ`,
@@ -9,17 +13,18 @@
  * credentials even after `process.env` is edited, read its memory
  * (`/proc/$PPID/mem`, ptrace) and open its stdio (`/proc/$PPID/fd/1`).
  *
- * - Every `OP_*` variable's value is overwritten in place in the original
- *   environment block. `process.env` is Bun's own copy and keeps them: `op`
- *   still gets its credentials, the C environment no longer has them.
+ * - Every provider variable's value (1Password: every `OP_*`) is overwritten
+ *   in place in the original environment block. `process.env` is Bun's own
+ *   copy and keeps them: `op` still gets its credentials, the C environment
+ *   no longer has them.
  * - Linux: `prctl(PR_SET_DUMPABLE, 0)`. The kernel then refuses same-user
  *   processes access to `/proc/<pid>/{environ,mem,maps,fd,...}` and ptrace
  *   attach (all need CAP_SYS_PTRACE). It is reset on exec, so children
  *   (including `op`) are not covered: see the provider/run lock in
- *   `exclusive.ts`.
+ *   `guard/Exclusive.ts`.
  * - Linux: `prctl(PR_SET_CHILD_SUBREAPER, 1)`, so a process that escapes a
  *   run (setsid, double fork) is re-parented to this server and stays
- *   findable; reaper.ts kills such processes before and after every `op`
+ *   findable; `reaper.ts` kills such processes before and after every `op`
  *   call and run.
  * - macOS: `ptrace(PT_DENY_ATTACH)` (best effort; there is no equivalent of
  *   the dumpable flag for KERN_PROCARGS2, hence the scrub). The scrub walks
@@ -27,8 +32,9 @@
  *   process's own arguments area back with `sysctl(KERN_PROCARGS2)`, which
  *   is what other processes see.
  *
- * Fail closed: `hardenProcess` reports what it could not do and `bin.ts`
- * refuses to start when a protection is missing (see `mustRefuse`).
+ * Fail closed: `hardenProcess` reports what it could not do and
+ * `cli/startup.ts` refuses to start when a protection is missing (see
+ * `mustRefuse`).
  */
 import { readFileSync } from "node:fs"
 import {
@@ -44,21 +50,19 @@ import {
   PT_DENY_ATTACH,
 } from "./native.ts"
 
-/** Variables scrubbed from the original environment block: all of 1Password's. */
-export const isProviderVariable = (name: string): boolean => name.startsWith("OP_")
-
-/** Provider credentials: their presence makes a failed scrub fatal. */
-export const isProviderCredential = (name: string): boolean =>
-  name === "OP_SERVICE_ACCOUNT_TOKEN" ||
-  name === "OP_SESSION" ||
-  name.startsWith("OP_SESSION_") ||
-  name.startsWith("OP_CONNECT_")
+/** The password manager's environment variables, as the caller knows them. */
+export interface ProviderVariables {
+  /** Scrubbed from the original environment block. */
+  readonly isVariable: (name: string) => boolean
+  /** Credentials: their presence makes a failed scrub fatal. */
+  readonly isCredential: (name: string) => boolean
+}
 
 export interface HardenReport {
   readonly platform: NodeJS.Platform
   /** Provider credentials with a non-empty value were in the environment. */
   readonly credentialsPresent: boolean
-  /** Every `OP_*` value in the original environment block is now empty. */
+  /** Every provider variable's value in the original environment block is now empty. */
   readonly environScrubbed: boolean
   /** Same-user processes cannot read memory/environ/fds or attach (Linux: non-dumpable). */
   readonly inspectionBlocked: boolean
@@ -101,14 +105,18 @@ const envRange = (): { start: number; end: number } | undefined => {
   return { start, end }
 }
 
-const hasLiveProviderValue = (block: Uint8Array): boolean =>
+const hasLiveProviderValue = (block: Uint8Array, variables: ProviderVariables): boolean =>
   parseEnviron(block).some(
     (e) =>
-      isProviderVariable(e.name) &&
+      variables.isVariable(e.name) &&
       block.subarray(e.valueOffset, e.valueOffset + e.valueLength).some((b) => b !== 0),
   )
 
-const hardenLinux = (n: Extract<Native, { platform: "linux" }>, problems: Array<string>) => {
+const hardenLinux = (
+  n: Extract<Native, { platform: "linux" }>,
+  variables: ProviderVariables,
+  problems: Array<string>,
+) => {
   let environScrubbed = false
   try {
     const block = readFileSync("/proc/self/environ")
@@ -117,13 +125,13 @@ const hardenLinux = (n: Extract<Native, { platform: "linux" }>, problems: Array<
       problems.push("cannot locate the environment block")
     } else {
       for (const entry of parseEnviron(block)) {
-        if (!isProviderVariable(entry.name) || entry.valueLength === 0) continue
+        if (!variables.isVariable(entry.name) || entry.valueLength === 0) continue
         new Uint8Array(
           n.ffi.toArrayBuffer(range.start + entry.valueOffset, 0, entry.valueLength),
         ).fill(0)
       }
       // Verify through the kernel's own view, before it becomes unreadable.
-      environScrubbed = !hasLiveProviderValue(readFileSync("/proc/self/environ"))
+      environScrubbed = !hasLiveProviderValue(readFileSync("/proc/self/environ"), variables)
       if (!environScrubbed) problems.push("environment block still holds provider variables")
     }
   } catch {
@@ -180,9 +188,13 @@ const readProcArgs = (n: Extract<Native, { platform: "darwin" }>): Uint8Array | 
 
 /**
  * Whether any NUL-separated string in a KERN_PROCARGS2 block (after argc) is
- * an `OP_*` assignment with a non-empty value. Exported for unit tests.
+ * a provider variable's assignment with a non-empty value. Exported for unit
+ * tests.
  */
-export const procArgsHoldProviderValue = (block: Uint8Array): boolean => {
+export const procArgsHoldProviderValue = (
+  block: Uint8Array,
+  variables: ProviderVariables,
+): boolean => {
   let start = 4 // int argc
   while (start < block.length) {
     let end = block.indexOf(0, start)
@@ -191,7 +203,7 @@ export const procArgsHoldProviderValue = (block: Uint8Array): boolean => {
       const eq = block.indexOf(0x3d, start)
       if (eq !== -1 && eq < end - 1) {
         const name = Buffer.from(block.subarray(start, eq)).toString("latin1")
-        if (isProviderVariable(name)) return true
+        if (variables.isVariable(name)) return true
       }
     }
     start = end + 1
@@ -199,11 +211,15 @@ export const procArgsHoldProviderValue = (block: Uint8Array): boolean => {
   return false
 }
 
-const hardenDarwin = (n: Extract<Native, { platform: "darwin" }>, problems: Array<string>) => {
+const hardenDarwin = (
+  n: Extract<Native, { platform: "darwin" }>,
+  variables: ProviderVariables,
+  problems: Array<string>,
+) => {
   let environScrubbed = false
   try {
     // char ***_NSGetEnviron(void): walk the live environ array and zero every
-    // OP_* value in place, measuring raw bytes up to the NUL (a value need
+    // provider variable's value in place, measuring raw bytes up to the NUL (a value need
     // not be valid UTF-8). Not run by the test suite (Linux only).
     const environpp = n.libc._NSGetEnviron()
     const environ = environpp === null ? 0 : n.ffi.read.ptr(environpp, 0)
@@ -227,7 +243,7 @@ const hardenDarwin = (n: Extract<Native, { platform: "darwin" }>, problems: Arra
         const name = Buffer.from(new Uint8Array(n.ffi.toArrayBuffer(entry, 0, eq))).toString(
           "latin1",
         )
-        if (!isProviderVariable(name) || length - eq - 1 <= 0) continue
+        if (!variables.isVariable(name) || length - eq - 1 <= 0) continue
         new Uint8Array(n.ffi.toArrayBuffer(entry, eq + 1, length - eq - 1)).fill(0)
       }
       // Verify through the kernel's view of our arguments area, which is what
@@ -235,7 +251,7 @@ const hardenDarwin = (n: Extract<Native, { platform: "darwin" }>, problems: Arra
       const block = readProcArgs(n)
       if (block === undefined) {
         problems.push("cannot verify the environment block (KERN_PROCARGS2)")
-      } else if (procArgsHoldProviderValue(block)) {
+      } else if (procArgsHoldProviderValue(block, variables)) {
         problems.push("environment block still holds provider variables")
       } else {
         environScrubbed = true
@@ -257,18 +273,18 @@ const hardenDarwin = (n: Extract<Native, { platform: "darwin" }>, problems: Arra
 let applied: HardenReport | undefined
 
 /** Apply hardening once; later calls return the first report. Never throws. */
-export const hardenProcess = (): HardenReport => {
+export const hardenProcess = (variables: ProviderVariables): HardenReport => {
   if (applied !== undefined) return applied
   const problems: Array<string> = []
   const credentialsPresent = Object.entries(process.env).some(
-    ([name, value]) => isProviderCredential(name) && value !== undefined && value !== "",
+    ([name, value]) => variables.isCredential(name) && value !== undefined && value !== "",
   )
   let result = { environScrubbed: false, inspectionBlocked: false, childSubreaper: false }
   try {
     const n = native()
     if (n === undefined) problems.push("no native hardening on this platform or runtime")
-    else if (n.platform === "linux") result = hardenLinux(n, problems)
-    else result = hardenDarwin(n, problems)
+    else if (n.platform === "linux") result = hardenLinux(n, variables, problems)
+    else result = hardenDarwin(n, variables, problems)
   } catch {
     problems.push("hardening failed")
   }

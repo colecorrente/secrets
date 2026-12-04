@@ -3,7 +3,7 @@
  * console method a dependency (or Effect's `Console` service) might use.
  * The test asserts that nothing reached stdout.
  */
-import { guardStdout } from "../../../../src/cli/stdout-guard.ts"
+import { guardStdout } from "../../../../src/process/stdoutGuard.ts"
 
 guardStdout()
 const c = console as unknown as Record<string, (...args: Array<unknown>) => void>

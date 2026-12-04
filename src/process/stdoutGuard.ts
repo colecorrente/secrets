@@ -17,7 +17,7 @@
  *   streams are stderr, which covers every console method.
  *
  * The transport gets the private writer via `protocolOutput()` (see
- * `layerProtocolStdio` in main.ts). Children never get fd 1: the runner gives
+ * `layerProtocolStdio` in `cli/main.ts`). Children never get fd 1: the runner gives
  * them pipes, and the private descriptor is close-on-exec.
  */
 
@@ -107,7 +107,7 @@ const jsOutput = (): ProtocolOutput => {
 
 /**
  * Take stdout over for the protocol. Call before anything else touches
- * `process.stdout` (bin.ts does, for `secrets mcp`). Idempotent.
+ * `process.stdout` (`cli/startup.ts` does, for `secrets mcp`). Idempotent.
  */
 export const guardStdout = (): ProtocolOutput => {
   if (installed !== undefined) return installed
@@ -123,12 +123,5 @@ export const guardStdout = (): ProtocolOutput => {
   } else {
     installed = jsOutput()
   }
-  return installed
-}
-
-/** The JS-only guard, exported so tests can exercise the fallback under Bun. */
-export const guardStdoutJsOnly = (): ProtocolOutput => {
-  if (installed !== undefined) return installed
-  installed = jsOutput()
   return installed
 }

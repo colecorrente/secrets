@@ -3,7 +3,7 @@ import { defineConfig } from "vitest/config"
 /**
  * Red-team suite for process hardening, the provider/run lock, the stdout
  * guard, shutdown, configuration, the install script and the release build
- * (src/cli, src/bin.ts, scripts/, .github/). Runs against the source
+ * (src/cli, src/process, src/guard, src/bin.ts, scripts/, .github/). Runs against the source
  * entrypoint by default and against the compiled binary with SECRETS_BIN.
  * Every e2e test gets the harness's transcript check (canary scan, JSON-RPC
  * only on stdout).

@@ -4,6 +4,7 @@ import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { makeFakeSink, sha256 } from "../../test/support/intake/fakes.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
+import { MAX_PENDING_INTAKES } from "../domain/limits.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import { TooManyPendingIntakes } from "./errors.ts"
 import * as IntakeSessions from "./IntakeSessions.ts"
@@ -47,7 +48,7 @@ describe("IntakeSessions", () => {
           reason: "",
         })
         const t = tokenOf(s)
-        yield* s.cancel // stay under MAX_PENDING
+        yield* s.cancel // stay under MAX_PENDING_INTAKES
         expect(t).toMatch(TOKEN_PATTERN)
         expect(Buffer.from(t, "base64url")).toHaveLength(32)
         expect(String(s.token)).not.toContain(t)
@@ -430,18 +431,18 @@ describe("IntakeSessions", () => {
       expect(yield* s.outcome).toEqual({ _tag: "cancelled" })
     }),
   )
-  it.effect("I1: at most MAX_PENDING sessions are pending; ended ones free a slot", () => {
+  it.effect("I1: at most MAX_PENDING_INTAKES sessions are pending; ended ones free a slot", () => {
     const { layer } = setup()
     return Effect.gen(function* () {
       const intake = yield* IntakeSessions.IntakeSessions
       const made: Array<IntakeSessions.IntakeSession> = []
-      for (let i = 0; i < IntakeSessions.MAX_PENDING; i++) {
+      for (let i = 0; i < MAX_PENDING_INTAKES; i++) {
         made.push(yield* intake.create({ name, fields: [value], reason: "r".repeat(1000) }))
       }
       const refused = yield* Effect.flip(intake.create({ name, fields: [value], reason: "" }))
       expect(refused).toBeInstanceOf(TooManyPendingIntakes)
       expect(refused.message).not.toContain(name)
-      expect(yield* intake.pendingCount).toBe(IntakeSessions.MAX_PENDING)
+      expect(yield* intake.pendingCount).toBe(MAX_PENDING_INTAKES)
       yield* made[0]!.cancel
       yield* intake.submit(tokenOf(made[1]!), submitted({ value: makeCanary() }))
       const c = yield* intake.create({ name: "OTHER" as SecretName, fields: [value], reason: "" })

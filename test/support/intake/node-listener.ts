@@ -1,6 +1,6 @@
 /**
  * The Node implementation of `IntakeListener`, for tests (Vitest runs on
- * Node). The shipped binary uses `src/intake/bun.ts`.
+ * Node). The shipped binary uses `intakeListenerBun` in `src/cli/layers.ts`.
  */
 import { createServer } from "node:http"
 import { NodeHttpServer } from "@effect/platform-node"

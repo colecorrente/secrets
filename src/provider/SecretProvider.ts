@@ -1,4 +1,13 @@
-import { Context, Effect, Redacted, Result } from "effect"
+/**
+ * The password-manager port: what every provider implements, and the input
+ * checks every provider runs at its boundary (P2, P3).
+ *
+ * Metadata calls (`list`, `exists`) never read a value (S8); `resolve` is the
+ * only call that does, and only after approval (C2); `put` takes values over
+ * stdin, never argv (S6). Every provider re-validates its inputs, since a
+ * brand can be forged with a cast.
+ */
+import { Context, Effect, Redacted } from "effect"
 import type { EnvNamePattern } from "../domain/env.ts"
 import { InvalidInput, type ProviderError } from "../domain/errors.ts"
 import type { SecretMetadata } from "../domain/metadata.ts"
@@ -9,8 +18,6 @@ import {
   type SecretName,
   SecretRef,
 } from "../domain/names.ts"
-
-export { type EnvNamePattern, matchesEnvNamePattern } from "../domain/env.ts"
 
 /** One field handed to `put`. */
 export interface PutField {
@@ -70,8 +77,9 @@ export interface SecretProviderService {
   ) => Effect.Effect<void, ProviderError>
 
   /**
-   * Environment variables that grant access to the provider itself. The runner
-   * strips them from every spawned command (X3).
+   * Environment variables that belong to the provider itself (names or
+   * `PREFIX_*` patterns). The runner strips them from every spawned command,
+   * and neither an injection nor `SECRETS_PASS_ENV` may name them (X3, X7).
    */
   readonly childEnvDenylist: ReadonlyArray<EnvNamePattern>
 }
@@ -85,11 +93,8 @@ export class SecretProvider extends Context.Service<SecretProvider, SecretProvid
 // Branded types can be forged with a cast; these re-validate at the boundary.
 // ---------------------------------------------------------------------------
 
-const fromResult = <A>(r: Result.Result<A, InvalidInput>): Effect.Effect<A, InvalidInput> =>
-  Result.isSuccess(r) ? Effect.succeed(r.success) : Effect.fail(r.failure)
-
 export const checkName = (name: unknown): Effect.Effect<SecretName, InvalidInput> =>
-  fromResult(parseSecretName(name))
+  Effect.fromResult(parseSecretName(name))
 
 export const checkRef = (ref: unknown): Effect.Effect<SecretRef, InvalidInput> =>
   Effect.gen(function* () {
@@ -97,8 +102,8 @@ export const checkRef = (ref: unknown): Effect.Effect<SecretRef, InvalidInput> =
       return yield* new InvalidInput({ kind: "secretRef", reason: "not a secret reference" })
     }
     const r = ref as { readonly name?: unknown; readonly field?: unknown }
-    const name = yield* fromResult(parseSecretName(r.name))
-    const field = yield* fromResult(parseFieldName(r.field))
+    const name = yield* Effect.fromResult(parseSecretName(r.name))
+    const field = yield* Effect.fromResult(parseFieldName(r.field))
     return new SecretRef({ name, field })
   })
 
@@ -112,7 +117,7 @@ export const checkPutFields = (
     const seen = new Set<string>()
     const out: Array<PutField> = []
     for (const f of fields) {
-      const name = yield* fromResult(parseFieldName(f.name))
+      const name = yield* Effect.fromResult(parseFieldName(f.name))
       if (seen.has(name)) {
         return yield* new InvalidInput({ kind: "fields", reason: "duplicate field names" })
       }

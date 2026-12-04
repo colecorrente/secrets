@@ -97,10 +97,11 @@ describe("descendant sweep (X5 X6)", () => {
     "X5 X6 (Bun, Linux): as a child subreaper the real sweep kills a setsid daemon and a double-forked grandchild that left the tree",
     () => {
       const code = `
-        const { hardenProcess } = await import("./src/cli/harden.ts")
-        const { clearDescendants, directChildren } = await import("./src/cli/reaper.ts")
+        const { hardenProcess } = await import("./src/process/harden.ts")
+        const op = await import("./src/provider/onepassword/env.ts")
+        const { clearDescendants, directChildren } = await import("./src/process/reaper.ts")
         const { spawnSync } = await import("node:child_process")
-        const report = hardenProcess()
+        const report = hardenProcess({ isVariable: op.isOnePasswordVariable, isCredential: op.isOnePasswordCredential })
         // A child that starts a setsid daemon and a double-forked grandchild, then exits.
         const out = spawnSync("/bin/sh", ["-c", "setsid sleep 60 </dev/null >/dev/null 2>&1 & echo $!; (sleep 60 </dev/null >/dev/null 2>&1 & echo $!) ; exit 0"], { encoding: "utf8" })
         const pids = out.stdout.trim().split("\\n").map(Number)

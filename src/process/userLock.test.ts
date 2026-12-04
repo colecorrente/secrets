@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { bunExecutable } from "../../test/support/bun.ts"
-import { fallbackDir, isPrivateDir, runtimeDirCandidates } from "./lock.ts"
+import { fallbackDir, isPrivateDir, runtimeDirCandidates } from "./userLock.ts"
 
 const REPO = join(import.meta.dirname, "..", "..")
 const isUnix = process.platform === "linux" || process.platform === "darwin"
@@ -54,7 +54,7 @@ describe("per-user provider lock (X6)", () => {
       bunExecutable(),
       [
         "-e",
-        `const { openUserLock } = await import("./src/cli/lock.ts"); const o = openUserLock(); ${code}`,
+        `const { openUserLock } = await import("./src/process/userLock.ts"); const o = openUserLock(); ${code}`,
       ],
       {
         cwd: REPO,
@@ -72,7 +72,7 @@ describe("per-user provider lock (X6)", () => {
         bunExecutable(),
         [
           "-e",
-          `const { openUserLock } = await import("./src/cli/lock.ts"); const o = openUserLock(); console.log(o.lock.tryLock()); setInterval(() => {}, 1000)`,
+          `const { openUserLock } = await import("./src/process/userLock.ts"); const o = openUserLock(); console.log(o.lock.tryLock()); setInterval(() => {}, 1000)`,
         ],
         {
           cwd: REPO,
@@ -102,7 +102,7 @@ describe("per-user provider lock (X6)", () => {
       )
       expect(after.stdout.trim().split("\n")).toEqual(["acquired", "acquired"])
     },
-    // Three Bun start-ups that each load lock.ts: seconds on a slow CI runner.
+    // Three Bun start-ups that each load userLock.ts: seconds on a slow CI runner.
     30_000,
   )
 
