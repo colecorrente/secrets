@@ -125,7 +125,43 @@ export type PageField =
   | { readonly value: string; readonly sensitive: boolean }
   | { readonly reference: string }
 
-export const submit = (page: LoadedPage, fields: Readonly<Record<string, PageField>>) =>
-  post(page, "", "submit", { fields })
+/** Send no `storage` key at all (`submit`'s third argument). */
+export const NO_STORAGE: unique symbol = Symbol("no storage")
+
+interface PageStore {
+  readonly id?: unknown
+  readonly expiry?: { readonly defaultSeconds?: unknown }
+}
+
+/**
+ * I11: what the real form sends when the user keeps the preselection: the
+ * session's default store, with its default lifetime when it expires.
+ * `undefined` when the page carries no offer.
+ */
+export const defaultStorage = (page: LoadedPage): Record<string, unknown> | undefined => {
+  const offer = page.session?.storage as
+    | { providers?: ReadonlyArray<PageStore>; defaultProvider?: unknown }
+    | undefined
+  if (offer === undefined) return undefined
+  const store = offer.providers?.find((p) => p.id === offer.defaultProvider)
+  return store?.expiry === undefined
+    ? { provider: offer.defaultProvider }
+    : { provider: offer.defaultProvider, ttlSeconds: store.expiry.defaultSeconds }
+}
+
+/**
+ * A submit as the page sends it. `storage` defaults to the preselected
+ * store and lifetime (`defaultStorage`); pass another choice to send that,
+ * or `NO_STORAGE` to leave the key out.
+ */
+export const submit = (
+  page: LoadedPage,
+  fields: Readonly<Record<string, PageField>>,
+  storage: unknown = defaultStorage(page),
+) =>
+  post(page, "", "submit", {
+    fields,
+    ...(storage === NO_STORAGE || storage === undefined ? {} : { storage }),
+  })
 
 export const cancel = (page: LoadedPage) => post(page, "/cancel", "cancel", {})

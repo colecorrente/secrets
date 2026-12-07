@@ -36,8 +36,49 @@ describe("parseSubmitArgs", () => {
       { token: "t", fields: {}, x: 1 },
       { token: "t", fields: [] },
       { token: "t", fields: "value" },
+      { token: "t", fields: {}, storage: { provider: "local" }, ttlSeconds: 60 },
+      { token: "t", fields: {}, provider: "local" },
+      { token: "t", cancel: true, storage: { provider: "local" } },
     ]) {
       expect(parseSubmitArgs(input), JSON.stringify(input)).toBeUndefined()
+    }
+  })
+
+  it("I11: { token, fields, storage } passes storage on exactly as sent, never decoded", () => {
+    for (const storage of [
+      { provider: "local", ttlSeconds: 3600 },
+      { provider: "onepassword" },
+      { provider: "elsewhere", ttlSeconds: "forever", extra: [1] },
+      "local",
+      null,
+    ]) {
+      const parsed = parseSubmitArgs({ token: "t", fields: {}, storage })
+      expect(parsed?._tag).toBe("submit")
+      if (parsed?._tag === "submit") expect(parsed.storage).toBe(storage)
+    }
+    const without = parseSubmitArgs({ token: "t", fields: {} })
+    expect(without?._tag === "submit" && without.storage).toBeUndefined()
+  })
+})
+
+describe("parseRequestArgs (I11)", () => {
+  it("I11: no argument chooses or suggests the store or the lifetime", () => {
+    for (const extra of [
+      { provider: "local" },
+      { provider: "onepassword" },
+      { storage: { provider: "local", ttlSeconds: 604_800 } },
+      { ttl: "7d" },
+      { ttlSeconds: 604_800 },
+      { store: "local" },
+      { vault: "Agents" },
+      { expiresAt: "2030-01-01T00:00:00Z" },
+    ]) {
+      const parsed = parseRequestArgs({ name: "A", reason: "r", ...extra })
+      expect(Result.isFailure(parsed), JSON.stringify(extra)).toBe(true)
+      if (Result.isFailure(parsed)) {
+        expect(parsed.failure).toContain("where the secret is kept and for how long")
+        expect(parsed.failure).not.toMatch(/local|onepassword|604800|7d|Agents/)
+      }
     }
   })
 })

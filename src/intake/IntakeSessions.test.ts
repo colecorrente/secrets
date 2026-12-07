@@ -40,11 +40,21 @@ const submitted = (entries: Record<string, string | undefined>): Submitted =>
 
 const tokenOf = (s: IntakeSessions.IntakeSession) => Redacted.value(s.token)
 
-/** The service with `submit` taking the fields only (no storage choice is sent). */
+/** The fake sink's one default store (1Password, no expiry): what the form sends by default. */
+const ONEPASSWORD = { provider: "onepassword" } as const
+
+/** I11: the outcome of a store there: the store, and no expiry. */
+const STORED = { _tag: "stored", provider: "onepassword", storedUntil: undefined }
+
+/**
+ * The service with `submit` taking the fields only: the storage choice is
+ * the one the form sends when the user keeps the default (the fake sink's
+ * only store, 1Password, which does not expire).
+ */
 const fieldsOnly = (service: IntakeSessions.IntakeSessionsService) => ({
   ...service,
   submit: (token: string, fields: Submitted) =>
-    service.submit(token, { fields, storage: undefined }),
+    service.submit(token, { fields, storage: ONEPASSWORD }),
 })
 
 describe("IntakeSessions", () => {
@@ -97,6 +107,11 @@ describe("IntakeSessions", () => {
         expiresAt: s.expiresAt,
         overwrite: false,
         removedFields: [],
+        // I11: the sink's stores, fixed by the session, not the request.
+        storage: {
+          providers: [{ id: "onepassword", label: "1Password", location: "Agents", links: false }],
+          defaultProvider: "onepassword",
+        },
       })
       // I10: a 256-bit page key per session, never printed.
       expect(Redacted.value(pageKey)).toHaveLength(32)
@@ -193,10 +208,15 @@ describe("IntakeSessions", () => {
       })
       const c = makeCanary()
       const result = yield* intake.submit(tokenOf(s), submitted({ value: c }))
-      expect(result).toEqual({ _tag: "stored" })
-      expect(yield* s.outcome).toEqual({ _tag: "stored" })
+      expect(result).toEqual(STORED)
+      expect(yield* s.outcome).toEqual(STORED)
       expect(sink.storedDigests()).toEqual([
-        { name, overwrite: false, fields: [{ name: "value", sensitive: true, sha256: sha256(c) }] },
+        {
+          name,
+          overwrite: false,
+          fields: [{ name: "value", sensitive: true, sha256: sha256(c) }],
+          storage: ONEPASSWORD,
+        },
       ])
       const again = yield* intake.submit(tokenOf(s), submitted({ value: makeCanary() }))
       expect(again).toEqual({ _tag: "gone" })
@@ -225,9 +245,9 @@ describe("IntakeSessions", () => {
       expect(sink.calls()).toBe(0)
       expect(yield* s.isPending).toBe(true)
       const c = makeCanary()
-      expect(yield* intake.submit(tokenOf(s), submitted({ username: "me", password: c }))).toEqual({
-        _tag: "stored",
-      })
+      expect(yield* intake.submit(tokenOf(s), submitted({ username: "me", password: c }))).toEqual(
+        STORED,
+      )
     }).pipe(Effect.provide(layer))
   })
 
@@ -260,9 +280,7 @@ describe("IntakeSessions", () => {
           yield* intake.submit(t, submitted({ username: undefined, password: "12345678" })),
         ).toEqual({ _tag: "invalid", fields: { username: "required" } })
         expect(yield* intake.submit(t, submitted({ username: "a", password: "12345678" }))).toEqual(
-          {
-            _tag: "stored",
-          },
+          STORED,
         )
       }).pipe(Effect.provide(layer))
     },
@@ -320,9 +338,7 @@ describe("IntakeSessions", () => {
       const approved = yield* intake.create({ name, fields, reason: "", overwrite: true })
       expect(approved.overwrite).toBe(true)
       const c = makeCanary()
-      expect(yield* intake.submit(tokenOf(approved), submitted({ value: c }))).toEqual({
-        _tag: "stored",
-      })
+      expect(yield* intake.submit(tokenOf(approved), submitted({ value: c }))).toEqual(STORED)
       expect(sink.storedDigests()[0]?.overwrite).toBe(true)
     }).pipe(Effect.provide(layer))
   })
@@ -380,9 +396,7 @@ describe("IntakeSessions", () => {
         expect(scanForLeaks(JSON.stringify([r1, r2]))).toEqual([])
         expect(yield* s.isPending).toBe(true)
         sink.setMode("ok")
-        expect(yield* intake.submit(tokenOf(s), submitted({ value: c }))).toEqual({
-          _tag: "stored",
-        })
+        expect(yield* intake.submit(tokenOf(s), submitted({ value: c }))).toEqual(STORED)
       }).pipe(Effect.provide(layer))
     },
   )
@@ -484,7 +498,7 @@ describe("IntakeSessions", () => {
         const used = yield* intake.create({ name, fields: [value], reason: "" })
         yield* intake.submit(tokenOf(used), submitted({ value: makeCanary() }))
         expect(yield* intake.cancel(tokenOf(used))).toEqual({ _tag: "gone" })
-        expect(yield* used.outcome).toEqual({ _tag: "stored" })
+        expect(yield* used.outcome).toEqual(STORED)
         expect(sink.calls()).toBe(1)
       }).pipe(Effect.provide(layer))
     },
@@ -503,7 +517,7 @@ describe("IntakeSessions", () => {
           _tag: "invalid",
           fields: { password: "too_short" },
         })
-        expect(yield* intake.submit(tokenOf(s), short(false))).toEqual({ _tag: "stored" })
+        expect(yield* intake.submit(tokenOf(s), short(false))).toEqual(STORED)
         expect(sink.storedDigests()[0]?.fields).toEqual([
           { name: "password", sensitive: false, sha256: sha256("1234") },
         ])
@@ -531,9 +545,7 @@ describe("IntakeSessions", () => {
         expect(sink.calls()).toBe(0)
         expect(
           yield* intake.submit(tokenOf(s), submitted({ username: "me", password: c })),
-        ).toEqual({
-          _tag: "stored",
-        })
+        ).toEqual(STORED)
       }).pipe(Effect.provide(layer))
     },
   )
@@ -633,24 +645,26 @@ describe("IntakeSessions: links (L1)", () => {
           values: ["password"],
           overwrite: false,
           removedFields: [],
+          storage: ONEPASSWORD,
         })
         const approval = Option.getOrThrow(yield* link.claim)
         // Claimed once only.
         expect(Option.isNone(yield* link.claim)).toBe(true)
         expect(yield* intake.claimLink(name)).toEqual({ _tag: "busy" })
-        expect(yield* approval.settle(true)).toEqual({ _tag: "stored" })
-        expect(yield* s.outcome).toEqual({ _tag: "stored" })
+        expect(yield* approval.settle(true)).toEqual(STORED)
+        expect(yield* s.outcome).toEqual(STORED)
         expect(sink.storedDigests()).toEqual([
           {
             name,
             overwrite: false,
             fields: [{ name: "password", sensitive: true, sha256: expect.any(String) }],
             links: [{ name: "token", reference: REF }],
+            storage: ONEPASSWORD,
           },
         ])
         expect(yield* intake.pendingCount).toBe(0)
         // Settling again stores nothing more.
-        expect(yield* approval.settle(true)).toEqual({ _tag: "stored" })
+        expect(yield* approval.settle(true)).toEqual(STORED)
         expect(sink.calls()).toBe(1)
       }).pipe(Effect.provide(layer))
     },
@@ -879,7 +893,7 @@ describe("IntakeSessions: links (L1)", () => {
         if (result._tag !== "confirming") throw new Error("expected confirming")
         expect(yield* intake.claimLink(name)).toEqual({ _tag: "none" })
         const approval = Option.getOrThrow(yield* result.link.claim)
-        expect(yield* approval.settle(true)).toEqual({ _tag: "stored" })
+        expect(yield* approval.settle(true)).toEqual(STORED)
       }).pipe(Effect.provide(layer))
     },
   )
@@ -901,6 +915,267 @@ describe("IntakeSessions: links (L1)", () => {
       ])
       const refused = yield* intake.submit(tokenOf(s), sub)
       expect(scanForLeaks(JSON.stringify(refused), [c])).toEqual([])
+    }).pipe(Effect.provide(layer))
+  })
+})
+
+describe("IntakeSessions: where it is kept (I11, I6)", () => {
+  const token = "token" as FieldName
+  const REF = `op://${TEST_LINK_VAULT}/npm/token`
+  const LOCAL_DAY = { provider: "local", ttlSeconds: 86_400 }
+
+  /** Both stores, the local one preselected, linking on (only 1Password takes links). */
+  const both = () => {
+    const { sink, layer } = setup()
+    sink.setStores(["local", "onepassword"], "local")
+    sink.setLinking(true)
+    return { sink, layer }
+  }
+
+  const one = (v: string): Submitted =>
+    new Map([["value", { value: Redacted.make(v, { label: "test" }), sensitive: true }]])
+
+  it.effect(
+    "I11: a new session offers every store with the default preselected; links only where the store has a syntax",
+    () => {
+      const { layer } = both()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({ name, fields: [value], reason: "", linkApproval: true })
+        expect(s.storage).toEqual({
+          providers: [
+            {
+              id: "local",
+              label: "local store",
+              location: undefined,
+              expiry: { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_800 },
+              links: false,
+            },
+            {
+              id: "onepassword",
+              label: "1Password",
+              location: "Agents",
+              expiry: undefined,
+              links: true,
+            },
+          ],
+          defaultProvider: "local",
+        })
+        // L1: the link offer is there because one offered store takes links.
+        expect(s.link?.prefix).toBe("op://")
+        expect(Option.getOrThrow(yield* intake.view(tokenOf(s))).storage).toEqual(s.storage)
+        // Without the client's link approval no store links, and there is no link offer.
+        const plain = yield* intake.create({ name, fields: [value], reason: "" })
+        expect(plain.storage.providers.map((p) => p.links)).toEqual([false, false])
+        expect(plain.link).toBeUndefined()
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "I6: an overwrite offers only the store that holds the secret, and is refused when that is unclear",
+    () => {
+      const { layer } = both()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({
+          name,
+          fields: [value],
+          reason: "",
+          overwrite: true,
+          provider: "onepassword",
+        })
+        expect(s.storage.providers.map((p) => p.id)).toEqual(["onepassword"])
+        expect(s.storage.defaultProvider).toBe("onepassword")
+        const refused = (request: Partial<IntakeSessions.IntakeRequest>) =>
+          Effect.flip(intake.create({ name, fields: [value], reason: "", ...request }))
+        // Two stores and no pin: which one holds it is not known; refused.
+        expect((yield* refused({ overwrite: true }))._tag).toBe("InvalidIntakeRequest")
+        // A pin without an overwrite, and a pin to a store that is not enabled.
+        expect(yield* refused({ provider: "local" })).toMatchObject({ reason: "storage" })
+        expect(yield* intake.pendingCount).toBe(1)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "I6: with one store, an overwrite is pinned to it; a pin to a store not enabled is refused",
+    () => {
+      const { layer } = setup()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({ name, fields: [value], reason: "", overwrite: true })
+        expect(s.storage.providers.map((p) => p.id)).toEqual(["onepassword"])
+        const pinned = yield* Effect.flip(
+          intake.create({ name, fields: [value], reason: "", overwrite: true, provider: "local" }),
+        )
+        expect(pinned).toMatchObject({ reason: "storage" })
+        expect(yield* intake.pendingCount).toBe(1)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "I11: a submit without a valid choice is invalid with no field named, stores nothing, and keeps the session",
+    () => {
+      const { layer, sink } = both()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({ name, fields: [value], reason: "" })
+        const c = makeCanary("storage")
+        for (const storage of [
+          undefined,
+          {},
+          { provider: "local" },
+          { provider: "local", ttlSeconds: 59 },
+          { provider: "local", ttlSeconds: 604_801 },
+          { provider: "local", ttlSeconds: 3600.5 },
+          { provider: "local", ttlSeconds: "3600" },
+          { provider: "onepassword", ttlSeconds: 3600 },
+          { provider: "local", ttlSeconds: 3600, note: c },
+          { provider: c },
+          [c],
+        ]) {
+          const result = yield* intake.submit(tokenOf(s), { fields: one(makeCanary()), storage })
+          expect(result, JSON.stringify(storage)).toEqual({ _tag: "invalid", fields: {} })
+          expect(scanForLeaks(JSON.stringify(result))).toEqual([])
+        }
+        expect(sink.calls()).toBe(0)
+        expect(yield* s.isPending).toBe(true)
+        // Field problems are still reported with a bad choice; nothing is stored either way.
+        expect(
+          yield* intake.submit(tokenOf(s), { fields: one("short"), storage: { provider: "x" } }),
+        ).toEqual({ _tag: "invalid", fields: { value: "too_short" } })
+        expect(sink.calls()).toBe(0)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "I11, I2: the chosen store and lifetime reach the sink; stored says where and until when",
+    () => {
+      const { layer, sink } = both()
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(1_000_000)
+        const intake = yield* IntakeSessions.IntakeSessions
+        const local = yield* intake.create({ name, fields: [value], reason: "" })
+        const c = makeCanary()
+        const stored = yield* intake.submit(tokenOf(local), {
+          fields: one(c),
+          storage: { provider: "local", ttlSeconds: 3600 },
+        })
+        expect(stored).toEqual({
+          _tag: "stored",
+          provider: "local",
+          storedUntil: 1_000_000 + 3_600_000,
+        })
+        expect(yield* local.outcome).toEqual(stored)
+        expect(sink.storedDigests()[0]?.storage).toEqual({ provider: "local", ttlSeconds: 3600 })
+
+        sink.seedExisting([]) // a second, different name goes to 1Password
+        const op = yield* intake.create({
+          name: "OTHER" as SecretName,
+          fields: [value],
+          reason: "",
+        })
+        expect(
+          yield* intake.submit(tokenOf(op), {
+            fields: one(makeCanary()),
+            storage: { provider: "onepassword" },
+          }),
+        ).toEqual({ _tag: "stored", provider: "onepassword", storedUntil: undefined })
+        expect(sink.storedDigests()[1]?.storage).toEqual({
+          provider: "onepassword",
+          ttlSeconds: undefined,
+        })
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "I6, I11: an overwrite pinned to 1Password refuses the local store; the holding store is accepted",
+    () => {
+      const { layer, sink } = both()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        sink.seedExisting([name])
+        const s = yield* intake.create({
+          name,
+          fields: [value],
+          reason: "",
+          overwrite: true,
+          provider: "onepassword",
+        })
+        expect(
+          yield* intake.submit(tokenOf(s), { fields: one(makeCanary()), storage: LOCAL_DAY }),
+        ).toEqual({ _tag: "invalid", fields: {} })
+        expect(sink.calls()).toBe(0)
+        expect(
+          yield* intake.submit(tokenOf(s), {
+            fields: one(makeCanary()),
+            storage: { provider: "onepassword" },
+          }),
+        ).toMatchObject({ _tag: "stored", provider: "onepassword" })
+        expect(sink.storedDigests()[0]).toMatchObject({
+          overwrite: true,
+          storage: { provider: "onepassword" },
+        })
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "L1: a link is parsed with the selected store's syntax: refused for the local store, confirming for 1Password",
+    () => {
+      const { layer, sink } = both()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({
+          name,
+          fields: [token],
+          reason: "",
+          linkApproval: true,
+        })
+        const link = (): Submitted =>
+          new Map([["token", { reference: Redacted.make(REF, { label: "test" }) }]])
+        expect(yield* intake.submit(tokenOf(s), { fields: link(), storage: LOCAL_DAY })).toEqual({
+          _tag: "invalid",
+          fields: { token: "link_not_allowed" },
+        })
+        expect(yield* s.isPending).toBe(true)
+        const confirming = yield* intake.submit(tokenOf(s), {
+          fields: link(),
+          storage: { provider: "onepassword" },
+        })
+        expect(confirming._tag).toBe("confirming")
+        if (confirming._tag !== "confirming") return
+        expect(confirming.link.proposal.storage).toEqual({
+          provider: "onepassword",
+          ttlSeconds: undefined,
+        })
+        const approval = Option.getOrThrow(yield* confirming.link.claim)
+        expect(yield* approval.settle(true)).toEqual({
+          _tag: "stored",
+          provider: "onepassword",
+          storedUntil: undefined,
+        })
+        expect(sink.storedDigests()[0]).toMatchObject({
+          links: [{ name: "token", reference: REF }],
+          storage: { provider: "onepassword" },
+        })
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect("I11: a sink that lists no usable store offers nothing: no session is created", () => {
+    const { layer, sink } = setup()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      sink.setStores([])
+      expect(
+        yield* Effect.flip(intake.create({ name, fields: [value], reason: "" })),
+      ).toMatchObject({ reason: "storage" })
+      expect(yield* intake.pendingCount).toBe(0)
     }).pipe(Effect.provide(layer))
   })
 })

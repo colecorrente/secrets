@@ -37,11 +37,15 @@
  * challenge chosen by the page, `P` the proof from `proof.ts`):
  *
  * - `/s/<t>/hello` `{"challenge":C}` -> 200 `{"status":"ready","proof":P}`.
- * - `/s/<t>` `{"challenge":C,"fields":{"<f>":{"value":"..","sensitive":b} | {"reference":".."}}}`
- *   -> 200 `{"status":"stored","proof":P}`,
+ * - `/s/<t>` `{"challenge":C,"fields":{"<f>":{"value":"..","sensitive":b} | {"reference":".."}},
+ *   "storage":{"provider":"<id>"} | {"provider":"<id>","ttlSeconds":N}}` (I11: a store the
+ *   session offered; a lifetime exactly for one that expires, within its bounds)
+ *   -> 200 `{"status":"stored","proof":P}` (exactly these keys: the page knows where it
+ *   stored from the user's own choice; the proof covers the outcome only),
  *   202 `{"status":"confirming","proof":P}` (a field is a link: the token is
  *   spent and the user is asked to approve the link in their MCP client, L1),
- *   400 `{"error":"invalid","fields":{"<f>":"<problem>"},"proof":P}`,
+ *   400 `{"error":"invalid","fields":{"<f>":"<problem>"},"proof":P}` (a missing or refused
+ *   `storage` is `"fields":{}`: the choice is never echoed),
  *   409 `{"error":"exists","proof":P}`, 503 `{"error":"unavailable","proof":P}`.
  * - `/s/<t>/cancel` `{"challenge":C}` -> 200 `{"status":"cancelled","proof":P}`.
  * - Any of them, for an unknown, used, expired, cancelled or confirming token: 404
@@ -65,6 +69,7 @@ import { MAX_INTAKE_BODY_BYTES } from "../domain/limits.ts"
 import type { IntakeSessionsService, SubmitResult } from "./IntakeSessions.ts"
 import type { IntakePageService } from "./ports.ts"
 import { type ProofResult, prove } from "./proof.ts"
+import { offerForForm } from "./sessionRequest.ts"
 import { makeNonce } from "./token.ts"
 import { parseChallengeBody, parseSubmitBody } from "./validate.ts"
 
@@ -357,6 +362,7 @@ export const makeHandler = (deps: HandlerDeps) => {
         overwrite: v.overwrite,
         ...(v.overwrite ? { removedFields: v.removedFields } : {}),
         ...(v.link === undefined ? {} : { link: v.link }),
+        storage: offerForForm(v.storage),
       })
       return html(nonce, 200, body)
     })
@@ -371,11 +377,14 @@ export const makeHandler = (deps: HandlerDeps) => {
       if (Option.isNone(view)) return json(nonce, 404, GONE_BODY)
       const result = yield* deps.sessions.submit(token, {
         fields: parsed.fields,
-        storage: undefined,
+        storage: parsed.storage,
       })
       if (result._tag === "gone") return json(nonce, 404, GONE_BODY)
-      // `confirming` carries the pending link for the MCP side; the page gets the tag only.
-      const proven: ProofResult = result._tag === "confirming" ? { _tag: "confirming" } : result
+      // `confirming` carries the pending link for the MCP side, `stored` where it
+      // was stored (I11): the page gets the tag only, so its reply stays exactly
+      // `{status, proof}`.
+      const proven: ProofResult =
+        result._tag === "confirming" || result._tag === "stored" ? { _tag: result._tag } : result
       const proof = prove(view.value.pageKey, "submit", parsed.challenge, proven)
       return json(nonce, submitStatus[result._tag], provenBody(proven, proof))
     })

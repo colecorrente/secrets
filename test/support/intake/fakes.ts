@@ -7,6 +7,11 @@
  *   leak a canary. Links (L1) are off until `setLinking(true)`, which gives
  *   it the real 1Password syntax with `TEST_LINK_VAULT` allowed; stored links
  *   are recorded with their references (a reference is not a value).
+ *   Stores (I11): by default one, `onepassword` ("1Password", vault
+ *   `TEST_VAULT`, no expiry), like the e2e harness's default;
+ *   `setStores(["local", "onepassword"], "local")` offers the local store
+ *   too (`LOCAL_EXPIRY_POLICY`). Only `onepassword` takes links. Each stored
+ *   digest records the storage choice it was stored with.
  * - `testPage`: a minimal `IntakePage` that escapes what it interpolates and
  *   uses the CSP nonce on its inline style and script. It does not submit;
  *   the black-box suite drives the HTTP contract with raw requests.
@@ -15,13 +20,20 @@ import { createHash, randomBytes } from "node:crypto"
 import { Effect, Layer, Redacted } from "effect"
 import type { SecretName } from "../../../src/domain/names.ts"
 import type { ReferenceSyntax } from "../../../src/domain/reference.ts"
+import {
+  LOCAL_EXPIRY_POLICY,
+  PROVIDER_LABELS,
+  type ProviderId,
+} from "../../../src/domain/storage.ts"
 import { AlreadyExists, LinkTargetFailed, SinkUnavailable } from "../../../src/intake/errors.ts"
 import {
   IntakePage,
   type IntakePageInput,
   SecretSink,
   type SinkField,
+  type SinkStore,
   type SinkStoreOptions,
+  type StorageChoice,
 } from "../../../src/intake/ports.ts"
 import { opReferenceSyntax } from "../../../src/provider/onepassword/reference.ts"
 import { registerCanary } from "../canary.ts"
@@ -60,15 +72,27 @@ export interface StoredDigest {
   readonly fields: ReadonlyArray<{ name: string; sensitive: boolean; sha256: string }>
   /** L1: the fields stored as links, with their references (absent when none). */
   readonly links?: ReadonlyArray<{ name: string; reference: string }>
+  /** I11: where it was stored and, for a store that expires, the lifetime chosen. */
+  readonly storage: StorageChoice
 }
+
+/** The fake's description of a store (as `sinkLayer` maps the registry's). */
+export const fakeStore = (id: ProviderId): SinkStore => ({
+  id,
+  label: PROVIDER_LABELS[id],
+  location: id === "onepassword" ? TEST_VAULT : undefined,
+  expiry: id === "local" ? LOCAL_EXPIRY_POLICY : undefined,
+})
 
 export const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex")
 
 export interface FakeSink {
   readonly layer: Layer.Layer<SecretSink>
   setMode(mode: SinkMode): void
-  /** Offer linking (`testLinkSyntax`) or not (the default). */
+  /** Offer linking (`testLinkSyntax`, for `onepassword` only) or not (the default). */
   setLinking(on: boolean): void
+  /** I11: the enabled stores (default `["onepassword"]`) and the default one (default: the first). */
+  setStores(ids: ReadonlyArray<ProviderId>, defaultProvider?: ProviderId): void
   /** Names that already exist in the "vault". */
   seedExisting(names: ReadonlyArray<string>): void
   /** Every successful store, oldest first, values as digests. */
@@ -111,14 +135,23 @@ export const makeFakeSink = (): FakeSink => {
         ...(links.length === 0
           ? {}
           : { links: links.map((l) => ({ name: l.name, reference: l.reference })) }),
+        storage: options.storage,
       })
       return Effect.void
     })
   let linking = false
-  const service = SecretSink.of({
+  let stores: ReadonlyArray<SinkStore> = [fakeStore("onepassword")]
+  let defaultProvider: ProviderId = "onepassword"
+  const service: SecretSink["Service"] = {
     store,
-    referencesFor: () => (linking ? testLinkSyntax : undefined),
-  })
+    referencesFor: (id) => (linking && id === "onepassword" ? testLinkSyntax : undefined),
+    get providers() {
+      return stores
+    },
+    get defaultProvider() {
+      return defaultProvider
+    },
+  }
   return {
     layer: Layer.succeed(SecretSink, service),
     setMode: (m) => {
@@ -126,6 +159,10 @@ export const makeFakeSink = (): FakeSink => {
     },
     setLinking: (on) => {
       linking = on
+    },
+    setStores: (ids, preselected) => {
+      stores = ids.map(fakeStore)
+      defaultProvider = preselected ?? ids[0] ?? "onepassword"
     },
     seedExisting: (names) => {
       for (const n of names) existing.add(n)

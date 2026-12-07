@@ -26,7 +26,6 @@ import { BunHttpServer } from "@effect/platform-bun"
 import { Duration, Effect, Layer, Schedule, type Stdio } from "effect"
 import * as Approval from "../approval/Approval.ts"
 import { LOCAL_SWEEP_INTERVAL_SECONDS } from "../domain/limits.ts"
-import { PROVIDER_LABELS } from "../domain/storage.ts"
 import * as Exclusive from "../guard/Exclusive.ts"
 import { AlreadyExists, LinkTargetFailed, SinkUnavailable } from "../intake/errors.ts"
 import { IntakeListener, LISTEN } from "../intake/IntakeListener.ts"
@@ -48,9 +47,11 @@ import { DEFAULT_VAULT, type ServerSettings } from "./config.ts"
  * `SecretSink` -> `SecretRegistry.put`. The registry's providers must be the
  * guarded ones, so a store never overlaps a running command or another `op`
  * call (X6). The lock is taken by `put` itself, i.e. only once the user has
- * submitted: never while waiting for the user. Without a storage choice the
- * secret goes to the registry's default store, with no lifetime.
- * `SecretAlreadyExists` becomes `AlreadyExists`
+ * submitted: never while waiting for the user. The secret goes to the store
+ * the user chose (`options.storage`, checked by intake against the session's
+ * offer, I11), with the lifetime chosen for a store that expires; the
+ * registry refuses a store that is not enabled and a name another store
+ * holds (P5). `SecretAlreadyExists` becomes `AlreadyExists`
  * (I6); `LinkFailed` (a link's target could not be checked, L4) becomes
  * `LinkTargetFailed`; every other provider error becomes `SinkUnavailable`.
  * Their messages are fixed: provider errors carry no value either, but a
@@ -59,21 +60,32 @@ import { DEFAULT_VAULT, type ServerSettings } from "./config.ts"
  * `referencesFor` is each store's own syntax (L3): intake parses every
  * submitted reference with it and offers linking only when it is set.
  * Links are passed to `put` only when there are any (L1).
+ *
+ * `providers` and `defaultProvider` are the registry's enabled stores, from
+ * which every intake session fixes its storage offer (I11): the user, never
+ * the agent, picks among them in the form.
  */
 export const sinkLayer: Layer.Layer<SecretSink, never, Registry.SecretRegistry> = Layer.effect(
   SecretSink,
   Effect.gen(function* () {
     const secrets = yield* Registry.SecretRegistry
     return SecretSink.of({
-      referencesFor: (id) => secrets.referencesFor(id ?? secrets.defaultProvider),
+      referencesFor: (id) => secrets.referencesFor(id),
+      providers: secrets.providers.map((p) => ({
+        id: p.id,
+        label: p.label,
+        location: p.location,
+        expiry: p.expiry,
+      })),
+      defaultProvider: secrets.defaultProvider,
       store: (name, fields, options) =>
         secrets
-          .put(options.storage?.provider ?? secrets.defaultProvider, name, fields, {
+          .put(options.storage.provider, name, fields, {
             overwrite: options.overwrite,
             ...(options.links === undefined || options.links.length === 0
               ? {}
               : { links: options.links }),
-            ...(options.storage?.ttlSeconds === undefined
+            ...(options.storage.ttlSeconds === undefined
               ? {}
               : { ttlSeconds: options.storage.ttlSeconds }),
           })
@@ -156,7 +168,7 @@ const enabledProviders = (settings: ServerSettings) =>
  * registry is exposed, never a provider itself. X3: the registry always
  * reserves 1Password's variables, whether or not 1Password is enabled.
  */
-const guarded = (settings: ServerSettings) =>
+export const guarded = (settings: ServerSettings) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const guards = yield* Exclusive.makeGuards({
@@ -216,9 +228,7 @@ export const serverLayer = (
     sweepLayer,
   ).pipe(Layer.provideMerge(guarded(settings)))
   return McpServerLive.layerStdio({
-    // The prompts still name a vault (until they name the store from the
-    // registry): the local store's label stands in when 1Password is off.
-    vault: settings.vault ?? PROVIDER_LABELS.local,
+    // The stores (labels, 1Password's vault, expiry) come from the registry.
     ttl: settings.intakeTtl,
     wait: settings.intakeWait,
     passEnv: settings.passEnv,

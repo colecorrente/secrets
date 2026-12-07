@@ -3,8 +3,9 @@
  * `request.ts`), `secret_submit` (app-only, `submit.ts`) and the MCP App
  * resource `ui://secrets/intake` (`descriptors.ts`).
  *
- * The user types a new secret into a form; the value goes from the form to
- * the password manager and never through the model (I2, I8).
+ * The user types a new secret into a form and chooses there where it is
+ * kept (I11); the value goes from the form to that store and never through
+ * the model (I2, I8).
  *
  * Both tools are added with `McpServer.addTool`, not a `Toolkit` (why: see
  * `../server.ts`); both handlers take the raw arguments and parse them by
@@ -23,8 +24,6 @@ import { makeRequestHandler } from "./request.ts"
 import { handleSubmitSafely } from "./submit.ts"
 
 export interface IntakeToolConfig {
-  /** The configured vault, for the overwrite prompt and the no-capability guidance. */
-  readonly vault: string
   /** Session lifetime (default 10 minutes; `IntakeSessions` refuses outside 1 s..30 min). */
   readonly ttl?: Duration.Input
   /** URL mode: how long the tool call waits for the user before returning `pending`. */
@@ -44,8 +43,6 @@ export const register = (config: IntakeToolConfig) =>
     const server = yield* IntakeServer
     const approval = yield* Approval
     const layerScope = yield* Effect.scope
-    /** L1: the link prompt's legend names the default store's syntax. */
-    const label = secrets.referencesFor(secrets.defaultProvider)?.label ?? "secret reference"
     const handleRequest = makeRequestHandler({
       registry,
       secrets,
@@ -53,8 +50,6 @@ export const register = (config: IntakeToolConfig) =>
       server,
       approval,
       layerScope,
-      vault: config.vault,
-      label,
       ttl: Duration.fromInputUnsafe(config.ttl ?? DEFAULT_TTL),
       wait: Duration.fromInputUnsafe(config.wait ?? DEFAULT_WAIT),
     })
@@ -67,8 +62,7 @@ export const register = (config: IntakeToolConfig) =>
     yield* registry.addTool({
       tool: submitTool,
       annotations: Context.empty(),
-      handle: (input: unknown) =>
-        handleSubmitSafely({ sessions, approval, vault: config.vault, label }, input),
+      handle: (input: unknown) => handleSubmitSafely({ sessions, approval, secrets }, input),
     })
     yield* registry.addResource({
       resource: appResource,

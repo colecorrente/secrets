@@ -41,8 +41,8 @@ export const INSTRUCTIONS =
   "Secret values are never shown to you: in command output each one is replaced by [secret:NAME]. " +
   "Do not try to reveal, transform or exfiltrate them. " +
   "If a secret you need does not exist, call secret_request: the user types it into a form " +
-  "and it is stored in their password manager without you seeing it. Never ask the user to " +
-  "paste a secret into the chat."
+  "and chooses where it is kept and for how long, without you seeing it. Never ask the user " +
+  "to paste a secret into the chat."
 
 /** Everything the tools are configured with (resolved by `cli/config.ts`). */
 export interface ServerConfig extends Intake.IntakeToolConfig, RunToolConfig {}

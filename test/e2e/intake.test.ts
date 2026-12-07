@@ -12,7 +12,10 @@
 import { randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import { Effect } from "effect"
 import { describe, expect, it } from "vitest"
+import { LOCAL_EXPIRY_POLICY } from "../../src/domain/storage.ts"
+import * as LocalStore from "../../src/provider/local/LocalStore.ts"
 import { makeCanary } from "../support/canary.ts"
 import {
   canaryItem,
@@ -60,8 +63,26 @@ const request = (
   options?: Parameters<E2EServer["callTool"]>[2],
 ) => server.callTool("secret_request", args, options)
 
+/** I11: what the App sends with the harness's default store (1Password, which does not expire). */
+const ONEPASSWORD = { provider: "onepassword" } as const
+
+/**
+ * `secret_submit` as the App sends it: a submit with `fields` and no
+ * `storage` gets the harness default's choice (`ONEPASSWORD`), as the App
+ * sends it when the user keeps the preselection. Pass `storage` to send
+ * another choice; `submitRaw` sends the arguments exactly as given.
+ */
 const submit = (server: E2EServer, args: Record<string, unknown>) =>
+  server.callTool(
+    "secret_submit",
+    "fields" in args && !("storage" in args) ? { ...args, storage: ONEPASSWORD } : args,
+  )
+
+const submitRaw = (server: E2EServer, args: Record<string, unknown>) =>
   server.callTool("secret_submit", args)
+
+/** I2, I11: the App's stored result with the harness default store. */
+const STORED_1P = { status: "stored", provider: "onepassword" }
 
 const writes = (server: E2EServer): ReadonlyArray<LogRecord> =>
   server
@@ -189,7 +210,7 @@ describe(`secret intake (${serverMode()})`, () => {
         },
       }),
     )
-    expect(submitted.structuredContent).toEqual({ status: "stored" })
+    expect(submitted.structuredContent).toEqual(STORED_1P)
     assertNoLeaks("secret_submit result", JSON.stringify(submitted))
 
     // The fake op saw one create, in the configured vault, values on stdin only.
@@ -276,7 +297,7 @@ describe(`secret intake (${serverMode()})`, () => {
     const expiring = appSession(ok(await request(server, { name: "EXPIRING", reason: "t" })))
     expect(
       ok(await submit(server, { token: used.token, fields: fieldsFor("used1") })).structuredContent,
-    ).toEqual({ status: "stored" })
+    ).toEqual(STORED_1P)
     expect(
       ok(await submit(server, { token: cancelled.token, cancel: true })).structuredContent,
     ).toEqual({ status: "cancelled" })
@@ -351,9 +372,31 @@ describe(`secret intake (${serverMode()})`, () => {
         fields: { value: { value: c("v8"), sensitive: true } },
       },
       { fields: { value: { value: c("v9"), sensitive: true } } },
+      // I11: storage choices that are not the session's are refused and never echoed.
+      { token: session.token, fields: { value: { value: c("v10"), sensitive: true } } },
+      {
+        token: session.token,
+        fields: { value: { value: c("v11"), sensitive: true } },
+        storage: { provider: c("provider") },
+      },
+      {
+        token: session.token,
+        fields: { value: { value: c("v12"), sensitive: true } },
+        storage: { provider: "onepassword", ttlSeconds: 3600 },
+      },
+      {
+        token: session.token,
+        fields: { value: { value: c("v13"), sensitive: true } },
+        storage: { provider: "local", ttlSeconds: 3600 },
+      },
+      {
+        token: session.token,
+        fields: { value: { value: c("v14"), sensitive: true } },
+        storage: { provider: "onepassword", note: c("note") },
+      },
     ]
     for (const shape of shapes) {
-      const r = await submit(server, shape)
+      const r = await submitRaw(server, shape)
       expect(r.isError ?? false, resultText(r)).toBe(false)
       const body = r.structuredContent as { error?: string; fields?: Record<string, string> }
       expect(["invalid", "gone"]).toContain(body.error)
@@ -399,7 +442,7 @@ describe(`secret intake (${serverMode()})`, () => {
     const stored = ok(
       await submit(server, { token: session.token, fields: { value: { value, sensitive: true } } }),
     )
-    expect(stored.structuredContent).toEqual({ status: "stored" })
+    expect(stored.structuredContent).toEqual(STORED_1P)
     expect(writes(server)).toHaveLength(1)
     expect(fieldsOf(server, "MALFORMED", { credential: value })).toEqual({
       credential: { type: "CONCEALED", matches: true },
@@ -646,8 +689,8 @@ describe(`secret intake (${serverMode()})`, () => {
     expect(lines.slice((fence[0] as number) + 1, fence[1])).toEqual([
       "SECRET",
       " \u25B8 EXISTING",
-      "VAULT",
-      ' \u25B8 "Agents"',
+      "STORE",
+      ' \u25B8 1Password "Agents"',
       "FIELDS THE FORM WILL ASK FOR (1)",
       " \u25B8 value",
       "FIELDS THAT WILL BE REMOVED (0 known, maybe more)",
@@ -720,7 +763,9 @@ describe(`secret intake (${serverMode()})`, () => {
     })
     const r = await request(server, { name: "EXISTING", reason: "t" })
     expect(r.isError).toBe(true)
-    expect(resultText(r)).toMatch(/EXISTING already exists\. This MCP client cannot ask/)
+    expect(resultText(r)).toMatch(
+      /EXISTING already exists in 1Password\. This MCP client cannot ask/,
+    )
     expect(r._meta?.[META_KEY]).toBeUndefined()
     expect(writes(server)).toEqual([])
   })
@@ -745,7 +790,7 @@ describe(`secret intake (${serverMode()})`, () => {
           fields: { value: { value, sensitive: true } },
         }),
       ).structuredContent,
-    ).toEqual({ status: "stored" })
+    ).toEqual(STORED_1P)
     const [edit, ...more] = writes(server)
     expect(more).toEqual([])
     expect(edit?.argv.slice(0, 2)).toEqual(["item", "edit"])
@@ -890,7 +935,7 @@ describe(`secret intake (${serverMode()})`, () => {
           fields: { value: { value: makeCanary("duringrun"), sensitive: true } },
         }),
       ).structuredContent,
-    ).toEqual({ status: "stored" })
+    ).toEqual(STORED_1P)
   })
 
   it("I1/I6: two requests for the same name: one stores, the other ends as exists", async () => {
@@ -910,7 +955,7 @@ describe(`secret intake (${serverMode()})`, () => {
       ),
     )
     const bodies = results.map((r) => JSON.stringify(r.structuredContent)).sort()
-    expect(bodies).toEqual(['{"error":"exists"}', '{"status":"stored"}'])
+    expect(bodies).toEqual(['{"error":"exists"}', '{"status":"stored","provider":"onepassword"}'])
     expect(writes(server).filter((r) => r.argv[1] === "create")).toHaveLength(1)
   })
 
@@ -927,7 +972,10 @@ describe(`secret intake (${serverMode()})`, () => {
       ])
       const s1 = JSON.stringify(stored.structuredContent)
       const s2 = JSON.stringify(cancelled.structuredContent)
-      const wins = [s1 === '{"status":"stored"}', s2 === '{"status":"cancelled"}']
+      const wins = [
+        s1 === '{"status":"stored","provider":"onepassword"}',
+        s2 === '{"status":"cancelled"}',
+      ]
       expect(wins.filter(Boolean)).toHaveLength(1)
       expect(wins[0] ? s2 : s1).toBe('{"error":"gone"}')
       expect(itemOf(server, `RACE_${i}`) !== undefined).toBe(wins[0])
@@ -1049,13 +1097,13 @@ describe(`secret links (${serverMode()})`, () => {
         },
       }),
     )
-    expect(submitted.structuredContent).toEqual({ status: "stored" })
+    expect(submitted.structuredContent).toEqual(STORED_1P)
 
     const prompt = user.seen.prompt as Prompt
     const lines = prompt.message.split("\n")
     expect(lines[0]).toBe("Link a secret to an existing item?")
     expect(lines).toContain(" \u25B8 NPM_LINK")
-    expect(lines).toContain(' \u25B8 "Agents"')
+    expect(lines).toContain(' \u25B8 1Password "Agents"')
     expect(lines).toContain(` \u25B8 token -> "${ref}"`)
     expect(lines).toContain(" \u25B8 username")
     expect(prompt.message).toContain("receives the linked item's current value")
@@ -1122,7 +1170,7 @@ describe(`secret links (${serverMode()})`, () => {
     expect(appSession(second).token).not.toBe(session.token)
     expect(server.elicitations).toHaveLength(1)
     release()
-    expect(ok(await submitting).structuredContent).toEqual({ status: "stored" })
+    expect(ok(await submitting).structuredContent).toEqual(STORED_1P)
     expect(linkTags(server, "HELD")).toEqual([linkTag("token", ref)])
   })
 
@@ -1329,5 +1377,352 @@ describe(`secret links (${serverMode()})`, () => {
     const sent = await Page.submit(page, { token: { reference: "op://Shared/npm/token" } })
     expect(sent.status).toBe(400)
     expect(sent.proves("invalid:token=link_not_allowed")).toBe(true)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// I11: where a secret is kept, and for how long, is the user's choice. The
+// session offers the enabled stores (only the holding one for an overwrite,
+// I6); the submit carries the choice; anything else stores nothing.
+// ---------------------------------------------------------------------------
+
+describe(`where a secret is kept (${serverMode()})`, () => {
+  const DAY = 86_400
+  const BOTH = ["local", "onepassword"] as const
+
+  /**
+   * The local store's listing through the real code (`src/provider/local/`):
+   * metadata only (names, fields, expiry), never a value.
+   */
+  const localEntries = (server: E2EServer) =>
+    Effect.runPromise(
+      Effect.flatMap(
+        LocalStore.make({
+          dir: server.storeDir,
+          uid: process.getuid?.() ?? -1,
+          ttl: LOCAL_EXPIRY_POLICY,
+        }),
+        (store) => store.list,
+      ),
+    )
+
+  const offerOf = (r: CallToolResult) =>
+    (appSession(r) as AppSession & { storage?: unknown; link?: unknown }).storage
+
+  const one = (label: string) => ({ value: { value: makeCanary(label), sensitive: true } })
+
+  it("I11: secret_request takes no store or lifetime: provider, storage, ttl and ttlSeconds are refused, and nothing is created", async () => {
+    const server = await startServer({ apps: true, providers: [...BOTH] })
+    for (const extra of [
+      { provider: "local" },
+      { provider: "onepassword" },
+      { storage: { provider: "onepassword" } },
+      { ttl: "7d" },
+      { ttlSeconds: 60 },
+    ]) {
+      const r = await request(server, { name: "CHOSEN", reason: "t", ...extra })
+      expect(r.isError, JSON.stringify(extra)).toBe(true)
+      expect(resultText(r)).toContain("where the secret is kept and for how long")
+      expect(resultText(r)).toMatch(/Nothing was stored\.$/)
+      expect(r._meta?.[META_KEY]).toBeUndefined()
+    }
+    expect(server.opLog()).toEqual([])
+    expect(await localEntries(server)).toEqual([])
+  })
+
+  it("I11, I2: local store only, App mode: the default store and lifetime are offered and honoured; stored says where and until when", async () => {
+    const server = await startServer({
+      apps: true,
+      providers: ["local"],
+      elicitation: { answers: [APPROVE] },
+    })
+    const requested = ok(await request(server, { name: "LOCAL_KEY", reason: "Try the API." }))
+    expect(offerOf(requested)).toEqual({
+      providers: [
+        {
+          id: "local",
+          label: "local store",
+          expiry: { defaultSeconds: DAY, minSeconds: 60, maxSeconds: 604_800 },
+          links: false,
+        },
+      ],
+      defaultProvider: "local",
+    })
+    const before = Date.now()
+    const stored = ok(
+      await submit(server, {
+        token: appSession(requested).token,
+        fields: one("localvalue"),
+        storage: { provider: "local", ttlSeconds: DAY },
+      }),
+    )
+    const after = Date.now()
+    const body = stored.structuredContent as {
+      status: string
+      provider: string
+      storedUntil: string
+    }
+    expect(Object.keys(body).sort()).toEqual(["provider", "status", "storedUntil"])
+    expect(body.status).toBe("stored")
+    expect(body.provider).toBe("local")
+    expect(body.storedUntil).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+    const until = Date.parse(body.storedUntil)
+    expect(until).toBeGreaterThanOrEqual(before + DAY * 1000)
+    expect(until).toBeLessThanOrEqual(after + DAY * 1000)
+    // The entry really is in the local store, with that lifetime (never later than said + slack).
+    const [entry, ...more] = await localEntries(server)
+    expect(more).toEqual([])
+    expect(entry?.name).toBe("LOCAL_KEY")
+    const expires = Date.parse(entry?.expiresAt ?? "")
+    expect(expires).toBeGreaterThanOrEqual(until)
+    expect(expires - until).toBeLessThan(5000)
+    // 1Password is not enabled: op was never started.
+    expect(server.opLog()).toEqual([])
+    // And it is usable, masked.
+    const ran = ok(
+      await server.callTool("run", {
+        command: js("console.log(process.env.K)"),
+        env: { K: "LOCAL_KEY" },
+      }),
+    )
+    expect((ran.structuredContent as { stdout: string }).stdout).toBe("[secret:LOCAL_KEY]\n")
+  })
+
+  it("I11, I2: local store, URL mode with SECRETS_LOCAL_TTL_SECONDS: the page preselects that lifetime; secret_request's stored result names the store and storedUntil", async () => {
+    const user = (() => {
+      let resolve: (url: string) => void = () => {}
+      const url = new Promise<string>((r) => {
+        resolve = r
+      })
+      const answer: ElicitationAnswer = (params) => {
+        resolve((params as { url?: string }).url ?? "")
+        return { action: "accept" }
+      }
+      return { answer, url }
+    })()
+    const server = await startServer({
+      providers: ["local"],
+      env: { SECRETS_LOCAL_TTL_SECONDS: "3600" },
+      elicitation: { modes: ["form", "url"], answers: [user.answer] },
+    })
+    const pending = request(server, { name: "URL_LOCAL", reason: "t" })
+    const page = await Page.loadPage(await user.url)
+    expect(page.session?.storage).toEqual({
+      providers: [
+        {
+          id: "local",
+          label: "local store",
+          expiry: { defaultSeconds: 3600, minSeconds: 60, maxSeconds: 604_800 },
+          links: false,
+        },
+      ],
+      defaultProvider: "local",
+    })
+    expect((await Page.hello(page)).proves("ready")).toBe(true)
+    // A refused choice first: proven invalid, the page stays usable.
+    const refused = await Page.submit(page, one("refusedurl"), { provider: "local" })
+    expect(refused.status).toBe(400)
+    expect(refused.proves("invalid:")).toBe(true)
+    expect(await localEntries(server)).toEqual([])
+    const sent = await Page.submit(page, one("urllocal"))
+    expect(sent.status).toBe(200)
+    // The localhost reply stays exactly {status, proof}.
+    expect(Object.keys(sent.body).sort()).toEqual(["proof", "status"])
+    expect(sent.proves("stored")).toBe(true)
+    const result = ok(await pending)
+    const content = result.structuredContent as Record<string, unknown>
+    expect(content).toMatchObject({ status: "stored", name: "URL_LOCAL", provider: "local" })
+    const until = Date.parse(String(content.storedUntil))
+    expect(resultText(result)).toContain(
+      `in the local store on their computer, until ${String(content.storedUntil)}`,
+    )
+    const [entry] = await localEntries(server)
+    expect(Date.parse(entry?.expiresAt ?? "") - until).toBeGreaterThanOrEqual(0)
+    expect(Date.parse(entry?.expiresAt ?? "") - until).toBeLessThan(5000)
+    expect(until - Date.now()).toBeLessThanOrEqual(3600 * 1000)
+    expect(until - Date.now()).toBeGreaterThan(3500 * 1000)
+  })
+
+  it("I11: both stores: every choice the session did not offer is refused and nothing is stored anywhere; the offered ones go where chosen", async () => {
+    const server = await startServer({ apps: true, providers: [...BOTH], logLevel: "all" })
+    const requested = ok(await request(server, { name: "BOTH_KEY", reason: "t" }))
+    expect(offerOf(requested)).toEqual({
+      providers: [
+        {
+          id: "local",
+          label: "local store",
+          expiry: { defaultSeconds: DAY, minSeconds: 60, maxSeconds: 604_800 },
+          links: false,
+        },
+        { id: "onepassword", label: "1Password", location: "Agents", links: false },
+      ],
+      defaultProvider: "local",
+    })
+    const token = appSession(requested).token
+    const c = makeCanary("choice")
+    for (const storage of [
+      { provider: "inmemory" },
+      { provider: c },
+      { provider: "local", ttlSeconds: 59 },
+      { provider: "local", ttlSeconds: 604_801 },
+      { provider: "local", ttlSeconds: 3600.5 },
+      { provider: "onepassword", ttlSeconds: 3600 },
+      { provider: "local" },
+      { provider: "local", ttlSeconds: 3600, note: c },
+      { provider: "onepassword", extra: true },
+      { provider: 1 },
+      { provider: "local", ttlSeconds: "3600" },
+      "local",
+      null,
+      [],
+    ]) {
+      const r = ok(await submit(server, { token, fields: one("refused"), storage }))
+      expect(r.structuredContent, JSON.stringify(storage)).toEqual({ error: "invalid", fields: {} })
+      assertNoLeaks("secret_submit result", JSON.stringify(r))
+      expect(JSON.stringify(r)).not.toContain(c)
+    }
+    expect(writes(server)).toEqual([])
+    expect(await localEntries(server)).toEqual([])
+    // The same session still works: 1Password chosen, so 1Password it is.
+    const op = ok(await submit(server, { token, fields: one("toop"), storage: ONEPASSWORD }))
+    expect(op.structuredContent).toEqual(STORED_1P)
+    expect(writes(server).map((r) => r.argv.slice(0, 2))).toEqual([["item", "create"]])
+    expect(await localEntries(server)).toEqual([])
+    // Another secret, the local store with one hour.
+    const second = appSession(ok(await request(server, { name: "LOCAL_HOUR", reason: "t" })))
+    const local = ok(
+      await submit(server, {
+        token: second.token,
+        fields: one("tolocal"),
+        storage: { provider: "local", ttlSeconds: 3600 },
+      }),
+    )
+    expect(local.structuredContent).toMatchObject({ status: "stored", provider: "local" })
+    expect(writes(server)).toHaveLength(1)
+    const entries = await localEntries(server)
+    expect(entries.map((e) => e.name)).toEqual(["LOCAL_HOUR"])
+    const left = Date.parse(entries[0]?.expiresAt ?? "") - Date.now()
+    expect(left).toBeGreaterThan(3500 * 1000)
+    expect(left).toBeLessThanOrEqual(3600 * 1000)
+    expect(server.transcript.stderr()).not.toContain(c)
+  })
+
+  it("I6, I11: an overwrite is pinned to the store that holds the secret: the prompt names it, the other store is refused", async () => {
+    const seed = canaryItem("HELD_1P")
+    const server = await startServer({
+      apps: true,
+      providers: [...BOTH],
+      seed: { vaults: { Agents: [seed.item] } },
+      elicitation: { answers: [APPROVE, APPROVE] },
+    })
+    // 1. Held by 1Password.
+    const r = ok(await request(server, { name: "HELD_1P", reason: "Rotate." }))
+    const prompt = String(
+      (server.elicitations[0]?.params as { message?: unknown } | undefined)?.message,
+    )
+    expect(prompt).toContain(' \u25B8 1Password "Agents"')
+    expect(prompt).toContain("1Password keeps the previous version in the item's history.")
+    expect(offerOf(r)).toEqual({
+      providers: [{ id: "onepassword", label: "1Password", location: "Agents", links: false }],
+      defaultProvider: "onepassword",
+    })
+    const token = appSession(r).token
+    const moved = ok(
+      await submit(server, {
+        token,
+        fields: one("moved"),
+        storage: { provider: "local", ttlSeconds: 3600 },
+      }),
+    )
+    expect(moved.structuredContent).toEqual({ error: "invalid", fields: {} })
+    expect(await localEntries(server)).toEqual([])
+    expect(writes(server)).toEqual([])
+    const edited = ok(await submit(server, { token, fields: one("rotated"), storage: ONEPASSWORD }))
+    expect(edited.structuredContent).toEqual(STORED_1P)
+    expect(writes(server).map((w) => w.argv.slice(0, 2))).toEqual([["item", "edit"]])
+
+    // 2. Held by the local store: stored there first, then replaced there with a new lifetime.
+    const first = appSession(ok(await request(server, { name: "HELD_LOCAL", reason: "t" })))
+    ok(
+      await submit(server, {
+        token: first.token,
+        fields: one("localfirst"),
+        storage: { provider: "local", ttlSeconds: 3600 },
+      }),
+    )
+    const again = ok(await request(server, { name: "HELD_LOCAL", reason: "Rotate." }))
+    const localPrompt = String(
+      (server.elicitations[1]?.params as { message?: unknown } | undefined)?.message,
+    )
+    expect(localPrompt).toMatch(/ \u25B8 local store, expires \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/)
+    expect(localPrompt).toContain("new lifetime")
+    expect(localPrompt).not.toContain("item's history")
+    expect(offerOf(again)).toMatchObject({
+      providers: [{ id: "local" }],
+      defaultProvider: "local",
+    })
+    const againToken = appSession(again).token
+    const toOp = ok(
+      await submit(server, { token: againToken, fields: one("toop"), storage: ONEPASSWORD }),
+    )
+    expect(toOp.structuredContent).toEqual({ error: "invalid", fields: {} })
+    const replaced = ok(
+      await submit(server, {
+        token: againToken,
+        fields: one("localsecond"),
+        storage: { provider: "local", ttlSeconds: 7 * DAY },
+      }),
+    )
+    expect(replaced.structuredContent).toMatchObject({ status: "stored", provider: "local" })
+    const [entry] = await localEntries(server)
+    expect(entry?.name).toBe("HELD_LOCAL")
+    expect(Date.parse(entry?.expiresAt ?? "") - Date.now()).toBeGreaterThan((7 * DAY - 100) * 1000)
+    // Nothing reached 1Password for it.
+    expect(writes(server)).toHaveLength(1)
+    expect(itemOf(server, "HELD_LOCAL")).toBeUndefined()
+  })
+
+  it("L1, I11: with both stores and linking on, only 1Password takes links; a link for the local store is link_not_allowed and nothing is asked or stored", async () => {
+    const server = await startServer({
+      apps: true,
+      providers: [...BOTH],
+      linkVaults: ["Shared"],
+      seed: { vaults: { Agents: [], Shared: [] } },
+    })
+    const r = ok(await request(server, { name: "LINKS", fields: ["token"], reason: "t" }))
+    const session = appSession(r) as AppSession & { link?: unknown }
+    // The link offer is there whenever an offered store takes links.
+    expect(session.link).toBeDefined()
+    expect(offerOf(r)).toMatchObject({
+      providers: [
+        { id: "local", links: false },
+        { id: "onepassword", links: true },
+      ],
+    })
+    const linked = ok(
+      await submit(server, {
+        token: session.token,
+        fields: { token: { reference: "op://Shared/npm/token" } },
+        storage: { provider: "local", ttlSeconds: 3600 },
+      }),
+    )
+    expect(linked.structuredContent).toEqual({
+      error: "invalid",
+      fields: { token: "link_not_allowed" },
+    })
+    expect(server.elicitations).toEqual([])
+    expect(writes(server)).toEqual([])
+    expect(await localEntries(server)).toEqual([])
+  })
+
+  it("I11: the no-capability guidance names the enabled stores, never a password manager", async () => {
+    const server = await startServer({ providers: [...BOTH], elicitation: { supported: false } })
+    const r = await request(server, { name: "BY_HAND", fields: ["user", "pass"], reason: "t" })
+    expect(r.isError).toBe(true)
+    const text = resultText(r)
+    expect(text).toContain("`secrets add BY_HAND --field user --field pass`")
+    expect(text).toContain('in the vault "Agents"')
+    expect(text).not.toMatch(/password manager/)
+    expect(server.opLog()).toEqual([])
   })
 })

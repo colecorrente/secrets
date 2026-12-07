@@ -1,7 +1,9 @@
 /**
  * `secret_request`: ask the user to type a new secret into a form (I1, I2,
- * I5, I6, I8, S5, S8). The value goes from the form to the password manager
- * and never through the model.
+ * I5, I6, I8, I11, S5, S8). The value goes from the form to the store the
+ * user chooses there and never through the model. The agent chooses neither
+ * the store nor the lifetime: no argument sets them (I11), and the session
+ * fixes its offer from the registry's enabled stores.
  *
  * The handler reads top to bottom as the steps below, in this order; each
  * step either ends the call with fixed text (never quoting input) or hands
@@ -24,10 +26,12 @@
  *    whether the form may replace it (I6); the session is then pinned to
  *    the store that holds it. Any answer but an explicit yes ends
  *    the call with the secret untouched; a client that cannot show the
- *    approval gets an "already exists" error.
+ *    approval gets an "already exists" error. The approval names the store
+ *    that holds the secret.
  * 5. `createSession` (`IntakeSessions.create`, overwrite only if approved;
  *    linking offered only to a client that can show the link approval, L1;
- *    the stores it may offer, I11).
+ *    the stores it offers are the sink's, pinned to the holding store for an
+ *    overwrite, I11).
  * 6. Present it:
  *    - `presentApp`: return at once with `status: "pending"`. The token goes
  *      only in the result's `_meta["secrets/intake"]` (I5), which the host
@@ -55,20 +59,20 @@ import { SecretAmbiguous } from "../../domain/errors.ts"
 import { MAX_PENDING_INTAKES, MAX_REMOVED_FIELDS } from "../../domain/limits.ts"
 import type { FieldMetadata } from "../../domain/metadata.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../../domain/names.ts"
-import type { ProviderId } from "../../domain/storage.ts"
+import { PROVIDER_LABELS, type ProviderId } from "../../domain/storage.ts"
 import type { IntakeServer } from "../../intake/IntakeServer.ts"
-import type {
-  IntakeSession,
-  IntakeSessions,
-  LinkApproval,
-  PendingLink,
-  StorageOffer,
+import {
+  type IntakeSession,
+  type IntakeSessions,
+  type LinkApproval,
+  offerForForm,
+  type PendingLink,
 } from "../../intake/IntakeSessions.ts"
-import type { SecretRegistry } from "../../provider/Registry.ts"
+import type { ListedSecret, SecretRegistry } from "../../provider/Registry.ts"
 import { secretRequestResultMeta } from "../../ui/index.ts"
 import { parseRequestArgs, type RequestArgs } from "./args.ts"
 import { type Channel, channelFor } from "./capabilities.ts"
-import { askLinkApproval } from "./link.ts"
+import { askLinkApproval, type LinkDeps } from "./link.ts"
 import {
   errorResult,
   messages,
@@ -87,10 +91,6 @@ export interface RequestDeps {
   readonly approval: Approval["Service"]
   /** Where the elicitation-complete notifier runs: it outlives the tool call. */
   readonly layerScope: Scope.Scope
-  /** The configured vault, for the overwrite and link prompts and the no-channel guidance. */
-  readonly vault: string
-  /** The provider syntax's label, for the link prompt (L1). */
-  readonly label: string
   readonly ttl: Duration.Duration
   /** URL mode: how long the call waits for the user before returning `pending`. */
   readonly wait: Duration.Duration
@@ -129,23 +129,7 @@ const newElicitationId = (session: IntakeSession) =>
 /** The `secret_request` handler. Takes the raw arguments. */
 export const makeRequestHandler = (deps: RequestDeps) => {
   const { registry, secrets, sessions, server, approval } = deps
-
-  /**
-   * I11: the stores the form may offer: every enabled one with the default
-   * preselected, or (I6, an overwrite) only the store that holds the secret.
-   */
-  const storageOffer = (only: ProviderId | undefined): StorageOffer => ({
-    providers: secrets.providers
-      .filter((p) => only === undefined || p.id === only)
-      .map((p) => ({
-        id: p.id,
-        label: p.label,
-        location: p.location,
-        expiry: p.expiry,
-        links: secrets.referencesFor(p.id) !== undefined,
-      })),
-    defaultProvider: only ?? secrets.defaultProvider,
-  })
+  const linkDeps: LinkDeps = { approval, secrets }
 
   /** The result of a settled link approval, for the session's own name and fields. */
   const linkResult = (link: LinkApproval | PendingLink, client: Client) =>
@@ -153,9 +137,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       const p = link.proposal
       const forSession: RequestArgs = { name: p.name, fields: p.fields, reason: "" }
       const outcome =
-        "settle" in link
-          ? yield* askLinkApproval({ approval, vault: deps.vault, label: deps.label }, link, client)
-          : yield* link.outcome
+        "settle" in link ? yield* askLinkApproval(linkDeps, link, client) : yield* link.outcome
       return outcomeResult(forSession, outcome)
     })
 
@@ -177,7 +159,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
     args: RequestArgs,
   ): Effect.Effect<Step<{ client: Client; channel: Exclude<Channel, "none"> }>> =>
     Effect.gen(function* () {
-      const noChannel = () => Result.fail(errorResult(messages.noChannel(args, deps.vault)))
+      const noChannel = () => Result.fail(errorResult(messages.noChannel(args, secrets.providers)))
       const found = yield* Effect.serviceOption(McpSchema.McpServerClient)
       if (Option.isNone(found)) return noChannel()
       const client = found.value
@@ -202,23 +184,44 @@ export const makeRequestHandler = (deps: RequestDeps) => {
     return out.slice(0, MAX_REMOVED_FIELDS)
   }
 
+  /**
+   * I6: the store that holds the secret, as the overwrite prompt names it:
+   * its fixed label, 1Password's vault (configuration), the local entry's
+   * current expiry, and whether the store keeps the previous version
+   * (1Password's item history; the local store keeps none, and the form asks
+   * for a new lifetime).
+   */
+  const holdingStore = (existing: ListedSecret) => {
+    const info = secrets.providers.find((p) => p.id === existing.provider)
+    const expiresAt = existing.expiresAt === undefined ? Number.NaN : Date.parse(existing.expiresAt)
+    return {
+      label: PROVIDER_LABELS[existing.provider],
+      ...(info?.location === undefined ? {} : { location: info.location }),
+      ...(Number.isFinite(expiresAt) ? { expiresAt } : {}),
+      keepsHistory: existing.provider === "onepassword",
+    }
+  }
+
   /** I6: ask before a form may replace an existing secret. */
   const confirmOverwrite = (
     args: RequestArgs,
     removedFields: ReadonlyArray<FieldName>,
+    existing: ListedSecret,
     client: Client,
   ) =>
-    approval
-      .ask(
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      return yield* approval.ask(
         renderOverwritePrompt({
           name: args.name,
           fields: args.fields,
           removedFields,
-          vault: deps.vault,
+          store: holdingStore(existing),
+          now,
         }),
         OVERWRITE_APPROVAL,
       )
-      .pipe(Effect.provideService(McpSchema.McpServerClient, client))
+    }).pipe(Effect.provideService(McpSchema.McpServerClient, client))
 
   /** Step 4: may the form overwrite, and which fields would it remove (I6, S8)? */
   const checkOverwrite = (args: RequestArgs, client: Client): Effect.Effect<Step<OverwritePlan>> =>
@@ -233,13 +236,13 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       }
       const existing = found.value.secret
       const removedFields = knownRemovedFields(args, existing.fields)
-      const decision = yield* confirmOverwrite(args, removedFields, client)
+      const decision = yield* confirmOverwrite(args, removedFields, existing, client)
       if (!decision.approved) {
         yield* Effect.logInfo("secret_request: overwrite not approved", {
           reason: decision.reason,
         })
         if (decision.reason === "unsupported") {
-          return Result.fail(errorResult(messages.overwriteUnsupported(args)))
+          return Result.fail(errorResult(messages.overwriteUnsupported(args, existing.provider)))
         }
         return Result.fail(overwriteRefusedResult(args, decision.reason))
       }
@@ -267,7 +270,8 @@ export const makeRequestHandler = (deps: RequestDeps) => {
           // L1: on the App path the approval belongs to `secret_submit`; only
           // the localhost path lets a later `secret_request` ask it (step 2a).
           linkClaimableByRequest: channel === "url",
-          storage: storageOffer(plan.provider),
+          // I6: an overwrite offers only the store that holds the secret.
+          provider: plan.provider,
         }),
       )
       if (Exit.isSuccess(created)) return Result.succeed(created.value)
@@ -294,6 +298,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         overwrite: session.overwrite,
         ...(session.overwrite ? { removedFields: [...session.removedFields] } : {}),
         ...(session.link === undefined ? {} : { link: session.link }),
+        storage: offerForForm(session.storage),
       }),
     })
 

@@ -216,7 +216,7 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
     const s = await create()
     const before = (await t.stored()).calls
     // JSON escapes reach JSON.parse even though the body is valid UTF-8.
-    const body = `{"challenge":"${challenge()}","fields":{"value":{"value":"${makeCanary()}\\ud800","sensitive":true}}}`
+    const body = `{"challenge":"${challenge()}","fields":{"value":{"value":"${makeCanary()}\\ud800","sensitive":true}},"storage":{"provider":"onepassword"}}`
     const r = await postBody(s, body)
     expect(r.status).toBe(400)
     expect((await t.stored()).calls).toBe(before)
@@ -228,15 +228,21 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
     const c = makeCanary()
     const ch = challenge()
     const f = (v: string) => `{"value":"${v}","sensitive":true}`
+    // I11: every body carries a valid storage choice, so each is refused for its own shape.
+    const S = `,"storage":{"provider":"onepassword"}`
     const bodies = [
-      `{"challenge":"${ch}","fields":{"__proto__":${f(c)},"value":${f(makeCanary())}}}`,
-      `{"challenge":"${ch}","fields":{"constructor":${f(c)},"value":${f(makeCanary())}}}`,
-      `{"challenge":"${ch}","fields":{"value":${f(c)}},"__proto__":{"x":1}}`,
-      `{"challenge":"${ch}","fields":{"value":{"toString":"${c}"}}}`,
-      `{"challenge":"${ch}","fields":{"value":{"value":"${c}","sensitive":true,"__proto__":{"sensitive":false}}}}`,
-      `{"challenge":"${ch}","fields":{"value":["${c}"]}}`,
-      `{"challenge":"${ch}","fields":${"[".repeat(200_000)}${"]".repeat(200_000)}}`,
-      `{"challenge":"${ch}","fields":{"value":${"[".repeat(400_000)}}}`,
+      `{"challenge":"${ch}","fields":{"__proto__":${f(c)},"value":${f(makeCanary())}}${S}}`,
+      `{"challenge":"${ch}","fields":{"constructor":${f(c)},"value":${f(makeCanary())}}${S}}`,
+      `{"challenge":"${ch}","fields":{"value":${f(c)}},"__proto__":{"x":1}${S}}`,
+      `{"challenge":"${ch}","fields":{"value":{"toString":"${c}"}}${S}}`,
+      `{"challenge":"${ch}","fields":{"value":{"value":"${c}","sensitive":true,"__proto__":{"sensitive":false}}}${S}}`,
+      `{"challenge":"${ch}","fields":{"value":["${c}"]}${S}}`,
+      `{"challenge":"${ch}","fields":${"[".repeat(200_000)}${"]".repeat(200_000)}${S}}`,
+      `{"challenge":"${ch}","fields":{"value":${"[".repeat(400_000)}}${S}}`,
+      // I11: hostile storage shapes are refused without echo too.
+      `{"challenge":"${ch}","fields":{"value":${f(makeCanary())}},"storage":{"provider":"${c}"}}`,
+      `{"challenge":"${ch}","fields":{"value":${f(makeCanary())}},"storage":{"provider":"onepassword","__proto__":{"ttlSeconds":1}}}`,
+      `{"challenge":"${ch}","fields":{"value":${f(makeCanary())}},"storage":{"__proto__":{"provider":"onepassword"}}}`,
     ]
     for (const body of bodies) {
       const r = await postBody(s, body)
@@ -247,7 +253,7 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
     // A duplicate key: last one wins in JSON.parse; it is a value either way, not a crash.
     const dup = await postBody(
       s,
-      `{"challenge":"${challenge()}","fields":{"value":${f("short")},"value":${f(makeCanary())}}}`,
+      `{"challenge":"${challenge()}","fields":{"value":${f("short")},"value":${f(makeCanary())}}${S}}`,
     )
     expect(dup.status).toBe(200)
     expect(await t.outcome(s.session)).toBe("stored")

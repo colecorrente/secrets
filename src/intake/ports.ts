@@ -56,17 +56,31 @@ export interface SinkStoreOptions {
   /** L1: fields stored as links (only after the link approval). */
   readonly links?: ReadonlyArray<SinkLink> | undefined
   /**
-   * I11: where and for how long. Absent means the registry's default store
-   * with no lifetime (what every store did before the choice existed).
+   * I11: where and for how long, as the user chose in the form and intake
+   * checked against the session's offer: a store the sink lists, and a
+   * lifetime within its expiry policy exactly when it has one.
    */
-  readonly storage?: StorageChoice | undefined
+  readonly storage: StorageChoice
+}
+
+/** I11: one store the sink can put to, as the server (never the agent) describes it. */
+export interface SinkStore {
+  readonly id: ProviderId
+  /** `PROVIDER_LABELS[id]`. */
+  readonly label: string
+  /** 1Password's vault; `undefined` for the local store. */
+  readonly location: string | undefined
+  /** T4: present iff the store expires entries. */
+  readonly expiry: ExpiryPolicy | undefined
 }
 
 export interface SecretSinkService {
   /**
-   * Store a secret. With `overwrite: false` it must fail with `AlreadyExists`
-   * rather than replace an existing secret (I6). Values go straight to the
-   * password manager and are never logged or put in an error (I2, S6).
+   * Store a secret in `options.storage.provider`, with its lifetime when
+   * that store expires (I11). With `overwrite: false` it must fail with
+   * `AlreadyExists` rather than replace an existing secret, and it never
+   * moves or shadows a secret another store holds (I6, P5). Values go
+   * straight to the store and are never logged or put in an error (I2, S6).
    * A link whose target cannot be checked fails with `LinkTargetFailed`.
    * Any other failure should be `SinkUnavailable`; intake also treats a
    * defect as `SinkUnavailable` and does not log it.
@@ -79,11 +93,14 @@ export interface SecretSinkService {
   /**
    * One store's reference syntax for links, or `undefined` when linking is
    * off for it (or it is not enabled). Intake parses every submitted
-   * reference with it (L3) and offers linking only when it is set (L1).
-   * `undefined` as the id means the default store (a session created
-   * without a storage offer).
+   * reference with the selected store's syntax (L3) and offers linking for
+   * a store only when it is set (L1).
    */
-  readonly referencesFor: (id: ProviderId | undefined) => ReferenceSyntax | undefined
+  readonly referencesFor: (id: ProviderId) => ReferenceSyntax | undefined
+  /** I11: the enabled stores, in `SECRETS_PROVIDERS` order (1 or 2, distinct). */
+  readonly providers: ReadonlyArray<SinkStore>
+  /** I11: the store the form preselects for a new secret (`SECRETS_DEFAULT_PROVIDER`). */
+  readonly defaultProvider: ProviderId
 }
 
 export class SecretSink extends Context.Service<SecretSink, SecretSinkService>()(
@@ -111,8 +128,8 @@ export interface IntakePageInput {
   readonly removedFields?: ReadonlyArray<FieldName> | undefined
   /** L1, L2: set only when the session offers linking; the form offers the choice only then. */
   readonly link?: LinkOffer | undefined
-  /** I11: the stores the form offers. Absent: the form offers no choice. */
-  readonly storage?: StorageOffer | undefined
+  /** I11: the stores the form offers (every session has one). */
+  readonly storage: StorageOffer
 }
 
 /**
