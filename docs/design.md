@@ -9,7 +9,7 @@ It complements the other documents and does not repeat them:
 - [`README.md`](../README.md): install, setup, usage, configuration and the
   user-facing limits.
 - [`docs/security.md`](security.md): the threat model, the non-goals and the
-  numbered invariants (S\*, C\*, X\*, P\*, I\*) with their proofs. This
+  numbered invariants (S\*, C\*, X\*, P\*, I\*, L\*, T\*) with their proofs. This
   document refers to invariants by ID where a design choice exists to uphold
   one.
 - [`docs/testing.md`](testing.md): the test projects, harnesses and how to
@@ -38,10 +38,12 @@ Terms used throughout:
 
 | Term | Meaning |
 |---|---|
-| Provider | The password manager behind the `SecretProvider` port. Only 1Password (through the `op` CLI) ships. |
+| Provider, store | One place secrets are kept, behind the `SecretProvider` port: the **local store** (`local`, the default: owner-only files in a private per-user directory, every entry expiring) or **1Password** (`onepassword`, through the `op` CLI). `SECRETS_PROVIDERS` enables one or both. |
+| Registry | `SecretRegistry` (`src/provider/Registry.ts`): the one service every consumer uses to reach the enabled providers. It holds the rules that span stores. |
+| Revision | 128 random bits a local entry gets on every write. Frozen with a run request, so an entry replaced while the prompt is open is not used (C4). |
 | Frozen request | The validated, deeply frozen `run` request (`FrozenRunRequest`) whose prompt the user sees and which is then executed unchanged. |
 | Guard | The decorator (`src/guard/Exclusive.ts`) that puts every provider call and every run under one per-user lock, with a descendant sweep before and after. |
-| Sweep | Killing and reaping every descendant of the server (`clearDescendants`, Linux only). |
+| Sweep | Killing and reaping every descendant of the server (`clearDescendants`, Linux only). Not to be confused with a provider's `sweep`, which deletes the local store's expired entries. |
 | Hold-back | The bytes of command output the masker keeps back because a match that starts in them may still complete. |
 | Intake session | One pending request for the user to type a secret: a single-use token, a page key, a name, field names and an expiry. |
 | Port | A narrow service interface one module declares and another fills in (`SecretSink`, `IntakePage`, `IntakeListener`). |
@@ -50,15 +52,17 @@ Terms used throughout:
 ## 1. Overview
 
 `secrets` is one binary, compiled with Bun from TypeScript built on Effect
-4.2. Its only command, `secrets mcp`, is an MCP server over stdio with four
-tools:
+4.2. `secrets mcp` is an MCP server over stdio with four tools:
 
 | Tool | Visible to | What it does |
 |---|---|---|
-| `secrets_list` | model | Names, field names, a sensitivity hint per field and last-change times of the items in one vault. Never values. |
+| `secrets_list` | model | Names, the store of each, field names, a sensitivity hint per field, last-change times and, for a local secret, when it expires. Never values. |
 | `run` | model | Runs one exact argv with chosen secrets as environment variables, after the user approves that exact request. Output comes back masked. |
-| `secret_request` | model | Asks the user to type a new secret into a form (in the chat, or on a `127.0.0.1` page). The value goes from the form to the password manager. |
-| `secret_submit` | MCP App only | How the in-chat form sends the values. Requires the session's one-time token. |
+| `secret_request` | model | Asks the user to type a new secret into a form (in the chat, or on a `127.0.0.1` page). The user chooses the store and, for the local store, the lifetime; the value goes from the form to that store. |
+| `secret_submit` | MCP App only | How the in-chat form sends the values and the store choice. Requires the session's one-time token. |
+
+`secrets add`, `secrets list` and `secrets remove` manage the local store
+from the user's own terminal ([3.5](#35-the-store-commands)).
 
 There is no tool that returns a value (S7). The agent can *use* a secret by
 naming it in a `run` request, and can *create* one by asking the user to type
@@ -82,6 +86,7 @@ flowchart TB
     page["127.0.0.1 form<br/>(browser tab)"]
     op["op CLI"]
     vault[("1Password")]
+    local[("Local store<br/>owner-only files")]
   end
   child["Approved command<br/>(same OS user)"]
 
@@ -95,15 +100,23 @@ flowchart TB
   server -. "value on stdin" .-> op
   op -. "value on stdout" .-> server
   op --- vault
+  server -. "entry file" .-> local
+  local -. "entry file" .-> server
   server -. "value in env" .-> child
   child -- "masked output" --> server
+  child -. "can read every entry" .-> local
   web -- "refused (I3)" --x page
 ```
 
-Dotted arrows carry plaintext values. Solid arrows carry none.
+Dotted arrows carry plaintext values. Solid arrows carry none. The arrow
+from the approved command to the local store is not a path `secrets` offers:
+the store is protected by file permissions only, so any process of the user
+can read it (C3 says so on every prompt).
 
 Plaintext secret values exist only in these places:
 
+- the local store's entry files, and the temporary file of a write in
+  progress (T1-T3);
 - the vault and the `op` process (while it runs);
 - the `secrets` process, held as `Redacted` (S6); this includes values typed
   in a submit that also carries a link, held until the user answers the link
@@ -116,7 +129,8 @@ Plaintext secret values exist only in these places:
 
 They never exist in: any byte the server writes to stdout or stderr (S1), any
 tool result or error (S7), any subprocess's argv (S6), any file the server
-writes (S6), the approval prompts (C3, L1), or the model's context. A link's
+writes other than a local entry (S6), the approval prompts (C3, L1), or the
+model's context. A link's
 reference is not a value, but it is shown only in approval prompts (L3). The approved
 command's *output* is masked before it leaves the process (S2), which is a
 safety net for accidents and not a boundary: see
@@ -163,30 +177,33 @@ flowchart TD
 `domain`; only the edges from the lowest row are drawn. `version.ts` may be
 imported by `mcp` and `cli`. `ALLOWED` lists exactly these edges, so adding a
 new one means editing the table on purpose. Only `cli/layers.ts` imports
-`guard`. `cli` imports `provider` for the pure list of 1Password variables
-(`provider/onepassword/env.ts`) that hardening and configuration need. The
+`guard`. `cli` imports `provider` to build the enabled providers and the
+registry (`layers.ts`), for the registry's types in `commands/`, and for the
+pure list of 1Password variables (`provider/onepassword/env.ts`) that
+hardening and configuration need. The
 same test checks two closures that matter for security rather than
 structure:
 
 - Everything `src/cli/startup.ts` loads imports only `node:` and `bun:`
   builtins, so no Effect code runs before hardening (X6).
 - The browser bundles (`ui/local/main.ts`, `ui/mcp/main.ts`) take from
-  `domain/` only `guards.ts`, `limits.ts`, `patterns.ts` and `unicode.ts`, so
-  server policy tables (the X4 denylist) do not ship to the page.
+  `domain/` only `guards.ts`, `limits.ts`, `patterns.ts`, `storage.ts` and
+  `unicode.ts`, so server policy tables (the X4 denylist) do not ship to the
+  page.
 
 | Module | Owns | Public entry points |
 |---|---|---|
-| `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, numeric limits, tagged errors, secret metadata, Unicode checks. Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`isDeniedEnvVarName`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `limits.ts`, `errors.ts`, `unicode.ts` |
-| `provider` | The password-manager port and its implementations. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutContent`), `onepassword/OnePassword.ts` (`layer`), `InMemory.ts` (tests only, P4) |
+| `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, the store ids, labels and expiry policy, `SECRETS_PROVIDERS` parsing, numeric limits, tagged errors, secret metadata, Unicode checks. Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`isDeniedEnvVarName`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `storage.ts` (`PROVIDER_IDS`, `PROVIDER_LABELS`, `ExpiryPolicy`), `providerSettings.ts` (`parseProviderSettings`, `MIGRATION_TEXT`), `limits.ts`, `errors.ts`, `unicode.ts` |
+| `provider` | The store port, its implementations, and the registry over the enabled ones. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutContent`, `checkExpectation`), `Registry.ts` (`SecretRegistry`, `make`), `local/LocalStore.ts` (`make`, `makeWithIo`), `local/format.ts`, `onepassword/OnePassword.ts` (`make`), `InMemory.ts` (tests only, P4) |
 | `masking` | Streaming redaction of values in command output, and the output cap. | `Masker.ts` (`make`, `Masker`, `MaskStream`), `cap.ts` (`OutputCap`) |
 | `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
 | `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation. | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `linkPrompt.ts` (`renderLinkPrompt`, `LINK_APPROVAL`), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
 | `intake` | Intake sessions, their validation, and the localhost HTTP server. Knows nothing about the provider or the UI, only its ports. | `IntakeSessions.ts`, `IntakeServer.ts`, `http.ts` (`makeHandler`), `ports.ts` (`SecretSink`, `IntakePage`), `IntakeListener.ts` |
 | `ui` | The intake form (one Effect UI component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
-| `guard` | Mutual exclusion of provider calls and runs across all servers of one user, with the descendant sweep. A decorator over `SecretProvider` and `Runner`. | `Exclusive.ts` (`layer`, `makeGuard`) |
+| `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
 | `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts` |
 | `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `native.ts` |
-| `cli` | The boot sequence, configuration, layer wiring and the command line. The only place that knows the provider is 1Password and the platform is Bun. | `startup.ts`, `config.ts`, `layers.ts` (`serverLayer`), `main.ts` |
+| `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `commands/` |
 
 ### How the layers are composed
 
@@ -197,10 +214,13 @@ configuration.
 ```mermaid
 flowchart BT
   bun["BunServices<br/>(spawner, file system)"]
-  op["OnePassword.layer<br/>(vault)"]
+  local["LocalStore.make<br/>(store dir, uid, lifetime)"]
+  op["OnePassword.make<br/>(vault, link vaults)"]
   runner["Runner.layer"]
-  guard["Exclusive.layer<br/>userLock + clearDescendants"]
-  sink["sinkLayer<br/>SecretSink to guarded put"]
+  guard["Exclusive.makeGuards<br/>userLock + clearDescendants"]
+  registry["Registry.make<br/>SecretRegistry"]
+  sweep["sweepLayer<br/>registry.sweep every 10 min"]
+  sink["sinkLayer<br/>SecretSink to registry.put"]
   pageL["pageLayer<br/>IntakePage to renderLocalPage"]
   listen["intakeListenerBun<br/>Bun HTTP on 127.0.0.1:0"]
   sessions["IntakeSessions.layer"]
@@ -209,15 +229,19 @@ flowchart BT
   mcp["McpServerLive.layerStdio<br/>4 tools + 1 resource"]
   stdio["layerProtocolStdio<br/>(private fd for stdout)"]
 
+  local --> guard
   bun --> op
   bun --> runner
   op --> guard
   runner --> guard
-  guard --> sink
+  guard --> registry
+  registry --> sink
+  registry --> sweep
   sink --> sessions
   sessions --> iserver
   pageL --> iserver
   listen --> iserver
+  registry --> mcp
   guard --> mcp
   iserver --> mcp
   sessions --> mcp
@@ -225,11 +249,17 @@ flowchart BT
   stdio --> mcp
 ```
 
-The point of the wiring is that **one guarded provider** serves the tools and
-intake's sink alike, so storing a typed secret takes the same lock as every
-`op` call and run (X6). The guard is a decorator: the guarded `SecretProvider`
-and `Runner` keep the exact interfaces and error types of the undecorated
-ones, and the guard's refusals subclass errors callers already handle
+`guarded(settings)` builds only the providers `SECRETS_PROVIDERS` enables
+(`enabledProviders`, in that order: with 1Password off, `OnePassword.make`
+never runs and `op` is never started), wraps each one and the runner with
+one guard instance, and puts the registry over the guarded providers. The
+point of the wiring is that **one guard** serves the tools, intake's sink,
+the sweep and the store commands alike, so storing a typed secret, deleting
+an expired entry and every `op` call take the same lock as every run (X6).
+Nothing outside `cli/layers.ts` sees a provider: consumers get only the
+`SecretRegistry`. The guard is a decorator: each guarded provider and the
+`Runner` keep the exact interfaces and error types of the undecorated ones,
+and the guard's refusals subclass errors callers already handle
 (`ProviderGuardRefused extends ProviderUnavailable`, `RunGuardRefused extends
 SpawnFailed`).
 
@@ -253,9 +283,15 @@ SpawnFailed`).
   written to `op`'s stdin, a masker pattern build. Printing, logging or
   serializing a `Redacted` shows a placeholder, not the value (S6).
 - **Metadata only before approval.** Existence checks and listings use
-  `op item list`, which returns no field values. The only value-returning
-  call, `op item get --reveal`, happens after approval and only for the
-  references in the approved request (S8, C2).
+  `op item list`, which returns no field values, and the local store reads
+  only each entry's fixed prefix and header, which hold no value. The only
+  value-returning calls, `op item get --reveal` and reading a local entry's
+  values section, happen after approval and only for the references in the
+  approved request (S8, C2).
+- **Where and for how long is the user's choice** (I11). No tool argument
+  names a store or a lifetime. The intake form offers the enabled stores and,
+  for the local store, a lifetime; the server accepts only what the session
+  offered. See [6.8](#68-choosing-the-store-and-the-lifetime).
 - **Ports keep intake independent.** `src/intake` does not import the
   provider or the UI. It declares `SecretSink` (store a secret),
   `IntakePage` (render the page) and `IntakeListener` (bind a loopback HTTP
@@ -267,7 +303,9 @@ SpawnFailed`).
 - **Process hardening, because children are the same user.** An approved
   command runs as the user and may have been written by the agent. Without
   hardening it could read the server's original environment block (holding
-  the 1Password token), its memory, or its stdio. The server scrubs the
+  the 1Password token), its memory, or its stdio. (It can read the local
+  store's files; nothing in the process can stop that, which is why the
+  prompt says so.) The server scrubs the
   token from its environment block, makes itself non-dumpable, becomes a
   child subreaper, and never lets a provider call overlap a run (X6). See
   [3](#3-process-lifecycle) and [4.3](#43-the-exclusive-guard).
@@ -294,14 +332,16 @@ flowchart TD
   mcpq -- "no" --> harden["harden: scrub OP_*,<br/>non-dumpable, subreaper"]
   harden --> refuse{"mustRefuse?"}
   refuse -- "yes" --> x78b["exit 78"]
-  refuse -- "no" --> mcpq2{"mcp?"}
+  refuse -- "no" --> mcpq2{"mcp, add,<br/>list or remove?"}
   mcpq2 -- "yes" --> lock{"per-user lock<br/>opened?"}
   lock -- "no" --> x78c["exit 78"]
   lock -- "yes" --> main
   mcpq2 -- "no" --> main["main.ts"]
   main --> pass{"config valid?"}
   pass -- "no" --> x78d["exit 78"]
-  pass -- "yes" --> serve(["serve MCP"])
+  pass -- "yes" --> which{"command?"}
+  which -- "mcp" --> serve(["serve MCP"])
+  which -- "add, list, remove" --> cmd(["store command"])
 ```
 
 Step by step (`src/cli/startup.ts`):
@@ -343,7 +383,10 @@ Step by step (`src/cli/startup.ts`):
      made non-dumpable or a subreaper. A missing protection that exposes
      nothing is only a warning on stderr.
 4. **Per-user lock** (`process/userLock.ts`, `initUserLock`; X6). For `mcp`
-   only. The anchor is a *directory* (not a file in it, which a same-user
+   and for `add`, `list` and `remove` (matched as literal tokens, like
+   `mcp`; over-matching only opens the lock). The local store lives inside
+   the same directory (T1), so the commands and every server of the user
+   share one lock and one store. The anchor is a *directory* (not a file in it, which a same-user
    process could delete or replace): `$XDG_RUNTIME_DIR` or `/run/user/<uid>`
    when it is a real 0700 directory owned by the user, else a 0700 directory
    created under the home directory taken from the user database (not
@@ -355,9 +398,15 @@ Step by step (`src/cli/startup.ts`):
 Then `src/cli/main.ts` runs: it parses the command line (`effect/cli`), reads
 the configuration (`cli/config.ts`), builds the layer graph and launches it.
 If the stdout guard is not in place it refuses (`StdoutNotGuarded`, exit 78).
-An invalid `SECRETS_PASS_ENV` refuses with `InvalidPassEnv` (exit 78). An
-invalid `SECRETS_VAULT` name fails the 1Password layer's construction
-(`VAULT_NAME_PATTERN` in `OnePassword.ts`).
+An invalid `SECRETS_PASS_ENV` refuses with `InvalidPassEnv`, an invalid
+`SECRETS_LINK_VAULTS` with `InvalidLinkVaults`, an invalid store choice
+(including the v0.1.0 migration case, [3.3](#33-configuration)) with
+`InvalidProviders`, all exit 78. An invalid `SECRETS_VAULT` name fails the
+1Password provider's construction (`VAULT_NAME_PATTERN` in
+`OnePassword.ts`). The start-up log names the enabled stores, the default
+store and, only with 1Password on, the vault. The local store's directory is
+not checked at start but before every store operation (T1,
+[7.3](#73-the-local-store)).
 
 Why hardening comes before everything else: once Effect, the MCP transport
 or any dependency has run, a bug or a planted module could already have
@@ -394,7 +443,11 @@ or `package.json` from its working directory (see [10](#10-build-and-release)).
 
 | Variable | Default | Resolution |
 |---|---|---|
-| `SECRETS_VAULT` | `Agents` | The only vault (P1). Checked against `VAULT_NAME_PATTERN` before it goes into `op`'s argv. |
+| `SECRETS_PROVIDERS` | `local` | `parseProviderSettings` (`domain/providerSettings.ts`): a comma list of `local` and `onepassword`, exact ids, ASCII whitespace around entries ignored; an empty, unknown or repeated entry refuses to start. Unset (or empty) means `local`, unless a 1Password setting or credential is present: then the migration refusal below. |
+| `SECRETS_DEFAULT_PROVIDER` | `local` if enabled, else the only store | Which store the form preselects. Must be enabled, or refuses. |
+| `SECRETS_LOCAL_TTL_SECONDS` | 86400 | The local store's default lifetime (`ServerSettings.localTtl.defaultSeconds`), clamped to 60..604800. The bounds are fixed. |
+| `SECRETS_VAULT` | `Agents` (with 1Password on) | The only vault (P1). Checked against `VAULT_NAME_PATTERN` before it goes into `op`'s argv. Set while 1Password is off: refuses. `ServerSettings.vault` is `undefined` with 1Password off. |
+| `SECRETS_LINK_VAULTS` | empty | `parseLinkVaults` (L4). Set while 1Password is off: refuses. |
 | `SECRETS_APPROVAL_TIMEOUT_SECONDS` | 600 | Clamped to 1..3600. |
 | `SECRETS_INTAKE_TTL_SECONDS` | 600 | Clamped to 1..1800. |
 | `SECRETS_INTAKE_WAIT_SECONDS` | 45 | Clamped to 0..50. |
@@ -402,9 +455,21 @@ or `package.json` from its working directory (see [10](#10-build-and-release)).
 
 Durations are clamped rather than refused because each only changes how long
 something waits, and the bounds keep it inside what the invariants state.
-`SECRETS_PASS_ENV` is refused instead, because a silently dropped name would
-change what commands receive without the user noticing. There is deliberately
-no setting that selects the provider (P4).
+`SECRETS_PASS_ENV`, `SECRETS_LINK_VAULTS` and the store choice are refused
+instead (exit 78, fixed text that names an entry by position and never
+quotes it), because a silently dropped value would change what commands
+receive or which store is used without the user noticing.
+
+**The store choice** (P4, P6). Only the two shipped ids can be selected; the
+in-memory provider has no id of its own. **Migration:** v0.1.0 always used
+1Password. When `SECRETS_PROVIDERS` is unset and `SECRETS_VAULT`,
+`SECRETS_LINK_VAULTS` or a 1Password credential variable (`OP_CREDENTIAL_ENV`)
+is set, `resolveSettings` refuses with `MIGRATION_TEXT` rather than switch
+the user to the local store, where their 1Password secrets would silently
+vanish from the listing. A desktop-app user who set nothing cannot be told
+apart and gets the local store. X3 is not affected: `OP_*` stays reserved
+for children whether or not 1Password is enabled. The store location is not
+configurable.
 
 ### 3.4 Shutdown and signals
 
@@ -434,6 +499,52 @@ Signals deliberately not handled are listed at `SHUTDOWN_SIGNALS` in
 `SIGPWR` and `SIGSYS` (visible in `SigCgt` of `/proc/<pid>/status`), so the
 server must never register for them.
 
+### 3.5 The store commands
+
+`secrets add`, `list` and `remove` (`src/cli/commands/`, T9) work on the
+local store from the user's own terminal. They go through the same boot
+sequence as the server (refused runtime variables, hardening, the per-user
+lock; stdout is not taken over) and the same `resolveSettings`, read from
+the terminal's environment, with the same exit-78 refusals; then they need
+the local store enabled. They reach the stores only through `guarded(settings)`
+(`commands/shared.ts`, `withRegistry`), so every store call waits for any
+running command or store call of every `secrets` server of the user (X6);
+the lock is held per store call, never while the user types. Without the
+lock they refuse (exit 78), never falling back to an in-process lock.
+
+| Command | What it does |
+|---|---|
+| `secrets add NAME [--field F]... [--ttl Nm\|Nh\|Nd]` | Checks the name across every enabled store (P5: one another store holds, ignoring ASCII case, is refused; a local one is replaced only after a confirmation whose default is No). Then, per field, asks whether it is secret (default yes, S5) and reads the value at `hiddenPrompt.ts`'s prompt; stores into the local store with the lifetime (`--ttl`, `^[1-9][0-9]{0,4}[mhd]$` within 60 s..7 days, default `SECRETS_LOCAL_TTL_SECONDS`); prints the name, the fields and until when. |
+| `secrets list` | Every secret of every enabled store (1Password too, with the same `op item list`): name, store, expiry, fields (secret or not, or a link); unusable local entries and names two stores hold are marked. No terminal needed. |
+| `secrets remove NAME` | Over a registry of the local store alone (it never calls `op`): deletes a live or unusable entry after a confirmation whose default is No. |
+
+What keeps values out of everything but the store:
+
+- **Terminal only.** `add` and `remove` refuse (exit 64) unless stdin and
+  stdout are both terminals, before anything is asked. Values never travel
+  through argv, the environment, a pipe or shell history. This is not a
+  barrier: `script` fakes a terminal, and a same-user shell can write the
+  store's files directly.
+- **The hidden prompt** writes its line once and then nothing until Enter,
+  whatever is typed, so the terminal's output does not depend on the value
+  (`effect/cli`'s `Prompt.Hidden` redraws per key, which reveals the
+  length). Raw mode without echo, restored on every exit path, also on
+  SIGHUP (`startup.ts`). Input with a control character (an arrow key, a
+  pasted tab or line break) marks the value invalid rather than being
+  dropped; a refused value is cleared and its fixed message shown.
+- **No quoting of arguments.** `effect/cli` quotes an unexpected argument in
+  its error (`secrets add NAME <value>` would print the value). For the
+  store commands `commands/usage.ts` shows the help and fixed text per kind
+  of problem instead, then exits 64.
+- **Fixed-text failures.** Every failure prints `secrets: <fixed text>` on
+  stderr (`runCommand`); a defect prints `internal error; nothing was
+  changed` and exits 70, never its message.
+
+Exit codes: 0; 1 a store error, the lock busy after 60 s, a declined
+confirmation, a name another store holds; 64 bad arguments or no terminal;
+78 settings, local store not enabled, no lock; 130 cancelled at a prompt;
+70 a defect.
+
 ## 4. `run`, step by step
 
 The handler is `makeRunHandler` in `src/mcp/run.ts`. Each step either hands
@@ -446,8 +557,8 @@ sequenceDiagram
   participant A as Agent
   participant H as run tool
   participant U as User
-  participant G as Guard
-  participant P as op
+  participant G as Registry and guard
+  participant P as Stores
   participant R as Runner
   participant C as Command
 
@@ -455,18 +566,18 @@ sequenceDiagram
   H->>H: check request
   H->>H: stat cwd
   H->>G: list
-  G->>P: op item list
-  P-->>G: metadata only, link tags
-  G-->>H: names, link states
-  Note over H: missing secret or unusable link: refused, no prompt
-  H->>H: freeze with links, render prompt
+  G->>P: each store: op item list, entry headers
+  P-->>G: metadata only
+  G-->>H: names, store, link, revision, expiry
+  Note over H: missing, ambiguous, unusable, expired or bad link: refused, no prompt
+  H->>H: freeze with store and revision, render prompt
   Note over H: C3, C4
   H->>U: approval form
   Note over U: C1: approve true
   U-->>H: accept
   loop each reference
-    H->>G: resolve(ref, frozen link)
-    G->>P: op item get --reveal
+    H->>G: resolve(ref, frozen store, link, revision)
+    G->>P: that store only: op item get or entry file
     P-->>G: value
     G-->>H: Redacted value
   end
@@ -500,22 +611,34 @@ sequenceDiagram
    asked to approve a run that cannot start. The runner checks again at spawn
    time (`checkCwdAtSpawn`), because the directory can disappear while the
    prompt is open.
-3. **List** (`listBindings`). One metadata-only `provider.list` (S8, C2);
-   every referenced secret name must be listed, and for each bound field it
-   records whether it is a link and the reference it reads. A missing secret,
-   or a bound field listed as an invalid link (L3, L4), refuses the run here,
-   before anyone is asked. Skipped when the request binds no secret.
-4. **Freeze** (`freezeRunRequest`). Adds each bound field's link state,
-   renders the prompt from the frozen values (each link shown with its
-   reference, C3), refuses a prompt longer than `MAX_PROMPT_CHARS` (8000),
-   and returns one `Object.freeze`d object holding the values and the prompt
-   text (C4).
+3. **List** (`listBindings`). One metadata-only `secrets.list` of the
+   registry, over every enabled store (S8, C2); every referenced secret name
+   must be listed (an expired local entry is not), and for each bound field
+   it records a `BindingState`: the store that holds it, whether it is a link
+   and the reference it reads, and for a local entry its revision and
+   expiry. Refused here, before anyone is asked: a missing secret; a name two
+   stores hold, ignoring ASCII case (P5); an unusable local entry (T2, T7); a
+   bound field listed as an invalid link (L3, L4); a listing whose store,
+   expiry or revision does not fit the store (a local entry without a
+   revision, say); an entry that expired between the listing and now (T4).
+   Skipped when the request binds no secret.
+4. **Freeze** (`freezeRunRequest`). Adds each bound field's state, renders
+   the prompt from the frozen values (each secret with its store, a local one
+   with its expiry and time left, each link with its reference, and, while
+   the local store is enabled, the sentence that the command can read every
+   local secret; C3), refuses a prompt longer than `MAX_PROMPT_CHARS` (8000)
+   and a secret already expired at `now`, and returns one `Object.freeze`d
+   object holding the values and the prompt text (C4).
 5. **Approval** (`Approval.ask`, C1, C5). See [4.2](#42-the-approval-prompt).
 6. **Resolve.** Each distinct reference is resolved once, through the guard,
-   only now (C2), passing the link state the prompt showed: a different one
-   ends the call (`SecretChanged`, C4), and a link that cannot be followed
-   ends it with the link's fixed text (L4). A value that is not a string, or
-   that contains NUL or an unpaired surrogate, ends the call (S9).
+   only now (C2), from the store frozen with the request only (the registry
+   never consults the other store, so a same-named secret saved there after
+   the prompt cannot take its place), passing the link state and revision
+   the prompt showed: a different one ends the call (`SecretChanged`, C4), an
+   entry that expired since ends it with `SecretExpired` ("ask the user to
+   store it again"), and a link that cannot be followed ends it with the
+   link's fixed text (L4). A value that is not a string, or that contains NUL
+   or an unpaired surrogate, ends the call (S9).
 7. **Execute.** `Runner.run` through the guard. See [4.4](#44-the-runner).
 8. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
    masked `stdout`/`stderr`, the bindings with whether each was masked, and
@@ -536,13 +659,13 @@ flowchart TD
   f -- "yes" --> d{"cwd ok?"}
   d -- "no" --> e2["cwd error"]
   d -- "yes" --> l{"secrets listed?"}
-  l -- "no" --> e3["not found, unusable link,<br/>provider error, busy"]
+  l -- "no" --> e3["not found, ambiguous, unusable,<br/>expired, invalid link,<br/>store error, busy"]
   l -- "yes" --> fr{"prompt fits?"}
-  fr -- "no" --> e4["InvalidRunInput"]
+  fr -- "no" --> e4["InvalidRunInput:<br/>too long, expired"]
   fr -- "yes" --> a{"approved?"}
   a -- "no" --> e5["not approved:<br/>reason"]
   a -- "yes" --> r{"values ok?"}
-  r -- "no" --> e6["not found, ambiguous, changed,<br/>link failed, NUL or surrogate"]
+  r -- "no" --> e6["not found, ambiguous, changed,<br/>expired, unusable, link failed,<br/>NUL or surrogate"]
   r -- "yes" --> g{"lock and sweep?"}
   g -- "no" --> e7["busy or stuck"]
   g -- "yes" --> m{"maskable?"}
@@ -556,10 +679,10 @@ flowchart TD
 |---|---|
 | valid? | `checkRunRequest` refuses a field. |
 | cwd ok? | The working directory does not exist or is not a directory. |
-| secrets listed? | A referenced secret is not in the listing, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), or the listing failed (provider unavailable, lock busy, sweep stuck). |
-| prompt fits? | `freezeRunRequest` refuses: the prompt, links included, would exceed 8000 characters. |
+| secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
+| prompt fits? | `freezeRunRequest` refuses: the prompt, links included, would exceed 8000 characters, or a bound secret has expired by the time it is frozen. |
 | approved? | The client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
-| values ok? | Resolving fails (not found, field not found, ambiguous, unavailable), a link differs from what the prompt showed (`SecretChanged`) or cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
+| values ok? | Resolving fails (not found, field not found, ambiguous, unusable, unavailable), a link or a local revision differs from what the prompt showed (`SecretChanged`), the entry expired while the prompt was open (`SecretExpired`), a link cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
 | lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
 | maskable? | A sensitive value is under 8 code points, a value is too large, or it collides with the mask token. |
 | spawned? | Command not found, permission denied, the cwd vanished, or another spawn failure. |
@@ -598,7 +721,17 @@ construction is what makes it hard to forge from inside a request:
 - **The environment is stated** (X7): "a minimal environment" with the
   default variables listed (`MINIMAL_ENV_TEXT`), and any `SECRETS_PASS_ENV`
   names that will pass through, with the warning that they are not masked.
-- **No value, ever.** Only names and references.
+- **Where each secret comes from.** Each binding line names the store
+  (`from local store, expires 2026-12-08 14:05 UTC (in 23 h 59 min)` or
+  `from 1Password "Agents"`). Times are UTC, rounded down to the minute,
+  built from the listed number (never from text a store wrote); the time
+  left is relative to when the prompt was rendered. The vault is the user's
+  configuration, quoted anyway.
+- **The local store's limit is stated.** While the local store is enabled,
+  every prompt, also one that binds no secret, carries `LOCAL_STORE_TEXT`
+  before the fence: the command, like any program running as the user, can
+  read every secret in the local store, not only the ones listed.
+- **No value, ever.** Only names, references, store labels and times.
 
 `SECRETS_PASS_ENV` names appear in the prose, not in the fence. They are the
 user's own validated names (`[A-Za-z0-9_]`); one with a leading `_` may render
@@ -620,7 +753,10 @@ nothing is sent), `declined`, `cancelled`, `not-confirmed` (`approve: false`),
 uses the raw reverse client rather than `McpServer.elicit`, which would turn a
 content mismatch into a `SchemaError` that quotes the reply (I8). The same
 `Approval` service, with a different checkbox label (`OVERWRITE_APPROVAL`),
-asks before an intake form may replace an existing secret (I6).
+asks before an intake form may replace an existing secret (I6); that prompt
+(`renderOverwritePrompt`) names the store under `STORE`, with the current
+expiry for a local entry, and says whether the old version is kept (1Password's
+history) or not (the local store).
 
 ### 4.3 The exclusive guard
 
@@ -629,7 +765,14 @@ children (both `op` and approved commands) are readable by any other process
 of the same user. While `op` runs, its environment holds the provider token
 and its memory the values it returns; while a command runs, its environment
 holds that run's secrets. If two of these overlapped, one approved command
-could read the other's. `makeGuard` in `src/guard/Exclusive.ts` prevents that:
+could read the other's. `makeGuard` in `src/guard/Exclusive.ts` prevents that.
+`makeGuards` returns one guard instance and two decorators, `provider(p)`
+and `runner(r)`: every provider (its `list`, `exists`, `resolve`, `put`,
+`remove` and `sweep`) and the runner are wrapped with the same semaphore and
+the same `flock`, so a local-store write, an `op` call and a run never
+overlap, and neither do the store commands of [3.5](#35-the-store-commands).
+For the local store the lock is also what orders writers: the store itself
+does not lock.
 
 1. Take an in-process semaphore (orders fibers of this server), then poll the
    per-user `flock` every 50 ms (orders all `secrets mcp` servers of the user,
@@ -818,18 +961,24 @@ forms, chosen from the client's declared capabilities (`channelFor` in
 - **`url`** otherwise, when the client declares URL-mode elicitation: a link
   to a page served by `secrets` on `127.0.0.1`.
 - **`none`**: no session is created and no provider call is made; the tool
-  returns fixed instructions for adding the item in 1Password by hand.
+  returns fixed instructions for adding the secret by hand in each enabled
+  store, the default first: `secrets add NAME [--field F]...` in a terminal
+  for the local store, an item in the configured vault for 1Password.
 
 Form-mode elicitation is never used to collect a value (I8); it is used only
 for the yes/no approvals: the overwrite approval and the link approval.
 
+**Where it goes** (I11). The user chooses the store and, for the local
+store, the lifetime in the form; see [6.8](#68-choosing-the-store-and-the-lifetime).
+
 **Links.** Instead of typing a value, the user can link a field to a field of
-an item that already exists in their password manager (1Password: a secret
-reference, `op://vault/item/field`), in a vault their configuration allows
-(`SECRETS_LINK_VAULTS`, L4). The form offers this only when the provider has
-a reference syntax and the client can show the link approval (form-mode
-elicitation); the user must choose "link" for a field whose text starts with
-the provider's prefix (L2). A submit that carries a link stores nothing: the
+an item that already exists in 1Password (a secret reference,
+`op://vault/item/field`), in a vault their configuration allows
+(`SECRETS_LINK_VAULTS`, L4). Only 1Password has a reference syntax; the local
+store has none, so a link is never stored there. The form offers linking
+only while the selected store has a syntax and the client can show the link
+approval (form-mode elicitation); the user must choose "link" for a field
+whose text starts with the store's prefix (L2). A submit that carries a link stores nothing: the
 session moves to `confirming`, the token is spent, and the user is asked a
 **link approval** (L1). The approval is always asked inside a tool call the
 client has in flight, never unprompted: the App's `secret_submit` call
@@ -857,19 +1006,26 @@ stored and resolved is in [7.2](#72-how-1password-maps-onto-it).
      the App's own `secret_submit` call, so another `secret_request` can
      neither take nor cancel it.
 3. The pending cap: at most 8 sessions (`MAX_PENDING_INTAKES`, I1).
-4. `checkOverwrite` (I6): a metadata-only `provider.exists`. If the secret
-   exists, a metadata-only `provider.list` names the item's other known fields
-   (`removedFields`), and the user is asked through the form-mode approval
-   whether the form may replace the item (`renderOverwritePrompt`). Any answer
-   but an explicit yes ends the call with the secret untouched.
+4. `checkOverwrite` (I6): a metadata-only `secrets.find` across every
+   store. A name two stores hold is refused here (P5). If the secret exists,
+   its listed fields name the item's other known fields (`removedFields`),
+   and the user is asked through the form-mode approval whether the form may
+   replace it (`renderOverwritePrompt`, naming the store, and for a local
+   entry its current expiry). Any answer but an explicit yes ends the call
+   with the secret untouched.
 5. `createSession` (`IntakeSessions.create`), with `overwrite` only if
-   approved, and `linkApproval` only if the client declared form elicitation
-   (the session then offers linking if the provider has a syntax).
+   approved, the storage offer (every enabled store, or for an overwrite
+   only the store that holds the secret, so an overwrite never moves it),
+   and `linkApproval` only if the client declared form elicitation (the
+   session then offers linking for a store that has a syntax).
 6. Present the session: `presentApp` or `presentUrl` (below).
 
 The result's `status` is one of `stored`, `pending`, `declined`, `cancelled`,
 `expired`, `exists` or `failed`, with the name and field names and, while
-pending, `expiresAt`. After a link approval, `declined` means the user did not
+pending, `expiresAt` (the form's expiry). A `stored` result also carries
+`provider` and, for the local store, `storedUntil`, and its text tells the
+agent that after that time the secret is deleted and the user has to store
+it again. After a link approval, `declined` means the user did not
 approve it and `failed` means they did but the store failed (a link's target
 could not be checked); neither stores anything, and no result names a
 reference (I2, L3). A refused overwrite (step 4) is a non-error result that creates
@@ -889,7 +1045,7 @@ sequenceDiagram
   participant H as MCP host
   participant F as App iframe (form)
   participant S as secrets mcp
-  participant P as 1Password (op)
+  participant P as Chosen store
 
   M->>H: secret_request(name, fields)
   H->>S: secret_request
@@ -904,18 +1060,18 @@ sequenceDiagram
   H-->>F: result (origin pinned)
   H->>F: tool-result with _meta
   F->>F: mount form
-  Note over F: user types
-  F->>H: secret_submit(token, fields)
+  Note over F: user types, picks<br/>store and lifetime
+  F->>H: secret_submit(token, fields, storage)
   H->>S: secret_submit
-  S->>S: validate (S5, S9, L2, L3)
-  opt a field is a link (L1)
+  S->>S: validate (S5, S9, L2, L3, I11)
+  opt a field is a link (L1, 1Password only)
     S->>S: confirming, token spent
     S->>H: link approval (form)
     Note over H: the user reads<br/>each reference
     H-->>S: approve
     S->>P: op item list (link vault)
   end
-  S->>P: op item create (stdin)
+  S->>P: put: entry file, or op item create (stdin)
   P-->>S: ok
   S-->>H: stored
   H-->>F: stored
@@ -934,10 +1090,13 @@ sequenceDiagram
   enforce visibility. Its arguments are parsed by hand (`parseSubmitArgs`);
   every malformed shape gets one fixed answer, and unknown, used, expired,
   cancelled and confirming tokens are indistinguishable (I5). Its
-  `structuredContent` is `{status: "stored" | "declined" | "failed" |
-  "cancelled"}`, `{error: "invalid", fields}` or `{error: "gone" | "exists" |
+  arguments are exactly `{token, fields, storage}` or `{token, cancel:
+  true}`. Its `structuredContent` is `{status: "stored", provider,
+  storedUntil?}`, `{status: "declined" | "failed" | "cancelled"}`,
+  `{error: "invalid", fields}` or `{error: "gone" | "exists" |
   "unavailable"}`: the localhost answers without a proof, since the App talks
-  through the host, not HTTP. The form shows anything else, and any transport
+  through the host, not HTTP. A storage choice the session did not offer is
+  `{error: "invalid", fields: {}}` and keeps the session. The form shows anything else, and any transport
   error, as sent but not confirmed.
 - **A submit with a link** (L1) is answered from the same call: the server
   validates it, moves the session to `confirming` (the token is spent), asks
@@ -973,7 +1132,7 @@ sequenceDiagram
   participant C as MCP client
   participant S as secrets mcp
   participant B as Browser tab
-  participant P as 1Password (op)
+  participant P as Chosen store
 
   M->>C: secret_request
   C->>S: secret_request
@@ -988,8 +1147,8 @@ sequenceDiagram
   B->>S: POST hello (c1)
   S-->>B: ready + proof
   B->>B: verify proof
-  B->>S: POST submit (c2, fields)
-  S->>P: op item create (stdin)
+  B->>S: POST submit (c2, fields, storage)
+  S->>P: put: entry file, or op item create
   P-->>S: ok
   S-->>B: stored + proof
   S-->>C: stored (within wait)
@@ -1135,8 +1294,15 @@ Who moves a session:
 - **Indistinguishable endings.** An ended session is removed from the index
   at once, so an unknown, expired, used or cancelled token takes the same path
   (a hash-indexed miss) and gets the same answer (I5).
-- **Validation** (`src/intake/validate.ts`, `validateSubmission`). The
-  submitted keys must equal the session's fields; each entry is exactly
+- **Validation** (`src/intake/validate.ts`, `validateSubmission`,
+  `checkStorage`). The storage choice must be exactly `{provider}` for a
+  store that does not expire or `{provider, ttlSeconds}` for one that does,
+  naming a store the session offered, with a whole number of seconds within
+  that store's policy (any value in range, not only the form's presets);
+  anything else is `invalid` with no field named, stores nothing and keeps
+  the session (I11, I1). On localhost that is HTTP 400
+  `{"error":"invalid","fields":{},"proof"}`. The submitted keys must equal
+  the session's fields; each entry is exactly
   `{ value: string, sensitive: boolean }` or exactly `{ reference: string }`
   (L2: never a mix, and a link is never inferred from a value); a value is
   non-empty, at most 16384 code units, without NUL or unpaired surrogate
@@ -1147,13 +1313,19 @@ Who moves a session:
   field name (`required`, `too_long`, `invalid_characters`, `too_short`,
   `unexpected`, `invalid_reference`, `link_not_allowed`); a key that is not
   even a valid field name is never echoed.
-- **Store.** The sink is `sinkLayer` in `cli/layers.ts`: the guarded
-  `SecretProvider.put`, so the store takes the per-user lock only once the
-  user has submitted (or approved the link), never while they type or decide.
-  It exposes the provider's reference syntax (`references`) and passes links
-  to `put`. `SecretAlreadyExists` becomes `exists`; `LinkFailed` becomes
-  `LinkTargetFailed`; every other failure becomes `unavailable` (before the
-  token is spent) or `failed` (after it). Causes are never logged.
+- **Store.** The sink is `sinkLayer` in `cli/layers.ts`:
+  `SecretRegistry.put(provider, ...)` into the store the user chose, with the
+  chosen lifetime for the local store, through the guard, so the store takes
+  the per-user lock only once the user has submitted (or approved the link),
+  never while they type or decide. The registry refuses a name the other
+  store holds, ignoring ASCII case (P5), and fails closed if the other store
+  cannot be listed. The sink exposes the enabled stores (`providers`,
+  `defaultProvider`), each store's reference syntax (`referencesFor`) and
+  passes links to `put`. `SecretAlreadyExists` becomes `exists`;
+  `LinkFailed` becomes `LinkTargetFailed`; every other failure becomes
+  `unavailable` (before the token is spent) or `failed` (after it). Causes
+  are never logged. The localhost `stored` reply stays exactly `{status,
+  proof}`; the store and lifetime go only to the tool result.
 
 **Listener lifetime** (`src/intake/IntakeServer.ts`, I7). The localhost
 server starts on the first `urlFor` and stays bound until the latest expiry
@@ -1280,7 +1452,8 @@ switch to their password manager to copy a value. Every field starts as
 username. Agent-written text (name, field names, reason) is rendered only as
 text, with control and bidi characters replaced by U+FFFD (`src/ui/form/text.ts`).
 For an overwrite, the form repeats that the whole item is replaced and lists
-the fields known to be removed.
+the fields known to be removed. The store and lifetime pickers are described
+in [6.8](#68-choosing-the-store-and-the-lifetime).
 
 **The build step.** `scripts/build-ui.ts` bundles the two entries with
 `Bun.build` (browser target, `production` conditions, IIFE, minified),
@@ -1299,6 +1472,57 @@ package script that needs the documents runs `build:ui` first. The build's
 string checks are a cheap first line; the guarantee is the browser tests'
 runtime guards (I9).
 
+### 6.8 Choosing the store and the lifetime
+
+Where a typed secret is kept, and for how long, is the user's choice (I11).
+No `secret_request` argument names a store or a lifetime (`parseRequestArgs`
+refuses `provider`, `ttl` and every other unknown key), and nothing in the
+agent's text preselects one.
+
+```mermaid
+flowchart TD
+  req(["secret_request(name, fields, reason)"]) --> exists{"name held<br/>by a store?"}
+  exists -- "by both" --> amb["refused: ambiguous (P5)"]
+  exists -- "no" --> all["offer: every enabled store,<br/>configured default selected"]
+  exists -- "by one" --> ow{"overwrite<br/>approved? (I6)"}
+  ow -- "no" --> kept["secret untouched"]
+  ow -- "yes" --> pin["offer: only that store"]
+  all --> form["form: the user types values,<br/>picks a store and,<br/>for the local store, a lifetime"]
+  pin --> form
+  form --> submit["submit: fields + storage"]
+  submit --> chk{"offered store?<br/>lifetime whole seconds<br/>within its policy?"}
+  chk -- "no" --> inv["invalid: nothing stored,<br/>session stays open (I1)"]
+  inv --> form
+  chk -- "yes" --> put{"registry.put:<br/>other store holds<br/>the name?"}
+  put -- "yes" --> ex["exists: nothing stored"]
+  put -- "no, local" --> lf["entry file,<br/>expires at now + lifetime"]
+  put -- "no, 1Password" --> op["op item create<br/>or edit, on stdin"]
+```
+
+- **The offer** (`StorageOffer`, `src/intake/ports.ts`) is fixed when the
+  session is created (`sessionStorageFor`, `src/intake/sessionRequest.ts`)
+  from the sink's enabled stores: one or two entries with distinct ids, each
+  with its label, its location (1Password's vault), its expiry policy (the
+  local store only) and whether it takes links, plus the default store. For
+  an overwrite it holds only the store that has the secret.
+- **The form** (`src/ui/form/storage.ts`, `view.ts`) shows the store picker
+  only when two stores are offered, and the lifetime picker only while the
+  selected store expires: the presets (1 hour, 24 hours, 7 days,
+  `LOCAL_TTL_PRESETS_SECONDS`) within the policy, plus the configured
+  default, which is selected (`lifetimeChoices`). There is no free-form
+  duration. Each store has a fixed sentence (`src/ui/form/text.ts`): the
+  local store is "Kept on this computer for up to 24 hours. Any program
+  running as you can read it, including every command you approve and an AI
+  agent with its own shell.", plus "For a credential that would do real harm
+  if leaked, choose 1Password." when 1Password is offered too; 1Password is
+  "Kept in 1Password, in the vault ... until you delete it." The form names
+  stores by fixed text per id, never by the offer's label, and refuses a
+  session whose expiry policy is outside T4's bounds.
+- **The submit** carries `storage: {provider}` or `{provider, ttlSeconds}`;
+  the server checks it against the session's offer (`checkStorage`,
+  [6.4](#64-the-session-state-machine)) and the sink stores into that store
+  ([6.4](#64-the-session-state-machine), Store).
+
 ## 7. The provider abstraction
 
 ### 7.1 The interface
@@ -1307,24 +1531,60 @@ runtime guards (I9).
 
 | Member | Contract |
 |---|---|
-| `list` | Metadata only, sorted by name: names, fields with a sensitivity hint (may be empty), last change. Makes no call that returns a value (S8). |
-| `exists(name)` | Metadata only (S8). |
-| `resolve(ref, { link })` | The value of one field, `Redacted`, and whether it is sensitive. The only value-returning operation; called only after approval (C2). `link` is what the prompt showed for the field (its reference, or `null`); a difference fails with `SecretChanged` before anything is read (C4). A linked field reads exactly one field of the item it links to and is always sensitive (L4, S5). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`. |
-| `put(name, fields, { overwrite, links? })` | Store; values reach the backend over stdin, never argv (S6). Without `overwrite`, an existing name fails with `SecretAlreadyExists` (I6). `links` stores fields as links (L1); each target is checked with metadata-only calls first (S8), failing with `LinkFailed`. |
-| `references` | The provider's reference syntax for links (`{ label, prefix, example, parse }`), or `undefined` when linking is off. `parse` trims, applies the strict grammar and the allowlist, and never quotes its input (L3, L4). Intake parses every submitted reference with it. |
+| `info` | Constant, no backend call: `id` (`local` or `onepassword`), the fixed `label`, `location` (1Password's vault; `undefined` for the local store), `expiry` (the `ExpiryPolicy` of a store whose entries expire, else `undefined`) and `removable`. |
+| `list` | Metadata only, sorted by name: names, fields with a sensitivity hint (may be empty), last change; with `info.expiry`, also `expiresAt` and `revision` per entry, an entry that failed its checks as `unusable` with no fields, and no expired entry. Makes no call that returns a value (S8). |
+| `exists(name)` | Metadata only (S8). An expired entry does not exist. |
+| `resolve(ref, { link, revision })` | The value of one field, `Redacted`, and whether it is sensitive. The only value-returning operation; called only after approval (C2). `link` and `revision` are what the prompt showed (a reference or `null`; the entry's revision, or `null` for a store without revisions); a difference fails with `SecretChanged` (C4). A linked field reads exactly one field of the item it links to and is always sensitive (L4, S5). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`, and for an expiring store `SecretExpired` and `SecretUnusable`. |
+| `put(name, fields, { overwrite, links?, ttlSeconds? })` | Store; values reach the backend over stdin or into an owner-only file, never argv (S6). Without `overwrite`, an existing name fails with `SecretAlreadyExists` (I6). `links` stores fields as links (L1); each target is checked with metadata-only calls first (S8), failing with `LinkFailed`. `ttlSeconds` is required, within `info.expiry`, exactly when the store expires entries, and refused otherwise (`InvalidInput`). An overwrite sets a new lifetime and revision. |
+| `remove` | Delete a secret, or `undefined` (1Password: deleting stays in 1Password). Present exactly when `info.removable`. |
+| `sweep` | Delete expired entries and a crash's temporary files, or `undefined` when nothing expires. Never reads a value. |
+| `references` | The provider's reference syntax for links (`{ label, prefix, example, parse }`), or `undefined` when linking is off or the store has none (the local store). `parse` trims, applies the strict grammar and the allowlist, and never quotes its input (L3, L4). Intake parses every submitted reference with the selected store's syntax. |
 | `childEnvDenylist` | The provider's own environment variable names or `PREFIX_*` patterns; stripped from every child and refused as injection targets or pass-through names (X3). |
 
 Every provider re-validates its inputs at the boundary (`checkName`,
 `checkRef`, `checkPutContent`, which re-parses each link's reference with the
 provider's own syntax), because a branded type can be forged with a
 cast (P2, P3), and fails with `InvalidInput` before touching its backend.
-`put` also refuses no fields, duplicate field names and empty values. It does
-not enforce S5's minimum length; intake and `run` do. Errors carry fixed text
-and validated names only.
+`checkExpectation` and `checkTtlSeconds` do the same for the frozen
+expectation and the lifetime. `put` also refuses no fields, duplicate field
+names and empty values. It does not enforce S5's minimum length; intake and
+`run` do. Errors carry fixed text and validated names only.
+
+**The registry** (`SecretRegistry`, `src/provider/Registry.ts`) is the only
+way the rest of the server reaches the providers; `cli/layers.ts` builds it
+over the guarded, enabled providers, in `SECRETS_PROVIDERS` order. The rules
+that span stores live there and nowhere else:
+
+- `list` asks every provider; one that cannot be listed fails the whole
+  listing (closed: without it nothing can say a name is not held twice).
+  Each listed secret carries its `provider`. A name two providers hold,
+  compared ignoring ASCII case, is returned from both, each marked
+  `ambiguous` (P5): never hidden, never merged.
+- `find(name)` is the listing narrowed to one name: `none`, `one` or
+  `ambiguous`.
+- `resolve`, `put` and `remove` take a provider id and go to that provider
+  only; one that is not enabled is `InvalidInput` (`storage`). So `run`
+  reads from the store frozen with its request and never consults the other
+  one (C4).
+- `put` lists every other provider first and refuses a name one of them
+  holds, ignoring case, whatever `overwrite` says: a secret is never moved
+  or shadowed. If another provider cannot be listed, nothing is written. Two
+  servers can still create a clash between the check and the write; it is
+  then listed as ambiguous and refuses every run.
+- `sweep` runs each provider's `sweep`; a failure is logged with fixed text
+  and retried at the next interval.
+- `childEnvDenylist` is the union of every provider's, plus the reserved
+  names given to `make`: `cli` always passes `OP_*`, also with 1Password off
+  (X3).
+
+With one provider the cross-store rules cannot apply and the registry
+behaves exactly like that provider (`layerFromProvider`, used by tests).
 
 The contract every provider must meet is executable: `test/support/provider-contract.ts`
-is one suite run against the in-memory provider, 1Password through a fake
-`op`, and (opt-in, `SECRETS_LIVE_OP=1`) the real `op`. For a CLI-backed
+is one suite run against the in-memory provider (also with an expiry
+policy), the local store in a private temporary directory, 1Password through
+a fake `op`, and (opt-in, `SECRETS_LIVE_OP=1`) the real `op`. For an
+expiring store it adds an expiry section under `TestClock`. For a CLI-backed
 provider it also proves from the recorded argv that `list` and `exists` make
 only metadata calls (S8), that no canary ever appears in argv (S6), and that
 hostile input is rejected before any call (P2, P3).
@@ -1466,27 +1726,115 @@ The flags and JSON shapes were taken from the 1Password CLI reference
 pages do not document output shapes. The fake `op` the tests use follows the
 same sources ([testing.md](testing.md#the-fake-op)).
 
-### 7.3 Adding another password manager
+### 7.3 The local store
 
-What a new provider needs, judging from the seams in the code:
+`src/provider/local/LocalStore.ts`, with the pure file format in
+`src/provider/local/format.ts` (T1-T8). Built by `cli/layers.ts` with the
+directory, the user id and `ServerSettings.localTtl`.
 
-1. A module under `src/provider/<name>/` implementing `SecretProviderService`
-   with metadata-only `list`/`exists`, a value-returning `resolve`, and a
-   `put` that never puts values in argv; plus a list of its own environment
-   variables, pure and Effect-free, for `childEnvDenylist`.
-2. Passing the shared provider contract suite against a fake of its CLI that
-   records argv.
-3. Wiring in `src/cli/layers.ts` (the provider layer) and `src/cli/config.ts`
-   (its vault/scope setting and its reserved names for `SECRETS_PASS_ENV`).
-4. Process hardening: `cli/startup.ts` currently passes 1Password's
-   `isOnePasswordVariable` and `isOnePasswordCredential` to `hardenProcess`;
-   another provider's credential variables would need to be scrubbed too.
-5. User-facing text that names 1Password: the overwrite prompt's history
-   sentence (`OVERWRITE_REPLACES_TEXT`), the no-channel guidance
-   (`messages.noChannel`), the guard's refusal texts and the README.
+**Where it lives.** `store` inside the per-user lock directory that
+`startup.ts` opened (`localStoreDir`): `<runtime dir>/secrets/store` when the
+lock anchors in a runtime directory (on Linux `$XDG_RUNTIME_DIR` or
+`/run/user/<uid>`, normally memory-backed and cleared at logout and
+reboot), otherwise `~/.local/state/secrets/store` (Linux) or
+`~/Library/Application Support/secrets/store` (macOS), under the home
+directory from the user database. So the store and the lock always agree,
+and servers that share a store share the lock (X6). It is not configurable.
+A missing directory (and its missing parent) is created 0700, but only
+inside a directory that itself passes the check below.
 
-Since there is deliberately no setting that selects the provider (P4), adding
-a second one also means deciding how a user chooses it.
+**One file per secret.** The file name is the lowercase hex of the secret's
+name plus `.secret` (`NPM` is `4e504d.secret`), so `NPM` and `npm` are
+different files even on a case-insensitive file system, and no
+agent-derived character other than hex digits reaches a path (P1, T5). A
+write in progress is `.tmp-` plus 32 random hex characters. Other files are
+ignored. The bytes:
+
+```
+offset 0   "SECRETS-STORE-1\n"   16 bytes, exact
+offset 16  "HHHHHHHH\n"           8 lowercase hex digits = H, 1 <= H <= 16384
+offset 25  header JSON            exactly H bytes, printable ASCII:
+           {"v":1,"name":"NPM","rev":"<32 hex>","createdAt":<ms>,
+            "expiresAt":<ms>,"fields":[{"name":"value","sensitive":true}]}
+25+H       "\n"
+           body JSON, UTF-8       {"rev":"<same 32 hex>","values":{"value":"..."}}
+           "\n", then EOF         whole file <= 1 MiB
+```
+
+Both JSON parts must be exactly the bytes `encodeEntry` would write for what
+they decode to (fixed key order, no whitespace, fields sorted), which also
+defeats duplicate keys. Decoders never throw and fail with the fixed
+`corrupt`, never quoting the file (T5).
+
+**Reading.** `list` and `exists` read the 25-byte prefix and exactly H header
+bytes and never a byte of the values section (S8); the header holds names,
+sensitivity, the revision and the lifetime, never a value or its length.
+Only `resolve` reads the whole file:
+
+```mermaid
+flowchart TD
+  call(["resolve(ref, frozen revision)"]) --> d1{"directory: lstat,<br/>open O_DIRECTORY|O_NOFOLLOW,<br/>fstat same inode,<br/>owner, mode 0700? (T1)"}
+  d1 -- "no" --> un1["store unavailable"]
+  d1 -- "yes" --> e1{"entry: open O_NOFOLLOW|O_NONBLOCK,<br/>regular, owner, 0600,<br/>one link, at most 1 MiB? (T2)"}
+  e1 -- "absent" --> nf["SecretNotFound"]
+  e1 -- "no" --> bad["SecretUnusable"]
+  e1 -- "yes" --> h{"prefix and header decode,<br/>name matches the file,<br/>lifetime in bounds? (T6, T7, T4)"}
+  h -- "no" --> bad
+  h -- "expired" --> gone["delete it; SecretExpired"]
+  h -- "yes" --> rv{"revision is<br/>the frozen one? (C4)"}
+  rv -- "no" --> chg["SecretChanged"]
+  rv -- "yes" --> body{"whole file decodes,<br/>body revision and fields<br/>agree with the header? (T7)"}
+  body -- "no" --> bad
+  body -- "yes" --> same{"directory still<br/>the checked one?"}
+  same -- "no" --> un1
+  same -- "yes" --> val(["the bound field, Redacted;<br/>buffer zeroed"])
+```
+
+- **T1, the directory**, before every operation: `lstat`, then
+  `open(O_RDONLY|O_DIRECTORY|O_NOFOLLOW)` and `fstat` with the same device
+  and inode, a directory owned by the user with no group or other bits;
+  after reading, the path must still be that directory. Otherwise
+  `store-unavailable` with fixed text. It is never chmodded: a loose
+  directory may already have been read.
+- **T2, an entry**, before a byte is read: `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`
+  (a planted FIFO cannot hang the open), then `fstat`: a regular file, owned
+  by the user, mode 0600, one link, within the size bounds. Anything else is
+  `unusable`: listed with `unusable: true` and no fields, refused at `run`,
+  replaced only by an approved overwrite, deleted only by `secrets remove`.
+  Two entry files whose names differ only by case (planted) are both
+  unusable.
+- **T4, lifetimes.** `createdAt` and `expiresAt` are wall-clock
+  milliseconds. A lifetime outside 60 s..7 days, or a `createdAt` more than
+  5 minutes ahead of the clock, is `unusable` (that catches a planted
+  "forever" entry); these bounds are the fixed ones, not the configured
+  default. An entry whose `expiresAt` has passed is absent: not listed, not
+  found, `SecretExpired` at `resolve`, and deleted when seen.
+- **T3, writes**, under the per-user lock (the guard; the store itself does
+  not lock): a new `.tmp-<hex>` file opened
+  `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW` with mode 0600, written, `fsync`ed,
+  renamed over the entry, then the directory `fsync`ed. A failure before the
+  rename removes the temporary file and leaves the old entry; the error is
+  `store-failed` with fixed text. Each write gets a new 128-bit revision.
+- **T6, bounds**: at most 256 entries (`store-full` beyond), a header of at
+  most 16 KiB and an entry of at most 1 MiB, checked before any allocation;
+  more than 512 entry-named files make the store unavailable.
+- **T8, deletion** (`remove`, expiry, the sweep): `unlink` and a directory
+  `fsync`. Nothing is overwritten first.
+- **The sweep** (`sweepLayer` in `cli/layers.ts`) calls `registry.sweep` at
+  start and every 10 minutes (`LOCAL_SWEEP_INTERVAL_SECONDS`), under the
+  lock: it deletes expired entries and temporary files left by a crash.
+- **Names** are unique ignoring ASCII case within the store: `put` refuses a
+  name that differs from an existing one only in case, even with
+  `overwrite`.
+- **Values** stay `Redacted`; the bytes read or written are zeroed after
+  use. The strings decoded from them cannot be zeroed.
+- **No links.** The local store has no reference syntax; `put` refuses
+  links.
+
+All file work is synchronous `node:fs` (the same on Node and Bun) behind the
+`StoreIo` seam, so tests inject failures with `makeWithIo`. Each call does
+its file work in one synchronous block, so fibers of one process cannot
+interleave inside it.
 
 ### 7.4 Unverified against a real `op`
 
@@ -1528,6 +1876,36 @@ check first with the live run ([testing.md](testing.md#the-live-run-against-a-re
   case, versus our exact matching (users should paste what "Copy Secret
   Reference" gives).
 
+### 7.5 Adding another store
+
+What a new provider needs, judging from the seams in the code:
+
+1. A module under `src/provider/<name>/` implementing `SecretProviderService`
+   with an `info`, metadata-only `list`/`exists`, a value-returning `resolve`
+   that honours the frozen link and revision, and a `put` that never puts
+   values in argv; `remove` and `sweep` if it deletes or expires entries; plus
+   a list of its own environment variables, pure and Effect-free, for
+   `childEnvDenylist`.
+2. Passing the shared provider contract suite, against a fake of its CLI
+   that records argv (a CLI-backed store) or a private temporary directory
+   with an injectable file-system seam (a file store, like
+   `LocalStore.makeWithIo`).
+3. Its id and label in `PROVIDER_IDS` and `PROVIDER_LABELS`
+   (`src/domain/storage.ts`), which also makes it a valid
+   `SECRETS_PROVIDERS` entry (`domain/providerSettings.ts`), and its
+   settings in `src/cli/config.ts` (refused while it is not enabled, like
+   `SECRETS_VAULT`).
+4. Construction in `enabledProviders` (`src/cli/layers.ts`), so it is built
+   only when enabled and only behind the guard; nothing else may hold the
+   provider itself.
+5. Process hardening: `cli/startup.ts` currently passes 1Password's
+   `isOnePasswordVariable` and `isOnePasswordCredential` to `hardenProcess`;
+   another provider's credential variables would need to be scrubbed too.
+6. User-facing text per store: the form's sentence and outcome
+   (`src/ui/form/text.ts`), the overwrite prompt's history sentence
+   (`historyText` in `approval/prompt.ts`), the no-channel guidance
+   (`messages.noChannel`), the guard's refusal texts and the README.
+
 ## 8. Cross-cutting concerns
 
 ### 8.1 Errors
@@ -1559,9 +1937,11 @@ check first with the live run ([testing.md](testing.md#the-live-run-against-a-re
 
 Effect's logger writes to stderr (`References.LogToStderr`, `consolePretty`
 without colours, set in `cli/main.ts`); stdout is the protocol's. Log lines
-carry fixed text and non-secret identifiers: the vault at startup, a not-approved
-reason, intake session numbers (a process-local counter, not the token) and
-their outcomes. The HTTP handler and the browser code never log. The e2e
+carry fixed text and non-secret identifiers: the enabled stores, the default
+store and (with 1Password on) the vault at startup, a not-approved reason,
+intake session numbers (a process-local counter, not the token) and their
+outcomes, and a failed sweep with the store's id. The store commands print
+fixed text on stderr ([3.5](#35-the-store-commands)). The HTTP handler and the browser code never log. The e2e
 harness scans every byte of stderr for canaries on every test (S1).
 
 ### 8.3 Limits and defaults
@@ -1585,6 +1965,11 @@ From `src/domain/limits.ts` unless another file is named:
 | `run` output per stream, after masking | 16 KiB | X5, S4 |
 | `SECRETS_PASS_ENV` names | 32 | X7 |
 | Wait for the per-user lock | 60 s | X6 |
+| Local store lifetime: default / bounds / form presets | 24 h / 60 s..7 days / 1 h, 24 h, 7 days | T4, I11 |
+| Local store entries / entry-named files before unavailable | 256 / 512 | T6 |
+| Local entry header / whole entry | 16 KiB / 1 MiB | T6 |
+| Local store clock tolerance (`createdAt` ahead of now) | 5 minutes | T4 |
+| Local store sweep interval | 10 minutes | T4 |
 | Runner sanity ceilings | 1 day, 64 MiB | X5 |
 | Arguments / argument length / cwd length / env bindings (`approval/request.ts`) | 64 / 4096 / 1024 / 32 | C3, X4 |
 | Approval prompt length (`approval/prompt.ts`) | 8000 characters | C3 |
@@ -1628,7 +2013,7 @@ and process red-team projects again against the compiled binary
 | Unit and property | `src/**/*.test.ts` next to the code (project `unit`), with `fast-check` | Each module's rules: masking against an independent leak scanner as oracle and for every chunking (S2, S3), prompt quoting round trips (C3), session lifecycles under `TestClock` (I1, I7), the dependency rule (`src/layering.test.ts`). |
 | Provider contract | `test/support/provider-contract.ts` | One suite for every provider (see [7.1](#71-the-interface)). |
 | Integration | `src/**/*.{browser,blackbox,bun,live}.test.ts` (project `integration`) | Real headless Chromium against the intake page and the MCP App; black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock and the subreaper sweep under Bun; the UI asset freshness check; the live-provider wiring. |
-| End to end | `test/e2e/` with `test/support/e2e/harness.ts` (project `e2e`) | The real `secrets mcp` (source, or the binary with `SECRETS_BIN`) driven by the official `@modelcontextprotocol/sdk` client over stdio, with a fake `op` first on `PATH`. After every test: no canary in any known encoding on stdout or stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, every scripted elicitation answer was used, and every form-mode elicitation asked only for `approve` (I8). Fixtures that leak on purpose prove the checks can fail. `test/e2e/intake.browser.test.ts` drives the real page in Chromium. |
+| End to end | `test/e2e/` with `test/support/e2e/harness.ts` (project `e2e`) | The real `secrets mcp` (source, or the binary with `SECRETS_BIN`) driven by the official `@modelcontextprotocol/sdk` client over stdio, with a fake `op` first on `PATH` (1Password enabled by default; the local store with `providers: ["local"]`, in a private runtime directory per test), and the real `secrets add`, `list` and `remove` on pipes and on a pseudo-terminal. After every test: no canary in any known encoding on stdout or stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, every scripted elicitation answer was used, and every form-mode elicitation asked only for `approve` (I8). Fixtures that leak on purpose prove the checks can fail. `test/e2e/intake.browser.test.ts` drives the real page in Chromium. |
 | Red team | `test/redteam/{core,intake,mcp,process}` (projects `redteam-*`) | Attacks on each area by a reviewer who did not write the code, organised by invariant and titled by what holds. |
 | Release | `test/release/` (project `release`), `scripts/release-smoke.sh` | The install script and release tools; each built binary ignores `.env` and `bunfig.toml` (P6) and speaks MCP. |
 
@@ -1640,10 +2025,11 @@ the projects and files.
 **What is not proven yet** (details in
 [Known gaps in the proof](security.md#known-gaps-in-the-proof)): nothing has
 run against a real `op` or 1Password account; no real MCP client, MCP Apps
-host or URL-elicitation client has been used, so how hosts render the prompt
-and treat `_meta` is unverified; the macOS hardening and stdout-guard paths
-have run in one CI run only, and no CI run has passed in full; the release
-workflow has never run.
+host or URL-elicitation client has been used, so how hosts render the prompt,
+the store choice and `_meta` is unverified; macOS is covered by CI only; the
+local store and the store commands have been run only by the test suite,
+never by hand; the release workflow has run once, for v0.1.0, which
+predates the local store.
 
 ## 10. Build and release
 
@@ -1752,14 +2138,28 @@ checked, security.md), GitHub's action pins, and npm packages through
 | An approved command can stop its server (SIGSTOP) and outlive its timeout. | A watchdog process that enforces the timeout. | Nothing of the same user can enforce it: a command that can stop the server can stop or kill any watchdog too (`kill(-1, SIGSTOP)` stops every process of the user but the caller), and can SIGKILL the server outright. What holds: the stopped server keeps the per-user lock, so no `op` of any server overlaps the command; when the server runs again it kills the command at once and sweeps before releasing the lock. |
 | Localhost listener kept until the latest URL expiry (I7). | Stopping when the last session ends. | A page left open would talk to whatever bound the freed port next. The HMAC proof (I10) is the second line. |
 | The user, not the agent, decides sensitivity (S5). | A `sensitive` argument on `secret_request`. | A non-sensitive value may be shorter than 8 characters, and a value that short is never masked; letting the agent choose would let it downgrade a password. The form starts every field as secret. |
+| A local store, and it is the default. | 1Password only. | Most users have no 1Password; their realistic alternative is a token pasted into chat or a permanent `.env` file. A private, expiring store with per-use approval and masking beats both. The cost is stated on every prompt: an approved command can read every local secret. |
+| Local store protected by file permissions only. | Encryption with a key beside the data; the macOS Keychain through `bun:ffi`; the Linux Secret Service. | A key beside the data is obfuscation. Any same-user process can query an unlocked Secret Service collection, so it adds nothing against the threat that matters. The Keychain needs about 200 lines of unsafe pointer code, testable only in CI, and ad hoc signing would prompt on every upgrade. On Linux the store sits in a memory-backed runtime directory instead, which keeps it out of backups. |
+| Every local entry expires (at most 7 days); expired entries are hidden. | Entries that live until deleted; a 30-day maximum; listing expired entries. | Expiry limits how long a value sits in a file any program of the user can read. Longer-lived credentials belong in 1Password. |
+| The store lives inside the per-user lock directory. | A directory under the home directory, or a configurable path. | Store and lock always agree, so servers that share a store share the lock; on Linux it is memory-backed. A configurable path could point into a synced or shared folder. |
+| One file per secret with a length-prefixed header. | A separate metadata file per secret. | Two files cannot be replaced atomically. The header gives the same metadata-only listing (S8) from one file. |
+| Refuse a loose directory or entry; never repair it. | `chmod` it back, as the lock directory's fallback does. | A loose file or directory may already have been read; repairing it would hide that. |
+| The store of each binding is frozen with the request; the registry routes by it. | A combined provider that looks a name up in each store. | With two stores holding one name, a lookup by name would pick one silently, and a secret saved in the other store after the prompt could take its place. Names held by both are refused instead (P5). |
+| Refuse to start when a v0.1.0 1Password configuration has no `SECRETS_PROVIDERS`. | Switch to the local store silently, or enable both. | Silently switching hides the user's 1Password secrets and puts new ones in the weaker store unasked. |
+| `secrets add` reads values only at a hidden prompt on a terminal. | A value argument, a variable, or stdin from a pipe. | Arguments and variables end up in shell history and process listings, and a pipe is what an agent's shell would use. The terminal check is not a barrier, and is documented as such. |
+| No links in the local store. | Local entries that point to 1Password items. | A link would expire with its entry and need a second entry kind; the gain (teammates cannot forge links) matters little for one user. |
 
 ### Known limitations and future work
 
-- **Other password managers.** Only 1Password exists; see
-  [7.3](#73-adding-another-password-manager) for what a second provider
-  involves.
-- **`secrets console`.** Planned, not started: `src/cli/main.ts` has only the
-  `mcp` subcommand.
+- **Other password managers.** Only 1Password and the local store exist;
+  see [7.5](#75-adding-another-store) for what another store involves.
+- **`secrets console`.** Planned, not started: `src/cli/main.ts` has `mcp`,
+  `add`, `list` and `remove`.
+- **The local store is protected by file permissions only.** No encryption,
+  no OS keychain, no sandbox around approved commands: every program of the
+  user can read it ([11](#11-decisions-and-trade-offs)). No local links, no
+  renewal without retyping, no `remove` of 1Password items from the command
+  line, no backup exclusion on macOS.
 - **Sandboxing the approved command.** The minimal environment is not a
   sandbox (X7): the command runs as the user and can read the user's files,
   start daemons outside the server's tree, or kill the server with `SIGKILL`.
@@ -1768,7 +2168,8 @@ checked, security.md), GitHub's action pins, and npm packages through
 - **macOS** hardening is best effort and tested in CI only; there is no subreaper, so
   only the process group is killed.
 - **Unverified against reality**: no real `op`, no real MCP client, no real
-  MCP Apps host (see [9](#9-testing-and-verification)).
+  MCP Apps host, and the local store has been used only by the test suite
+  (see [9](#9-testing-and-verification)).
 - **What the design does not protect** at all, by intent: an agent with its own
   unsandboxed shell, what an approved command does with its secrets, transformed
   leaks through output, look-alike intake pages, persuasion, a malicious host

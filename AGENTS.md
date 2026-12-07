@@ -1,9 +1,14 @@
 # Working on `secrets`
 
 `secrets` is a CLI and MCP server (`secrets mcp`) that lets AI agents use
-credentials from a password manager (1Password, through `op`) without ever
-seeing them: the agent names a secret, the user approves the exact command,
-and the value goes only into that command's environment.
+credentials without ever seeing them: the agent names a secret, the user
+approves the exact command, and the value goes only into that command's
+environment. Secrets are kept in one of two stores (providers): the **local
+store** (`src/provider/local/`, the default: owner-only files in a private
+per-user directory, every entry expiring) or **1Password** (through `op`,
+enabled with `SECRETS_PROVIDERS`). The user, never the agent, picks the store
+and the lifetime in the intake form. `secrets add`, `list` and `remove`
+manage the local store from the user's terminal.
 
 Read [docs/security.md](docs/security.md) before changing anything. Security
 is the first priority; convenience never outranks an invariant listed there.
@@ -22,8 +27,16 @@ How the system works is in [docs/design.md](docs/design.md).
   new or updated invariant in `docs/security.md` and a test for it.
 - **Tests use canaries**, never realistic-looking credentials: `makeCanary()`
   (`test/support/canary.ts`), so the leak scanner knows them.
-- **No reveal path.** Do not add a tool, flag, env var or provider that
-  returns or prints a secret value, not even for debugging.
+- **No reveal path.** Do not add a tool, command, flag, env var or provider
+  that returns or prints a secret value, not even for debugging. On the
+  command line (T9) a value enters only through the hidden prompt of
+  `secrets add`: never add a flag, argument, environment variable or stdin
+  mode that takes a value, a `--json` or `--show` that prints one, or an
+  error that quotes what was typed (`commands/usage.ts` keeps `effect/cli`
+  from echoing arguments).
+- **The agent never chooses the store or the lifetime** (I11). Do not add a
+  `secret_request` argument for either, or anything that preselects one from
+  agent input.
 - **Check Effect APIs** against the `.d.ts` files in `node_modules/effect` and
   `node_modules/effect/ai-docs/` before using them: most of what is used here
   is unstable and newer than most training data. Verified facts:
@@ -56,17 +69,22 @@ How the system works is in [docs/design.md](docs/design.md).
 ```
 src/
   bin.ts      entrypoint: cli/startup.ts first, then cli/main.ts
-  domain/     pure kernel: names, X4 denylist, env lists, limits, errors
-  provider/   SecretProvider port, InMemory (tests only), onepassword/ (op)
+  domain/     pure kernel: names, X4 denylist, env lists, limits, errors,
+              store ids and expiry policy (storage.ts), SECRETS_PROVIDERS
+              parsing (providerSettings.ts)
+  provider/   SecretProvider port, Registry (every enabled store; P5, C4),
+              local/ (the local store and its file format), onepassword/
+              (op), InMemory (tests only)
   masking/    streaming redaction of command output; the output cap
   runner/     spawns one argv in a minimal env; masks, caps, kills its group
   approval/   freezes a run request, renders prompts, asks the user
   intake/     intake sessions, validation, proofs, localhost HTTP handler
   ui/         the intake form (Effect UI): MCP App and localhost page
-  guard/      per-user lock around provider calls and runs, with the sweep
+  guard/      per-user lock around every store call and run, with the sweep
   mcp/        tools, resources, handlers, the stdio server
   process/    OS level: hardening, stdout guard, user lock, reaper
-  cli/        boot sequence, configuration, layer wiring, command line
+  cli/        boot sequence, configuration, layer wiring, command line;
+              commands/: secrets add, list, remove (T9)
 test/         support/ (harnesses, fakes), e2e/, redteam/, release/
 scripts/      UI, binary and release builds, signing, install.sh
 ```
@@ -112,8 +130,17 @@ One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
   behaviour, or `install:` / `release:` for that tooling. Only IDs that exist
   in `docs/security.md`; never history.
 - E2E: `startServer()` (`test/support/e2e/harness.ts`), helpers in
-  `run-helpers.ts` (`APPROVE`, `touch`, `output`) and `prompt.ts`
-  (`parsePrompt`). Every e2e test is scanned for leaks automatically.
+  `run-helpers.ts` (`APPROVE`, `touch`, `output`, `writeLocal`) and
+  `prompt.ts` (`parsePrompt`). Every e2e test is scanned for leaks
+  automatically. `startServer` enables `providers: ["onepassword"]` unless
+  told otherwise; pass `["local"]` (store at `server.storeDir`) or
+  `"unset"` (the user's true default). The commands: `runCli`, `runPty` in
+  `test/support/e2e/cli.ts` (a real pseudo-terminal through
+  `pty-driver.py`).
+- **Never touch the developer's real runtime directory.** Any test that
+  starts the server or a command sets its own private 0700
+  `XDG_RUNTIME_DIR` (the harness and `makeCliHome` do), or it would lock
+  and create `/run/user/<uid>/secrets/store` on the developer's machine.
 - Everything else: [docs/testing.md](docs/testing.md).
 
 ## How to
@@ -125,13 +152,26 @@ protection in a scratch copy and see the test fail
 ([negative controls](docs/testing.md#negative-controls)).
 
 **Add a provider.** Implement `SecretProviderService`
-(`src/provider/SecretProvider.ts`) in `src/provider/<name>/`: metadata-only
-`list`/`exists`, `resolve` the only value-returning call, values on stdin,
-inputs re-validated (`checkName`, `checkRef`, `checkPutFields`), and a
-`childEnvDenylist` of its variables (a pure list like
-`src/provider/onepassword/env.ts`). Run `providerContract`
-(`test/support/provider-contract.ts`) on it with a fake backend that records
-calls. See [design.md 7.3](docs/design.md#73-adding-another-password-manager).
+(`src/provider/SecretProvider.ts`) in `src/provider/<name>/`: an `info`
+(`id`, fixed `label`, `location`, `expiry` policy or `undefined`,
+`removable`), metadata-only `list`/`exists`, `resolve` the only
+value-returning call (it must honour the frozen `link` and `revision`, C4),
+`put` (values on stdin or in owner-only files, never argv; `ttlSeconds`
+exactly when it expires entries), optional `remove` and `sweep`, inputs
+re-validated (`checkName`, `checkRef`, `checkPutContent`,
+`checkExpectation`, `checkTtlSeconds`), and a `childEnvDenylist` of its
+variables (a pure list like `src/provider/onepassword/env.ts`). Then: add
+its id and label to `PROVIDER_IDS`/`PROVIDER_LABELS`
+(`src/domain/storage.ts`), construct it in `enabledProviders`
+(`src/cli/layers.ts`) so it is built only when enabled and always behind the
+guard, and give the form its sentence (`src/ui/form/text.ts`). Every rule
+between stores (P5 ambiguity, routing to the frozen store) lives in
+`src/provider/Registry.ts`; never let a consumer reach a provider directly.
+Run `providerContract` (`test/support/provider-contract.ts`) on it with a
+fake backend that records calls, or, for a file store, a fresh private temp
+directory (`src/provider/local/LocalStore.contract.test.ts`). Inject file
+failures through a seam like `LocalStore.makeWithIo`. See
+[design.md 7.5](docs/design.md#75-adding-another-store).
 
 **Add an MCP tool.** Arguments that never carry a value: a `Tool` in
 `src/mcp/tools.ts`, errors through `SecretsToolError`. Arguments that may, or

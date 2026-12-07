@@ -112,6 +112,10 @@ State each of these plainly in user documentation.
   fake a terminal (`script`) or write the store's files directly. It keeps
   values out of arguments, the environment, pipes and shell history, nothing
   more.
+- **Typing before the hidden prompt appears.** `secrets add` turns off the
+  terminal's echo only when its prompt opens. Anything typed before that
+  (type-ahead while the command starts or waits for the per-user lock) is
+  echoed by the terminal as usual, and may end up in its scrollback.
 - **The working directory is shown as requested.** The prompt shows the path
   the agent asked for, not where it resolves. A symbolic link, or a directory
   whose path contains one, is shown under its own name, and the command runs
@@ -372,7 +376,8 @@ leak.
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts` and the
 provider contract, both on the fake `op`'s call log;
 `src/provider/local/LocalStore.test.ts`, where an entry whose values section
-is garbage still lists, and a probe of the bytes read); e2e
+is garbage still lists, and a probe of the bytes read;
+`src/provider/local/format.test.ts`, the header decoded alone); e2e
 (`test/e2e/mcp.test.ts`, `test/e2e/run-approval.test.ts`); redteam-core
 (`test/redteam/core/provider.redteam.test.ts`); redteam-mcp
 (`test/redteam/mcp/elicitation.redteam.test.ts`).
@@ -460,7 +465,8 @@ command gets (X7). It contains no secret value.
   store, not only the ones listed.
 
 **Proof:** unit, including a quoting round-trip property
-(`src/approval/prompt.test.ts`, `src/approval/request.test.ts`); e2e, where
+(`src/approval/prompt.test.ts`, `src/approval/request.test.ts`,
+`src/mcp/run.test.ts`); e2e, where
 the prompt is parsed back independently (`test/support/e2e/prompt.ts`) and
 compared with the argv the child received (`test/e2e/run-prompt.test.ts`);
 redteam-mcp (`test/redteam/mcp/prompt.redteam.test.ts`,
@@ -488,9 +494,11 @@ The request is frozen before the prompt and the same object is executed.
 **Proof:** unit (`src/approval/request.test.ts`, `src/mcp/run.test.ts`, with
 `TestClock` for expiry, `src/provider/Registry.test.ts`,
 `src/provider/local/LocalStore.test.ts`, `src/guard/Exclusive.test.ts`,
-the provider contract `test/support/provider-contract.ts`); e2e, with the
+the provider contract `test/support/provider-contract.ts`); integration on
+Bun (`src/provider/local/LocalStore.bun.test.ts`); e2e, with the
 link changed in the fake `op` while the prompt is open
-(`test/e2e/run-approval.test.ts`); redteam-mcp
+(`test/e2e/run-approval.test.ts`), and with a local entry overwritten or
+expiring while the prompt is open (`test/e2e/run-prompt.test.ts`); redteam-mcp
 (`test/redteam/mcp/prompt.redteam.test.ts`,
 `test/redteam/mcp/elicitation.redteam.test.ts`).
 
@@ -641,10 +649,13 @@ attach a debugger.
 
 **Proof:** e2e on source and binary, with a probe that tries each route
 (`test/e2e/process-hardening.test.ts`) and its negative control
-(`test/e2e/process-probe-control.test.ts`), and two-server tests
-(`test/e2e/process-lock-and-sweep.test.ts`, which also covers the local
-store, and `test/e2e/cli.test.ts` for the commands); unit
-(`src/process/harden.test.ts`, `src/guard/Exclusive.test.ts`,
+(`test/e2e/process-probe-control.test.ts`), two-server tests
+(`test/e2e/process-lock-and-sweep.test.ts`), a store while a run executes
+(`test/e2e/intake.test.ts`), and the commands waiting for the lock
+(`test/e2e/cli.test.ts`); unit (`src/process/harden.test.ts`;
+`src/guard/Exclusive.test.ts`, which also covers the local store's
+`remove`, `sweep` and writes and two stores sharing one lock;
+`src/cli/layers.test.ts`, the store inside the lock directory;
 `src/layering.test.ts`); integration on Bun (`src/process/userLock.bun.test.ts`,
 `src/process/reaper.bun.test.ts`); redteam-process
 (`test/redteam/process/process.redteam.test.ts`).
@@ -716,7 +727,8 @@ call log at the prompt and after the run (`test/e2e/mcp.test.ts`,
 `test/e2e/run-approval.test.ts`); redteam-core
 (`test/redteam/core/provider.redteam.test.ts`, and for links the independent
 reviewer's `test/redteam/core/links.redteam.test.ts`); for the local store,
-unit (`src/provider/local/LocalStore.test.ts`) and redteam-core
+unit (`src/provider/local/LocalStore.test.ts`, through its T1 and T5 tests:
+no test there is titled P1) and redteam-core
 (`test/redteam/core/localstore.redteam.test.ts`).
 
 #### P2 — Names are validated before the provider
@@ -750,8 +762,10 @@ The in-memory provider cannot be selected in a shipped binary.
 `SECRETS_PROVIDERS` accepts only `local` and `onepassword`; anything else
 refuses to start (fixed text, exit 78).
 
-**Proof:** e2e (`test/e2e/shipped-artifact.test.ts`, `test/e2e/mcp.test.ts`);
-unit (`src/cli/config.test.ts`); redteam-process
+**Proof:** e2e (`test/e2e/shipped-artifact.test.ts`, `test/e2e/mcp.test.ts`,
+`test/e2e/cli.test.ts`); unit (`src/cli/config.test.ts`,
+`src/domain/providerSettings.test.ts`, `src/domain/storage.test.ts`,
+`src/provider/Registry.test.ts`); redteam-process
 (`test/redteam/process/startup.redteam.test.ts`).
 
 #### P5 — Duplicates fail closed, across stores too
@@ -774,7 +788,9 @@ the ambiguity and never picks one.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts`,
 `src/provider/Registry.test.ts`, `src/mcp/run.test.ts`,
-`src/provider/local/LocalStore.test.ts`); redteam-core with a hostile `op`
+`src/provider/local/LocalStore.test.ts`, `src/cli/commands/add.test.ts`);
+integration on Bun (`src/provider/local/LocalStore.bun.test.ts`); e2e
+(`test/e2e/run-prompt.test.ts`, `test/e2e/cli.test.ts`); redteam-core with a hostile `op`
 (`test/redteam/core/provider.redteam.test.ts`, and for links the independent
 reviewer's `test/redteam/core/links.redteam.test.ts`); redteam-mcp
 (`test/redteam/mcp/storage.redteam.test.ts`).
@@ -806,7 +822,9 @@ The binary takes configuration only from its environment and arguments.
   these cannot be told apart and gets the local store.
 - The store location is not configurable.
 
-**Proof:** for the variables, unit (`src/cli/config.test.ts`). For the files,
+**Proof:** for the variables, unit (`src/cli/config.test.ts`,
+`src/domain/providerSettings.test.ts`) and e2e, the migration refusal of the
+real server (`test/e2e/mcp.test.ts`). For the files,
 only against compiled binaries: the release smoke test
 (`scripts/release-smoke.sh`, run on every built binary by the release
 workflow; checks `.env` and `bunfig.toml`), and a red-team test that runs only
@@ -1014,10 +1032,12 @@ No tool argument sets or suggests the store or the lifetime.
   argument.
 
 **Proof:** unit (`src/mcp/intake/args.test.ts`, `src/intake/validate.test.ts`,
-`src/intake/IntakeSessions.test.ts`, `src/ui/IntakeForm.test.ts`);
-integration in a real browser (`src/ui/local.browser.test.ts`,
-`src/ui/mcp.browser.test.ts`); redteam-mcp
-(`test/redteam/mcp/storage.redteam.test.ts`).
+`src/intake/IntakeSessions.test.ts`, `src/mcp/intake/intake.test.ts`,
+`src/ui/IntakeForm.test.ts`, `src/ui/session.test.ts`, `src/ui/page.test.ts`,
+`src/ui/browser/wire.test.ts`); integration in a real browser
+(`src/ui/local.browser.test.ts`, `src/ui/mcp.browser.test.ts`) and over HTTP
+(`src/intake/localhost.blackbox.test.ts`); e2e (`test/e2e/intake.test.ts`);
+redteam-mcp (`test/redteam/mcp/storage.redteam.test.ts`).
 
 ### Links
 
@@ -1179,7 +1199,8 @@ home directory from the user database.
   read or written. It is never repaired: a loose directory may already have
   been read.
 
-**Proof:** unit (`src/provider/local/LocalStore.test.ts`); integration on Bun
+**Proof:** unit (`src/provider/local/LocalStore.test.ts`; where the directory
+is, `src/cli/layers.test.ts`); integration on Bun
 (`src/provider/local/LocalStore.bun.test.ts`); redteam-core
 (`test/redteam/core/localstore.redteam.test.ts`).
 
@@ -1209,7 +1230,8 @@ per-user lock (X6).
 - A temporary file left by a crash is removed by the next sweep.
 
 **Proof:** unit, with injected failures
-(`src/provider/local/LocalStore.test.ts`); redteam-core
+(`src/provider/local/LocalStore.test.ts`); integration on Bun
+(`src/provider/local/LocalStore.bun.test.ts`); redteam-core
 (`test/redteam/core/localstore.redteam.test.ts`).
 
 #### T4 — Every entry expires
@@ -1226,8 +1248,15 @@ to 7 days (default 24 hours). There is no entry that does not expire.
   renewal without typing the value again.
 
 **Proof:** unit (`src/provider/local/format.test.ts`;
-`src/provider/local/LocalStore.test.ts` and `src/mcp/run.test.ts`, with
-`TestClock`); e2e, with a planted expired entry
+`src/provider/local/LocalStore.test.ts`, `src/provider/Registry.test.ts`
+and `src/mcp/run.test.ts`, with `TestClock`; the bounds and the default,
+`src/domain/limits.test.ts`, `src/domain/storage.test.ts`,
+`src/cli/config.test.ts`; the sweep's schedule, `src/cli/layers.test.ts`;
+`--ttl`, `src/cli/commands/add.test.ts`; the expiry section of the provider
+contract `test/support/provider-contract.ts`); integration on Bun
+(`src/provider/local/LocalStore.bun.test.ts`); e2e, with an entry expiring
+while the prompt is open (`test/e2e/run-prompt.test.ts`), `--ttl`
+(`test/e2e/cli.test.ts`) and a planted expired entry
 (`test/e2e/local-store.test.ts`).
 
 #### T5 — No value in names, logs or errors
@@ -1239,7 +1268,9 @@ even on a case-insensitive file system.
 - Logs carry counts and fixed text.
 - Decoding failures are a fixed `corrupt`, never a quoted input.
 
-**Proof:** unit (`src/provider/local/format.test.ts`); e2e, the canary scan
+**Proof:** unit (`src/provider/local/format.test.ts`,
+`src/provider/local/LocalStore.test.ts`); integration on Bun
+(`src/provider/local/LocalStore.bun.test.ts`); e2e, the canary scan
 (`test/e2e/local-store.test.ts`); redteam-core
 (`test/redteam/core/localstore.redteam.test.ts`).
 
@@ -1260,7 +1291,9 @@ the header's, and the body's fields the header's fields, each object with
 exactly its keys; otherwise the entry is unusable. A file holding another
 secret's content under this secret's name is therefore never used.
 
-**Proof:** unit (`src/provider/local/format.test.ts`); redteam-core
+**Proof:** unit (`src/provider/local/format.test.ts`,
+`src/provider/local/LocalStore.test.ts`, and `src/mcp/run.test.ts` for the
+refusal at `run`); redteam-core
 (`test/redteam/core/localstore.redteam.test.ts`).
 
 #### T8 — Deletion is `unlink`
@@ -1288,7 +1321,8 @@ argument or the environment, and none prints one.
 - The terminal check keeps values out of arguments, pipes and shell history;
   it is not a barrier against a program that fakes a terminal.
 
-**Proof:** unit (`src/cli/commands/add.test.ts`); e2e
+**Proof:** unit (`src/cli/commands/add.test.ts`,
+`src/cli/commands/text.test.ts`); e2e, on pipes and on a pseudo-terminal
 (`test/e2e/cli.test.ts`).
 
 ## How the tests enforce this
@@ -1355,6 +1389,21 @@ argument or the environment, and none prints one.
   elsewhere) lock different directories, so X6's ordering does not hold
   between them, and they keep their local stores in different directories:
   a secret saved through one is not listed by the other. This is not fixed.
+- The local store checks its directory (T1), then opens each entry by its
+  path, not relative to the checked directory descriptor: `node:fs` has no
+  `openat`. A same-user process that swaps the directory between the check
+  and the open (a rename, then a symbolic link or another directory in its
+  place) can make one operation read or write a file elsewhere. The entry's
+  own checks (T2: owner, mode 0600, one link, `O_NOFOLLOW` on the last
+  component) still apply, and the directory is checked again after reading,
+  which catches a swap that is still in place, not one undone in between.
+  Same-user processes are out of scope anyway (they can read the store
+  directly).
+- Values are zeroed only where they are bytes. The local store zeroes the
+  buffers it reads and writes (S6), but the strings decoded from them, the
+  `Redacted` values, and every string a value passes through in JavaScript
+  (the form, `secrets add`'s prompt, the runner's environment) cannot be
+  zeroed and stay in memory until collected.
 - The local store has run only against the test suite: by hand nowhere, on
   Linux in the test suite, and on macOS only in CI. Its file checks
   (`O_NOFOLLOW`, `O_NONBLOCK`, owner, mode, link count) on macOS, and whether
