@@ -19,8 +19,17 @@
  * 3. Process hardening (`process/harden.ts`) with 1Password's variables;
  *    refuse to start when it is incomplete in a way that exposes credentials
  *    (fail closed).
- * 4. For `secrets mcp`: open the per-user provider/run lock
- *    (`process/userLock.ts`); refuse to start without it.
+ * 4. For `secrets mcp` and the commands that use the stores (`add`, `list`,
+ *    `remove`): open the per-user provider/run lock (`process/userLock.ts`);
+ *    refuse to start without it.
+ *
+ * `secrets add`, `list` and `remove` (T9) differ from `secrets mcp` only in
+ * step 2 and in how a fatal error ends: stdout is theirs to print to (the
+ * terminal), so it is not taken over, and the interactive flags are not
+ * refused; they register no shutdown hook, so a fatal error or a terminating
+ * signal (SIGHUP included) exits at once with `process.exit`, which puts the
+ * terminal back out of raw mode if a hidden prompt was open. Steps 0, 1, 3
+ * and 4 are the same.
  */
 import { constants } from "node:os"
 import { hardenProcess, mustRefuse } from "../process/harden.ts"
@@ -141,6 +150,11 @@ for (const signal of SHUTDOWN_SIGNALS) {
 const args = process.argv.slice(2)
 /** `mcp` can only be selected by this literal token; over-matching is harmless. */
 const mcpMode = args.includes("mcp")
+/**
+ * T9: a command that uses the stores (`secrets add`, `list`, `remove`). Like
+ * `mcpMode`, a literal token; over-matching only opens the lock.
+ */
+const storeCommandMode = args.some((a) => a === "add" || a === "list" || a === "remove")
 
 if (mcpMode) {
   if (
@@ -150,6 +164,14 @@ if (mcpMode) {
     process.exit(EXIT_USAGE)
   }
   guardStdout()
+}
+
+// SIGHUP: `secrets mcp` handles it in `main.ts` (with finalizers). A store
+// command exits through `shutDown`: Bun's default action for SIGHUP kills
+// the process without restoring the terminal, which `process.exit` does (a
+// hidden prompt may have it in raw mode, without echo).
+if (storeCommandMode && !mcpMode) {
+  process.on("SIGHUP", () => shutDown("SIGHUP", 129))
 }
 
 // ---------------------------------------------------------------------------
@@ -178,12 +200,15 @@ if (hardening.problems.length > 0) {
 // 4. The per-user provider/run lock
 // ---------------------------------------------------------------------------
 
-if (mcpMode) {
+if (mcpMode || storeCommandMode) {
   const lock = initUserLock()
   if ("problem" in lock) {
     say(
-      `refusing to start: ${lock.problem}. Without it, a command approved in one secrets ` +
-        "server could read the 1Password token of another server's op call.",
+      mcpMode
+        ? `refusing to start: ${lock.problem}. Without it, a command approved in one secrets ` +
+            "server could read the 1Password token of another server's op call."
+        : `refusing to start: ${lock.problem}. Without it, this command could overlap a ` +
+            "command approved in a secrets server.",
     )
     process.exit(EXIT_UNSAFE)
   }

@@ -1,5 +1,7 @@
 /**
- * The `secrets` command: `secrets mcp` serves MCP over stdio.
+ * The `secrets` command: `secrets mcp` serves MCP over stdio; `secrets add`,
+ * `list` and `remove` manage the local store from the user's terminal
+ * (`commands/`, T9).
  *
  * Loaded after `startup.ts` (see `bin.ts`), which has already refused unsafe
  * runtime variables, installed the fatal-error handlers, taken stdout over,
@@ -27,7 +29,12 @@ import {
 import { Command } from "effect/cli"
 import { type ProtocolOutput, protocolOutput } from "../process/stdoutGuard.ts"
 import { VERSION } from "../version.ts"
-import { AppConfig, resolveSettings } from "./config.ts"
+import { addCommand } from "./commands/add.ts"
+import { listCommand } from "./commands/list.ts"
+import { removeCommand } from "./commands/remove.ts"
+import { commandIoLive } from "./commands/shared.ts"
+import { presenterLayer, usageExitCode } from "./commands/usage.ts"
+import { AppConfig, resolveSettings, type ServerSettings } from "./config.ts"
 import { serverLayer } from "./layers.ts"
 import { EXIT_UNSAFE, onFatal } from "./startup.ts"
 
@@ -95,27 +102,43 @@ const shutdownRequested = Effect.callback<never, Shutdown>((resume) => {
   })
 })
 
+/**
+ * What the start-up log says about the resolved settings: the enabled
+ * stores, the default store, and the vault only when 1Password is enabled.
+ * Names only, nothing secret.
+ */
+const startupFacts = (settings: ServerSettings) => ({
+  providers: settings.providers.join(","),
+  defaultProvider: settings.defaultProvider,
+  ...(settings.vault === undefined ? {} : { vault: settings.vault }),
+})
+
 const mcp = Command.make("mcp", {}, () =>
   Effect.gen(function* () {
     const out = protocolOutput()
     if (out === undefined) return yield* new StdoutNotGuarded()
     const config = yield* AppConfig
-    yield* Effect.logInfo("starting MCP server on stdio", { vault: config.vault })
     const settings = yield* resolveSettings(config)
+    yield* Effect.logInfo("starting MCP server on stdio", startupFacts(settings))
     const server = serverLayer(settings, layerProtocolStdio(out))
     return yield* Effect.raceFirst(Layer.launch(server), shutdownRequested)
   }),
 ).pipe(Command.withDescription("Serve the secrets MCP server over stdio"))
 
 const secrets = Command.make("secrets").pipe(
-  Command.withDescription("Let AI agents use password-manager credentials without seeing them"),
-  Command.withSubcommands([mcp]),
+  Command.withDescription(
+    "Let AI agents use your credentials without seeing them, from a local store or 1Password",
+  ),
+  Command.withSubcommands([mcp, addCommand, listCommand, removeCommand]),
 )
 
 secrets.pipe(
   Command.run({ version: VERSION }),
+  usageExitCode,
+  Effect.provide(presenterLayer),
   Effect.provideService(References.LogToStderr, true),
   Effect.provide(Logger.layer([Logger.consolePretty({ colors: false })])),
+  Effect.provide(commandIoLive),
   Effect.provide(BunServices.layer),
   BunRuntime.runMain,
 )
