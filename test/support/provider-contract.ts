@@ -23,9 +23,13 @@
  * label and a usable expiry policy, if any. A provider whose entries expire
  * runs the same suite: every `put` the suite makes without a lifetime gets
  * the policy's default, and listings must carry `expiresAt` and `revision`.
+ * Its expiry section (T4, C4, T8) then also checks, under `TestClock`, the
+ * chosen lifetime, a new lifetime and revision on overwrite, expiry
+ * (`SecretExpired`, then gone), `sweep` and `remove`.
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Clock, Effect, type Layer, Redacted, Result } from "effect"
+import { TestClock } from "effect/testing"
 import type { FieldName, SecretName } from "../../src/domain/names.ts"
 import {
   parseFieldName,
@@ -943,6 +947,126 @@ export const providerContract = (target: ContractTarget): void => {
         }),
       )
     })
+
+    // --- Expiry (T4, C4, T8): only for a provider whose entries expire. -------
+    // Time is the Effect Clock, so these run under `TestClock`. Each test is a
+    // no-op for a provider without `info.expiry`.
+
+    const expiring = (
+      body: (
+        provider: SecretProvider["Service"],
+        expiry: NonNullable<SecretProvider["Service"]["info"]["expiry"]>,
+      ) => Effect.Effect<void, unknown>,
+    ) =>
+      withProvider([], (_, __, raw) =>
+        raw.info.expiry === undefined ? Effect.void : body(raw, raw.info.expiry),
+      )
+    const listed = (provider: SecretProvider["Service"], name: SecretName) =>
+      Effect.map(provider.list, (list) => list.find((m) => m.name === name))
+
+    test("T4 C4: put sets the chosen lifetime; an overwrite sets a new lifetime and a new revision", () =>
+      expiring((provider, expiry) =>
+        Effect.gen(function* () {
+          const name = n("TTL_KEY")
+          const start = yield* Clock.currentTimeMillis
+          yield* provider.put(name, [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.minSeconds,
+          })
+          const first = yield* listed(provider, name)
+          expect(Date.parse(first?.expiresAt ?? "")).toBe(start + expiry.minSeconds * 1000)
+          expect(first?.revision).toMatch(REVISION_PATTERN)
+          yield* TestClock.adjust("30 seconds")
+          const replacement = makeCanary("ttl-replacement")
+          yield* provider.put(name, [put("value", true, replacement)], {
+            overwrite: true,
+            ttlSeconds: expiry.maxSeconds,
+          })
+          const second = yield* listed(provider, name)
+          expect(Date.parse(second?.expiresAt ?? "")).toBe(
+            start + 30_000 + expiry.maxSeconds * 1000,
+          )
+          expect(second?.revision).toMatch(REVISION_PATTERN)
+          expect(second?.revision).not.toBe(first?.revision)
+          // C4: the revision the old prompt showed no longer resolves.
+          const stale = yield* Effect.flip(
+            provider.resolve(ref("TTL_KEY"), { link: null, revision: first?.revision ?? null }),
+          )
+          expect(stale._tag).toBe("SecretChanged")
+          const fresh = yield* provider.resolve(ref("TTL_KEY"), {
+            link: null,
+            revision: second?.revision ?? null,
+          })
+          expect(Redacted.value(fresh.value)).toBe(replacement)
+        }),
+      ))
+
+    test("T4: an expired secret fails resolve with SecretExpired, is not listed, does not exist, and is deleted", () =>
+      expiring((provider, expiry) =>
+        Effect.gen(function* () {
+          const name = n("SHORT_LIVED")
+          const canary = makeCanary("expiring")
+          yield* provider.put(name, [put("value", true, canary)], {
+            overwrite: false,
+            ttlSeconds: expiry.minSeconds,
+          })
+          const revision = (yield* listed(provider, name))?.revision ?? null
+          yield* TestClock.adjust(`${expiry.minSeconds - 1} seconds`)
+          expect(yield* provider.exists(name)).toBe(true)
+          yield* TestClock.adjust("1 second")
+          const expired = yield* Effect.flip(
+            provider.resolve(ref("SHORT_LIVED"), { link: null, revision }),
+          )
+          expect(expired._tag).toBe("SecretExpired")
+          assertNoLeaks("expired error", `${show(expired)}\n${expired.message}`)
+          expect(yield* listed(provider, name)).toBeUndefined()
+          expect(yield* provider.exists(name)).toBe(false)
+          // Gone, not hidden: the name is free again without an overwrite.
+          yield* provider.put(name, [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.defaultSeconds,
+          })
+          expect(yield* provider.exists(name)).toBe(true)
+        }),
+      ))
+
+    test("T4: sweep removes expired entries and keeps live ones", () =>
+      expiring((provider, expiry) =>
+        Effect.gen(function* () {
+          yield* provider.put(n("SWEPT"), [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.minSeconds,
+          })
+          yield* provider.put(n("KEPT"), [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.maxSeconds,
+          })
+          yield* TestClock.adjust(`${expiry.minSeconds} seconds`)
+          expect(provider.sweep).toBeDefined()
+          if (provider.sweep !== undefined) yield* provider.sweep
+          expect(mine(yield* provider.list).map((m) => m.name)).toEqual([n("KEPT")])
+          const gone = yield* Effect.flip(provider.resolve(ref("SWEPT"), NO_LINK))
+          expect(gone._tag).toBe("SecretNotFound")
+        }),
+      ))
+
+    test("T8: remove deletes a secret, and a missing one is SecretNotFound", () =>
+      expiring((provider, expiry) =>
+        Effect.gen(function* () {
+          const remove = provider.remove
+          expect(remove).toBeDefined()
+          if (remove === undefined) return
+          const name = n("REMOVED")
+          yield* provider.put(name, [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.defaultSeconds,
+          })
+          yield* remove(name)
+          expect(yield* provider.exists(name)).toBe(false)
+          expect((yield* Effect.flip(remove(name)))._tag).toBe("SecretNotFound")
+          expect((yield* Effect.flip(remove("../x" as SecretName)))._tag).toBe("InvalidInput")
+        }),
+      ))
 
     test("X3: childEnvDenylist is a list of names or prefix patterns", () =>
       withProvider([], (provider) =>
