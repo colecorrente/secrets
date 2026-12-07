@@ -118,6 +118,7 @@ export type PtyStep =
   | { readonly send: string }
   | { readonly signal: string }
   | { readonly probe: true }
+  | { readonly untilNoEcho: number }
   | { readonly sleep: number }
 
 export interface PtyRun {

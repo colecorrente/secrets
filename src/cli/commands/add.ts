@@ -17,6 +17,10 @@
  *   X6) into the local store with the chosen lifetime (T4).
  * - Prints the name, the fields and until when. Never a value or a length.
  *
+ * Input typed ahead of the first prompt is not echoed (`startup.ts` puts
+ * the terminal in raw mode at once) and is discarded before that prompt is
+ * shown (`process/terminal.ts`).
+ *
  * Cancelling a prompt (Ctrl-C, Ctrl-D, Esc: the terminal's raw mode turns
  * them into keys, not signals) stores nothing and exits 130.
  */
@@ -105,6 +109,10 @@ export const addSecret = (registry: SecretRegistryService, request: AddRequest) 
     const io = yield* CommandIo
     const { name, fields, ttlSeconds } = request
     const existing = yield* checkName(registry, name)
+    // T9: what was typed before the first prompt (while the command started
+    // or waited for the lock) is never an answer. Not before later prompts:
+    // there it would be the start of the user's answer.
+    yield* io.discardTypeAhead()
     if (existing !== undefined) {
       const replace = yield* ask(
         Prompt.Confirm({

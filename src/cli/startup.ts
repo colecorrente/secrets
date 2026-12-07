@@ -29,12 +29,15 @@
  * refused; they register no shutdown hook, so a fatal error or a terminating
  * signal (SIGHUP included) exits at once with `process.exit`, which puts the
  * terminal back out of raw mode if a hidden prompt was open. Steps 0, 1, 3
- * and 4 are the same.
+ * and 4 are the same. `secrets add` also puts its terminal in raw mode at
+ * the end of step 2, so input typed ahead of its first prompt is not echoed
+ * (`process/terminal.ts`).
  */
 import { constants } from "node:os"
 import { hardenProcess, mustRefuse } from "../process/harden.ts"
 import { refusalMessage, refusedRuntimeVariables } from "../process/runtimeEnv.ts"
 import { guardStdout } from "../process/stdoutGuard.ts"
+import { quietTerminalInput } from "../process/terminal.ts"
 import { initUserLock } from "../process/userLock.ts"
 import { isOnePasswordCredential, isOnePasswordVariable } from "../provider/onepassword/env.ts"
 
@@ -172,6 +175,14 @@ if (mcpMode) {
 // hidden prompt may have it in raw mode, without echo).
 if (storeCommandMode && !mcpMode) {
   process.on("SIGHUP", () => shutDown("SIGHUP", 129))
+}
+
+// T9: `secrets add` stops the terminal echoing what is typed ahead of its
+// first prompt as early as it can (raw mode, signals kept); the command
+// discards that input just before the prompt (`process/terminal.ts`). After
+// the SIGHUP handler, so every way out restores the terminal.
+if (storeCommandMode && !mcpMode && args.includes("add")) {
+  quietTerminalInput()
 }
 
 // ---------------------------------------------------------------------------

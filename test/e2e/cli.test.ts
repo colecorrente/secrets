@@ -442,4 +442,42 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
       }
     },
   )
+
+  it.runIf(ptyOk)(
+    "T9 X6: Ctrl-C typed before the first prompt (echo already off, the lock held elsewhere) is a signal that ends secrets add, not input; the terminal echoes again",
+    async () => {
+      const h = home()
+      expect(runCli(["list"], h.env()).status).toBe(0)
+      const holder = spawn(
+        "python3",
+        [
+          "-I",
+          "-c",
+          "import fcntl, os, sys, time\n" +
+            `fd = os.open(${JSON.stringify(h.runtimeDir)}, os.O_RDONLY)\n` +
+            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\ntime.sleep(3)\n",
+        ],
+        { stdio: ["ignore", "pipe", "inherit"] },
+      )
+      await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()))
+      try {
+        const r = runPty(["add", "NPM_TOKEN"], h.env(), [
+          { untilNoEcho: 20 },
+          { sleep: 0.5 },
+          { probe: true },
+          { send: "\x03" },
+          { sleep: 4 },
+        ])
+        expect(r.failedStep).toBe(null)
+        expect(r.probes).toEqual([{ echo: false, icanon: false }])
+        // SIGINT ends the command once the lock wait is over: no prompt is shown.
+        expect(r.status === 130 || r.signal === 2, `${r.status} ${r.signal}`).toBe(true)
+        expect(r.text).not.toContain("secret")
+        expect({ echo: r.echo, icanon: r.icanon }).toEqual({ echo: true, icanon: true })
+        expect(await listStore(h.storeDir)).toEqual([])
+      } finally {
+        holder.kill()
+      }
+    },
+  )
 })

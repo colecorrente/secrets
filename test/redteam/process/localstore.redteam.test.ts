@@ -147,26 +147,41 @@ describe("T9: the command line never prints a value", () => {
     }
   })
 
-  // DEFECT (T9, low): a value typed before the first prompt is drawn (Bun
-  // and the module graph take a second to start) lands while the terminal is
-  // still in canonical mode with echo on: the terminal shows it in clear, and
-  // its first `y`/`n` answers "Is NAME secret?" (a `n` makes the field
-  // non-sensitive). Nothing is stored. The process could turn echo off and
-  // flush pending input (tcflush) as the very first thing it does in
-  // `startup.ts`, and flush again before each prompt.
-  it.runIf(ptyOk).fails(
-    "T9: input typed ahead of the first prompt is neither echoed nor taken as an answer",
-    () => {
+  // Input typed before the first prompt is drawn (Bun and the module graph
+  // take a moment to start) is not echoed once `startup.ts` has put the
+  // terminal in raw mode, and none of it answers the first prompt: `add`
+  // discards it just before. What the kernel echoed before the process
+  // turned echo off (`ahead`, typed the instant the process exists) is
+  // already on the screen: the documented window. `typed` arrives after
+  // echo is off and before the prompt.
+  it.runIf(ptyOk)(
+    "T9: input typed ahead of the first prompt is neither echoed (once the process has started) nor taken as an answer",
+    async () => {
       const h = home()
-      const value = makeCanary("ahead")
+      const ahead = makeCanary("ahead")
+      const typed = makeCanary("typed")
       const r = runPty(["add", "NPM"], h.env(), [
-        { send: value },
+        { send: ahead },
+        { untilNoEcho: 20 },
+        { send: `n${typed}\r` },
         { expect: "secret" },
         { sleep: 0.5 },
         { send: "\x03" },
       ])
-      expect(leaksIn("terminal", r.output)).toEqual([])
-      expect(r.text).not.toMatch(/secret\?.*\bno\b/s)
+      expect(r.failedStep).toBe(null)
+      expect(r.text).not.toContain(typed)
+      expect(leaksIn("stderr", r.stderr)).toEqual([])
+      // Nothing after the prompt appeared shows either value.
+      const prompt = r.output.indexOf("secret")
+      expect(prompt).toBeGreaterThanOrEqual(0)
+      expect(leaksIn("terminal after the prompt", r.output.subarray(prompt))).toEqual([])
+      // The first prompt was never answered: no "no", and the value prompt never came.
+      expect(r.text).not.toMatch(/ no\r\n/)
+      expect(r.text).not.toContain("Value for NPM")
+      expect(r.status).toBe(130)
+      expect(r.echo).toBe(true)
+      expect(r.icanon).toBe(true)
+      expect(await listStore(h.storeDir)).toEqual([])
     },
   )
 

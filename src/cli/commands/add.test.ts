@@ -55,7 +55,7 @@ const scriptedTerminal = (batches: Array<ReadonlyArray<Key>>) => {
   return { layer: Layer.succeed(Terminal.Terminal, terminal), display, left: () => batches.length }
 }
 
-const recordingIo = () => {
+const recordingIo = (onDiscard: () => void = () => {}) => {
   const out: Array<string> = []
   const err: Array<string> = []
   return {
@@ -67,6 +67,7 @@ const recordingIo = () => {
         out: (line) => Effect.sync(() => void out.push(line)),
         err: (line) => Effect.sync(() => void err.push(line)),
         interactive: () => true,
+        discardTypeAhead: () => Effect.sync(onDiscard),
       }),
     ),
   }
@@ -195,6 +196,7 @@ describe("secrets add: arguments", () => {
             out: () => Effect.void,
             err: () => Effect.void,
             interactive: () => false,
+            discardTypeAhead: () => Effect.void,
           }),
         ),
       ),
@@ -384,6 +386,26 @@ describe("secrets add and remove: the flow", () => {
         const everything = [...io.out, ...io.err, term2.display.join("")].join("\n")
         expect(everything).not.toContain(password)
         expect(everything).not.toContain(String(password.length))
+      }),
+  )
+
+  it.effect(
+    "T9: input typed ahead is discarded once, after the name check and before the first prompt is shown",
+    () =>
+      Effect.gen(function* () {
+        for (const local of [[], [{ name: NAME, fields: { value: makeCanary() } }]]) {
+          const registry = yield* registryWith(local)
+          const term = scriptedTerminal([[CTRL_C]])
+          const discards: Array<number> = []
+          const io = recordingIo(() => discards.push(term.display.length))
+          yield* Effect.exit(
+            addSecret(registry, { name: NAME, fields: ["value"] as never, ttlSeconds: 3600 }).pipe(
+              withTerminal(term, io),
+            ),
+          )
+          expect(discards).toEqual([0])
+          expect(term.display.length).toBeGreaterThan(0)
+        }
       }),
   )
 

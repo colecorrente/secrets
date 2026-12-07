@@ -18,6 +18,7 @@
  */
 import { isatty } from "node:tty"
 import { Cause, Context, Effect, Layer, Runtime, Schema } from "effect"
+import { discardTerminalInput } from "../../process/terminal.ts"
 import { userLock } from "../../process/userLock.ts"
 import * as Registry from "../../provider/Registry.ts"
 import { readConfig, resolveSettings, type ServerSettings } from "../config.ts"
@@ -47,6 +48,11 @@ export interface CommandIoService {
   readonly err: (line: string) => Effect.Effect<void>
   /** T9: stdin and stdout are both terminals. */
   readonly interactive: () => boolean
+  /**
+   * T9: discard what was typed ahead of the first prompt and not read yet
+   * (`process/terminal.ts`).
+   */
+  readonly discardTypeAhead: () => Effect.Effect<void>
 }
 
 export class CommandIo extends Context.Service<CommandIo, CommandIoService>()(
@@ -66,6 +72,7 @@ export const commandIoLive: Layer.Layer<CommandIo> = Layer.succeed(
     out: (line) => writeLine(process.stdout, line),
     err: (line) => writeLine(process.stderr, line),
     interactive: () => isatty(0) && isatty(1),
+    discardTypeAhead: () => Effect.sync(() => void discardTerminalInput()),
   }),
 )
 

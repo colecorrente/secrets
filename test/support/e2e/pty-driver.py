@@ -16,6 +16,9 @@ Usage: python3 -I pty-driver.py '<json spec>'. The spec:
               {"send": "<text>"}                   type it (UTF-8)
               {"signal": "SIGTERM"}                signal the command
               {"probe": true}                      record the terminal's ECHO/ICANON now
+              {"untilNoEcho": s}                   wait (polling every 2 ms) until the
+                                                   command has turned the terminal's
+                                                   echo off
               {"sleep": s}
   timeout   seconds for the whole run (default 30); then the command is killed
 
@@ -117,6 +120,15 @@ def main():
             proc.send_signal(getattr(signal, step["signal"]))
         elif "probe" in step:
             probes.append(mode(slave))
+        elif "untilNoEcho" in step:
+            until = min(deadline, time.monotonic() + step["untilNoEcho"])
+            while mode(slave)["echo"]:
+                if time.monotonic() > until or proc.poll() is not None:
+                    failed_step = index
+                    break
+                pump(0.002)
+            if failed_step is not None:
+                break
         elif "sleep" in step:
             until = time.monotonic() + step["sleep"]
             while time.monotonic() < until:
