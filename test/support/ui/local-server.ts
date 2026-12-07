@@ -16,11 +16,10 @@
  * or gives a raw body, or drops the connection (`drop`). Every request is
  * recorded.
  *
- * `confirming` (a submit with a link, HTTP 202) is proven with the
- * documented message format here (`proveClaim`), since the server half
- * (`src/intake/proof.ts`) does not produce it yet.
+ * Every proof, `confirming` (a submit with a link, HTTP 202) included, is
+ * the server's own `prove` (`src/intake/proof.ts`).
  */
-import { createHmac, randomBytes } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import { createServer, type IncomingMessage } from "node:http"
 import type { AddressInfo } from "node:net"
 import { Redacted } from "effect"
@@ -85,8 +84,8 @@ const readBody = (request: IncomingMessage) =>
     request.on("error", reject)
   })
 
-/** A result the page accepts: the server's, plus `confirming` (L1, I10). */
-type Claim = ProofResult | { readonly _tag: "confirming" }
+/** A result the page accepts (the server's, `confirming` included: L1, I10). */
+type Claim = ProofResult
 
 /** The `Claim` a JSON body makes (for computing its proof). */
 const claimOf = (body: Record<string, unknown>): Claim | undefined => {
@@ -105,22 +104,13 @@ const claimOf = (body: Record<string, unknown>): Claim | undefined => {
   return undefined
 }
 
-/**
- * The proof of `claim`: the server's own `prove` where it knows the result;
- * for `confirming`, HMAC-SHA-256 over the message `src/intake/proof.ts`
- * documents ("secrets-intake/v1" LF purpose LF challenge LF result).
- */
+/** The proof of `claim`: the server's own `prove`. */
 const proveClaim = (
   key: Uint8Array,
   purpose: ProofPurpose,
   challenge: string,
   claim: Claim,
-): string =>
-  claim._tag === "confirming"
-    ? createHmac("sha256", key)
-        .update(["secrets-intake/v1", purpose, challenge, "confirming"].join("\n"))
-        .digest("base64url")
-    : prove(Redacted.make(key), purpose, challenge, claim)
+): string => prove(Redacted.make(key), purpose, challenge, claim)
 
 export const startLocalServer = async (
   pages: Record<string, PageSpec>,

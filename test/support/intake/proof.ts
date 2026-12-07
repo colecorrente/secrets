@@ -5,7 +5,7 @@
  *
  *   proof = base64url(HMAC-SHA-256(pageKey, "secrets-intake/v1" LF purpose LF challenge LF result))
  *
- * where `result` is `ready`, `stored`, `exists`, `unavailable`, `cancelled`,
+ * where `result` is `ready`, `stored`, `confirming`, `exists`, `unavailable`, `cancelled`,
  * or `invalid:` followed by the sorted `field=problem` pairs joined by `,`.
  * Used by the black-box HTTP suite (`./harness.ts`) and the e2e page driver
  * (`test/support/e2e/intake-page.ts`).
@@ -16,7 +16,9 @@ export type ProofPurpose = "hello" | "submit" | "cancel"
 
 /** A reply's outcome, as the page sees it. */
 export type ProofOutcome =
-  | { readonly _tag: "ready" | "stored" | "exists" | "unavailable" | "cancelled" }
+  | {
+      readonly _tag: "ready" | "stored" | "confirming" | "exists" | "unavailable" | "cancelled"
+    }
   | { readonly _tag: "invalid"; readonly fields: Readonly<Record<string, string>> }
 
 /** A fresh page challenge: 32 random bytes, unpadded base64url. */

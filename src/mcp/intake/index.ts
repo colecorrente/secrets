@@ -44,6 +44,8 @@ export const register = (config: IntakeToolConfig) =>
     const server = yield* IntakeServer
     const approval = yield* Approval
     const layerScope = yield* Effect.scope
+    /** L1: the link prompt's legend names the provider's syntax. */
+    const label = provider.references?.label ?? "secret reference"
     const handleRequest = makeRequestHandler({
       registry,
       provider,
@@ -52,6 +54,7 @@ export const register = (config: IntakeToolConfig) =>
       approval,
       layerScope,
       vault: config.vault,
+      label,
       ttl: Duration.fromInputUnsafe(config.ttl ?? DEFAULT_TTL),
       wait: Duration.fromInputUnsafe(config.wait ?? DEFAULT_WAIT),
     })
@@ -64,7 +67,8 @@ export const register = (config: IntakeToolConfig) =>
     yield* registry.addTool({
       tool: submitTool,
       annotations: Context.empty(),
-      handle: (input: unknown) => handleSubmitSafely(sessions, input),
+      handle: (input: unknown) =>
+        handleSubmitSafely({ sessions, approval, vault: config.vault, label }, input),
     })
     yield* registry.addResource({
       resource: appResource,

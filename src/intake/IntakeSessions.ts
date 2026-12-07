@@ -1,5 +1,5 @@
 /**
- * Intake sessions (I1, I2, I5, I6, S5, S9).
+ * Intake sessions (I1, I2, I5, I6, S5, S9, L1, L2).
  *
  * A session is created by the MCP tool for one secret name and a list of
  * field names. The agent does not say whether a field is sensitive: the user
@@ -7,27 +7,42 @@
  * submitted value (see `validate.ts`). A session is identified by a 256-bit
  * single-use token (see `token.ts`), has a 256-bit page key for server
  * authentication on the localhost page (see `proof.ts`), and ends in exactly
- * one outcome: `stored`, `expired`, `cancelled` or `exists`.
+ * one outcome: `stored`, `expired`, `cancelled`, `exists`, `declined` or
+ * `failed`.
+ *
+ * States: `open` (the form is open; the token is live), `confirming` (a
+ * valid submit carried a link and waits for the user's link approval; the
+ * token is spent), and ended.
  *
  * Lifecycle rules:
- * - At most `MAX_PENDING_INTAKES` sessions are pending at once; `create` fails with
- *   `TooManyPendingIntakes` beyond that.
+ * - At most `MAX_PENDING_INTAKES` sessions are pending (open or confirming)
+ *   at once; `create` fails with `TooManyPendingIntakes` beyond that.
  * - The first successful submit consumes the session.
- * - A submit that fails validation leaves the session pending, so the user can
+ * - A submit that fails validation leaves the session open, so the user can
  *   correct the form within the TTL. This gives nothing to an attacker: the
  *   only way to submit at all is to hold the 256-bit token, and a token holder
  *   could equally submit a valid value. Validation errors carry field names
  *   and fixed codes only, never a value.
- * - A sink that is unavailable also leaves the session pending (the user can
+ * - A sink that is unavailable also leaves the session open (the user can
  *   retry once the password manager is unlocked). The value is not retained:
  *   the `Redacted` is dropped with the request and the page resends it.
  * - `AlreadyExists` from the sink ends the session with outcome `exists`: the
  *   user cannot fix that from the page, and the agent needs to know (I6).
- * - Submits on one session are serialized, so two concurrent submits can never
- *   both store. Expiry and cancellation wait for an in-flight store.
- * - Ended sessions are removed from the index immediately, so an unknown, an
- *   expired and a used token take the same path (a hash-indexed miss) and get
- *   the same answer (I5).
+ * - L1: a valid submit that carries at least one link stores nothing. The
+ *   session moves to `confirming`, leaves the token index (the token is
+ *   spent; I5) and holds the validated fields, values as `Redacted`, until it
+ *   is settled. The MCP side asks the user inside a tool call it has in
+ *   flight (`PendingLink.claim`, then `LinkApproval.settle`): only an
+ *   approval stores (outcome `stored`, `exists` or `failed`); anything else
+ *   ends it `declined`. Expiry, cancel and shutdown end it with nothing
+ *   stored. This is the one place intake keeps typed values beyond a request
+ *   (design.md 6.4), and they are dropped when the session ends.
+ * - Submits and settling on one session are serialized, so two concurrent
+ *   submits can never both store. Expiry and cancellation wait for an
+ *   in-flight store.
+ * - Ended and confirming sessions are not in the token index, so an unknown,
+ *   an expired, a used and a confirming token take the same path (a
+ *   hash-indexed miss) and get the same answer (I5).
  *
  * `sessionRequest.ts` checks what `create` is given; `validate.ts` checks
  * what a submit carries. This file is the session state machine: the
@@ -49,13 +64,20 @@ import {
 } from "effect"
 import { MAX_PENDING_INTAKES } from "../domain/limits.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
+import { REFERENCE_PREFIX_PATTERN, type ReferenceSyntax } from "../domain/reference.ts"
 import { type InvalidIntakeRequest, TooManyPendingIntakes } from "./errors.ts"
-import { SecretSink } from "./ports.ts"
-import { checkRequest, type IntakeRequest, resolveTtl } from "./sessionRequest.ts"
+import { type LinkOffer, SecretSink, type SinkField, type SinkLink } from "./ports.ts"
+import {
+  checkRequest,
+  type IntakeRequest,
+  type LinkProposal,
+  resolveTtl,
+} from "./sessionRequest.ts"
 import { digestsEqual, digestToken, makePageKey, makeToken } from "./token.ts"
 import { type FieldProblem, type Submitted, validateSubmission } from "./validate.ts"
 
-export type { IntakeRequest } from "./sessionRequest.ts"
+export type { LinkOffer } from "./ports.ts"
+export type { IntakeRequest, LinkProposal } from "./sessionRequest.ts"
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -67,6 +89,10 @@ export type IntakeOutcome =
   | { readonly _tag: "cancelled" }
   /** The secret exists and overwriting was not approved (I6). */
   | { readonly _tag: "exists" }
+  /** L1: the link approval was not given (declined, cancelled, timed out, refused). */
+  | { readonly _tag: "declined" }
+  /** L1: the link approval was given, but the store failed. Nothing was stored. */
+  | { readonly _tag: "failed" }
 
 /** What the form shows. Never includes the token. */
 export interface SessionView {
@@ -78,13 +104,53 @@ export interface SessionView {
   readonly overwrite: boolean
   /** I6: fields the overwrite is known to remove (empty unless `overwrite`). */
   readonly removedFields: ReadonlyArray<FieldName>
+  /**
+   * L1, L2: the link offer, set only when the sink has a reference syntax and
+   * the requesting client can show the link approval.
+   */
+  readonly link: LinkOffer | undefined
 }
 
-/** What the localhost handler needs for a pending session: the view and the page key. */
+/** What the localhost handler needs for an open session: the view and the page key. */
 export interface PageView extends SessionView {
   /** I10: embedded in the served page only; never logged, never in a URL or tool result. */
   readonly pageKey: Redacted.Redacted<Uint8Array>
 }
+
+/**
+ * L1: a session waiting for its link approval. Whoever claims it asks the
+ * user (inside a tool call the client has in flight) and settles it.
+ */
+export interface PendingLink {
+  readonly proposal: LinkProposal
+  /**
+   * Take the right to ask the user. `None` when another call has taken it
+   * or the session has ended. Claim before showing the approval, so the
+   * user is asked at most once.
+   */
+  readonly claim: Effect.Effect<Option.Option<LinkApproval>>
+  /** Waits for the session to end. Never fails. */
+  readonly outcome: Effect.Effect<IntakeOutcome>
+}
+
+/** L1: a claimed link approval. */
+export interface LinkApproval {
+  readonly proposal: LinkProposal
+  /** Waits for the session to end (expiry, cancel or shutdown can end it first). */
+  readonly outcome: Effect.Effect<IntakeOutcome>
+  /**
+   * `true` only for the user's explicit approval: stores, under the session
+   * lock and uninterruptibly (`stored`, `exists` or `failed`). `false` ends
+   * the session `declined`. Once the session has ended, returns its outcome
+   * and stores nothing.
+   */
+  readonly settle: (approved: boolean) => Effect.Effect<IntakeOutcome>
+}
+
+/** What happens next to a session: it ends, or it waits for a link approval. */
+export type SessionEvent =
+  | { readonly _tag: "ended"; readonly outcome: IntakeOutcome }
+  | { readonly _tag: "confirming"; readonly link: PendingLink }
 
 export interface IntakeSession extends SessionView {
   /** Process-local, non-secret identifier (for logs and bookkeeping). */
@@ -93,31 +159,53 @@ export interface IntakeSession extends SessionView {
   readonly token: Redacted.Redacted<string>
   /** Waits for the session to end. Never fails. */
   readonly outcome: Effect.Effect<IntakeOutcome>
+  /** Waits until the session ends or starts waiting for a link approval. Never fails. */
+  readonly next: Effect.Effect<SessionEvent>
+  /** Whether the form is still open (the token is live). */
   readonly isPending: Effect.Effect<boolean>
-  /** Ends a pending session with `cancelled`; waits for an in-flight store. No-op once ended. */
+  /** Ends an open or confirming session with `cancelled`; waits for an in-flight store. No-op once ended. */
   readonly cancel: Effect.Effect<void>
 }
 
 export type SubmitResult =
   | { readonly _tag: "stored" }
-  /** Unknown, expired or used token: deliberately one case (I5). */
+  /** Unknown, expired, used or confirming token: deliberately one case (I5). */
   | { readonly _tag: "gone" }
   | { readonly _tag: "invalid"; readonly fields: Readonly<Record<string, FieldProblem>> }
   | { readonly _tag: "exists" }
   | { readonly _tag: "unavailable" }
+  /** L1: a valid submit with a link; the token is spent, nothing is stored yet. */
+  | { readonly _tag: "confirming"; readonly link: PendingLink }
 
 export type CancelResult = { readonly _tag: "cancelled" } | { readonly _tag: "gone" }
+
+/** `claimLink`: the confirming session of a name, for the next `secret_request` call. */
+export type LinkClaim =
+  | { readonly _tag: "none" }
+  /** A session of that name is confirming, and another call is asking the user. */
+  | { readonly _tag: "busy" }
+  | { readonly _tag: "claimed"; readonly approval: LinkApproval }
 
 export interface IntakeSessionsService {
   readonly create: (
     request: IntakeRequest,
   ) => Effect.Effect<IntakeSession, InvalidIntakeRequest | TooManyPendingIntakes>
-  /** The page data and key for a pending session. Does not consume it. */
+  /** The page data and key for an open session. Does not consume it. */
   readonly view: (token: string) => Effect.Effect<Option.Option<PageView>>
-  /** Validate and store. `submitted` values must already be `Redacted`. */
+  /**
+   * Validate and store, or (for a submit with a link) move to `confirming`.
+   * `submitted` values and references must already be `Redacted`.
+   */
   readonly submit: (token: string, submitted: Submitted) => Effect.Effect<SubmitResult>
   /** The user cancelled from the page: end the session with `cancelled`. */
   readonly cancel: (token: string) => Effect.Effect<CancelResult>
+  /**
+   * L1: claim the oldest unclaimed confirming session of `name`, so the
+   * caller (a `secret_request` call in flight) can ask the user to approve
+   * its link.
+   */
+  readonly claimLink: (name: SecretName) => Effect.Effect<LinkClaim>
+  /** Open and confirming sessions (I1). */
   readonly pendingCount: Effect.Effect<number>
 }
 
@@ -126,36 +214,75 @@ export class IntakeSessions extends Context.Service<IntakeSessions, IntakeSessio
 ) {}
 
 // ---------------------------------------------------------------------------
-// Session state: one entry per pending session, indexed by token digest
+// Session state: open sessions indexed by token digest, confirming ones aside
 // ---------------------------------------------------------------------------
+
+/** What a confirming session holds until it is settled (values as `Redacted`). */
+interface Held {
+  readonly fields: ReadonlyArray<SinkField>
+  readonly links: ReadonlyArray<SinkLink>
+}
 
 interface Entry {
   readonly id: number
   readonly key: string
   readonly digest: Buffer
   readonly view: SessionView
+  /** L3: the sink's syntax when the session offers linking, else `undefined`. */
+  readonly syntax: ReferenceSyntax | undefined
   readonly pageKey: Redacted.Redacted<Uint8Array>
   readonly lock: Semaphore.Semaphore
   readonly outcome: Deferred.Deferred<IntakeOutcome>
-  pending: boolean
+  /** Completed when a link submit moves the session to `confirming`. */
+  readonly confirming: Deferred.Deferred<PendingLink>
+  state: "open" | "confirming" | "ended"
+  /** Set only while `confirming`; dropped when the session ends. */
+  held: Held | undefined
+  /** Whether a caller has claimed the link approval. */
+  claimed: boolean
   timer: Fiber.Fiber<void> | undefined
+}
+
+const LINK_LABEL_MAX = 64
+const LINK_EXAMPLE_MAX = 128
+
+/**
+ * The offer the form gets (label, prefix, example), if the syntax fits what
+ * the form accepts. A syntax that does not fit offers nothing (fail closed).
+ */
+const offerFor = (syntax: ReferenceSyntax | undefined): LinkOffer | undefined => {
+  if (syntax === undefined) return undefined
+  const { label, prefix, example } = syntax
+  if (typeof label !== "string" || label.length === 0 || label.length > LINK_LABEL_MAX) {
+    return undefined
+  }
+  if (typeof prefix !== "string" || !REFERENCE_PREFIX_PATTERN.test(prefix)) return undefined
+  if (typeof example !== "string" || example.length > LINK_EXAMPLE_MAX) return undefined
+  return { label, prefix, example }
 }
 
 export const make = Effect.gen(function* () {
   const sink = yield* SecretSink
   const scope = yield* Effect.scope
-  /** Pending sessions by token digest (hex). An ended session is removed at once (I5). */
-  const entries = new Map<string, Entry>()
+  /** Open sessions by token digest (hex). A session that is not open is removed at once (I5). */
+  const open = new Map<string, Entry>()
+  /** Sessions waiting for their link approval (L1). They count toward the cap (I1). */
+  const confirming = new Set<Entry>()
   let nextId = 1
+
+  const pendingCount = () => open.size + confirming.size
 
   // --- Ending a session ------------------------------------------------------
 
   /** Ends a session. Call with `entry.lock` held (or from code that cannot race a store). */
   const finish = (entry: Entry, outcome: IntakeOutcome) =>
     Effect.gen(function* () {
-      if (!entry.pending) return false
-      entry.pending = false
-      entries.delete(entry.key)
+      if (entry.state === "ended") return false
+      if (entry.state === "open") open.delete(entry.key)
+      else confirming.delete(entry)
+      entry.state = "ended"
+      // Typed values held while confirming are dropped here, whatever the outcome.
+      entry.held = undefined
       yield* Deferred.succeed(entry.outcome, outcome)
       yield* Effect.logDebug(`intake: session ${entry.id} ended (${outcome._tag})`)
       return true
@@ -174,17 +301,17 @@ export const make = Effect.gen(function* () {
   // --- Token lookup ----------------------------------------------------------
 
   /**
-   * The pending, unexpired entry for a candidate token, or none. Every
+   * The open, unexpired entry for a candidate token, or none. Every
    * candidate is hashed and looked up the same way; there is no early exit on
    * the token's shape.
    */
   const lookup = (candidate: string) =>
     Effect.gen(function* () {
       const digest = digestToken(candidate)
-      const entry = entries.get(digest.toString("hex"))
+      const entry = open.get(digest.toString("hex"))
       const now = yield* Clock.currentTimeMillis
       if (entry === undefined || !digestsEqual(entry.digest, digest)) return undefined
-      if (!entry.pending || now >= entry.view.expiresAt) return undefined
+      if (entry.state !== "open" || now >= entry.view.expiresAt) return undefined
       return entry
     })
 
@@ -192,11 +319,101 @@ export const make = Effect.gen(function* () {
   yield* Scope.addFinalizer(
     scope,
     Effect.suspend(() =>
-      Effect.forEach([...entries.values()], (entry) => finish(entry, { _tag: "cancelled" }), {
-        discard: true,
-      }),
+      Effect.forEach(
+        [...open.values(), ...confirming],
+        (entry) => finish(entry, { _tag: "cancelled" }),
+        { discard: true },
+      ),
     ),
   )
+
+  // --- Link approval (L1) ------------------------------------------------------
+
+  /**
+   * Settle a confirming session. Approved: store what it holds, then end it
+   * with the store's outcome. Anything else: `declined`. Under the session
+   * lock and uninterruptible, so a store that started is always recorded.
+   */
+  const settle = (entry: Entry, approved: boolean) =>
+    entry.lock
+      .withPermit(
+        Effect.gen(function* () {
+          const held = entry.held
+          if (entry.state !== "confirming" || held === undefined) {
+            return yield* Deferred.await(entry.outcome)
+          }
+          const now = yield* Clock.currentTimeMillis
+          if (now >= entry.view.expiresAt) {
+            yield* end(entry, { _tag: "expired" })
+            return yield* Deferred.await(entry.outcome)
+          }
+          if (approved !== true) {
+            yield* end(entry, { _tag: "declined" })
+            return yield* Deferred.await(entry.outcome)
+          }
+          const tag = yield* sink
+            .store(entry.view.name, held.fields, {
+              overwrite: entry.view.overwrite,
+              links: held.links,
+            })
+            .pipe(
+              Effect.as("stored" as const),
+              Effect.catchTag("AlreadyExists", () => Effect.succeed("exists" as const)),
+              // LinkTargetFailed, SinkUnavailable or a defect: the token is
+              // spent, so this is final. Never log the cause, it is the sink's.
+              Effect.catchCause(() => Effect.succeed("failed" as const)),
+            )
+          if (tag === "failed") {
+            yield* Effect.logWarning(`intake: session ${entry.id} link store failed`)
+          }
+          yield* end(entry, { _tag: tag })
+          return yield* Deferred.await(entry.outcome)
+        }),
+      )
+      .pipe(Effect.uninterruptible)
+
+  const approvalOf = (entry: Entry, proposal: LinkProposal): LinkApproval => ({
+    proposal,
+    outcome: Deferred.await(entry.outcome),
+    settle: (approved) => settle(entry, approved),
+  })
+
+  /** Take the right to ask the user, once. */
+  const claim = (entry: Entry, proposal: LinkProposal) =>
+    Effect.sync(() => {
+      if (entry.state !== "confirming" || entry.claimed) return Option.none<LinkApproval>()
+      entry.claimed = true
+      return Option.some(approvalOf(entry, proposal))
+    })
+
+  const proposalOf = (entry: Entry, held: Held): LinkProposal => ({
+    name: entry.view.name,
+    fields: entry.view.fields,
+    links: held.links.map((l) => ({ name: l.name, reference: l.reference })),
+    values: held.fields.map((f) => f.name),
+    overwrite: entry.view.overwrite,
+    removedFields: entry.view.removedFields,
+  })
+
+  /** Move an open session to `confirming` (with its lock held): the token is spent (I1, I5). */
+  const startConfirming = (entry: Entry, held: Held) =>
+    Effect.gen(function* () {
+      open.delete(entry.key)
+      confirming.add(entry)
+      entry.state = "confirming"
+      entry.held = held
+      const proposal = proposalOf(entry, held)
+      const pending: PendingLink = {
+        proposal,
+        claim: claim(entry, proposal),
+        outcome: Deferred.await(entry.outcome),
+      }
+      yield* Deferred.succeed(entry.confirming, pending)
+      yield* Effect.logDebug(
+        `intake: session ${entry.id} waits for its link approval (${held.links.length} linked)`,
+      )
+      return pending
+    })
 
   // --- Operations ------------------------------------------------------------
 
@@ -207,13 +424,14 @@ export const make = Effect.gen(function* () {
       const resolved = resolveTtl(request)
       if (Result.isFailure(resolved)) return yield* resolved.failure
       const ttl = resolved.success
-      if (entries.size >= MAX_PENDING_INTAKES) {
+      if (pendingCount() >= MAX_PENDING_INTAKES) {
         yield* Effect.logWarning("intake: refused a request (too many pending)")
         return yield* new TooManyPendingIntakes({ limit: MAX_PENDING_INTAKES })
       }
       const token = yield* makeToken
       const digest = digestToken(token)
       const now = yield* Clock.currentTimeMillis
+      const offer = request.linkApproval === true ? offerFor(sink.references) : undefined
       const entry: Entry = {
         id: nextId++,
         key: digest.toString("hex"),
@@ -225,14 +443,19 @@ export const make = Effect.gen(function* () {
           expiresAt: now + Duration.toMillis(ttl),
           overwrite: request.overwrite === true,
           removedFields: request.overwrite === true ? [...(request.removedFields ?? [])] : [],
+          link: offer,
         },
+        syntax: offer === undefined ? undefined : sink.references,
         pageKey: yield* makePageKey,
         lock: yield* Semaphore.make(1),
         outcome: yield* Deferred.make<IntakeOutcome>(),
-        pending: true,
+        confirming: yield* Deferred.make<PendingLink>(),
+        state: "open",
+        held: undefined,
+        claimed: false,
         timer: undefined,
       }
-      entries.set(entry.key, entry)
+      open.set(entry.key, entry)
       entry.timer = yield* Effect.sleep(ttl).pipe(
         Effect.andThen(entry.lock.withPermit(finish(entry, { _tag: "expired" }))),
         Effect.asVoid,
@@ -240,12 +463,20 @@ export const make = Effect.gen(function* () {
       )
       yield* Effect.logDebug(`intake: session ${entry.id} created`)
 
+      const outcome = Deferred.await(entry.outcome)
       const session: IntakeSession = {
         ...entry.view,
         id: entry.id,
         token: Redacted.make(token, { label: "intake-token" }),
-        outcome: Deferred.await(entry.outcome),
-        isPending: Effect.sync(() => entry.pending),
+        outcome,
+        next: Effect.raceFirst(
+          Effect.map(outcome, (o): SessionEvent => ({ _tag: "ended", outcome: o })),
+          Effect.map(Deferred.await(entry.confirming), (link): SessionEvent => ({
+            _tag: "confirming",
+            link,
+          })),
+        ),
+        isPending: Effect.sync(() => entry.state === "open"),
         cancel: entry.lock.withPermit(end(entry, { _tag: "cancelled" })).pipe(Effect.asVoid),
       }
       return session
@@ -270,14 +501,21 @@ export const make = Effect.gen(function* () {
           // Re-check under the lock: an earlier submit may have consumed it,
           // or it may have expired while we waited.
           const now = yield* Clock.currentTimeMillis
-          if (!entry.pending) return gone
+          if (entry.state !== "open") return gone
           if (now >= entry.view.expiresAt) {
             yield* end(entry, { _tag: "expired" })
             return gone
           }
-          const validation = validateSubmission(entry.view.fields, submitted)
+          const validation = validateSubmission(entry.view.fields, submitted, entry.syntax)
           if (validation._tag === "invalid") {
             return { _tag: "invalid", fields: validation.fields } satisfies SubmitResult
+          }
+          if (validation.links.length > 0) {
+            const link = yield* startConfirming(entry, {
+              fields: validation.fields,
+              links: validation.links,
+            })
+            return { _tag: "confirming", link } satisfies SubmitResult
           }
           const result = yield* sink
             .store(entry.view.name, validation.fields, { overwrite: entry.view.overwrite })
@@ -308,12 +546,25 @@ export const make = Effect.gen(function* () {
       return (ended ? { _tag: "cancelled" } : { _tag: "gone" }) satisfies CancelResult
     }).pipe(Effect.uninterruptible)
 
+  const claimLink = (name: SecretName) =>
+    Effect.sync((): LinkClaim => {
+      const waiting = [...confirming]
+        .filter((e) => e.view.name === name && e.held !== undefined)
+        .sort((a, b) => a.id - b.id)
+      if (waiting.length === 0) return { _tag: "none" }
+      const entry = waiting.find((e) => !e.claimed)
+      if (entry === undefined || entry.held === undefined) return { _tag: "busy" }
+      entry.claimed = true
+      return { _tag: "claimed", approval: approvalOf(entry, proposalOf(entry, entry.held)) }
+    })
+
   return IntakeSessions.of({
     create,
     view,
     submit,
     cancel,
-    pendingCount: Effect.sync(() => entries.size),
+    claimLink,
+    pendingCount: Effect.sync(pendingCount),
   })
 })
 

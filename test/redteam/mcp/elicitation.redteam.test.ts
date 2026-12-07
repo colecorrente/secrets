@@ -8,14 +8,17 @@ import { existsSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
+import { makeCanary } from "../../support/canary.ts"
 import {
   canaryItem,
+  type E2EServer,
   type ElicitationAnswer,
   resultText,
   serverMode,
   startServer,
   waitFor,
 } from "../../support/e2e/harness.ts"
+import type { SeedItem, SeedState } from "../../support/fake-op/index.ts"
 import { APPROVE, elicitationIds, js, ranCount, seedOf, sleep, touch } from "./support.ts"
 
 const raw = (result: unknown): ElicitationAnswer => ({ action: "raw", result })
@@ -280,5 +283,167 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     await server.callTool("run", { command: touch(sentinel), env: { K: "K" } })
     expect(server.opLog().filter((r) => r.argv[1] === "get")).toHaveLength(1)
     expect(ranCount(sentinel)).toBe(1)
+  })
+
+  // -------------------------------------------------------------------------
+  // L1: the link approval among the others
+  // -------------------------------------------------------------------------
+
+  const LINK_VAULT = "Shared"
+  const META_KEY = "secrets/intake"
+  const tokenOf = (r: CallToolResult) =>
+    ((r._meta as Record<string, unknown>)[META_KEY] as { token: string }).token
+  const linkSeed = (...agents: ReadonlyArray<SeedItem>): SeedState => ({
+    vaults: {
+      Agents: [...agents],
+      [LINK_VAULT]: [{ title: "npm", fields: { token: makeCanary("npmtoken") } }],
+    },
+  })
+  const REF = `op://${LINK_VAULT}/npm/token`
+  const linked = (server: E2EServer) =>
+    server.fakeOp
+      .state()
+      .vaults.flatMap((v) => v.items)
+      .filter((i) => (i.tags ?? []).some((t) => t.startsWith("secrets/link/")))
+
+  it("L1 C3 I6: the link prompt cannot be mistaken for the run or the overwrite prompt", async () => {
+    const existing = canaryItem("OLD")
+    const seen: Array<{ message: string; title: string }> = []
+    const record: ElicitationAnswer = (params) => {
+      const p = params as unknown as {
+        message: string
+        requestedSchema: { properties: { approve: { title: string } } }
+      }
+      seen.push({ message: p.message, title: p.requestedSchema.properties.approve.title })
+      return { action: "decline" }
+    }
+    const server = await startServer({
+      apps: true,
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(existing.item),
+      elicitation: { answers: [record, record, record] },
+    })
+    await server.callTool("run", { command: touch(join(server.dir, "ran")) })
+    await server.callTool("secret_request", { name: "OLD", reason: "t" })
+    const r = await server.callTool("secret_request", {
+      name: "NEW",
+      fields: ["token"],
+      reason: "t",
+    })
+    await server.callTool("secret_submit", {
+      token: tokenOf(r),
+      fields: { token: { reference: REF } },
+    })
+    expect(seen).toHaveLength(3)
+    const [run, overwrite, link] = seen as [(typeof seen)[0], (typeof seen)[0], (typeof seen)[0]]
+    expect(run.message.split("\n")[0]).toBe("Run this command with your secrets?")
+    expect(overwrite.message.split("\n")[0]).toBe("Replace an existing secret?")
+    expect(link.message.split("\n")[0]).toBe("Link a secret to an existing item?")
+    expect(new Set(seen.map((x) => x.title)).size).toBe(3)
+    expect(link.title).toBe("Link to these items")
+    // Neither of the others mentions linking; the link prompt names no command.
+    expect(run.message).not.toMatch(/LINKED FIELDS/)
+    expect(overwrite.message).not.toMatch(/LINKED FIELDS/)
+    expect(link.message).not.toMatch(/COMMAND \(/)
+    expect(linked(server)).toEqual([])
+  })
+
+  it("L1 C1: no malformed or near-miss reply to the link prompt stores the link", async () => {
+    const answers = replies.filter(([what]) => what !== "a huge padded reply")
+    const server = await startServer({
+      apps: true,
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(),
+      elicitation: { answers: answers.map(([, r]) => raw(r)) },
+    })
+    let i = 0
+    for (const [what] of answers) {
+      const r = await server.callTool("secret_request", {
+        name: `LINK_${i++}`,
+        fields: ["token"],
+        reason: "t",
+      })
+      const s = await server.callTool("secret_submit", {
+        token: tokenOf(r),
+        fields: { token: { reference: REF } },
+      })
+      expect(s.structuredContent, what).toEqual({ status: "declined" })
+    }
+    expect(linked(server)).toEqual([])
+    expect(server.opLog().filter((l) => l.argv[1] === "create" || l.argv[1] === "edit")).toEqual([])
+  })
+
+  it("L1 C1: with a run prompt and a link prompt open together, each answer settles only its own prompt", async () => {
+    const pending = new Map<string, (approve: boolean) => void>()
+    const hold: ElicitationAnswer = (params) =>
+      new Promise((resolve) => {
+        const first = (params as { message: string }).message.split("\n")[0] ?? ""
+        pending.set(first, (approve) => resolve({ action: "accept", content: { approve } }))
+      })
+    for (const order of ["link approved", "run approved"] as const) {
+      pending.clear()
+      const server = await startServer({
+        apps: true,
+        linkVaults: [LINK_VAULT],
+        seed: linkSeed(),
+        elicitation: { answers: [hold, hold] },
+      })
+      const r = await server.callTool("secret_request", {
+        name: "BOTH",
+        fields: ["token"],
+        reason: "t",
+      })
+      const sentinel = join(server.dir, "ran")
+      const submitted = server.callTool("secret_submit", {
+        token: tokenOf(r),
+        fields: { token: { reference: REF } },
+      })
+      expect(await waitFor(() => pending.size === 1)).toBe(true)
+      const ran = server.callTool("run", { command: touch(sentinel) })
+      expect(await waitFor(() => pending.size === 2)).toBe(true)
+      const approveLink = order === "link approved"
+      // Answer the other prompt first, then this one.
+      pending.get("Run this command with your secrets?")?.(!approveLink)
+      pending.get("Link a secret to an existing item?")?.(approveLink)
+      const [s, run] = await Promise.all([submitted, ran])
+      expect(s.structuredContent, order).toEqual({ status: approveLink ? "stored" : "declined" })
+      expect(run.isError ?? false, order).toBe(approveLink)
+      expect(ranCount(sentinel), order).toBe(approveLink ? 0 : 1)
+      expect(linked(server).length, order).toBe(approveLink ? 1 : 0)
+      await server.close()
+    }
+  })
+
+  it("L1 C1: an accept replayed for an answered run prompt, or forged for ids never issued, does not approve a link", async () => {
+    const server = await startServer({
+      apps: true,
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(),
+      elicitation: { answers: [{ action: "decline" }, { action: "decline" }] },
+    })
+    expect(
+      (await server.callTool("run", { command: touch(join(server.dir, "ran")) })).isError,
+    ).toBe(true)
+    const [first] = elicitationIds(server)
+    const ids = typeof first === "number" ? [first, first + 1, first + 2, first + 3] : [first]
+    const accept = (id: unknown) =>
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        result: { action: "accept", content: { approve: true } },
+      })
+    await server.transport.writeRaw(`${ids.map(accept).join("\n")}\n`)
+    await quietPeriod(200)
+    const r = await server.callTool("secret_request", {
+      name: "REPLAY",
+      fields: ["token"],
+      reason: "t",
+    })
+    const s = await server.callTool("secret_submit", {
+      token: tokenOf(r),
+      fields: { token: { reference: REF } },
+    })
+    expect(s.structuredContent).toEqual({ status: "declined" })
+    expect(linked(server)).toEqual([])
   })
 })

@@ -23,7 +23,7 @@ import { BunHttpServer } from "@effect/platform-bun"
 import { Effect, Layer, type Stdio } from "effect"
 import * as Approval from "../approval/Approval.ts"
 import * as Exclusive from "../guard/Exclusive.ts"
-import { AlreadyExists, SinkUnavailable } from "../intake/errors.ts"
+import { AlreadyExists, LinkTargetFailed, SinkUnavailable } from "../intake/errors.ts"
 import { IntakeListener, LISTEN } from "../intake/IntakeListener.ts"
 import * as IntakeServer from "../intake/IntakeServer.ts"
 import * as IntakeSessions from "../intake/IntakeSessions.ts"
@@ -42,23 +42,36 @@ import type { ServerSettings } from "./config.ts"
  * so a store never overlaps a running command or another `op` call (X6). The
  * lock is taken by `put` itself, i.e. only once the user has submitted: never
  * while waiting for the user. `SecretAlreadyExists` becomes `AlreadyExists`
- * (I6); every other provider error becomes `SinkUnavailable`, whose message
- * is fixed (provider errors carry no value either, but intake does not need
- * them).
+ * (I6); `LinkFailed` (a link's target could not be checked, L4) becomes
+ * `LinkTargetFailed`; every other provider error becomes `SinkUnavailable`.
+ * Their messages are fixed: provider errors carry no value either, but a
+ * `LinkFailed` names the field, and intake reports none of it.
+ *
+ * `references` is the provider's own syntax (L3): intake parses every
+ * submitted reference with it and offers linking only when it is set.
+ * Links are passed to `put` only when there are any (L1).
  */
 export const sinkLayer: Layer.Layer<SecretSink, never, SecretProvider> = Layer.effect(
   SecretSink,
   Effect.gen(function* () {
     const provider = yield* SecretProvider
     return SecretSink.of({
+      references: provider.references,
       store: (name, fields, options) =>
         provider
-          .put(name, fields, options)
+          .put(name, fields, {
+            overwrite: options.overwrite,
+            ...(options.links === undefined || options.links.length === 0
+              ? {}
+              : { links: options.links }),
+          })
           .pipe(
             Effect.mapError((error) =>
               error._tag === "SecretAlreadyExists"
                 ? new AlreadyExists({ secret: name })
-                : new SinkUnavailable(),
+                : error._tag === "LinkFailed"
+                  ? new LinkTargetFailed()
+                  : new SinkUnavailable(),
             ),
           ),
     })

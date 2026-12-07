@@ -42,6 +42,8 @@ export interface SessionSpec {
   readonly reason?: string
   readonly overwrite?: boolean
   readonly ttlMs?: number
+  /** L1: the client can show the link approval (the session offers linking if the sink does). */
+  readonly link?: boolean
 }
 
 export interface CreatedSession {
@@ -59,7 +61,8 @@ export interface CreatedSession {
 
 /**
  * A submit body. A string value becomes `{ value, sensitive: <user's choice> }`;
- * anything else is sent as given (to test malformed entries).
+ * anything else is sent as given (to test malformed entries, or a link as
+ * `{ reference }`).
  */
 export const submitBody = (
   s: Pick<CreatedSession, "choices">,
@@ -100,9 +103,15 @@ export interface IntakeTarget {
   create(spec: SessionSpec): Promise<CreatedSession>
   outcome(session: number): Promise<string>
   cancel(session: number): Promise<void>
+  /** L1: settle a confirming session's link approval; resolves to its outcome. */
+  settle(session: number, approved: boolean): Promise<string>
   status(): Promise<ServerStatus>
   pending(): Promise<number>
-  sink(options: { mode?: SinkMode; existing?: ReadonlyArray<string> }): Promise<void>
+  sink(options: {
+    mode?: SinkMode
+    existing?: ReadonlyArray<string>
+    linking?: boolean
+  }): Promise<void>
   stored(): Promise<{ stored: ReadonlyArray<StoredDigest>; calls: number }>
   /** Everything written to stderr so far. */
   stderr(): Buffer
@@ -177,6 +186,8 @@ export const startTarget = async (
     cancel: async (session) => {
       await call("cancel", { session })
     },
+    settle: async (session, approved) =>
+      (await call("settle", { session, approved })).outcome as string,
     status: async () => {
       const { id: _id, ok: _ok, ...status } = await call("status")
       return status as unknown as ServerStatus

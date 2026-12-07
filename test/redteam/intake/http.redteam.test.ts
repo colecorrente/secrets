@@ -9,6 +9,7 @@ import { connect, type Socket } from "node:net"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
 import { bunExecutable } from "../../support/bun.ts"
 import { makeCanary } from "../../support/canary.ts"
+import { refCanary, TEST_LINK_VAULT } from "../../support/intake/fakes.ts"
 import {
   type CreatedSession,
   challenge,
@@ -110,6 +111,92 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
       for (const token of tokens) expect(r.raw.includes(token), "token in a response").toBe(false)
       expect(r.headers.filter(([k]) => k.startsWith("access-control-"))).toEqual([])
     }
+  })
+
+  // ---------------------------------------------------------------------------
+  // L1: a submit that carries a link (confirming)
+
+  const LINKED: SessionSpec = {
+    name: "RT_LINKED",
+    fields: [{ name: "token" }],
+    reason: "red team",
+    link: true,
+  }
+
+  it("L1 I1: confirming over HTTP: a replayed or second submit cannot store or replace the link; only the approval stores", async () => {
+    await t.sink({ linking: true })
+    const s = await create(LINKED)
+    const item = refCanary()
+    const body = submitBody(s, { token: { reference: `op://${TEST_LINK_VAULT}/${item}/token` } })
+    const first = await postBody(s, body)
+    expect(first.status).toBe(202)
+    expect(first.raw.includes(item)).toBe(false)
+    const before = (await t.stored()).calls
+    // Replay the very same bytes, then race several different submits at it.
+    const replay = await postBody(s, body)
+    const others = await Promise.all([
+      post(s, { token: makeCanary() }),
+      post(s, { token: { reference: `op://${TEST_LINK_VAULT}/other/token` } }),
+      postBody(s, body),
+    ])
+    for (const r of [replay, ...others]) {
+      expect(r.status).toBe(404)
+      expect(r.text).toBe('{"error":"gone"}')
+    }
+    await quietPeriod(100)
+    expect((await t.stored()).calls).toBe(before)
+    expect(await t.settle(s.session, true)).toBe("stored")
+    const stored = (await t.stored()).stored.at(-1)
+    expect(stored?.links).toEqual([
+      { name: "token", reference: `op://${TEST_LINK_VAULT}/${item}/token` },
+    ])
+    expect(stored?.fields).toEqual([])
+  })
+
+  it("L1 I3: a cross-origin page cannot submit a link (Origin, fetch metadata, content type); the session stays open", async () => {
+    await t.sink({ linking: true })
+    const s = await create(LINKED)
+    const body = submitBody(s, { token: { reference: `op://${TEST_LINK_VAULT}/x/token` } })
+    const refused = [
+      await postBody(s, body, [["Sec-Fetch-Site", "cross-site"]]),
+      await send(s.port, {
+        method: "POST",
+        target: s.path,
+        headers: [
+          ["Host", host(s)],
+          ["Origin", "http://127.0.0.1:1"],
+          ["Content-Type", "application/json"],
+        ],
+        body,
+      }),
+      await send(s.port, {
+        method: "POST",
+        target: s.path,
+        headers: [
+          ["Host", host(s)],
+          ["Origin", "null"],
+          ["Content-Type", "application/json"],
+        ],
+        body,
+      }),
+      await send(s.port, {
+        method: "POST",
+        target: s.path,
+        headers: [
+          ["Host", host(s)],
+          ["Origin", origin(s)],
+          ["Content-Type", "text/plain"],
+        ],
+        body,
+      }),
+    ]
+    for (const r of refused) expect([403, 415]).toContain(r.status)
+    // Nothing moved to confirming: the session is still open and settles nothing.
+    await expect(t.settle(s.session, true)).rejects.toThrow(/NotConfirming/)
+    expect(
+      (await post(s, { token: { reference: `op://${TEST_LINK_VAULT}/x/token` } })).status,
+    ).toBe(202)
+    expect(await t.settle(s.session, false)).toBe("declined")
   })
 
   // ---------------------------------------------------------------------------

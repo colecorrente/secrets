@@ -21,7 +21,21 @@ export class SinkUnavailable extends Schema.TaggedError<SinkUnavailable>()("Sink
   }
 }
 
-export type SinkError = AlreadyExists | SinkUnavailable
+/**
+ * `SecretSink.store` with links: a link's target could not be checked or is
+ * not usable (L4). Fixed text only: never the reference, never the provider's
+ * reason (it names the target's vault or item).
+ */
+export class LinkTargetFailed extends Schema.TaggedError<LinkTargetFailed>()(
+  "LinkTargetFailed",
+  {},
+) {
+  override get message(): string {
+    return "A linked item could not be checked"
+  }
+}
+
+export type SinkError = AlreadyExists | SinkUnavailable | LinkTargetFailed
 
 /**
  * `IntakeSessions.create` refused the request. `reason` is one of a fixed set

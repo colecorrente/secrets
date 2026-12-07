@@ -120,9 +120,12 @@ const post = async (
 /** The page's first step: refuse to go on unless the server proves itself. */
 export const hello = (page: LoadedPage) => post(page, "/hello", "hello", {})
 
-export const submit = (
-  page: LoadedPage,
-  fields: Readonly<Record<string, { readonly value: string; readonly sensitive: boolean }>>,
-) => post(page, "", "submit", { fields })
+/** A field as the page sends it: a typed value, or a link the user chose (L2). */
+export type PageField =
+  | { readonly value: string; readonly sensitive: boolean }
+  | { readonly reference: string }
+
+export const submit = (page: LoadedPage, fields: Readonly<Record<string, PageField>>) =>
+  post(page, "", "submit", { fields })
 
 export const cancel = (page: LoadedPage) => post(page, "/cancel", "cancel", {})

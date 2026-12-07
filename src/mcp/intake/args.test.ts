@@ -19,8 +19,9 @@ describe("parseSubmitArgs", () => {
     expect(parsed?._tag).toBe("submit")
     if (parsed?._tag === "submit") {
       const entry = parsed.submitted.get("value")
-      expect(entry?.sensitive).toBe(false)
-      expect(entry && Redacted.value(entry.value)).toBe("v")
+      if (entry === undefined || "reference" in entry) throw new Error("expected a value entry")
+      expect(entry.sensitive).toBe(false)
+      expect(Redacted.value(entry.value)).toBe("v")
     }
     for (const input of [
       null,

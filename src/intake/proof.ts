@@ -17,8 +17,10 @@
  *   "secrets-intake/v1" LF purpose LF challenge LF result
  *
  * - purpose `hello`, result `ready`
- * - purpose `submit`, result `stored` | `exists` | `unavailable` |
- *   `invalid:` + the sorted `field=problem` pairs joined by `,`
+ * - purpose `submit`, result `stored` | `confirming` | `exists` |
+ *   `unavailable` | `invalid:` + the sorted `field=problem` pairs joined by `,`
+ *   (`confirming`: a submit with a link was accepted and waits for the
+ *   user's link approval in their MCP client; L1)
  * - purpose `cancel`, result `cancelled`
  *
  * The browser side is `src/ui/proof.ts`; `src/ui/proof.test.ts` checks that
@@ -33,6 +35,7 @@ export type ProofPurpose = "hello" | "submit" | "cancel"
 export type ProofResult =
   | { readonly _tag: "ready" }
   | { readonly _tag: "stored" }
+  | { readonly _tag: "confirming" }
   | { readonly _tag: "exists" }
   | { readonly _tag: "unavailable" }
   | { readonly _tag: "cancelled" }
