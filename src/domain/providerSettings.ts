@@ -28,8 +28,8 @@ const STORES = "use a comma-separated list of local and onepassword"
 
 /** The fixed text of the migration refusal (P6). */
 export const MIGRATION_TEXT =
-  "secrets now keeps secrets in a local store by default; to keep using 1Password set " +
-  "SECRETS_PROVIDERS=onepassword (or local,onepassword)"
+  "secrets now keeps secrets in a local store by default, and this environment is set up for " +
+  "1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword"
 
 /** The store choice is invalid; the server refuses to start (exit 78). */
 export class InvalidProviders extends Schema.TaggedError<InvalidProviders>()("InvalidProviders", {

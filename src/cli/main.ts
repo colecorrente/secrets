@@ -15,17 +15,7 @@
  * `protocolOutput()`. Logs go to stderr and never include values (S1).
  */
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import {
-  Effect,
-  Layer,
-  Logger,
-  PlatformError,
-  References,
-  Runtime,
-  Schema,
-  Sink,
-  Stdio,
-} from "effect"
+import { Effect, Layer, Logger, PlatformError, References, Sink, Stdio } from "effect"
 import { Command } from "effect/cli"
 import { type ProtocolOutput, protocolOutput } from "../process/stdoutGuard.ts"
 import { VERSION } from "../version.ts"
@@ -36,26 +26,8 @@ import { commandIoLive } from "./commands/shared.ts"
 import { presenterLayer, usageExitCode } from "./commands/usage.ts"
 import { readConfig, resolveSettings, type ServerSettings } from "./config.ts"
 import { serverLayer } from "./layers.ts"
-import { EXIT_UNSAFE, onFatal } from "./startup.ts"
-
-/** The server stopped because of a signal or an internal error. Fixed text only. */
-class Shutdown extends Schema.TaggedError<Shutdown>()("Shutdown", {
-  reason: Schema.String,
-  code: Schema.Number,
-}) {
-  override readonly [Runtime.errorExitCode]: number = this.code
-  override get message(): string {
-    return `shutting down: ${this.reason}`
-  }
-}
-
-/** The stdout guard is not in place: refuse to serve (fail closed). */
-class StdoutNotGuarded extends Schema.TaggedError<StdoutNotGuarded>()("StdoutNotGuarded", {}) {
-  override readonly [Runtime.errorExitCode]: number = EXIT_UNSAFE
-  override get message(): string {
-    return "refusing to start: stdout is not reserved for the protocol"
-  }
-}
+import { reportEnd, Shutdown, StdoutNotGuarded } from "./serverEnd.ts"
+import { onFatal } from "./startup.ts"
 
 /**
  * `Stdio` whose stdout is the protocol's private handle. stdin and stderr
@@ -119,10 +91,17 @@ const mcp = Command.make("mcp", {}, () =>
     if (out === undefined) return yield* new StdoutNotGuarded()
     const config = yield* readConfig
     const settings = yield* resolveSettings(config)
-    yield* Effect.logInfo("starting MCP server on stdio", startupFacts(settings))
     const server = serverLayer(settings, layerProtocolStdio(out))
-    return yield* Effect.raceFirst(Layer.launch(server), shutdownRequested)
-  }),
+    // Logged once the server is built, so a refusal to start is the only line.
+    const serve = Effect.scoped(
+      Effect.gen(function* () {
+        yield* Layer.build(server)
+        yield* Effect.logInfo("starting MCP server on stdio", startupFacts(settings))
+        return yield* Effect.never
+      }),
+    )
+    return yield* Effect.raceFirst(serve, shutdownRequested)
+  }).pipe(reportEnd),
 ).pipe(Command.withDescription("Serve the secrets MCP server over stdio"))
 
 const secrets = Command.make("secrets").pipe(

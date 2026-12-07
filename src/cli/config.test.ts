@@ -285,7 +285,7 @@ describe("store settings (P4, P6)", () => {
     () =>
       Effect.gen(function* () {
         expect(MIGRATION_TEXT).toBe(
-          "secrets now keeps secrets in a local store by default; to keep using 1Password set SECRETS_PROVIDERS=onepassword (or local,onepassword)",
+          "secrets now keeps secrets in a local store by default, and this environment is set up for 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword",
         )
         for (const [config, env] of [
           [{ ...fresh, vault: "Agents" }, noCredential],

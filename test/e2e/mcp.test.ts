@@ -378,8 +378,8 @@ describe(`secrets mcp (${serverMode()})`, () => {
   }
 
   const MIGRATION =
-    "secrets now keeps secrets in a local store by default; to keep using 1Password set " +
-    "SECRETS_PROVIDERS=onepassword (or local,onepassword)"
+    "secrets now keeps secrets in a local store by default, and this environment is set up " +
+    "for 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword"
   const STORES = "(use a comma-separated list of local and onepassword)"
   const refusedStores: ReadonlyArray<readonly [string, Record<string, string>, string]> = [
     ["P6: SECRETS_VAULT without SECRETS_PROVIDERS", { SECRETS_VAULT: "Agents" }, MIGRATION],

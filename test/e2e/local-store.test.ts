@@ -41,6 +41,7 @@ import {
   type ElicitationAnswer,
   noTranspilerCacheEnv,
   privateRuntimeDir,
+  REPO_ROOT,
   resultText,
   secretsCommand,
   serverMode,
@@ -725,8 +726,8 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
   }
 
   const MIGRATION =
-    "secrets now keeps secrets in a local store by default; to keep using 1Password set " +
-    "SECRETS_PROVIDERS=onepassword (or local,onepassword)"
+    "secrets now keeps secrets in a local store by default, and this environment is set up " +
+    "for 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword"
   const STORES = "(use a comma-separated list of local and onepassword)"
 
   it.each<[string, Record<string, string>]>([
@@ -750,7 +751,7 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
       const r = start(env)
       expect(r.status, r.stderr).toBe(78)
       expect(r.stdout).toBe("")
-      expect(r.stderr).toContain(`InvalidProviders: ${MIGRATION}\n`)
+      expect(r.stderr).toBe(`secrets: ${MIGRATION}\n`)
       expect(leaksIn("stderr", r.stderr)).toEqual([])
       expect(existsSync(join(r.runtime, "secrets"))).toBe(false)
     },
@@ -802,8 +803,8 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
     const r = start(env)
     expect(r.status, r.stderr).toBe(78)
     expect(r.stdout).toBe("")
-    expect(r.stderr).toContain(
-      `InvalidProviders: ${text.startsWith("entry") ? `SECRETS_PROVIDERS: ${text}` : text}\n`,
+    expect(r.stderr).toBe(
+      `secrets: ${text.startsWith("entry") ? `SECRETS_PROVIDERS: ${text}` : text}\n`,
     )
     expect(existsSync(join(r.runtime, "secrets"))).toBe(false)
   })
@@ -811,11 +812,12 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
   /**
    * What the user sees when the store directory is not private: the server
    * does not start (it does not start and report the store unavailable
-   * later). Exit 1; stderr has the fixed text, followed by a stack trace
-   * (as every start-up failure has), and never the directory's path.
+   * later). Exit 78, like every refusal to start for an unsafe environment;
+   * stderr is the one line `secrets list` prints for the same directory,
+   * never the directory's path.
    */
   const UNAVAILABLE =
-    "ProviderUnavailable: Local store unavailable (store-unavailable): the local store's directory is missing or not private to you\n"
+    "secrets: Local store unavailable (store-unavailable): the local store's directory is missing or not private to you\n"
 
   it.each<[string, (runtime: string, dir: string) => void]>([
     [
@@ -852,15 +854,15 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
       },
     ],
   ])(
-    "T1: %s: the server refuses to start (exit 1, fixed text), repairs nothing and creates nothing; with 1Password enabled too it still refuses",
+    "T1: %s: the server refuses to start (exit 78, one line of fixed text), repairs nothing and creates nothing; with 1Password enabled too it still refuses",
     (_, prepare) => {
       for (const providers of [undefined, "local,onepassword"]) {
         const r = start(providers === undefined ? {} : { SECRETS_PROVIDERS: providers }, prepare)
         const store = join(r.runtime, "secrets", "store")
         const before = existsSync(store) ? lstatSync(store) : undefined
-        expect(r.status, r.stderr).toBe(1)
+        expect(r.status, r.stderr).toBe(78)
         expect(r.stdout).toBe("")
-        expect(r.stderr).toContain(UNAVAILABLE)
+        expect(r.stderr).toBe(UNAVAILABLE)
         expect(r.stderr).not.toContain(r.runtime)
         // Nothing was repaired or created, and nothing was written through the link.
         const after = existsSync(store) ? lstatSync(store) : undefined
@@ -892,6 +894,64 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
     )
     expect(modeOf(join(r.runtime, "secrets", "store"))).toBe(0o755)
   })
+
+  const looseStore = (runtime: string) => {
+    mkdirSync(join(runtime, "secrets"), { mode: 0o700 })
+    mkdirSync(join(runtime, "secrets", "store"))
+    chmodSync(join(runtime, "secrets", "store"), 0o755)
+  }
+
+  it.each<[string, Record<string, string>, ReadonlyArray<string>, ((runtime: string) => void)?]>([
+    ["mcp: the migration refusal", { SECRETS_VAULT: "Agents" }, ["mcp"]],
+    ["mcp: an OP_ variable without SECRETS_PROVIDERS", { OP_ACCOUNT: "my" }, ["mcp"]],
+    ["mcp: an unknown store", { SECRETS_PROVIDERS: "memory" }, ["mcp"]],
+    [
+      "mcp: a lifetime that is not a whole number",
+      { SECRETS_PROVIDERS: "local", SECRETS_LOCAL_TTL_SECONDS: "1.5" },
+      ["mcp"],
+    ],
+    [
+      "mcp: a timeout that is not a number",
+      { SECRETS_PROVIDERS: "local", SECRETS_APPROVAL_TIMEOUT_SECONDS: "abc" },
+      ["mcp"],
+    ],
+    [
+      "mcp: an invalid SECRETS_PASS_ENV",
+      { SECRETS_PROVIDERS: "local", SECRETS_PASS_ENV: "1A" },
+      ["mcp"],
+    ],
+    [
+      "mcp: the configured vault as a link vault",
+      { SECRETS_PROVIDERS: "onepassword", SECRETS_LINK_VAULTS: "Agents" },
+      ["mcp"],
+    ],
+    ["mcp: a refused Bun runtime variable", { NODE_PATH: "/nonexistent" }, ["mcp"]],
+    ["mcp: a flag that would use stdin and stdout", {}, ["mcp", "--wizard"]],
+    ["mcp: a store directory that is not private", {}, ["mcp"], looseStore],
+    [
+      "mcp: a store directory that is not private, with 1Password too",
+      { SECRETS_PROVIDERS: "local,onepassword" },
+      ["mcp"],
+      looseStore,
+    ],
+    ["list: an unknown store", { SECRETS_PROVIDERS: "memory" }, ["list"]],
+    ["list: a lifetime that is not a whole number", { SECRETS_LOCAL_TTL_SECONDS: "x" }, ["list"]],
+    ["list: a store directory that is not private", {}, ["list"], looseStore],
+    ["remove: the local store not enabled", { SECRETS_PROVIDERS: "onepassword" }, ["remove", "A"]],
+  ])(
+    "S1 P6 T1: %s: the refusal to start is one line of fixed text, without a stack trace or a source path",
+    (_, env, args, prepare) => {
+      const r = start(env, prepare, args)
+      expect(r.status, r.stderr).not.toBe(0)
+      expect(r.status, r.stderr).not.toBe(null)
+      expect(r.stdout).toBe("")
+      expect(r.stderr, r.stderr).toMatch(/^secrets: [^\n]+\n$/)
+      for (const sign of ["    at ", REPO_ROOT, "$bunfs", "node_modules", r.dir]) {
+        expect(r.stderr, sign).not.toContain(sign)
+      }
+      expect(r.stderr).not.toMatch(/\.(ts|js):\d/)
+    },
+  )
 })
 
 // ===========================================================================
