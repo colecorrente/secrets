@@ -13,6 +13,11 @@
  * The props carry field names only. Whether a field is secret is the user's
  * choice in the form (default: secret), never the agent's (S5).
  *
+ * `link` is set by the server, never by the agent: present only when the
+ * provider has a reference syntax and the client can show the link approval
+ * (L1). Its `label` and `example` are displayed like agent text all the same.
+ * The browser uses `prefix` only to offer the choice (L2); the server parses.
+ *
  * The name patterns come from `domain/patterns.ts`, not `domain/names.ts`:
  * the latter carries server-only policy (the env-name denylist) that must not
  * end up in a browser bundle.
@@ -25,6 +30,17 @@ import { FIELD_NAME_PATTERN, SECRET_NAME_PATTERN } from "../domain/patterns.ts"
 const FormFieldName = Schema.String.check(Schema.isPattern(FIELD_NAME_PATTERN))
 
 const uniqueNames = (fields: ReadonlyArray<string>) => new Set(fields).size === fields.length
+
+/** A provider's reference scheme, such as `op://`: lowercase ASCII only. */
+export const LINK_PREFIX_PATTERN = /^[a-z][a-z0-9+.-]{0,15}:\/\/$/
+
+/** What the form needs to offer linking (L2): the server's `LinkOffer`. */
+export const LinkOffer = Schema.Struct({
+  label: Schema.String.check(Schema.isMaxLength(64)),
+  prefix: Schema.String.check(Schema.isPattern(LINK_PREFIX_PATTERN)),
+  example: Schema.String.check(Schema.isMaxLength(128)),
+})
+export type LinkOffer = typeof LinkOffer.Type
 
 /** What the form shows and asks for. The contract with `src/intake`. */
 export const IntakeFormProps = Schema.Struct({
@@ -46,6 +62,8 @@ export const IntakeFormProps = Schema.Struct({
       Schema.makeFilter((fields) => fields.length <= MAX_REMOVED_FIELDS && uniqueNames(fields)),
     ),
   ),
+  /** L2: absent means linking is not offered, and nothing about it is shown. */
+  link: Schema.optional(LinkOffer),
 })
 export type IntakeFormProps = typeof IntakeFormProps.Type
 
@@ -64,6 +82,8 @@ export const FieldProblem = Schema.Literals([
   "too_long",
   "invalid_characters",
   "unexpected",
+  "invalid_reference",
+  "link_not_allowed",
 ])
 export type FieldProblem = typeof FieldProblem.Type
 
@@ -83,6 +103,13 @@ export type FieldProblems = typeof FieldProblems.Type
  *   secrets (no answer, or no valid proof), so it sent nothing (I10).
  * - `Unconfirmed`: the values were (or may have been) sent, but no
  *   trustworthy answer came back: they may or may not be stored.
+ * - `Confirming`: a submit with a link was accepted and the token is spent;
+ *   it is stored only if the user approves the link prompt in their MCP
+ *   client (L1). Final for the form.
+ * - `Declined`: the link prompt was declined (or not answered); nothing was
+ *   stored. MCP App only (the answer comes back from the same call).
+ * - `Failed`: the link approval was given but the store failed; nothing was
+ *   stored. MCP App only.
  */
 export const SubmitOutcome = Schema.TaggedUnion({
   Stored: {},
@@ -92,15 +119,26 @@ export const SubmitOutcome = Schema.TaggedUnion({
   Unavailable: {},
   NotRunning: {},
   Unconfirmed: {},
+  Confirming: {},
+  Declined: {},
+  Failed: {},
 })
 export type SubmitOutcome = typeof SubmitOutcome.Type
 
-const StoredBody = Schema.Struct({ status: Schema.Literal("stored") })
+/** The `status` values of a `secret_submit` result for a submit (`SecretSubmitResult`). */
+export const SUBMIT_STATUSES = ["stored", "confirming", "declined", "failed"] as const
+export type SubmitStatus = (typeof SUBMIT_STATUSES)[number]
+
+/** The `error` values of a `secret_submit` result (`SecretSubmitResult`). */
+export const SUBMIT_ERRORS = ["invalid", "gone", "exists", "unavailable"] as const
+export type SubmitError = (typeof SUBMIT_ERRORS)[number]
+
+const StatusBody = Schema.Struct({ status: Schema.Literals(SUBMIT_STATUSES) })
 const ErrorBody = Schema.Struct({
-  error: Schema.Literals(["invalid", "gone", "exists", "unavailable"]),
+  error: Schema.Literals(SUBMIT_ERRORS),
   fields: Schema.optionalKey(FieldProblems),
 })
-const ResponseBody = Schema.Union([StoredBody, ErrorBody])
+const ResponseBody = Schema.Union([StatusBody, ErrorBody])
 
 /**
  * Maps a `secret_submit` result's `structuredContent` (MCP App) to an
@@ -111,7 +149,18 @@ export const outcomeFromBody = (body: unknown): SubmitOutcome => {
   const decoded = Schema.decodeUnknownOption(ResponseBody)(body)
   if (Option.isNone(decoded)) return SubmitOutcome.cases.Unconfirmed.make({})
   const value = decoded.value
-  if ("status" in value) return SubmitOutcome.cases.Stored.make({})
+  if ("status" in value) {
+    switch (value.status) {
+      case "stored":
+        return SubmitOutcome.cases.Stored.make({})
+      case "confirming":
+        return SubmitOutcome.cases.Confirming.make({})
+      case "declined":
+        return SubmitOutcome.cases.Declined.make({})
+      case "failed":
+        return SubmitOutcome.cases.Failed.make({})
+    }
+  }
   switch (value.error) {
     case "invalid":
       return SubmitOutcome.cases.Rejected.make({ fields: value.fields ?? {} })

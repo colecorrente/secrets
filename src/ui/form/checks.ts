@@ -5,14 +5,24 @@
  * the server is authoritative and repeats every check (`src/intake/validate.ts`).
  * Lengths count code points, as the server does, so a value is never shorter
  * here than there.
+ *
+ * L2: whether a field's text starts with the link prefix decides whether the
+ * form asks the user to choose between linking and storing the text. The
+ * check here is only a prefix match and a light reference check; the server
+ * parses references strictly (L3). Values are unwrapped here only to be
+ * compared, never to be shown or kept.
  */
 import { Redacted } from "effect"
-import { MIN_SENSITIVE_LENGTH } from "../../domain/limits.ts"
+import { MAX_REFERENCE_LENGTH, MIN_SENSITIVE_LENGTH } from "../../domain/limits.ts"
 import { codePointLength, hasUnsafeText } from "../../domain/unicode.ts"
-import type { FieldProblem } from "../session.ts"
+import type { FieldProblem, LinkOffer } from "../session.ts"
 import { EMPTY_VALUE, type IntakeFormModel, isSecret } from "./model.ts"
+import { LINK_TEXT } from "./text.ts"
 
-/** The client-side check for one field: `undefined` when it passes. */
+/** A problem only the form finds: a field whose link choice is still open (L2). */
+export type ClientProblem = FieldProblem | "undecided"
+
+/** The client-side check for one stored value: `undefined` when it passes. */
 export const checkField = (
   secret: boolean,
   value: Redacted.Redacted<string>,
@@ -24,8 +34,87 @@ export const checkField = (
   return undefined
 }
 
+const ASCII_EDGE_SPACE = /^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g
+const PRINTABLE_ASCII = /^[\x20-\x7E]*$/
+
+const trimAscii = (text: string): string => text.replace(ASCII_EDGE_SPACE, "")
+
+/** ASCII-only lowercasing: no locale rules, no non-ASCII case mappings. */
+const asciiLower = (text: string): string =>
+  text.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32))
+
+const startsWithPrefix = (text: string, prefix: string): boolean =>
+  asciiLower(trimAscii(text).slice(0, prefix.length)) === prefix
+
+/**
+ * L2: whether the text starts with the provider's reference prefix (after
+ * trimming ASCII whitespace, ASCII case-insensitive), so the form must ask
+ * the user what it is. Always `false` without a link offer.
+ */
+export const matchesLinkPrefix = (
+  link: LinkOffer | undefined,
+  value: Redacted.Redacted<string>,
+): boolean => link !== undefined && startsWithPrefix(Redacted.value(value), link.prefix)
+
+/** The client-side check for a reference: `undefined` when it may be sent. */
+export const checkReference = (
+  link: LinkOffer,
+  value: Redacted.Redacted<string>,
+): FieldProblem | undefined => {
+  const text = trimAscii(Redacted.value(value))
+  if (text.length === 0) return "required"
+  if (
+    !PRINTABLE_ASCII.test(text) ||
+    text.length > MAX_REFERENCE_LENGTH ||
+    text.length <= link.prefix.length ||
+    !startsWithPrefix(text, link.prefix)
+  ) {
+    return "invalid_reference"
+  }
+  return undefined
+}
+
+/**
+ * How a field is handled now (L2):
+ *
+ * - `plain`: no link offer, or the text does not start with the prefix;
+ * - `undecided`: it does and the user has not chosen (no default);
+ * - `value`: the user chose to store the text;
+ * - `link`: the user chose to link.
+ */
+export type FieldMode = "plain" | "undecided" | "value" | "link"
+
+export const fieldMode = (
+  link: LinkOffer | undefined,
+  model: IntakeFormModel,
+  field: string,
+): FieldMode => {
+  if (!matchesLinkPrefix(link, model.values[field] ?? EMPTY_VALUE)) return "plain"
+  return model.mode[field] ?? "undecided"
+}
+
+/** Everything the form checks for one field before a submit. */
+export const checkEntry = (
+  link: LinkOffer | undefined,
+  model: IntakeFormModel,
+  field: string,
+): ClientProblem | undefined => {
+  const value = model.values[field] ?? EMPTY_VALUE
+  const mode = fieldMode(link, model, field)
+  switch (mode) {
+    case "undecided":
+      return "undecided"
+    case "link":
+      // `fieldMode` is `link` only with an offer.
+      return link === undefined ? "undecided" : checkReference(link, value)
+    case "plain":
+    case "value":
+      return checkField(isSecret(model, field), value)
+  }
+}
+
 /** What the form says about a problem, whether the client or the server found it. */
-export const problemText = (problem: FieldProblem): string => {
+export const problemText = (problem: ClientProblem): string => {
   switch (problem) {
     case "required":
       return "Enter a value."
@@ -37,6 +126,12 @@ export const problemText = (problem: FieldProblem): string => {
       return "This value contains a character that can't be stored safely (a null character or a broken Unicode character). Remove it and try again."
     case "unexpected":
       return "This field wasn't expected. Ask the agent to start a new request."
+    case "invalid_reference":
+      return LINK_TEXT.invalidReference
+    case "link_not_allowed":
+      return LINK_TEXT.linkNotAllowed
+    case "undecided":
+      return LINK_TEXT.undecided
   }
 }
 
@@ -44,9 +139,13 @@ export const problemText = (problem: FieldProblem): string => {
  * The problem a field shows now: a server rejection, else the client check
  * once the user has left the field or tried to submit.
  */
-export const shownProblem = (model: IntakeFormModel, field: string): FieldProblem | undefined => {
+export const shownProblem = (
+  link: LinkOffer | undefined,
+  model: IntakeFormModel,
+  field: string,
+): ClientProblem | undefined => {
   const rejected = model.rejected[field]
   if (rejected !== undefined) return rejected
   if (!model.attempted && !model.touched.includes(field)) return undefined
-  return checkField(isSecret(model, field), model.values[field] ?? EMPTY_VALUE)
+  return checkEntry(link, model, field)
 }

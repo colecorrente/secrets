@@ -92,6 +92,16 @@ describe("renderLocalPage", () => {
     }
   })
 
+  it("L2: the link offer reaches the data block only when the server gives one", () => {
+    expect(sessionJson(renderLocalPage(input))).not.toHaveProperty("link")
+    const link = { label: "1Password secret reference", prefix: "op://", example: "op://a/b/c" }
+    const html = renderLocalPage({ ...input, link })
+    expect(sessionJson(html)).toMatchObject({ link })
+    expect(() => renderLocalPage({ ...input, link: { ...link, prefix: "</script>" } })).toThrow(
+      LocalPageError,
+    )
+  })
+
   it("jsonForHtml escapes every character that could end the data block", () => {
     expect(jsonForHtml({ a: "</script>&<!--\u2028" })).toBe(
       '{"a":"\\u003c/script\\u003e\\u0026\\u003c!--\\u2028"}',

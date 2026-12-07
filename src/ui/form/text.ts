@@ -62,3 +62,51 @@ export const formatExpiry = (expiresAt: number): string => {
     return "soon"
   }
 }
+
+// ---------------------------------------------------------------------------
+// Linking (L1, L2): fixed wording. The offer's `label` and `example` come from
+// the session data and are shown only through `displayText`, like agent text.
+
+/** The provider's name for a reference ("1Password secret reference"), as shown. */
+export const MAX_LINK_LABEL_DISPLAY = 64
+
+/** An example reference, as shown. */
+export const MAX_LINK_EXAMPLE_DISPLAY = 128
+
+export const LINK_TEXT = {
+  /** The legend of the required choice, around the offer's label. */
+  legendStart: "This looks like a ",
+  legendEnd: " to an item you already have. Choose one:",
+  /** Replaces the Secret switch in link mode. */
+  badge: "Link",
+  chooseLink: "Link to the existing item",
+  chooseValue: "Store this text as the value",
+  /** The hint under a field in link mode; the example follows it. */
+  linkHint:
+    "Link: secrets stores this reference, not a value. Check it before you submit: it will be shown in your MCP client's approval prompt, and the secret is linked only if you approve there. Every command you approve with this secret will receive that item's value.",
+  example: "Example: ",
+  /** The hint while no choice is made. */
+  undecidedHint:
+    "This text starts like a reference. Choose whether to link to the existing item or to store this exact text as the value.",
+  /** Field problems that only the link choice can cause. */
+  undecided: "Choose whether to link to the existing item or to store this text as the value.",
+  invalidReference:
+    "This isn't a reference secrets can link to. Copy the item's reference from your password manager (in 1Password: Copy Secret Reference) and try again, or choose to store this text as the value.",
+  linkNotAllowed:
+    "Linking isn't available for this request, so nothing was stored. Choose to store this text as the value, or ask the agent for a new request.",
+  /** The pending state while a submit with a link waits (MCP App: in the same call). */
+  pending: "Approve the link prompt in your client",
+  pendingButton: `Waiting for approval${ELLIPSIS}`,
+  pendingDetail:
+    "Your MCP client is asking you to approve the link. The secret is stored only if you approve it there.",
+  /** Final states. */
+  confirmingTitle: "Approve the link in your MCP client",
+  confirmingBody:
+    "Submitted. Approve the link in your MCP client to finish; it is stored only if you approve. The reference will be shown in that prompt: check it there.",
+  declinedTitle: "Not stored: the link was declined",
+  declinedBody: "The link prompt was declined or not answered, so nothing was stored for ",
+  failedTitle: "Not stored",
+  failedBody:
+    "The link was approved, but secrets couldn't store it (the item may be missing, or its vault isn't one links may point into). Nothing was stored for ",
+  askAgain: ". Ask the agent to make a new request if you still want it.",
+} as const

@@ -26,6 +26,12 @@ interface LoggedMessage {
 
 const TOKEN = "tok_0123456789abcdefghijklmnopqrstuv"
 
+const LINK = {
+  label: "1Password secret reference",
+  prefix: "op://",
+  example: "op://Private/npm/token",
+} as const
+
 const session = (overrides: Record<string, unknown> = {}) => ({
   token: TOKEN,
   name: "GITHUB_TOKEN",
@@ -298,6 +304,118 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         expect((await log(page)).filter((m) => m.method === "tools/call")).toEqual([])
       },
     )
+  })
+
+  it("L1/L2: a submit with a link shows the approval prompt text while secret_submit is in flight; stored ends it", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    await withHost(
+      {
+        toolInput: {},
+        toolResult: toolResult(session({ link: LINK })),
+        toolCallResults: [submitted({ status: "stored" })],
+        holdToolCalls: true,
+      },
+      async (page, frame) => {
+        await field(frame, "value").fill(ref)
+        await frame.getByRole("radio", { name: "Link to the existing item (value)" }).check()
+        await frame.getByRole("button", { name: "Store secret" }).click()
+        await frame
+          .locator(".callout-info")
+          .getByText("Approve the link prompt in your client")
+          .waitFor()
+        await page.waitForFunction(
+          () => (window as unknown as { __heldCalls: () => number }).__heldCalls() === 1,
+        )
+        // I9: while waiting, the reference is in its input only.
+        const waiting = await frameSurfaces(frame)
+        expect(scanForLeaks(waiting.html + waiting.text)).toEqual([])
+        await page.evaluate(() =>
+          (window as unknown as { __answerCall: () => void }).__answerCall(),
+        )
+        await frame.getByRole("heading", { name: "Stored" }).waitFor()
+        await waitForMethod(page, "ui/message")
+        const messages = await log(page)
+        expect(messages.filter((m) => m.method === "tools/call").map((m) => m.params)).toEqual([
+          {
+            name: "secret_submit",
+            arguments: { token: TOKEN, fields: { value: { reference: ref } } },
+          },
+        ])
+        expect(
+          scanForLeaks(JSON.stringify(messages.filter((m) => m.method !== "tools/call"))),
+        ).toEqual([])
+        const after = await frameSurfaces(frame)
+        expect(after.inputValues).toEqual([])
+        expect(scanForLeaks(JSON.stringify(after))).toEqual([])
+      },
+    )
+  })
+
+  for (const [status, heading] of [
+    ["declined", "Not stored: the link was declined"],
+    ["failed", "Not stored"],
+  ] as const) {
+    it(`L1: a ${status} result ends the form, says nothing was stored and tells the conversation nothing`, async () => {
+      await withHost(
+        {
+          toolInput: {},
+          toolResult: toolResult(session({ link: LINK })),
+          toolCallResults: [submitted({ status })],
+        },
+        async (page, frame) => {
+          await field(frame, "value").fill(`op://Private/${makeCanary()}/password`)
+          await frame.getByRole("radio", { name: "Link to the existing item (value)" }).check()
+          await frame.getByRole("button", { name: "Store secret" }).click()
+          await frame.getByRole("heading", { name: heading, exact: true }).waitFor()
+          await frame.getByText("nothing was stored for", { exact: false }).waitFor()
+          expect(await frame.locator("input").count()).toBe(0)
+          await page.waitForTimeout(100)
+          const methods = (await log(page)).map((m) => m.method)
+          expect(methods).not.toContain("ui/message")
+        },
+      )
+    })
+  }
+
+  it("I9: a confirming result is final like the localhost page, clears the input and tells the conversation by name only", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    await withHost(
+      {
+        toolInput: {},
+        toolResult: toolResult(session({ link: LINK })),
+        toolCallResults: [submitted({ status: "confirming" })],
+      },
+      async (page, frame) => {
+        await field(frame, "value").fill(ref)
+        await frame.getByRole("radio", { name: "Link to the existing item (value)" }).check()
+        await frame.getByRole("button", { name: "Store secret" }).click()
+        await frame.getByRole("heading", { name: "Approve the link in your MCP client" }).waitFor()
+        await waitForMethod(page, "ui/message")
+        const messages = await log(page)
+        expect(messages.find((m) => m.method === "ui/update-model-context")!.params).toMatchObject({
+          structuredContent: { secret: "GITHUB_TOKEN", status: "confirming" },
+        })
+        expect(
+          scanForLeaks(JSON.stringify(messages.filter((m) => m.method !== "tools/call"))),
+        ).toEqual([])
+        expect(scanForLeaks(JSON.stringify(await frameSurfaces(frame)))).toEqual([])
+      },
+    )
+  })
+
+  it("L2: without a link offer, the App shows no choice and sends a prefixed value as typed", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    await withHost({ toolInput: {}, toolResult: toolResult(session()) }, async (page, frame) => {
+      await field(frame, "value").fill(ref)
+      expect(await frame.getByRole("radio").count()).toBe(0)
+      await frame.getByRole("button", { name: "Store secret" }).click()
+      await frame.getByRole("heading", { name: "Stored" }).waitFor()
+      const call = (await log(page)).find((m) => m.method === "tools/call")!
+      expect(call.params).toEqual({
+        name: "secret_submit",
+        arguments: { token: TOKEN, fields: { value: { value: ref, sensitive: true } } },
+      })
+    })
   })
 
   it("I5: a cancelled tool call shows that nothing will be stored", async () => {

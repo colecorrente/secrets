@@ -88,6 +88,14 @@ const secretBox = (page: Page, name: string) =>
   page.getByRole("checkbox", { name: `Secret (${name})` })
 const store = (page: Page) => page.getByRole("button", { name: /^(Store|Replace) secret$/ })
 const alert = (page: Page) => page.getByRole("alert")
+const radio = (page: Page, choice: string, name: string) =>
+  page.getByRole("radio", { name: `${choice} (${name})` })
+
+const LINK = {
+  label: "1Password secret reference",
+  prefix: "op://",
+  example: "op://Private/npm/token",
+} as const
 
 describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, () => {
   it("I2/I10: authenticates the server, then submits {challenge, fields} to its own URL and leaves no value on any surface", async () => {
@@ -419,6 +427,137 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       expect(server.cancels[0]!.url).toBe("/s/tok1/cancel")
       expect(Object.keys(JSON.parse(server.cancels[0]!.body))).toEqual(["challenge"])
       expect(scanForLeaks(server.cancels[0]!.body)).toEqual([])
+    })
+  })
+
+  it("L2/I9/I10: the user's link choice sends { reference } for that field only; a proven confirming is final and clears every input", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    const canary = makeCanary()
+    await withPage(loginPage({ link: LINK }), async (page, server) => {
+      await field(page, "username").fill(ref)
+      expect(await radio(page, "Link to the existing item", "username").isChecked()).toBe(false)
+      expect(await radio(page, "Store this text as the value", "username").isChecked()).toBe(false)
+      await field(page, "password").fill(canary)
+      await store(page).click()
+      await page.getByText("Choose whether to link", { exact: false }).first().waitFor()
+      expect(server.hellos).toEqual([])
+      await radio(page, "Link to the existing item", "username").check()
+      expect(await secretBox(page, "username").count()).toBe(0)
+      expect(await field(page, "username").getAttribute("type")).toBe("text")
+      await page
+        .getByText("will be shown in your MCP client's approval prompt", { exact: false })
+        .waitFor()
+      // I9: the reference is in its input and nowhere else in the document.
+      const typed = await frameSurfaces(page)
+      expect(typed.inputValues).toContain(ref)
+      expect(scanForLeaks(typed.html + typed.text)).toEqual([])
+      server.respondWith({ status: 202, body: { status: "confirming" } })
+      await store(page).click()
+      await page.getByRole("heading", { name: "Approve the link in your MCP client" }).waitFor()
+      await page.getByText("it is stored only if you approve", { exact: false }).waitFor()
+      expect(JSON.parse(server.posts[0]!.body).fields).toStrictEqual({
+        username: { reference: ref },
+        password: { value: canary, sensitive: true },
+      })
+      const after = await frameSurfaces(page)
+      expect(after.inputValues).toEqual([])
+      expect(scanForLeaks(JSON.stringify(after))).toEqual([])
+    })
+  })
+
+  for (const [label, reply] of [
+    ["a wrong proof", { status: 202, body: { status: "confirming" }, proof: "wrong" }],
+    ["no proof", { status: 202, body: { status: "confirming" }, proof: "none" }],
+    [
+      "an echoed challenge as the proof",
+      { status: 202, body: { status: "confirming" }, proof: "echo" },
+    ],
+    ["a 200 status", { status: 200, body: { status: "confirming" } }],
+  ] as const) {
+    it(`I10: a confirming claim with ${label} is Unconfirmed, never final`, async () => {
+      await withPage(tokenPage({ link: LINK }), async (page, server) => {
+        server.respondWith(reply)
+        await field(page, "value").fill(`op://Private/${makeCanary()}/password`)
+        await radio(page, "Link to the existing item", "value").check()
+        await store(page).click()
+        await alert(page).getByText("Your values were sent, but secrets didn't confirm").waitFor()
+        expect(
+          await page.getByRole("heading", { name: "Approve the link in your MCP client" }).count(),
+        ).toBe(0)
+        expect(server.posts).toHaveLength(1)
+      })
+    })
+  }
+
+  it("L2: works with the keyboard alone: Space picks link, arrow keys switch, Enter submits", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    await withPage(tokenPage({ link: LINK }), async (page, server) => {
+      server.respondWith({ status: 202, body: { status: "confirming" } })
+      await field(page, "value").focus()
+      await page.keyboard.type(ref)
+      await page.keyboard.press("Tab")
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toContain("Show")
+      await page.keyboard.press("Tab")
+      expect(await page.evaluate(() => (document.activeElement as HTMLInputElement).type)).toBe(
+        "radio",
+      )
+      await page.keyboard.press("Space")
+      expect(await radio(page, "Link to the existing item", "value").isChecked()).toBe(true)
+      expect(await secretBox(page, "value").count()).toBe(0)
+      await page.keyboard.press("ArrowDown")
+      expect(await radio(page, "Store this text as the value", "value").isChecked()).toBe(true)
+      expect(await secretBox(page, "value").count()).toBe(1)
+      await page.keyboard.press("ArrowUp")
+      expect(await radio(page, "Link to the existing item", "value").isChecked()).toBe(true)
+      await page.keyboard.press("Tab")
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe("Store secret")
+      await page.keyboard.press("Enter")
+      await page.getByRole("heading", { name: "Approve the link in your MCP client" }).waitFor()
+      expect(JSON.parse(server.posts[0]!.body).fields).toStrictEqual({ value: { reference: ref } })
+    })
+  })
+
+  it("L2: editing the text away from the prefix drops the choice and sends a value", async () => {
+    await withPage(tokenPage({ link: LINK }), async (page, server) => {
+      await field(page, "value").fill(`op://Private/${makeCanary()}/password`)
+      await radio(page, "Link to the existing item", "value").check()
+      await field(page, "value").fill("not a reference at all")
+      expect(await page.getByRole("radio").count()).toBe(0)
+      await field(page, "value").fill("op://typed/again/x")
+      expect(await radio(page, "Link to the existing item", "value").isChecked()).toBe(false)
+      await field(page, "value").fill("plain value, long enough")
+      await store(page).click()
+      await page.getByRole("heading", { name: "Stored" }).waitFor()
+      expect(JSON.parse(server.posts[0]!.body).fields).toStrictEqual({
+        value: { value: "plain value, long enough", sensitive: true },
+      })
+    })
+  })
+
+  it("L2: without a link offer, a prefixed value is stored as typed and nothing about linking shows", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    await withPage(tokenPage(), async (page, server) => {
+      await field(page, "value").fill(ref)
+      expect(await page.getByRole("radio").count()).toBe(0)
+      expect(await page.locator("fieldset").count()).toBe(0)
+      expect((await page.locator("main").textContent()) ?? "").not.toContain("approval prompt")
+      await store(page).click()
+      await page.getByRole("heading", { name: "Stored" }).waitFor()
+      expect(JSON.parse(server.posts[0]!.body).fields).toStrictEqual({
+        value: { value: ref, sensitive: true },
+      })
+    })
+  })
+
+  it("L2: the choice fits a phone-width viewport without horizontal scrolling", async () => {
+    await withPage(loginPage({ link: LINK }), async (page) => {
+      await page.setViewportSize({ width: 360, height: 800 })
+      await field(page, "username").fill(`op://Private/${"x".repeat(150)}/password`)
+      await radio(page, "Link to the existing item", "username").check()
+      await field(page, "password").fill("op://Private/npm/token")
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true)
     })
   })
 

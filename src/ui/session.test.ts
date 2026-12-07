@@ -40,6 +40,33 @@ describe("session decoding", () => {
     }
   })
 
+  it("L2: a link offer is optional; its prefix is a lowercase scheme and its texts are bounded", () => {
+    const link = { label: "1Password secret reference", prefix: "op://", example: "op://a/b/c" }
+    expect(decodeSession({ ...session, link })).toEqual(Option.some({ ...session, link }))
+    expect(Option.isSome(decodeSession({ ...session, link: { ...link, prefix: "mem://" } }))).toBe(
+      true,
+    )
+    for (const bad of [
+      { ...link, prefix: "OP://" },
+      { ...link, prefix: "op:" },
+      { ...link, prefix: "op://x" },
+      { ...link, prefix: "" },
+      { ...link, prefix: "1p://" },
+      { ...link, prefix: `${"a".repeat(17)}://` },
+      { ...link, label: "x".repeat(65) },
+      { ...link, example: "x".repeat(129) },
+      { label: link.label, prefix: link.prefix },
+      "op://",
+      null,
+    ]) {
+      expect(Option.isNone(decodeSession({ ...session, link: bad }))).toBe(true)
+    }
+    const appSession = { ...session, link, token: "t".repeat(32) }
+    expect(sessionFromToolResult({ _meta: { [INTAKE_META_KEY]: appSession } })).toEqual(
+      Option.some(appSession),
+    )
+  })
+
   it("I5: the App reads its session and token only from the tool result's _meta", () => {
     const appSession = { ...session, token: "t".repeat(32) }
     expect(
@@ -71,6 +98,15 @@ describe("submit outcomes (MCP App structuredContent)", () => {
     expect(outcomeFromBody({ error: "gone" })._tag).toBe("Gone")
     expect(outcomeFromBody({ error: "exists" })._tag).toBe("Exists")
     expect(outcomeFromBody({ error: "unavailable" })._tag).toBe("Unavailable")
+    expect(outcomeFromBody({ status: "confirming" })._tag).toBe("Confirming")
+    expect(outcomeFromBody({ status: "declined" })._tag).toBe("Declined")
+    expect(outcomeFromBody({ status: "failed" })._tag).toBe("Failed")
+    for (const problem of ["invalid_reference", "link_not_allowed"]) {
+      expect(outcomeFromBody({ error: "invalid", fields: { value: problem } })).toEqual({
+        _tag: "Rejected",
+        fields: { value: problem },
+      })
+    }
   })
 
   it("anything else is Unconfirmed: the values reached the host and may be stored", () => {
@@ -80,5 +116,6 @@ describe("submit outcomes (MCP App structuredContent)", () => {
     )
     expect(outcomeFromBody(undefined)._tag).toBe("Unconfirmed")
     expect(outcomeFromBody({ status: "ok" })._tag).toBe("Unconfirmed")
+    expect(outcomeFromBody({ status: "Confirming" })._tag).toBe("Unconfirmed")
   })
 })

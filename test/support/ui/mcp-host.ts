@@ -40,6 +40,12 @@ export interface McpHostConfig {
   readonly toolCallResults?: ReadonlyArray<Record<string, unknown>>
   /** Hold the `ui/initialize` response until `window.__openInitGate()`. */
   readonly holdInit?: boolean
+  /**
+   * Hold each `tools/call` answer until `window.__answerCall()` (one answer
+   * per call, oldest first), as a host does while the server waits on the
+   * user (the link approval, L1). `window.__heldCalls()` counts them.
+   */
+  readonly holdToolCalls?: boolean
 }
 
 export interface McpTestHost {
@@ -62,6 +68,9 @@ const gate = new Promise((resolve) => { openGate = resolve });
 window.__openInitGate = () => openGate();
 if (!config.holdInit) openGate();
 const results = [...(config.toolCallResults ?? [])];
+const held = [];
+window.__answerCall = () => { const answer = held.shift(); if (answer) send(answer); };
+window.__heldCalls = () => held.length;
 const iframe = document.createElement("iframe");
 iframe.id = "app";
 iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
@@ -95,9 +104,11 @@ window.addEventListener("message", async (event) => {
       send({ method: "ui/notifications/tool-input", params: { arguments: config.toolInput } });
       if (config.toolResult) send({ method: "ui/notifications/tool-result", params: config.toolResult });
       break;
-    case "tools/call":
-      send({ id: message.id, result: results.shift() ?? { content: [{ type: "text", text: "ok" }], structuredContent: { status: "stored" } } });
+    case "tools/call": {
+      const answer = { id: message.id, result: results.shift() ?? { content: [{ type: "text", text: "ok" }], structuredContent: { status: "stored" } } };
+      if (config.holdToolCalls) held.push(answer); else send(answer);
       break;
+    }
     case "ui/update-model-context":
     case "ui/message":
       send({ id: message.id, result: {} });

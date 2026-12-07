@@ -13,8 +13,13 @@ import { HtmlLocator, HtmlPlay, HtmlScene } from "effect/ui/html/testing"
 import { Locator, Story, TestHost } from "effect/ui/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
-import { checkField } from "./form/checks.ts"
-import { IntakeFormEvents, IntakeFormMessage, type SubmitFields } from "./form/model.ts"
+import { checkField, checkReference, fieldMode, matchesLinkPrefix } from "./form/checks.ts"
+import {
+  IntakeFormEvents,
+  IntakeFormMessage,
+  type SubmitEntry,
+  type SubmitFields,
+} from "./form/model.ts"
 import { displayText } from "./form/text.ts"
 import { CancelSecret, hostLayer, IntakeForm, SubmitSecret } from "./IntakeForm.ts"
 import { type IntakeFormProps, SubmitOutcome } from "./session.ts"
@@ -35,7 +40,27 @@ const login: IntakeFormProps = {
   overwrite: false,
 }
 
+/** The 1Password offer, as the server sends it when linking is possible. */
+const LINK = {
+  label: "1Password secret reference",
+  prefix: "op://",
+  example: "op://Private/npm/token",
+} as const
+
+const linkable: IntakeFormProps = { ...token, link: LINK }
+
+/** A reference that carries a canary, so the leak scanner knows it. */
+const reference = () => `op://Private/${makeCanary()}/password`
+
 const secret = (value: string) => Redacted.make(value)
+const chose = (field: string, mode: "value" | "link") =>
+  IntakeFormMessage.ChoseMode({ field, mode })
+
+/** A submitted entry that must be a value (not a link). */
+const asValue = (entry: SubmitEntry | undefined) => {
+  if (entry === undefined || !("value" in entry)) throw new Error("not a value entry")
+  return entry
+}
 const changed = (field: string, value: string) =>
   IntakeFormMessage.ChangedField({ field, value: secret(value) })
 const outcome = (o: SubmitOutcome) => IntakeFormMessage.Submitted({ outcome: o })
@@ -85,7 +110,7 @@ describe("IntakeForm validation (Story)", () => {
       assert.deepStrictEqual(s.model.secret, { username: false, password: true })
       const args = s.pending[0]!.command.args as { fields: SubmitFields }
       assert.deepStrictEqual(
-        Object.fromEntries(Object.entries(args.fields).map(([k, v]) => [k, v.sensitive])),
+        Object.fromEntries(Object.entries(args.fields).map(([k, v]) => [k, asValue(v).sensitive])),
         { username: false, password: true },
       )
       s.resolve(SubmitSecret, outcome(cases.Unavailable.make({}))).resolve(
@@ -117,8 +142,8 @@ describe("IntakeForm secrets stay Redacted (Story)", () => {
       const s = yield* Story.make(IntakeForm, token)
       s.send(changed("value", canary)).send(IntakeFormMessage.SubmittedForm())
       const args = s.pending[0]!.command.args as { fields: SubmitFields }
-      assert.isTrue(Redacted.isRedacted(args.fields.value!.value))
-      assert.strictEqual(Redacted.value(args.fields.value!.value), canary)
+      assert.isTrue(Redacted.isRedacted(asValue(args.fields.value).value))
+      assert.strictEqual(Redacted.value(asValue(args.fields.value).value), canary)
       for (const rendering of [
         JSON.stringify(s.model),
         String(s.model.values.value),
@@ -528,7 +553,7 @@ describe("IntakeForm message log (Play on TestHost)", () => {
       yield* play.type(HtmlLocator.label("value", { exact: true }), canary)
       yield* play.click(HtmlLocator.role("button", { name: "Store secret" }))
       yield* play.expect(HtmlLocator.role("heading", { name: "Stored" })).toExist()
-      assert.strictEqual(Redacted.value(seen[0]!.value!.value), canary)
+      assert.strictEqual(Redacted.value(asValue(seen[0]!.value).value), canary)
       const log = play.root.log()
       assert.isAbove(log.length, 3)
       const encoder = MessageLog.makeEncoder()
@@ -538,5 +563,342 @@ describe("IntakeForm message log (Play on TestHost)", () => {
       assert.deepStrictEqual(scanForLeaks(inspect(log, { depth: 12 })), [])
       assert.deepStrictEqual(scanForLeaks(TestHost.formatTimeline(log)), [])
     }).pipe(Effect.provide(Layer.empty.pipe(Layer.provideMerge(TestHost.layer())))),
+  )
+})
+
+describe("IntakeForm links (Story)", () => {
+  /** Ends a Story whose submit is still pending (the tests above look only at what was sent). */
+  const settle = (s: Story.Steps<typeof IntakeForm>) =>
+    s.resolve(SubmitSecret, outcome(cases.Gone.make({}))).resolve(HtmlCommand.Focus, focused)
+  const submittedArgs = (s: { readonly pending: ReadonlyArray<{ readonly command: unknown }> }) =>
+    (s.pending[0]!.command as { readonly args: { readonly fields: SubmitFields } }).args.fields
+
+  it.effect("L2: no default: text with the prefix blocks submit until the user chooses", () =>
+    Effect.gen(function* () {
+      const ref = reference()
+      const s = yield* Story.make(IntakeForm, linkable)
+      s.send(changed("value", ref)).send(IntakeFormMessage.SubmittedForm()).expectNone()
+      assert.deepStrictEqual(s.model.mode, {})
+      assert.strictEqual(fieldMode(LINK, s.model, "value"), "undecided")
+      assert.strictEqual(s.model.phase, "editing")
+      s.send(chose("value", "link"))
+        .send(IntakeFormMessage.SubmittedForm())
+        .expectExact(SubmitSecret)
+      const entry = submittedArgs(s).value!
+      assert.deepStrictEqual(Object.keys(entry), ["reference"])
+      assert.strictEqual(
+        Redacted.value((entry as { reference: Redacted.Redacted<string> }).reference),
+        ref,
+      )
+      settle(s)
+    }),
+  )
+
+  it.effect("L2: a field in value mode is sent as { value, sensitive }, never as a link", () =>
+    Effect.gen(function* () {
+      const ref = reference()
+      const s = yield* Story.make(IntakeForm, linkable)
+      s.send(changed("value", ref))
+        .send(chose("value", "value"))
+        .send(IntakeFormMessage.SubmittedForm())
+        .expectExact(SubmitSecret)
+      const entry = submittedArgs(s).value!
+      assert.deepStrictEqual(Object.keys(entry).sort(), ["sensitive", "value"])
+      assert.strictEqual(Redacted.value(asValue(entry).value), ref)
+      assert.isTrue(asValue(entry).sensitive)
+      settle(s)
+    }),
+  )
+
+  it.effect(
+    "L2: editing the text away from the prefix drops the choice; back again is undecided",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, linkable)
+        s.send(changed("value", reference())).send(chose("value", "link"))
+        assert.deepStrictEqual(s.model.mode, { value: "link" })
+        s.send(changed("value", "a plain value, long enough"))
+        assert.deepStrictEqual(s.model.mode, {})
+        assert.strictEqual(fieldMode(LINK, s.model, "value"), "plain")
+        s.send(changed("value", reference()))
+        assert.strictEqual(fieldMode(LINK, s.model, "value"), "undecided")
+        s.send(IntakeFormMessage.SubmittedForm()).expectNone()
+        // A choice made for some text does not survive the page being hidden.
+        s.send(chose("value", "link")).send(IntakeFormMessage.HidPage())
+        assert.deepStrictEqual(s.model.mode, {})
+      }),
+  )
+
+  it.effect("L2: a choice is taken only for a known field whose text has the prefix", () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(IntakeForm, linkable)
+      s.send(chose("value", "link"))
+      s.send(changed("value", "long enough plain value")).send(chose("value", "link"))
+      s.send(chose("ghost", "link")).send(chose("__proto__", "link"))
+      assert.deepStrictEqual(s.model.mode, {})
+      s.send(IntakeFormMessage.SubmittedForm()).expectExact(SubmitSecret)
+      assert.deepStrictEqual(Object.keys(submittedArgs(s).value!).sort(), ["sensitive", "value"])
+      settle(s)
+    }),
+  )
+
+  it.effect("L2: without a link offer, prefixed text is a plain value and no choice is taken", () =>
+    Effect.gen(function* () {
+      const ref = reference()
+      const s = yield* Story.make(IntakeForm, token)
+      s.send(changed("value", ref)).send(chose("value", "link"))
+      assert.deepStrictEqual(s.model.mode, {})
+      assert.strictEqual(fieldMode(undefined, s.model, "value"), "plain")
+      s.send(IntakeFormMessage.SubmittedForm()).expectExact(SubmitSecret)
+      const entry = submittedArgs(s).value!
+      assert.deepStrictEqual(Object.keys(entry).sort(), ["sensitive", "value"])
+      assert.strictEqual(Redacted.value(asValue(entry).value), ref)
+      settle(s)
+    }),
+  )
+
+  it("L2: the prefix matches after trimming ASCII whitespace, ignoring ASCII case only", () => {
+    for (const text of ["op://a/b/c", "  OP://a/b/c", "\tOp://x", "op://"]) {
+      assert.isTrue(matchesLinkPrefix(LINK, secret(text)), text)
+    }
+    for (const text of ["op:/a", "xop://a", "\u00A0op://a", "\u0130p://a", "o\u200Bp://a", ""]) {
+      assert.isFalse(matchesLinkPrefix(LINK, secret(text)), text)
+    }
+    assert.isFalse(matchesLinkPrefix(undefined, secret("op://a/b/c")))
+  })
+
+  it("L2: link mode checks a reference instead of the 8-character minimum", () => {
+    assert.isUndefined(checkReference(LINK, secret("op://ab")))
+    assert.isUndefined(checkReference(LINK, secret(` ${"op://v/i/f"} `)))
+    assert.strictEqual(checkReference(LINK, secret("")), "required")
+    for (const bad of [
+      "op://",
+      `op://${"a".repeat(196)}`,
+      "op://v/i/f\u0000",
+      "op://v/i/\u202Ef",
+      "op://v/\uD800/f",
+      "op://v/\u00E9/f",
+      "op://v/i\nj/f",
+    ]) {
+      assert.strictEqual(
+        checkReference(LINK, secret(bad)),
+        "invalid_reference",
+        JSON.stringify(bad),
+      )
+    }
+    assert.isUndefined(checkReference(LINK, secret(`op://${"a".repeat(195)}`)))
+  })
+
+  it.effect("S5: a short reference passes in link mode; the same text as a value must be 8+", () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(IntakeForm, linkable)
+      s.send(changed("value", "op://ab"))
+        .send(chose("value", "value"))
+        .send(IntakeFormMessage.SubmittedForm())
+        .expectNone()
+        .send(chose("value", "link"))
+        .send(IntakeFormMessage.SubmittedForm())
+        .expectExact(SubmitSecret)
+      settle(s)
+    }),
+  )
+
+  it.effect(
+    "I9: a reference is Redacted in the Model, the messages and the SubmitSecret args",
+    () =>
+      Effect.gen(function* () {
+        const ref = reference()
+        const s = yield* Story.make(IntakeForm, linkable)
+        s.send(changed("value", ref))
+          .send(chose("value", "link"))
+          .send(IntakeFormMessage.SubmittedForm())
+        const fields = submittedArgs(s)
+        for (const rendering of [
+          JSON.stringify(s.model),
+          inspect(s.model, { depth: 10 }),
+          inspect(s.pending, { depth: 10 }),
+          JSON.stringify(fields),
+        ]) {
+          assert.deepStrictEqual(scanForLeaks(rendering), [])
+        }
+        settle(s)
+      }),
+  )
+
+  for (const [tag, made, phase] of [
+    ["Confirming", cases.Confirming.make({}), "confirming"],
+    ["Declined", cases.Declined.make({}), "declined"],
+    ["Failed", cases.Failed.make({}), "failed"],
+  ] as const) {
+    it.effect(`I9: ${tag} is final and clears every value and reference`, () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, { ...login, link: LINK })
+        s.send(changed("username", reference()))
+          .send(chose("username", "link"))
+          .send(changed("password", makeCanary()))
+          .send(IntakeFormMessage.SubmittedForm())
+          .expectExact(SubmitSecret)
+        s.resolve(SubmitSecret, outcome(made))
+        if (tag === "Confirming") s.emitted(IntakeFormEvents.Confirming())
+        s.resolve(HtmlCommand.Focus, focused)
+        assert.strictEqual(s.model.phase, phase)
+        assert.deepStrictEqual(values(s.model), { username: "", password: "" })
+        s.send(changed("password", "x".repeat(10))).send(IntakeFormMessage.SubmittedForm())
+        s.expectNone()
+      }),
+    )
+  }
+
+  it.effect("L2: a server link_not_allowed marks the field until the user changes the choice", () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(IntakeForm, linkable)
+      s.send(changed("value", reference()))
+        .send(chose("value", "link"))
+        .send(IntakeFormMessage.SubmittedForm())
+        .expectExact(SubmitSecret)
+        .resolve(
+          SubmitSecret,
+          outcome(cases.Rejected.make({ fields: { value: "link_not_allowed" } })),
+        )
+        .resolve(HtmlCommand.Focus, focused)
+      assert.deepStrictEqual(s.model.rejected, { value: "link_not_allowed" })
+      s.send(IntakeFormMessage.SubmittedForm()).expectNone()
+      s.send(chose("value", "value"))
+      assert.deepStrictEqual(s.model.rejected, {})
+      s.send(IntakeFormMessage.SubmittedForm()).expectExact(SubmitSecret)
+      assert.deepStrictEqual(Object.keys(submittedArgs(s).value!).sort(), ["sensitive", "value"])
+      settle(s)
+    }),
+  )
+})
+
+describe("IntakeForm links (Scene)", () => {
+  const field = (name: string) => HtmlLocator.label(name, { exact: true })
+  const radio = (name: string) => HtmlLocator.role("radio", { name })
+
+  /** Every text, attribute and property in the view except the inputs' own values. */
+  const outsideInputs = (node: Locator.Node): string => {
+    const props = Object.entries(node.props ?? {}).filter(
+      ([key]) => !(node.tag === "input" && key === "value"),
+    )
+    return [
+      node.text ?? "",
+      JSON.stringify(node.attrs ?? {}),
+      JSON.stringify(props.map(([k, v]) => [k, typeof v === "function" ? "fn" : v])),
+      ...(node.children ?? []).map(outsideInputs),
+    ].join("\n")
+  }
+
+  it.effect("L2: without a link offer nothing about linking is shown", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(IntakeForm, token)
+      s.type(field("value"), reference())
+        .expect(Locator.tag("fieldset"))
+        .toHaveCount(0)
+        .expect(HtmlLocator.role("radio"))
+        .toHaveCount(0)
+        .expect(HtmlLocator.role("checkbox", { name: "Secret (value)" }))
+        .toExist()
+        .expect(field("value"))
+        .toHaveAttribute("type", "password")
+      assert.notInclude(Locator.textOf(s.get(Locator.tag("main"))), "reference")
+    }),
+  )
+
+  it.effect(
+    "L2: prefixed text shows a required radio group with a legend and nothing checked",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(IntakeForm, linkable)
+        s.expect(Locator.tag("fieldset")).toHaveCount(0)
+        s.type(field("value"), reference())
+          .expect(Locator.tag("fieldset"))
+          .toHaveCount(1)
+          .expect(radio("Link to the existing item (value)"))
+          .toBeChecked(false)
+          .expect(radio("Store this text as the value (value)"))
+          .toBeChecked(false)
+        const legend = Locator.textOf(s.get(Locator.tag("legend")))
+        assert.include(legend, "1Password secret reference")
+        const radios = s.all(HtmlLocator.role("radio"))
+        assert.strictEqual(radios.length, 2)
+        assert.strictEqual(radios[0]!.attrs?.name, radios[1]!.attrs?.name)
+        assert.strictEqual(radios[0]!.attrs?.required, "")
+        s.click(HtmlLocator.role("button", { name: "Store secret" }))
+          .expectNone()
+          .expect(Locator.className("error"))
+          .toHaveText(/Choose whether to link/)
+      }),
+  )
+
+  it.effect(
+    "S5: link mode hides the Secret switch, shows plain text and says what linking means",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(IntakeForm, linkable)
+        s.type(field("value"), reference())
+          .click(radio("Link to the existing item (value)"))
+          .expect(radio("Link to the existing item (value)"))
+          .toBeChecked(true)
+          .expect(HtmlLocator.role("checkbox"))
+          .toHaveCount(0)
+          .expect(HtmlLocator.role("button", { name: "Show value" }))
+          .toHaveCount(0)
+          .expect(field("value"))
+          .toHaveAttributes({ type: "text", autocomplete: "off", name: false })
+        const hint = Locator.textOf(s.get(Locator.className("hint")))
+        assert.include(hint, "shown in your MCP client's approval prompt")
+        assert.include(
+          hint,
+          "Every command you approve with this secret will receive that item's value.",
+        )
+        assert.include(hint, "op://Private/npm/token")
+        s.click(radio("Store this text as the value (value)"))
+          .expect(HtmlLocator.role("checkbox", { name: "Secret (value)" }))
+          .toBeChecked(true)
+          .expect(field("value"))
+          .toHaveAttribute("type", "password")
+      }),
+  )
+
+  it.effect("I9: the reference is in no text, attribute or property but its own input", () =>
+    Effect.gen(function* () {
+      const ref = reference()
+      const s = yield* HtmlScene.make(IntakeForm, linkable)
+      s.type(field("value"), ref).click(radio("Link to the existing item (value)"))
+      const main = s.get(Locator.tag("main"))
+      assert.deepStrictEqual(scanForLeaks(outsideInputs(main)), [])
+      // Control: the walker does see the input's value property.
+      assert.include(JSON.stringify(s.get(field("value")).props ?? {}), ref)
+      s.click(HtmlLocator.role("button", { name: "Store secret" }))
+        .expect(HtmlLocator.role("button", { name: /Waiting for approval/ }))
+        .toExist()
+        .expect(Locator.text("Approve the link prompt in your client", { exact: false }))
+        .toExist()
+      assert.deepStrictEqual(scanForLeaks(outsideInputs(s.get(Locator.tag("main")))), [])
+      s.resolve(SubmitSecret, outcome(cases.Confirming.make({})))
+        .emitted(IntakeFormEvents.Confirming())
+        .resolve(HtmlCommand.Focus, focused)
+        .expect(HtmlLocator.role("heading", { name: "Approve the link in your MCP client" }))
+        .toExist()
+        .expect(Locator.text("it is stored only if you approve", { exact: false }))
+        .toExist()
+        .expect(Locator.tag("input"))
+        .toHaveCount(0)
+    }),
+  )
+
+  it.effect("L2: the offer's label and example are shown as inert text", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(IntakeForm, {
+        ...token,
+        link: { label: "<b>x</b>\u202Eevil", prefix: "op://", example: '<img src=x onerror="1">' },
+      })
+      s.type(field("value"), "op://a/b/c").click(radio("Link to the existing item (value)"))
+      const legend = s.get(Locator.tag("legend"))
+      assert.include(Locator.textOf(legend), "<b>x</b>\uFFFDevil")
+      assert.include(Locator.textOf(s.get(Locator.tag("code"))), '<img src=x onerror="1">')
+      for (const tag of ["b", "img"]) s.expect(Locator.tag(tag)).toHaveCount(0)
+    }),
   )
 })

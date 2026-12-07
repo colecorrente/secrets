@@ -23,8 +23,10 @@ export const INTAKE_APP_MIME_TYPE = "text/html;profile=mcp-app"
  * The app-only tool the App calls. Its arguments (the server validates them:
  * the host relays whatever the App sends):
  *
- * - submit: `{ token, fields: { <field>: { value: string, sensitive: boolean } } }`
- *   (`sensitive` is the user's choice; see `browser/wire.ts`);
+ * - submit: `{ token, fields: { <field>: { value: string, sensitive: boolean } | { reference: string } } }`
+ *   (`sensitive` is the user's choice; `{ reference }` only for a field the
+ *   user chose to link, L2; see `browser/wire.ts`). The result is
+ *   `SecretSubmitResult` (`src/ui/index.ts`);
  * - cancel: `{ token, cancel: true }`.
  */
 export const SUBMIT_TOOL_NAME = "secret_submit"
