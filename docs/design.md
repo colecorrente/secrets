@@ -334,7 +334,7 @@ Step by step (`src/cli/startup.ts`):
    - *macOS:* the live `environ` array (`_NSGetEnviron`) is scrubbed the same
      way and verified through `sysctl(KERN_PROCARGS2)`, which is what other
      processes see; `ptrace(PT_DENY_ATTACH)` is best effort. There is no
-     subreaper. None of the macOS paths has run in tests.
+     subreaper. The macOS paths run in CI only (the macOS runner).
    - `mustRefuse` stops the server (exit 78) when credentials are present and
      the block was not scrubbed, or, on Linux, when the process could not be
      made non-dumpable or a subreaper. A missing protection that exposes
@@ -1474,9 +1474,9 @@ flowchart TD
   variables), verified with `codesign --verify --strict` and by
   `scripts/macho.ts`; only then is `SHA256SUMS` written over the final files
   (`writeSums` refuses unless every darwin binary is validly signed). The
-  binaries are not notarized. Whether Bun's JIT runs under the hardened
-  runtime with only these entitlements is unverified until the first macOS
-  smoke run; if it crashes, add the entitlement it needs (likely
+  binaries are not notarized. Bun's JIT runs under the hardened runtime with
+  only these entitlements (the v0.1.0 smoke runs on both macOS targets
+  passed); if a later Bun crashes there, add the entitlement it needs (likely
   `com.apple.security.cs.disable-executable-page-protection`), never
   `get-task-allow`.
 - **Release workflow** (`.github/workflows/release.yml`): `verify` (the CI
@@ -1543,7 +1543,7 @@ checked, security.md), GitHub's action pins, and npm packages through
   start daemons outside the server's tree, or kill the server with `SIGKILL`.
   security.md lists what survives that.
 - **Approval caching** is deliberately absent in v1 (C5).
-- **macOS** hardening is best effort and untested; there is no subreaper, so
+- **macOS** hardening is best effort and tested in CI only; there is no subreaper, so
   only the process group is killed.
 - **Unverified against reality**: no real `op`, no real MCP client, no real
   MCP Apps host (see [9](#9-testing-and-verification)).

@@ -158,7 +158,7 @@ Release assets are `secrets-linux-x64`, `secrets-linux-arm64`,
 ```sh
 curl -fL -O https://github.com/colecorrente/secrets/releases/download/v0.1.0/secrets-linux-x64 -O https://github.com/colecorrente/secrets/releases/download/v0.1.0/SHA256SUMS
 grep '  secrets-linux-x64$' SHA256SUMS | sha256sum -c -     # macOS: | shasum -a 256 -c -
-gh attestation verify secrets-linux-x64 --repo colecorrente/secrets   # optional: built by this repo's release workflow
+gh attestation verify secrets-linux-x64 --repo colecorrente/secrets   # optional (gh 2.49+): built by this repo's release workflow
 chmod +x secrets-linux-x64 && mv secrets-linux-x64 ~/.local/bin/secrets
 secrets --version
 ```
@@ -362,9 +362,9 @@ code 64). Those options use stdin and stdout, which carry the MCP connection.
 Early; do not rely on it for anything important yet. The `op` integration is
 tested against a fake `op` that follows the CLI's documented behaviour, not a
 real 1Password account. How real MCP clients display the approval prompt and
-the intake form is unverified. On macOS the automated tests have not yet
-passed in full; treat it as best effort. 1Password is the only supported
-password manager.
+the intake form is unverified. On macOS the automated tests pass, but nobody
+has used it there by hand; treat it as best effort. 1Password is the only
+supported password manager.
 
 How it works is in [docs/design.md](docs/design.md); what it promises, and the
 test behind each promise, in [docs/security.md](docs/security.md).

@@ -117,8 +117,8 @@ State each of these plainly in user documentation.
 - Malware running as the same OS user, and browser extensions that can read
   local pages. The used intake link stays in browser history; it is dead by
   then.
-- **macOS process hardening is best effort** and has been exercised by one CI
-  run only (see [Known gaps](#known-gaps-in-the-proof)). Ambiguous look-alikes
+- **macOS process hardening is best effort.** It runs in CI only, on GitHub's
+  macOS runners (see [Known gaps](#known-gaps-in-the-proof)). Ambiguous look-alikes
   made only of ASCII letters (`rn` vs `m`) in a command are not flagged.
 
 ## Invariants
@@ -800,22 +800,16 @@ echoing listener taking the freed port (`src/ui/real-server.browser.test.ts`,
 - No real MCP Apps host or URL-elicitation client has been used either: token
   delivery through `_meta`, app-only tool visibility and the 45-second wait
   against real tool-call timeouts are unverified.
-- The CI workflow has run, but no run has passed in full. In the latest run
-  (47297013484, on commit `c783725`, before the current test layout):
-  - Linux passed the checks, the unit suite, the e2e suite against the source
-    and against the compiled binary, and the release tests; in the red-team
-    stage one file failed (an empty test group when no release binaries
-    exist), so the final pass of the red-team suites against the binary did
-    not run.
-  - macOS passed the checks and the unit suite, and started the hardened
-    server: the e2e process-hardening, stdout and lock tests passed (their
-    Linux-only checks skipped). Two e2e tests of the working directory failed
-    (the temporary directory is reached through the `/var` symlink, as
-    described in [What this does not protect](#what-this-does-not-protect));
-    later stages did not run.
-- The release workflow has never run. macOS release binaries are meant to be
-  signed ad hoc with the hardened runtime; that Bun runs under it is
-  unverified, and so is P6's smoke test on every target.
+- CI (`bun run verify`) passes in full on GitHub's Linux and macOS runners
+  (first on run 47740331804). macOS is covered only there: nobody has used
+  the tool on a Mac by hand, the Linux-only checks (the descendant sweep,
+  `/proc`) are skipped on it, and its `ptrace` protection stays best effort.
+- The release workflow has run once, for v0.1.0: all four binaries were
+  built, the macOS ones signed ad hoc with the hardened runtime, and each one
+  smoke-tested on its own platform (it starts, answers an MCP handshake and
+  ignores `.env` and `bunfig.toml`, P6). `install.sh` has been run against
+  that published release on Linux x64 only; on macOS it has run only against
+  the test suite's fake release. The binaries are not notarized.
 - The leak scanner lags the masker for JSON escapes other than JavaScript's
   (Go, Python and PHP styles, every character escaped) and for line-wrapped
   base64 and hex; the masker's own tests cover those.
