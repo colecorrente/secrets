@@ -69,10 +69,10 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
     )
     const shown = parsePrompt(server.elicitations[0]?.params.message ?? "")
     expect(shown.env).toEqual([
-      "COMMAND <- none",
-      "TIMEOUT <- PUBLIC",
-      "SECRETS <- TIMEOUT",
-      "none <- none",
+      'COMMAND <- none from 1Password "Agents"',
+      'TIMEOUT <- PUBLIC from 1Password "Agents"',
+      'SECRETS <- TIMEOUT from 1Password "Agents"',
+      'none <- none from 1Password "Agents"',
     ])
     expect(out.stdout).toBe("COMMAND,SECRETS,TIMEOUT,none")
   })
@@ -216,14 +216,15 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
     const message = server.elicitations[0]?.params.message ?? ""
     const shown = parsePrompt(message)
     expect(shown.argv).toEqual(command)
+    const store = { store: "1Password", location: "Agents" }
     expect(shown.bindings).toEqual([
-      { env: "T", secret: "NPM", link: "op://Personal/npm/token" },
-      { env: "linked", secret: "linked" },
-      { env: "to", secret: "to" },
+      { env: "T", secret: "NPM", ...store, link: "op://Personal/npm/token" },
+      { env: "linked", secret: "linked", ...store },
+      { env: "to", secret: "to", ...store },
     ])
     // Exactly one marked line in the whole prompt starts like a link line.
-    expect(message.split("\n").filter((l) => / <- \S+ linked to "/.test(l))).toEqual([
-      ' \u25B8 T <- NPM linked to "op://Personal/npm/token"',
+    expect(message.split("\n").filter((l) => / <- \S+ from .*linked to "/.test(l))).toEqual([
+      ' \u25B8 T <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"',
     ])
     expect(message.split("\n").filter((l) => l.includes("`"))).toEqual(["```", "```"])
   })

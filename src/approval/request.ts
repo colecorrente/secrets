@@ -6,11 +6,12 @@
  * - `checkRunRequest`: everything the agent sent is hostile; it is checked
  *   against fixed limits and the domain types, and copied.
  * - `freezeRunRequest`: adds, per bound field, whether it is a link and the
- *   reference it reads, as the listing found them (C3, L3); renders the
- *   approval prompt from those values; and returns one deeply frozen object.
- *   That object is what the user is shown (its `prompt`) and what is
- *   executed, and its link states are what `resolve` must find (C4): the
- *   caller passes the same object on, never the raw input.
+ *   reference it reads, the store that holds it, its revision and expiry, as
+ *   the listing found them (C3, L3); renders the approval prompt from those
+ *   values; and returns one deeply frozen object. That object is what the
+ *   user is shown (its `prompt`) and what is executed, and its states are
+ *   what `resolve` must find (C4): the caller passes the same object on,
+ *   never the raw input.
  *
  * Errors are fixed text (`InvalidRunInput`) and never quote the input.
  */
@@ -31,7 +32,12 @@ import {
   type SecretRef,
 } from "../domain/names.ts"
 import { isLinkReferenceText, type LinkReference } from "../domain/reference.ts"
-import { isProviderId, type ProviderId } from "../domain/storage.ts"
+import {
+  isProviderId,
+  PROVIDER_LABELS,
+  type ProviderId,
+  REVISION_PATTERN,
+} from "../domain/storage.ts"
 import { hasLoneSurrogate, hasUnsafeText } from "../domain/unicode.ts"
 import { MAX_PROMPT_CHARS, renderPrompt } from "./prompt.ts"
 
@@ -64,6 +70,8 @@ const REASONS = {
   "invalid-cwd": `cwd must be an absolute path (starting with /) of at most ${MAX_CWD_LENGTH} characters, without NUL or unpaired surrogates`,
   "invalid-timeout": `timeoutSeconds must be a whole number from ${RUN_TIMEOUT_MIN_SECONDS} to ${RUN_TIMEOUT_MAX_SECONDS}`,
   "unknown-link-state": "whether a secret is a link could not be determined",
+  "unknown-store": "which store holds a secret, or when it expires, could not be determined",
+  "secret-expired": "a secret has expired; ask the user to store it again",
   "too-large-to-display": `the request is too large to show the user in full (the approval prompt may be at most ${MAX_PROMPT_CHARS} characters); split it or shorten the arguments`,
 } as const
 
@@ -308,38 +316,55 @@ export const checkRunRequest = (
     }
   })
 
-/** Whether a state is well formed: never trusted, the prompt never guesses (C3, C4). */
+/** Whether a state is there and its link well formed: never trusted, the prompt never guesses (C3, C4). */
 const isBindingState = (s: BindingState | undefined): s is BindingState =>
-  s !== undefined &&
-  (s.link === null || isLinkReferenceText(s.link)) &&
+  s !== undefined && (s.link === null || isLinkReferenceText(s.link))
+
+/** The latest instant `Date` can show; a later expiry cannot be displayed. */
+const MAX_DATE_MS = 8.64e15
+
+/**
+ * Whether the store part of a state is well formed (C3, C4): a shipped
+ * store with its own fixed label, a vault that is text, a revision as
+ * stores report them, an expiry `Date` can show.
+ */
+const isStoreState = (s: BindingState): boolean =>
   isProviderId(s.provider) &&
-  typeof s.storeLabel === "string" &&
+  s.storeLabel === PROVIDER_LABELS[s.provider] &&
   (s.location === undefined || typeof s.location === "string") &&
-  (s.revision === null || typeof s.revision === "string") &&
-  (s.expiresAt === null || Number.isFinite(s.expiresAt))
+  (s.revision === null || (typeof s.revision === "string" && REVISION_PATTERN.test(s.revision))) &&
+  (s.expiresAt === null ||
+    (Number.isSafeInteger(s.expiresAt) && Math.abs(s.expiresAt) <= MAX_DATE_MS))
 
 /**
  * Add each bound field's state from `states` (keyed by `linkKey`, as the
- * listing found it: its link, or `null` for a field that is not a link, and
- * its store), render the prompt from the result, refuse it if it is too
- * long to show in full (C3), then freeze everything into the one object
- * that is shown and run (C4). A bound field missing from `states`, or a
- * state that is malformed (a link that is not a well-formed reference, an
- * unknown store), is refused: the prompt never guesses.
+ * listing found it: its link, or `null` for a field that is not a link, its
+ * store, revision and expiry), render the prompt from the result at
+ * `context.now`, refuse it if it is too long to show in full (C3), then
+ * freeze everything into the one object that is shown and run (C4).
  *
- * `context` is accepted for the store and expiry lines of the prompt; it
- * does not change the prompt yet.
+ * - A bound field missing from `states`, or whose link is malformed, is
+ *   `unknown-link-state`; a malformed store part is `unknown-store`: the
+ *   prompt never guesses.
+ * - A secret that has expired by `context.now` is `secret-expired` (C4,
+ *   T4): nobody is asked to approve a run that cannot read it.
+ * - The prompt carries `LOCAL_STORE_TEXT` exactly when
+ *   `context.localStoreEnabled` (C3).
  */
 export const freezeRunRequest = (
   checked: CheckedRunRequest,
   states: ReadonlyMap<string, BindingState>,
-  _context?: FreezeContext,
+  context: FreezeContext,
 ): Result.Result<FrozenRunRequest, InvalidRunInput> =>
   Result.gen(function* () {
     const env: Array<EnvBinding> = []
     for (const b of checked.env) {
       const state = states.get(linkKey(b.ref))
       if (!isBindingState(state)) return yield* fail("unknown-link-state")
+      if (!isStoreState(state)) return yield* fail("unknown-store")
+      if (state.expiresAt !== null && state.expiresAt <= context.now) {
+        return yield* fail("secret-expired")
+      }
       env.push(
         Object.freeze({
           env: b.env,
@@ -361,7 +386,11 @@ export const freezeRunRequest = (
       timeoutSeconds: checked.timeoutSeconds,
       passEnv: Object.freeze([...checked.passEnv]),
     }
-    const prompt = renderPrompt(shown)
+    const prompt = renderPrompt({
+      ...shown,
+      now: context.now,
+      localStoreEnabled: context.localStoreEnabled,
+    })
     if (prompt.length > MAX_PROMPT_CHARS) return yield* fail("too-large-to-display")
     return Object.freeze({ ...shown, prompt })
   })

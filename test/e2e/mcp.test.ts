@@ -109,6 +109,7 @@ describe(`secrets mcp (${serverMode()})`, () => {
           name: "GITHUB_TOKEN",
           fields: [{ name: "value", sensitive: true }],
           updatedAt: "2026-01-02T03:04:05Z",
+          provider: "onepassword",
         },
         {
           name: "db-login",
@@ -117,6 +118,7 @@ describe(`secrets mcp (${serverMode()})`, () => {
             { name: "username", sensitive: false },
           ],
           updatedAt: "2026-01-02T03:04:05Z",
+          provider: "onepassword",
         },
       ],
     })
@@ -287,11 +289,13 @@ describe(`secrets mcp (${serverMode()})`, () => {
             { name: "bad", sensitive: true, linked: true, invalidLink: true },
           ],
           updatedAt: "2026-01-02T03:04:05Z",
+          provider: "onepassword",
         },
         {
           name: "NPM",
           fields: [{ name: "value", sensitive: true, linked: true }],
           updatedAt: "2026-01-02T03:04:05Z",
+          provider: "onepassword",
         },
       ],
     })

@@ -6,7 +6,12 @@
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import { Effect, Redacted } from "effect"
+import { TestClock } from "effect/testing"
 import { expect } from "vitest"
+import type { FieldName, SecretName } from "../../../src/domain/names.ts"
+import { LOCAL_EXPIRY_POLICY } from "../../../src/domain/storage.ts"
+import * as LocalStore from "../../../src/provider/local/LocalStore.ts"
 import { makeCanary } from "../canary.ts"
 import type { SeedItem, SeedState } from "../fake-op/index.ts"
 import { type E2EServer, type ElicitationAnswer, resultText } from "./harness.ts"
@@ -94,6 +99,66 @@ export const itemOf = (server: E2EServer, title: string, vault = "Agents") =>
     .state()
     .vaults.find((v) => v.name === vault)
     ?.items.find((i) => i.title === title)
+
+// ---------------------------------------------------------------------------
+// The local store
+// ---------------------------------------------------------------------------
+
+/** What `writeLocal` wrote: the canary value of each field, and the entry's times. */
+export interface WrittenEntry {
+  readonly values: Readonly<Record<string, string>>
+  /** Epoch ms, as the store recorded them. */
+  readonly createdAt: number
+  readonly expiresAt: number
+}
+
+/**
+ * Write (or, with `overwrite`, replace) an entry in the server's local store
+ * from the test process, through the store's own code (`LocalStore.put`),
+ * never a hand-written file. Each field gets a fresh canary, sensitive.
+ * `createdAt` (epoch ms, default now) backdates the entry, so one can be
+ * written that expires `createdAt + ttlSeconds` from now without waiting
+ * out the minimum lifetime.
+ */
+export const writeLocal = (
+  server: E2EServer,
+  name: string,
+  options: {
+    readonly fields?: ReadonlyArray<string>
+    readonly ttlSeconds?: number
+    readonly createdAt?: number
+    readonly overwrite?: boolean
+  } = {},
+): Promise<WrittenEntry> => {
+  const fields = options.fields ?? ["value"]
+  const ttlSeconds = options.ttlSeconds ?? LOCAL_EXPIRY_POLICY.defaultSeconds
+  const createdAt = options.createdAt ?? Date.now()
+  const values = Object.fromEntries(
+    fields.map((f) => [f, makeCanary(`${name}${f}`.replace(/[^A-Za-z0-9]/g, ""))]),
+  )
+  const uid = process.getuid?.()
+  if (uid === undefined) throw new Error("writeLocal: no uid on this platform")
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const store = yield* LocalStore.make({
+        dir: server.storeDir,
+        uid,
+        ttl: LOCAL_EXPIRY_POLICY,
+      })
+      yield* TestClock.setTime(createdAt)
+      yield* store.put(
+        name as SecretName,
+        fields.map((f) => ({
+          name: f as FieldName,
+          sensitive: true,
+          value: Redacted.make(values[f] as string),
+        })),
+        { overwrite: options.overwrite ?? false, ttlSeconds },
+      )
+      return { values, createdAt, expiresAt: createdAt + ttlSeconds * 1000 }
+    }).pipe(Effect.provide(TestClock.layer())),
+  )
+}
 
 // ---------------------------------------------------------------------------
 // Tool results

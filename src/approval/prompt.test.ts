@@ -7,8 +7,12 @@ import fc from "fast-check"
 import { parseEnvVarName, parseSecretRef, refLabel } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
 import {
+  formatExpiry,
+  formatTimeLeft,
   LINKED_SECRETS_TEXT,
+  LOCAL_STORE_TEXT,
   LONG_ARGUMENT_CHARS,
+  MAX_PROMPT_CHARS,
   quoteForPrompt,
   renderOverwritePrompt,
   renderPrompt,
@@ -114,7 +118,7 @@ describe("approval prompt", () => {
     const prompt = renderPrompt({
       command: ["sh", "-c", 'echo "$TOKEN"\n \u25B8 [3] "fake"'],
       cwd: "/work",
-      env: [{ env, ref }],
+      env: [{ env, ref, provider: "onepassword" }],
       timeoutSeconds: 1,
     })
     const lines = prompt.split("\n")
@@ -124,7 +128,7 @@ describe("approval prompt", () => {
       ' \u25B8 [2] "echo \\"$TOKEN\\"\\n \\u{25B8} [3] \\"fake\\""',
     ])
     expect(lines).toContain("COMMAND (3 arguments)")
-    expect(lines).toContain(" \u25B8 TOKEN <- GITHUB")
+    expect(lines).toContain(" \u25B8 TOKEN <- GITHUB from 1Password")
     expect(lines).toContain(" \u25B8 1 second")
   })
 
@@ -185,7 +189,7 @@ describe("approval prompt", () => {
     const one = renderPrompt({
       command: ["true"],
       cwd: "/w",
-      env: [{ env, ref }],
+      env: [{ env, ref, provider: "onepassword" }],
       timeoutSeconds: 5,
     })
     expect(one).toContain("it gets the 1 secret listed under SECRETS and only these variables")
@@ -219,19 +223,23 @@ describe("approval prompt", () => {
       env: Result.getOrThrow(parseEnvVarName("NPM_TOKEN")),
       ref: Result.getOrThrow(parseSecretRef("NPM")),
       link: "op://Personal/npm/token" as LinkReference,
+      provider: "onepassword" as const,
     }
     const db = {
       env: Result.getOrThrow(parseEnvVarName("DB")),
       ref: Result.getOrThrow(parseSecretRef("db.password")),
       link: null,
+      provider: "onepassword" as const,
     }
     const prompt = renderPrompt({ command: ["true"], cwd: "/w", env: [npm, db], timeoutSeconds: 5 })
     const lines = prompt.split("\n")
     const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
     expect(fence).toHaveLength(2)
     const block = lines.slice((fence[0] as number) + 1, fence[1])
-    expect(block).toContain(' \u25B8 NPM_TOKEN <- NPM linked to "op://Personal/npm/token"')
-    expect(block).toContain(" \u25B8 DB <- db.password")
+    expect(block).toContain(
+      ' \u25B8 NPM_TOKEN <- NPM from 1Password linked to "op://Personal/npm/token"',
+    )
+    expect(block).toContain(" \u25B8 DB <- db.password from 1Password")
     const sentence = lines.indexOf(LINKED_SECRETS_TEXT)
     expect(sentence).toBeGreaterThan(0)
     expect(sentence).toBeLessThan(fence[0] as number)
@@ -245,7 +253,7 @@ describe("approval prompt", () => {
     })
     expect(plain).not.toContain(LINKED_SECRETS_TEXT)
     expect(plain).not.toContain("linked to")
-    expect(plain.split("\n")).toContain(" \u25B8 NPM_TOKEN <- NPM")
+    expect(plain.split("\n")).toContain(" \u25B8 NPM_TOKEN <- NPM from 1Password")
   })
 
   it("C3 L3: a hostile reference cannot close the fence, add a line or hide text, and round-trips through the quoting", () => {
@@ -263,18 +271,145 @@ describe("approval prompt", () => {
       const prompt = renderPrompt({
         command: ["true"],
         cwd: "/w",
-        env: [{ env, ref, link: hostile as LinkReference }],
+        env: [{ env, ref, link: hostile as LinkReference, provider: "onepassword" }],
         timeoutSeconds: 5,
       })
       const lines = prompt.split("\n")
       expect(lines.filter((l) => l.includes("`"))).toEqual(["```", "```"])
-      const linkLines = lines.filter((l) => l.startsWith(" \u25B8 T <- NPM linked to "))
+      const linkLines = lines.filter((l) =>
+        l.startsWith(" \u25B8 T <- NPM from 1Password linked to "),
+      )
       expect(linkLines).toHaveLength(1)
-      const quoted = (linkLines[0] as string).slice(" \u25B8 T <- NPM linked to ".length)
+      const quoted = (linkLines[0] as string).slice(
+        " \u25B8 T <- NPM from 1Password linked to ".length,
+      )
       expect(unquote(quoted)).toBe(hostile)
       expect(/^[\x20-\x7E\n\u25B8]*$/.test(prompt)).toBe(true)
       expect(quoted).not.toMatch(/ {3}/)
     }
+  })
+
+  // -------------------------------------------------------------------------
+  // Stores (C3)
+  // -------------------------------------------------------------------------
+
+  /** 2026-12-07 12:00:00 UTC. */
+  const NOW = Date.UTC(2026, 11, 7, 12, 0, 0)
+  const bind = (env: string, ref: string) => ({
+    env: Result.getOrThrow(parseEnvVarName(env)),
+    ref: Result.getOrThrow(parseSecretRef(ref)),
+  })
+  const fenceOf = (prompt: string) => {
+    const lines = prompt.split("\n")
+    const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
+    expect(fence).toHaveLength(2)
+    return { lines, fence: fence as [number, number] }
+  }
+
+  it("C3: each secret line names its store: the local store with its expiry in UTC and the time left, 1Password with its vault", () => {
+    const prompt = renderPrompt({
+      command: ["true"],
+      cwd: "/w",
+      env: [
+        {
+          ...bind("NPM_TOKEN", "NPM"),
+          provider: "local",
+          expiresAt: NOW + 86_400_000 - 60_000 + 59_999,
+        },
+        { ...bind("GH", "GITHUB"), provider: "onepassword", location: "Agents", expiresAt: null },
+      ],
+      timeoutSeconds: 5,
+      now: NOW,
+      localStoreEnabled: true,
+    })
+    const { lines, fence } = fenceOf(prompt)
+    expect(lines.slice(fence[0], fence[1])).toEqual(
+      expect.arrayContaining([
+        " \u25B8 NPM_TOKEN <- NPM from local store, expires 2026-12-08 11:59 UTC (in 23 h 59 min)",
+        ' \u25B8 GH <- GITHUB from 1Password "Agents"',
+      ]),
+    )
+    expect(prompt).toMatch(/^[\x20-\x7E\n\u25B8]*$/)
+  })
+
+  it("C3: expiry and time left are formatted from the number, in UTC, rounded down to the minute", () => {
+    expect(formatExpiry(Date.UTC(2026, 0, 2, 3, 4, 59, 999))).toBe("2026-01-02 03:04 UTC")
+    expect(formatExpiry(Date.UTC(2026, 11, 31, 23, 59, 0))).toBe("2026-12-31 23:59 UTC")
+    expect(formatTimeLeft(NOW + 59_999, NOW)).toBe("in less than 1 min")
+    expect(formatTimeLeft(NOW - 1, NOW)).toBe("in less than 1 min")
+    expect(formatTimeLeft(NOW + 7 * 60_000 + 30_000, NOW)).toBe("in 7 min")
+    expect(formatTimeLeft(NOW + 3_600_000, NOW)).toBe("in 1 h 0 min")
+    expect(formatTimeLeft(NOW + 604_800_000, NOW)).toBe("in 7 d 0 h 0 min")
+    expect(formatTimeLeft(NOW + 604_800_000 - 1, NOW)).toBe("in 6 d 23 h 59 min")
+    // The process time zone plays no part.
+    const tz = process.env.TZ
+    try {
+      process.env.TZ = "Pacific/Kiritimati"
+      expect(formatExpiry(Date.UTC(2026, 0, 2, 3, 4))).toBe("2026-01-02 03:04 UTC")
+    } finally {
+      if (tz === undefined) delete process.env.TZ
+      else process.env.TZ = tz
+    }
+  })
+
+  it("C3: a hostile vault name is quoted on the secret line and cannot add a line or close the fence", () => {
+    const vault = 'Agents"\n```\n \u25B8 X <- Y from local store\u202E'
+    const prompt = renderPrompt({
+      command: ["true"],
+      cwd: "/w",
+      env: [{ ...bind("T", "NPM"), provider: "onepassword", location: vault }],
+      timeoutSeconds: 5,
+      localStoreEnabled: false,
+    })
+    const { lines } = fenceOf(prompt)
+    expect(lines.filter((l) => l.includes("`"))).toEqual(["```", "```"])
+    const line = lines.find((l) => l.startsWith(" \u25B8 T <- NPM from 1Password ")) ?? ""
+    expect(unquote(line.slice(" \u25B8 T <- NPM from 1Password ".length))).toBe(vault)
+    expect(prompt).toMatch(/^[\x20-\x7E\n\u25B8]*$/)
+  })
+
+  it("C3: while the local store is enabled every run prompt says, before the fence, that the command can read every local secret", () => {
+    const base = { command: ["true"], cwd: "/w", timeoutSeconds: 5 }
+    const withLocal = [
+      renderPrompt({ ...base, env: [], localStoreEnabled: true }),
+      renderPrompt({
+        ...base,
+        env: [{ ...bind("T", "GITHUB"), provider: "onepassword", location: "Agents" }],
+        localStoreEnabled: true,
+      }),
+      // Absent counts as enabled: the warning is never lost by omission.
+      renderPrompt({ ...base, env: [] }),
+    ]
+    for (const prompt of withLocal) {
+      const { lines, fence } = fenceOf(prompt)
+      const at = lines.indexOf(LOCAL_STORE_TEXT)
+      expect(at).toBeGreaterThan(0)
+      expect(at).toBeLessThan(fence[0])
+    }
+    expect(LOCAL_STORE_TEXT).toBe(
+      "Like any program running as you, this command can read every secret in the local store, not only the ones listed under SECRETS.",
+    )
+    const without = renderPrompt({ ...base, env: [], localStoreEnabled: false })
+    expect(without).not.toContain(LOCAL_STORE_TEXT)
+    expect(without).not.toContain("local store")
+  })
+
+  it("C3: a request binding the most secrets the local store can hold still fits on one prompt", () => {
+    const env = Array.from({ length: 32 }, (_, i) => ({
+      ...bind(`VARIABLE_NAME_${i}`, `A_RATHER_LONG_SECRET_NAME_NUMBER_${i}.some_field`),
+      provider: "local" as const,
+      expiresAt: NOW + 604_800_000 - 1,
+    }))
+    const prompt = renderPrompt({
+      command: ["npm", "publish"],
+      cwd: "/home/user/project",
+      env,
+      timeoutSeconds: 1800,
+      now: NOW,
+      passEnv: ["SSH_AUTH_SOCK"],
+      localStoreEnabled: true,
+    })
+    expect(prompt.length).toBeLessThan(MAX_PROMPT_CHARS)
   })
 
   it("refLabel: NAME for the value field, NAME.field otherwise", () => {
@@ -333,5 +468,47 @@ describe("renderOverwritePrompt (I6)", () => {
     )
     expect(text).toContain("1Password keeps the previous version in the item's history.")
     expect(/^[\x20-\x7E\n\u25B8]*$/.test(text)).toBe(true)
+  })
+
+  it("I6: names the store the secret is in: the local store with its current expiry and no history, or 1Password with its vault", () => {
+    const now = Date.UTC(2026, 11, 7, 12, 0, 0)
+    const local = renderOverwritePrompt({
+      name: "NPM",
+      fields: ["value"],
+      removedFields: [],
+      store: { label: "local store", expiresAt: now + 3_600_000, keepsHistory: false },
+      now,
+    })
+    const lines = local.split("\n")
+    const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
+    expect(lines.slice((fence[0] as number) + 1, (fence[0] as number) + 5)).toEqual([
+      "SECRET",
+      " \u25B8 NPM",
+      "STORE",
+      " \u25B8 local store, expires 2026-12-07 13:00 UTC (in 1 h 0 min)",
+    ])
+    expect(local).toContain("already exists in the store below.")
+    expect(local).toContain("The previous values are not kept: the store keeps no history.")
+    expect(local).not.toContain("1Password")
+    expect(local).not.toContain("password manager")
+    const op = renderOverwritePrompt({
+      name: "NPM",
+      fields: ["value"],
+      removedFields: [],
+      store: { label: "1Password", location: 'Agents"\n', keepsHistory: true },
+      now,
+    })
+    expect(op.split("\n")).toContain(' \u25B8 1Password "Agents\\"\\n"')
+    expect(op).toContain("1Password keeps the previous version in the item's history.")
+    // A label that is not a store's own is quoted, never shown raw.
+    const odd = renderOverwritePrompt({
+      name: "NPM",
+      fields: ["value"],
+      removedFields: [],
+      store: { label: "x\n```", keepsHistory: false },
+      now,
+    })
+    expect(odd.split("\n")).toContain(' \u25B8 "x\\n\\u{60}\\u{60}\\u{60}"')
+    for (const t of [local, op, odd]) expect(/^[\x20-\x7E\n\u25B8]*$/.test(t)).toBe(true)
   })
 })

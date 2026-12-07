@@ -9,7 +9,8 @@
 import { Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import type { FieldMetadata } from "../domain/metadata.ts"
-import { SecretRegistry } from "../provider/Registry.ts"
+import { PROVIDER_IDS } from "../domain/storage.ts"
+import { type ListedSecret, SecretRegistry } from "../provider/Registry.ts"
 import { SecretsToolError, toToolError } from "./errors.ts"
 import { makeRunHandler, Run, type RunToolConfig } from "./run.ts"
 
@@ -37,21 +38,50 @@ export const fieldSummary = (f: FieldMetadata): FieldSummary => ({
   ...(f.link === undefined || "reference" in f.link ? {} : { invalidLink: true as const }),
 })
 
+/**
+ * One secret as `secrets_list` shows it (S7): its name, the store that holds
+ * it, its fields, and when it changed and, for a store that expires entries,
+ * when it expires. `ambiguous` (P5) and `unusable` (T2, T7) say that every
+ * run binding it is refused, not why. Never the revision: it is for C4, not
+ * the agent.
+ */
 export const SecretSummary = Schema.Struct({
   name: Schema.String,
+  provider: Schema.Literals(PROVIDER_IDS),
   /** Best-effort hint from metadata (S8); may be empty. `run` is authoritative. */
   fields: Schema.Array(FieldSummary),
   updatedAt: Schema.optional(Schema.String),
+  /** T4: ISO-8601 (UTC), for a store that expires entries. */
+  expiresAt: Schema.optional(Schema.String),
+  ambiguous: Schema.optional(Schema.Literal(true)),
+  unusable: Schema.optional(Schema.Literal(true)),
+})
+export type SecretSummary = typeof SecretSummary.Type
+
+/** S7: what a listed secret may say; built key by key, so nothing else is passed on. */
+export const secretSummary = (s: ListedSecret): SecretSummary => ({
+  name: s.name,
+  provider: s.provider,
+  fields: s.fields.map(fieldSummary),
+  ...(s.updatedAt === undefined ? {} : { updatedAt: s.updatedAt }),
+  ...(s.expiresAt === undefined ? {} : { expiresAt: s.expiresAt }),
+  ...(s.ambiguous ? { ambiguous: true as const } : {}),
+  ...(s.unusable === true ? { unusable: true as const } : {}),
 })
 
 export const SecretsList = Tool.make("secrets_list", {
   description:
-    "List the secrets available to `run`: names, known fields (name and whether the value is " +
-    "sensitive) and last-updated times. Never returns values. Field lists are a hint and may be " +
-    "empty for items created outside this tool. Reference a secret as NAME (its `value` field, " +
-    "or the item's primary secret) or NAME.field. A field with `linked: true` reads an item the " +
-    "user linked it to; the user sees which one when approving a run. A field with " +
-    "`invalidLink: true` cannot be used: ask the user to fix it.",
+    "List the secrets available to `run`: names, the store that holds each (`provider`: " +
+    "`local` for the local store on this computer, `onepassword` for 1Password), known fields " +
+    "(name and whether the value is sensitive), last-updated times and, for a secret that " +
+    "expires, when (`expiresAt`, UTC). Never returns values. Expired secrets are not listed. " +
+    "Field lists are a hint and may be empty for items created outside this tool. Reference a " +
+    "secret as NAME (its `value` field, or the item's primary secret) or NAME.field. A field " +
+    "with `linked: true` reads an item the user linked it to; the user sees which one when " +
+    "approving a run. A field with `invalidLink: true` cannot be used: ask the user to fix it. " +
+    "A secret with `ambiguous: true` is held by two stores under the same name (letter case " +
+    "ignored) and one with `unusable: true` failed the store's checks; neither can be used until " +
+    "the user removes a copy.",
   success: Schema.Struct({ secrets: Schema.Array(SecretSummary) }),
   failure: SecretsToolError,
 })
@@ -72,11 +102,7 @@ export const makeHandlers = (config: RunToolConfig) =>
         secrets_list: () =>
           registry.list.pipe(
             Effect.map((secrets) => ({
-              secrets: secrets.map((s) => ({
-                name: s.name,
-                fields: s.fields.map(fieldSummary),
-                ...(s.updatedAt === undefined ? {} : { updatedAt: s.updatedAt }),
-              })),
+              secrets: secrets.map(secretSummary),
             })),
             Effect.mapError((e) => toToolError(e)),
           ),

@@ -5,6 +5,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
 import { RUN_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
 import type { LinkReference } from "../domain/reference.ts"
+import { LOCAL_STORE_TEXT } from "./prompt.ts"
 import {
   type BindingState,
   checkRunRequest,
@@ -30,6 +31,10 @@ const stateOf = (link: LinkReference | null): BindingState => ({
   expiresAt: null,
 })
 
+/** 2026-12-07 12:00:00 UTC. */
+const NOW = Date.UTC(2026, 11, 7, 12, 0, 0)
+const CONTEXT = { now: NOW, localStoreEnabled: false }
+
 /** Check, then freeze with `links` (default: no bound field is a link). */
 const freeze = (
   input: RunInput,
@@ -44,8 +49,29 @@ const freeze = (
           ? checked.env.map((b) => [linkKey(b.ref), stateOf(null)])
           : [...links].map(([key, link]) => [key, stateOf(link)]),
       ),
+      CONTEXT,
     ),
   )
+
+/** Check, then freeze every binding with `state`. */
+const freezeWith = (
+  input: RunInput,
+  state: BindingState,
+  context: { readonly now: number; readonly localStoreEnabled: boolean } = CONTEXT,
+) =>
+  Result.flatMap(checkRunRequest(input, options), (checked) =>
+    freezeRunRequest(checked, new Map(checked.env.map((b) => [linkKey(b.ref), state])), context),
+  )
+
+const REVISION = "0123456789abcdef0123456789abcdef"
+const localState = (expiresAt: number): BindingState => ({
+  link: null,
+  provider: "local",
+  storeLabel: "local store",
+  location: undefined,
+  revision: REVISION,
+  expiresAt,
+})
 
 const reason = (input: RunInput): InvalidRunInputReason | "ok" => {
   const r = freeze(input, options)
@@ -183,8 +209,10 @@ describe("freezeRunRequest", () => {
       ["DB", "db.password", null],
     ])
     for (const b of r.env) expect(Object.isFrozen(b)).toBe(true)
-    expect(r.prompt).toContain(' \u25B8 NPM_TOKEN <- NPM linked to "op://Personal/npm/token"\n')
-    expect(r.prompt).toContain(" \u25B8 DB <- db.password\n")
+    expect(r.prompt).toContain(
+      ' \u25B8 NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"\n',
+    )
+    expect(r.prompt).toContain(' \u25B8 DB <- db.password from 1Password "Agents"\n')
   })
 
   it("C4: a bound field whose link state is unknown or malformed is refused, never shown as a plain secret", () => {
@@ -204,5 +232,73 @@ describe("freezeRunRequest", () => {
     }
     // No binding: nothing to look up.
     expect(Result.isSuccess(freeze({ command: ["true"] }, options, new Map()))).toBe(true)
+  })
+
+  it("C4 C3: each binding's store, revision and expiry are frozen with the request, and the prompt is built from them", () => {
+    const expiresAt = NOW + 3_600_000
+    const r = Result.getOrThrow(
+      freezeWith({ command: ["true"], env: { T: "NPM" } }, localState(expiresAt), {
+        now: NOW,
+        localStoreEnabled: true,
+      }),
+    )
+    const [b] = r.env
+    expect(b).toMatchObject({
+      provider: "local",
+      storeLabel: "local store",
+      location: undefined,
+      revision: REVISION,
+      expiresAt,
+    })
+    expect(Object.isFrozen(b)).toBe(true)
+    expect(r.prompt).toContain(
+      " \u25B8 T <- NPM from local store, expires 2026-12-07 13:00 UTC (in 1 h 0 min)\n",
+    )
+    expect(r.prompt).toContain(LOCAL_STORE_TEXT)
+    const off = Result.getOrThrow(
+      freezeWith({ command: ["true"], env: { T: "NPM" } }, stateOf(null), {
+        now: NOW,
+        localStoreEnabled: false,
+      }),
+    )
+    expect(off.prompt).not.toContain(LOCAL_STORE_TEXT)
+    const none = Result.getOrThrow(
+      freezeWith({ command: ["true"] }, stateOf(null), { now: NOW, localStoreEnabled: true }),
+    )
+    expect(none.prompt).toContain(LOCAL_STORE_TEXT)
+  })
+
+  it("C4 T4: a secret that has expired when the request is frozen is refused before anyone is asked", () => {
+    const input = { command: ["true"], env: { T: "NPM" } }
+    for (const expiresAt of [NOW, NOW - 1, NOW - 86_400_000]) {
+      const r = freezeWith(input, localState(expiresAt))
+      expect(Result.isFailure(r) && r.failure.message).toBe(
+        "Invalid run request: a secret has expired; ask the user to store it again. Nothing was run.",
+      )
+    }
+    expect(Result.isSuccess(freezeWith(input, localState(NOW + 1)))).toBe(true)
+  })
+
+  it("C4: a store state that is malformed is refused, never shown", () => {
+    const input = { command: ["true"], env: { T: "NPM" } }
+    const good = localState(NOW + 60_000)
+    for (const bad of [
+      { ...good, provider: "inmemory" },
+      { ...good, storeLabel: "1Password" },
+      { ...good, storeLabel: 'local store"\n```' },
+      { ...good, location: 5 },
+      { ...good, revision: "NOT-A-REVISION" },
+      { ...good, revision: 7 },
+      { ...good, expiresAt: Number.NaN },
+      { ...good, expiresAt: NOW + 0.5 },
+      { ...good, expiresAt: 9e15 },
+      { ...good, expiresAt: "2026-12-08T00:00:00Z" },
+    ] as ReadonlyArray<unknown>) {
+      const r = freezeWith(input, bad as BindingState)
+      expect(Result.isFailure(r) && r.failure.reason, JSON.stringify(bad)).toBe("unknown-store")
+      expect(Result.isFailure(r) && r.failure.message).toBe(
+        "Invalid run request: which store holds a secret, or when it expires, could not be determined. Nothing was run.",
+      )
+    }
   })
 })

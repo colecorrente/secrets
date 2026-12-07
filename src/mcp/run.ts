@@ -9,16 +9,19 @@
  *    (`checkRunRequest`).
  * 2. `requireWorkingDirectory`: the working directory exists.
  * 3. `listBindings`: every referenced secret exists, and whether each bound
- *    field is a link and what it reads, and which store holds it, by one
- *    metadata-only listing of the registry (S8, C2). A bound field whose
- *    stored link is invalid refuses here (L3).
+ *    field is a link and what it reads, which store holds it, its revision
+ *    and its expiry, by one metadata-only listing of the registry (S8, C2).
+ *    Refused here, before anyone is asked: a name two stores hold (P5), an
+ *    unusable local entry (T2, T7), an invalid link (L3), a secret already
+ *    expired (T4).
  * 4. `freeze`: freeze the request with those states and render the
  *    prompt from the frozen values (`freezeRunRequest`, C3/C4).
  * 5. `approve`: ask the user (C1). No caching (C5).
  * 6. `resolveAll`: resolve exactly the referenced secrets, once each (C2),
- *    from the store frozen with the request only, passing the link state the
- *    prompt showed, which `resolve` refuses to deviate from (C4:
- *    `SecretChanged`); refuse values with NUL or unpaired surrogates (S9).
+ *    from the store frozen with the request only, passing the link state and
+ *    revision the prompt was built from, which `resolve` refuses to deviate
+ *    from (C4: `SecretChanged`; `SecretExpired` once the entry expired);
+ *    refuse values with NUL or unpaired surrogates (S9).
  * 7. `execute`: `Runner.run`: masking plan (S5), minimal env without the
  *    provider's variables (X3, X7), spawn without a shell (X1), timeout and
  *    process-group kill (X5), mask then cap (S2-S4).
@@ -51,15 +54,17 @@ import {
   MAX_ENV,
   type RunInput,
 } from "../approval/request.ts"
-import { LinkFailed } from "../domain/errors.ts"
+import { LinkFailed, SecretExpired, SecretUnusable } from "../domain/errors.ts"
 import {
   MIN_SENSITIVE_LENGTH,
   RUN_OUTPUT_MAX_BYTES,
   RUN_TIMEOUT_DEFAULT_SECONDS,
   RUN_TIMEOUT_MAX_SECONDS,
 } from "../domain/limits.ts"
+import type { SecretName } from "../domain/names.ts"
+import { PROVIDER_LABELS, type ProviderId } from "../domain/storage.ts"
 import { hasUnsafeText } from "../domain/unicode.ts"
-import { SecretRegistry } from "../provider/Registry.ts"
+import { type ListedSecret, SecretRegistry } from "../provider/Registry.ts"
 import { presentPassEnv } from "../runner/env.ts"
 import { type Injection, Runner, type RunResult } from "../runner/Runner.ts"
 import { NOTHING_RUN, SecretsToolError, toolError, toToolError } from "./errors.ts"
@@ -152,6 +157,21 @@ export interface RunToolConfig {
   readonly parentEnv: () => Readonly<Record<string, string | undefined>>
 }
 
+/** P5: names are compared across stores ignoring ASCII case only (as the registry does). */
+const foldAscii = (name: string): string =>
+  name.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32))
+
+/** P5: the fixed text when two stores hold a bound name. Names the stores, never their contents. */
+export const ambiguousText = (name: SecretName, stores: ReadonlyArray<ProviderId>): string =>
+  `Secret ${name} is ambiguous: ${stores.map((id) => PROVIDER_LABELS[id]).join(" and ")} ` +
+  "each hold a secret of that name (letter case ignored), so neither is used; ask the user " +
+  `to remove one of them${NOTHING_RUN}`
+
+/** C4: the fixed text when what the listing said about a store cannot be used. */
+export const unknownStoreText = (name: SecretName): string =>
+  `Secret ${name} cannot be used: which store holds it, or when it expires, could not be ` +
+  `determined${NOTHING_RUN}`
+
 /** Step 8: what the agent should know about the result, in a fixed order. */
 export const runNotes = (request: FrozenRunRequest, result: RunResult): ReadonlyArray<string> => {
   const notes: Array<string> = []
@@ -199,18 +219,24 @@ export const makeRunHandler = (config: RunToolConfig) =>
         : Effect.succeed(checked.success)
     }
 
-    /** Step 4 (C3, C4): frozen with the binding states, and the prompt rendered from it. */
-    const freeze = (checked: CheckedRunRequest, states: ReadonlyMap<string, BindingState>) =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis
-        const frozen = freezeRunRequest(checked, states, {
-          now,
-          localStoreEnabled: secrets.providers.some((p) => p.id === "local"),
-        })
-        return Result.isFailure(frozen)
-          ? yield* Effect.fail(toToolError(frozen.failure))
-          : frozen.success
+    /**
+     * Step 4 (C3, C4): frozen with the binding states, and the prompt rendered
+     * from it at `now`, with the local-store sentence while that store is
+     * enabled.
+     */
+    const freeze = (
+      checked: CheckedRunRequest,
+      states: ReadonlyMap<string, BindingState>,
+      now: number,
+    ) => {
+      const frozen = freezeRunRequest(checked, states, {
+        now,
+        localStoreEnabled: secrets.providers.some((p) => p.id === "local"),
       })
+      return Result.isFailure(frozen)
+        ? Effect.fail(toToolError(frozen.failure))
+        : Effect.succeed(frozen.success)
+    }
 
     /**
      * Step 2: checked before the prompt, so the user is never asked to approve
@@ -231,53 +257,87 @@ export const makeRunHandler = (config: RunToolConfig) =>
       )
 
     /**
-     * Step 3 (S8, C2, L3): one metadata-only listing; no value is read. Every
-     * referenced secret must be listed. Returns, per bound field (`linkKey`),
-     * the reference it links to or `null`, and the store that holds it, for
-     * the prompt and for `resolve` (C4). A field listed as an invalid link
-     * refuses the run before anyone is asked; the error names the secret and
-     * field, never a reference. With two items of one name (P5) the first
-     * listing decides what is shown, and `resolve` then fails on the
-     * ambiguity. A state that cannot be told (an unknown store, an
-     * unreadable expiry) is left out, so freezing refuses it.
+     * Step 3 (S8, C2, L3, P5, T4): one metadata-only listing; no value is
+     * read. Every referenced secret must be listed. Returns, per bound field
+     * (`linkKey`), its link (or `null`), the store that holds it, the
+     * entry's revision and expiry, for the prompt and for `resolve` (C4).
+     * Refused before anyone is asked, each with fixed text naming the secret
+     * only:
+     *
+     * - P5: a name that two stores hold, ignoring ASCII case (`ambiguous`).
+     * - T2, T7: a local entry that failed its checks (`unusable`).
+     * - L3: a bound field listed as an invalid link (names the field too).
+     * - C4: a store the registry does not know, or an expiry or revision
+     *   that disagrees with whether the store expires entries.
+     * - T4: an entry that expired by `now` (the listing hides expired
+     *   entries, so this is the moment between listing and now).
+     *
+     * With two items of one name in one store (P5) the first listing
+     * decides what is shown, and `resolve` then fails on the ambiguity.
      */
     const listBindings = (bindings: ReadonlyArray<CheckedBinding>) =>
       Effect.gen(function* () {
         const states = new Map<string, BindingState>()
-        if (bindings.length === 0) return states
+        if (bindings.length === 0) return { states, now: yield* Clock.currentTimeMillis }
         const listed = yield* secrets.list.pipe(Effect.mapError((e) => toToolError(e, NOTHING_RUN)))
+        const now = yield* Clock.currentTimeMillis
         for (const b of bindings) {
-          const matches = listed.filter((s) => s.name === b.ref.name)
+          const name = b.ref.name
+          const matches = listed.filter((s) => s.name === name)
           if (matches.length === 0) {
-            return yield* toolError(
-              `Secret ${b.ref.name} was not found (see secrets_list)${NOTHING_RUN}`,
+            return yield* toolError(`Secret ${name} was not found (see secrets_list)${NOTHING_RUN}`)
+          }
+          if (matches.some((s) => s.ambiguous)) {
+            const holders = new Set<ProviderId>(
+              listed.filter((s) => foldAscii(s.name) === foldAscii(name)).map((s) => s.provider),
             )
+            const stores = secrets.providers.map((p) => p.id).filter((id) => holders.has(id))
+            return yield* toolError(ambiguousText(name, stores))
+          }
+          if (matches.some((s) => s.unusable === true)) {
+            return yield* toToolError(new SecretUnusable({ secret: name }), NOTHING_RUN)
           }
           const fields = matches.flatMap((s) => s.fields.filter((f) => f.name === b.ref.field))
           if (fields.some((f) => f.link !== undefined && !("reference" in f.link))) {
-            const invalid = new LinkFailed({
-              secret: b.ref.name,
-              field: b.ref.field,
-              reason: "invalid",
-            })
+            const invalid = new LinkFailed({ secret: name, field: b.ref.field, reason: "invalid" })
             return yield* toToolError(invalid, NOTHING_RUN)
           }
           const link = fields[0]?.link
-          const secret = matches[0] as (typeof matches)[number]
-          const info = secrets.providers.find((p) => p.id === secret.provider)
-          const expiresAt = secret.expiresAt === undefined ? null : Date.parse(secret.expiresAt)
-          if (info === undefined || Number.isNaN(expiresAt)) continue
+          const state = storeState(matches[0] as ListedSecret)
+          if (state === undefined) return yield* toolError(unknownStoreText(name))
+          if (state.expiresAt !== null && state.expiresAt <= now) {
+            return yield* toToolError(new SecretExpired({ secret: name }), NOTHING_RUN)
+          }
           states.set(linkKey(b.ref), {
+            ...state,
             link: link !== undefined && "reference" in link ? link.reference : null,
-            provider: secret.provider,
-            storeLabel: info.label,
-            location: info.location,
-            revision: secret.revision ?? null,
-            expiresAt,
           })
         }
-        return states
+        return { states, now }
       })
+
+    /**
+     * C3, C4: the store part of a listed secret's state, or `undefined` when
+     * it cannot be trusted: a store that is not enabled, an expiry that does
+     * not parse, an expiring store's entry without an expiry or a revision,
+     * or an expiry on a store that does not expire entries.
+     */
+    const storeState = (secret: ListedSecret): Omit<BindingState, "link"> | undefined => {
+      const info = secrets.providers.find((p) => p.id === secret.provider)
+      if (info === undefined) return undefined
+      const expiresAt = secret.expiresAt === undefined ? null : Date.parse(secret.expiresAt)
+      const revision = secret.revision ?? null
+      const expires = info.expiry !== undefined
+      if (Number.isNaN(expiresAt) || expires !== (expiresAt !== null)) return undefined
+      if (expires && revision === null) return undefined
+      return {
+        provider: secret.provider,
+        storeLabel: info.label,
+        location: info.location,
+        revision,
+        expiresAt,
+      }
+    }
 
     /** Step 5 (C1, C5): the user approves this exact prompt, every time. */
     const approve = (request: FrozenRunRequest) =>
@@ -292,10 +352,12 @@ export const makeRunHandler = (config: RunToolConfig) =>
     /**
      * Step 6 (C2, C4, S9): resolve each distinct reference once, only after
      * approval, from the store frozen with the request only, expecting
-     * exactly the link state the prompt showed. A
-     * different state (`SecretChanged`) or a link that cannot be followed
-     * (`LinkFailed`) ends the call with the provider's fixed text, which
-     * names the secret and field only.
+     * exactly the link state and revision the prompt was built from. A
+     * different state or revision (`SecretChanged`), an entry that expired
+     * since (`SecretExpired`), one gone from that store (`SecretNotFound`,
+     * also when it moved to the other store) or a link that cannot be
+     * followed (`LinkFailed`) ends the call with the provider's fixed text,
+     * which names the secret and field only.
      */
     const resolveAll = (bindings: ReadonlyArray<EnvBinding>) =>
       Effect.gen(function* () {
@@ -303,7 +365,7 @@ export const makeRunHandler = (config: RunToolConfig) =>
         for (const b of bindings) {
           if (resolved.has(b.label)) continue
           const field = yield* secrets
-            .resolve(b.ref, { link: b.link, provider: b.provider })
+            .resolve(b.ref, { link: b.link, provider: b.provider, revision: b.revision })
             .pipe(Effect.mapError((e) => toToolError(e, NOTHING_RUN)))
           const value: unknown = Redacted.isRedacted(field.value)
             ? Redacted.value(field.value)
@@ -347,8 +409,8 @@ export const makeRunHandler = (config: RunToolConfig) =>
       Effect.gen(function* () {
         const checked = yield* check(input)
         yield* requireWorkingDirectory(checked.cwd)
-        const states = yield* listBindings(checked.env)
-        const request = yield* freeze(checked, states)
+        const { states, now } = yield* listBindings(checked.env)
+        const request = yield* freeze(checked, states, now)
         yield* approve(request)
         const injections = yield* resolveAll(request.env)
         const result = yield* execute(request, injections)

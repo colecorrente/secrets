@@ -39,27 +39,76 @@ export const unquote = (quoted: string): string => {
   return out
 }
 
-/** One `SECRETS` line, parsed: `ENV <- SECRET`, or `ENV <- SECRET linked to "REF"` (C3). */
+/** The stores a `SECRETS` line can name (C3), by their fixed labels. */
+export type ShownStore = "local store" | "1Password"
+
+/**
+ * One `SECRETS` line, parsed (C3):
+ * `ENV <- SECRET from local store, expires YYYY-MM-DD HH:MM UTC (in ...)` or
+ * `ENV <- SECRET from 1Password "VAULT"`, either optionally followed by
+ * ` linked to "REF"`.
+ */
 export interface ShownBinding {
   readonly env: string
   readonly secret: string
+  /** The store the line says the secret is read from. */
+  readonly store: ShownStore
+  /** 1Password's vault, unquoted; absent when the line names none. */
+  readonly location?: string
+  /** The expiry as shown (`YYYY-MM-DD HH:MM`, UTC), as epoch ms; absent when none is shown. */
+  readonly expiresAt?: number
+  /** The time left as shown, after `in ` (`23 h 59 min`, `less than 1 min`). */
+  readonly timeLeft?: string
   /** The reference a linked secret reads, unquoted; absent for a secret that is not a link. */
   readonly link?: string
 }
 
-const BINDING_LINE =
-  /^([A-Za-z_][A-Za-z0-9_]*) <- ([A-Za-z][A-Za-z0-9_-]*(?:\.[a-z][a-z0-9_]*)?)(?: linked to (".*"))?$/
+/** A quoted string as the prompt writes it: no raw quote inside, every backslash escapes one character. */
+const QUOTED = String.raw`"(?:[^"\\]|\\.)*"`
+
+const BINDING_LINE = new RegExp(
+  String.raw`^([A-Za-z_][A-Za-z0-9_]*) <- ([A-Za-z][A-Za-z0-9_-]*(?:\.[a-z][a-z0-9_]*)?)` +
+    String.raw` from (local store|1Password)(?: (${QUOTED}))?` +
+    String.raw`(?:, expires (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}) UTC \(in (less than 1 min|(?:[1-9]\d* d )?(?:\d+ h )?\d+ min)\))?` +
+    String.raw`(?: linked to (${QUOTED}))?$`,
+)
 
 /** Parse one marked `SECRETS` line (without the marker). Strict: anything else fails. */
 export const parseBinding = (line: string): ShownBinding => {
   const m = BINDING_LINE.exec(line)
   expect(m, line).not.toBeNull()
-  const [, env, secret, quoted] = m as unknown as [string, string, string, string | undefined]
-  return quoted === undefined ? { env, secret } : { env, secret, link: unquote(quoted) }
+  const [, env, secret, store, location, y, mo, d, h, mi, timeLeft, link] = m as unknown as [
+    string,
+    string,
+    string,
+    ShownStore,
+    ...Array<string | undefined>,
+  ]
+  return {
+    env,
+    secret,
+    store,
+    ...(location === undefined ? {} : { location: unquote(location) }),
+    ...(y === undefined
+      ? {}
+      : {
+          expiresAt: Date.UTC(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi)),
+          timeLeft: timeLeft as string,
+        }),
+    ...(link === undefined ? {} : { link: unquote(link) }),
+  }
 }
 
 /** The fixed sentence a prompt with a linked secret carries before the fence (C3). */
-export const LINKED_NOTICE = "are read from other items in your password manager"
+export const LINKED_NOTICE = "are read from other items in that store"
+
+/**
+ * The fixed sentence every run prompt carries before the fence while the
+ * local store is enabled (C3), written here independently of the server.
+ */
+export const LOCAL_STORE_NOTICE =
+  "Like any program running as you, this command can read every secret in the local store, " +
+  "not only the ones listed under SECRETS."
 
 /**
  * The argv, cwd, env lines and timeout a `run` prompt shows. Strict: exactly
@@ -67,6 +116,8 @@ export const LINKED_NOTICE = "are read from other items in your password manager
  * except the single TIMEOUT heading, which is followed by exactly one line.
  * `bindings` parses each env line (`parseBinding`); a prompt that shows a
  * link must say before the fence what links are, and one without must not.
+ * `localStoreNotice` says whether the local-store sentence is before the
+ * fence (it may appear nowhere else).
  */
 export const parsePrompt = (message: string) => {
   const lines = message.split("\n")
@@ -99,7 +150,9 @@ export const parsePrompt = (message: string) => {
   const before = lines.slice(0, fence[0]).join("\n")
   expect(before.includes(LINKED_NOTICE)).toBe(bindings.some((b) => b.link !== undefined))
   expect(lines.slice((fence[1] as number) + 1).join("\n")).not.toContain(LINKED_NOTICE)
-  return { argv, cwd, env, bindings, timeout }
+  const localStoreNotice = lines.slice(0, fence[0]).includes(LOCAL_STORE_NOTICE)
+  expect(lines.slice(fence[0]).join("\n")).not.toContain(LOCAL_STORE_NOTICE)
+  return { argv, cwd, env, bindings, timeout, localStoreNotice }
 }
 
 /** Only printable ASCII, newline, and the prompt's own marker glyph. */
