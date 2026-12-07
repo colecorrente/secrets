@@ -368,3 +368,7 @@ password manager.
 
 How it works is in [docs/design.md](docs/design.md); what it promises, and the
 test behind each promise, in [docs/security.md](docs/security.md).
+
+## License
+
+[MIT](LICENSE).
