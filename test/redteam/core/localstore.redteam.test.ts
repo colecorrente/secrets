@@ -767,14 +767,11 @@ describe.runIf(isUnix)("T3: writes are atomic", () => {
     }
   })
 
-  // DEFECT (T3): when the rename succeeds but the directory fsync after it
-  // fails, `writeAtomically` reports `store-failed` ("the local store could
-  // not write the change; nothing was changed") while the NEW entry is
-  // already in place: the user and the agent are told nothing changed, the
-  // old value is gone, and the intake session stays open for a retry that
-  // then hits `exists`. It should either report success (the rename is
-  // done) or say the change may have been made.
-  it.fails("T3: a failed directory fsync after the rename never claims that nothing was changed while the new entry is in place", async () => {
+  // When the rename succeeds but the directory fsync after it fails, the new
+  // entry is in place: the store reports `store-failed` with a text saying
+  // the change was written but not confirmed as saved, never "nothing was
+  // changed".
+  it("T3: a failed directory fsync after the rename never claims that nothing was changed while the new entry is in place", async () => {
     let armed = false
     const rec = recordingIo({
       fsync: (_p, isDir) => {
@@ -790,10 +787,14 @@ describe.runIf(isUnix)("T3: writes are atomic", () => {
     )
     armed = false
     const now = await resolveValue(store, "NPM")
-    // Either the call succeeded, or (it failed with "nothing was changed" and) the old value is still there.
+    // Either the call succeeded, or it failed and says "nothing was changed"
+    // only while the old value is still there.
     expect(
-      Result.isSuccess(r) || (errorTexts(r).includes("nothing was changed") && now === old),
+      Result.isSuccess(r) || !errorTexts(r).includes("nothing was changed") || now === old,
     ).toBe(true)
+    // Here the new entry is in place, and the error says so.
+    expect(now).not.toBe(old)
+    expect(errorTexts(r)).toContain("could not confirm")
   })
 
   it("T3 S6: a temporary file a crash left (with a value in it) is removed by the sweep; nothing else is", async () => {

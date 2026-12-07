@@ -15,11 +15,15 @@
  *   `unusable`.
  * - T3: a write goes to `.tmp-<32 hex>` (`O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW`,
  *   0600), is written and `fsync`ed, renamed into place, and the directory is
- *   `fsync`ed. Any failure before the rename removes the temporary file.
+ *   `fsync`ed. Any failure before the rename removes the temporary file and
+ *   says nothing was changed; a failed directory `fsync` after the rename
+ *   says the change was written but not confirmed as saved to disk.
  * - T4: entries expire; an expired entry is deleted when seen.
  * - T6: at most `maxEntries` entries; more than twice that many entry-named
  *   files make the store unavailable.
- * - T8: deletion is `unlink` plus a directory `fsync`.
+ * - T8: deletion is `unlink` plus a directory `fsync` (a failed `fsync`
+ *   after the unlink says the removal was not confirmed, not that nothing
+ *   was changed).
  * - S8: `list`, `exists`, `put`, `remove` and `sweep` read only the prefix
  *   and header of an entry; only `resolve` reads its values section, and only
  *   after the lifetime and the revision the prompt showed were checked (C4).
@@ -137,6 +141,24 @@ const storeFailed = (): ProviderUnavailable =>
     reason: "store-failed",
     detail: "the local store could not write the change; nothing was changed",
   })
+
+/** T3: the new entry is in place (renamed), but the directory `fsync` after it failed. */
+export const WRITE_UNCONFIRMED_TEXT =
+  "the local store wrote the change but could not confirm that it is saved to disk; " +
+  "a crash now could undo it"
+
+/** T8: the entry is unlinked, but the directory `fsync` after it failed. */
+export const REMOVE_UNCONFIRMED_TEXT =
+  "the local store removed the secret but could not confirm that the removal is saved to disk; " +
+  "a crash now could bring it back"
+
+/**
+ * T3, T8: the change was made (the rename or unlink succeeded) but could not
+ * be confirmed as durable. Same reason code as `storeFailed` (callers and
+ * the wire know no other), a text that does not claim nothing changed.
+ */
+const storeUnconfirmed = (detail: string): ProviderUnavailable =>
+  new ProviderUnavailable({ reason: "store-failed", detail })
 
 /** What the store needs from a file status. `node:fs` `Stats` satisfies it. */
 export interface StoreStats {
@@ -381,18 +403,22 @@ export const makeWithIo = (
       return Result.isSuccess(header) ? header.success : undefined
     }
 
-    /** T8: unlink, then `fsync` the directory. False when it failed. */
-    const unlinkEntry = (dirFd: number, path: string): boolean => {
+    /**
+     * T8: unlink, then `fsync` the directory: `failed` when the unlink
+     * failed (the entry is still there), `unconfirmed` when only the `fsync`
+     * did (the entry is gone, perhaps not durably).
+     */
+    const unlinkEntry = (dirFd: number, path: string): "done" | "failed" | "unconfirmed" => {
       try {
         io.unlink(path)
       } catch (e) {
-        if (errorCode(e) !== "ENOENT") return false
+        if (errorCode(e) !== "ENOENT") return "failed"
       }
       try {
         io.fsync(dirFd)
-        return true
+        return "done"
       } catch {
-        return false
+        return "unconfirmed"
       }
     }
 
@@ -612,11 +638,11 @@ export const makeWithIo = (
         io.fsync(dirFd)
       } catch {
         if (fd !== undefined) closeQuietly(fd)
-        if (!renamed) {
-          try {
-            io.unlink(temp)
-          } catch {}
-        }
+        // After the rename the new entry is in place: never "nothing was changed".
+        if (renamed) refuse(storeUnconfirmed(WRITE_UNCONFIRMED_TEXT))
+        try {
+          io.unlink(temp)
+        } catch {}
         refuse(storeFailed())
       }
     }
@@ -684,7 +710,9 @@ export const makeWithIo = (
             return refuse(new SecretNotFound({ secret: name }))
           }
           // An unusable entry is removable: that is how the user clears it (T2).
-          if (!unlinkEntry(dirFd, join(dir, fileNameFor(name)))) refuse(storeFailed())
+          const unlinked = unlinkEntry(dirFd, join(dir, fileNameFor(name)))
+          if (unlinked === "failed") refuse(storeFailed())
+          if (unlinked === "unconfirmed") refuse(storeUnconfirmed(REMOVE_UNCONFIRMED_TEXT))
         }, storeFailed)
       })
 

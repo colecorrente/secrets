@@ -64,6 +64,7 @@ const enospc = () => {
 interface Faults {
   write?: () => void
   rename?: () => void
+  unlink?: () => void
   fsync?: (path: string) => void
   open?: (path: string, flags: number) => number | undefined
   fstat?: (path: string, s: LocalStore.StoreStats) => LocalStore.StoreStats
@@ -106,6 +107,10 @@ const recordingIo = (faults: Faults = {}) => {
     rename: (from, to) => {
       faults.rename?.()
       LocalStore.nodeIo.rename(from, to)
+    },
+    unlink: (path) => {
+      faults.unlink?.()
+      LocalStore.nodeIo.unlink(path)
     },
   }
   const bytesRead = (path: string) =>
@@ -709,6 +714,80 @@ describe.runIf(isUnix)("local store: writes (T3) and deletion (T8)", () => {
         if (st.armed && path.includes(".tmp-")) enospc()
       },
     }),
+  )
+
+  it.effect(
+    "T3: a failed directory fsync after the rename says the change was written but not confirmed, never that nothing was changed",
+    () =>
+      Effect.gen(function* () {
+        const state = { armed: false }
+        const s = setup({
+          faults: {
+            fsync: (path) => {
+              if (state.armed && !path.includes(".tmp-")) enospc()
+            },
+          },
+        })
+        const p = yield* s.make()
+        yield* putNew(p, "NPM", makeCanary("original"))
+        const files = readdirSync(s.dir)
+        const replacement = makeCanary("new")
+        state.armed = true
+        const error = yield* Effect.flip(
+          p.put(secretName("NPM"), [field("value", replacement)], {
+            overwrite: true,
+            ttlSeconds: 3600,
+          }),
+        )
+        state.armed = false
+        expect(`${error._tag}:${(error as { reason?: string }).reason}`).toBe(
+          "ProviderUnavailable:store-failed",
+        )
+        expect(error.message).toContain(LocalStore.WRITE_UNCONFIRMED_TEXT)
+        expect(error.message).not.toContain("nothing was changed")
+        assertNoLeaks("write error", `${JSON.stringify(error)}\n${error.message}`)
+        // The new entry is in place and no temporary file is left.
+        expect(readdirSync(s.dir)).toEqual(files)
+        const r = yield* p.resolve(ref("NPM"), {
+          link: null,
+          revision: yield* revisionOf(p, "NPM"),
+        })
+        expect(Redacted.value(r.value)).toBe(replacement)
+      }),
+  )
+
+  it.effect(
+    "T8: remove says nothing was changed only when the unlink failed; a failed directory fsync after it says the removal was not confirmed",
+    () =>
+      Effect.gen(function* () {
+        const state = { unlink: false, fsync: false }
+        const s = setup({
+          faults: {
+            unlink: () => {
+              if (state.unlink) enospc()
+            },
+            fsync: (path) => {
+              if (state.fsync && !path.includes(".tmp-")) enospc()
+            },
+          },
+        })
+        const p = yield* s.make()
+        yield* putNew(p, "NPM", makeCanary())
+        const remove = p.remove?.(secretName("NPM")) ?? Effect.void
+        state.unlink = true
+        const failed = yield* Effect.flip(remove)
+        state.unlink = false
+        expect((failed as { reason?: string }).reason).toBe("store-failed")
+        expect(failed.message).toContain("nothing was changed")
+        expect(yield* listedState(p)).toEqual([["NPM", "live"]])
+        state.fsync = true
+        const unconfirmed = yield* Effect.flip(remove)
+        state.fsync = false
+        expect((unconfirmed as { reason?: string }).reason).toBe("store-failed")
+        expect(unconfirmed.message).toContain(LocalStore.REMOVE_UNCONFIRMED_TEXT)
+        expect(unconfirmed.message).not.toContain("nothing was changed")
+        expect(readdirSync(s.dir)).toEqual([])
+      }),
   )
 
   it.effect(
