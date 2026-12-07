@@ -18,6 +18,7 @@ export class InvalidInput extends Schema.TaggedError<InvalidInput>()("InvalidInp
     "envVarName",
     "fields",
     "reference",
+    "storage",
   ]),
   reason: Schema.String,
 }) {
@@ -71,12 +72,22 @@ export class SecretAmbiguous extends Schema.TaggedError<SecretAmbiguous>()("Secr
 export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>()(
   "ProviderUnavailable",
   {
-    reason: Schema.Literals(["not-installed", "not-signed-in", "vault-not-found", "failed"]),
+    reason: Schema.Literals([
+      "not-installed",
+      "not-signed-in",
+      "vault-not-found",
+      "failed",
+      // The local store (T1, T3, T6).
+      "store-unavailable",
+      "store-full",
+      "store-failed",
+    ]),
     detail: Schema.String,
   },
 ) {
   override get message(): string {
-    return `Password manager unavailable (${this.reason}): ${this.detail}`
+    const what = this.reason.startsWith("store-") ? "Local store" : "Password manager"
+    return `${what} unavailable (${this.reason}): ${this.detail}`
   }
 }
 
@@ -134,6 +145,27 @@ export class SecretChanged extends Schema.TaggedError<SecretChanged>()("SecretCh
   }
 }
 
+/** T4: the secret expired, possibly after the user approved. Nothing was read. */
+export class SecretExpired extends Schema.TaggedError<SecretExpired>()("SecretExpired", {
+  secret: Schema.String,
+}) {
+  override get message(): string {
+    return `Secret ${this.secret} has expired; ask the user to store it again`
+  }
+}
+
+/**
+ * T2/T7: the secret's entry in the local store failed a check (damaged,
+ * wrong owner or permissions, out-of-range lifetime). Nothing was read.
+ */
+export class SecretUnusable extends Schema.TaggedError<SecretUnusable>()("SecretUnusable", {
+  secret: Schema.String,
+}) {
+  override get message(): string {
+    return `Secret ${this.secret} in the local store cannot be used: its file is damaged or has the wrong owner or permissions; remove it with \`secrets remove ${this.secret}\``
+  }
+}
+
 export type ProviderError =
   | InvalidInput
   | SecretNotFound
@@ -143,3 +175,5 @@ export type ProviderError =
   | ProviderUnavailable
   | LinkFailed
   | SecretChanged
+  | SecretExpired
+  | SecretUnusable

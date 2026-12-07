@@ -20,6 +20,8 @@
  * `op item list` on the link vault. `resolve` is the only call that reads a
  * value: `op item get --fields`, never `op read`.
  * S6: `put` sends values in a JSON template on stdin and discards stdout.
+ * T4/S7: items never expire: `info.expiry` is undefined, `put` refuses
+ * `ttlSeconds`, and there are no revisions.
  */
 import { Effect, Layer, Redacted, Result, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
@@ -41,15 +43,19 @@ import {
   type SecretName,
   type SecretRef,
 } from "../../domain/names.ts"
+import { PROVIDER_LABELS } from "../../domain/storage.ts"
 import {
   checkExpectation,
   checkName,
   checkPutContent,
   checkRef,
+  checkTtlSeconds,
+  type ProviderInfo,
   type PutField,
   type PutOptions,
   type ResolveExpectation,
   type ResolvedField,
+  revisionMatches,
   SecretProvider,
 } from "../SecretProvider.ts"
 import { OP_RESERVED_ENV } from "./env.ts"
@@ -180,6 +186,13 @@ export const make = (config: OnePasswordConfig) =>
         reason: "vault-not-found",
         detail: "SECRETS_LINK_VAULTS is not a valid list of link vaults",
       })
+    }
+    const info: ProviderInfo = {
+      id: "onepassword",
+      label: PROVIDER_LABELS.onepassword,
+      location: config.vault,
+      expiry: undefined,
+      removable: false,
     }
     const policy: OpLinkPolicy = { configuredVault: config.vault, linkVaults: [...linkVaults] }
     const parseLink = (text: string) => parseOpReference(text, policy)
@@ -399,9 +412,12 @@ export const make = (config: OnePasswordConfig) =>
       if (link?._tag === "invalid") {
         return yield* new LinkFailed({ secret: ref.name, field: ref.field, reason: link.reason })
       }
-      // C4: the link state must be what the prompt showed; nothing is read otherwise.
+      // C4: the link state must be what the prompt showed, and no revision
+      // (1Password reports none); nothing is read otherwise.
       const actual = link === undefined ? null : link.parsed.reference
-      if (actual !== expect.link) return yield* new SecretChanged({ secret: ref.name })
+      if (actual !== expect.link || !revisionMatches(expect.revision, undefined)) {
+        return yield* new SecretChanged({ secret: ref.name })
+      }
       if (link !== undefined) return yield* resolveLink(ref, link.parsed, item.vault.id)
       for (const label of labelsToTry(ref.field, item.category)) {
         const matches = yield* readField(CONFIGURED, item.id, label, (e) =>
@@ -428,6 +444,8 @@ export const make = (config: OnePasswordConfig) =>
     ) {
       const name = yield* checkName(input)
       const { fields, links } = yield* checkPutContent(inputFields, options.links ?? [], references)
+      // T4: 1Password items do not expire; a lifetime is refused, never faked.
+      yield* checkTtlSeconds(info.expiry, options.ttlSeconds)
       const byTitle = yield* index
       const existing = byTitle.get(name) ?? []
       if (existing.length > 1) return yield* new SecretAmbiguous({ secret: name })
@@ -466,10 +484,13 @@ export const make = (config: OnePasswordConfig) =>
     })
 
     return SecretProvider.of({
+      info,
       list,
       exists,
       resolve,
       put,
+      remove: undefined,
+      sweep: undefined,
       references,
       childEnvDenylist: OP_RESERVED_ENV,
     })

@@ -1295,3 +1295,66 @@ esac
       }),
   )
 })
+
+describe("OnePassword provider: storage", () => {
+  it.effect("S7: OnePassword lists no expiry", () => {
+    const fake = fakeOp([
+      { title: "A_KEY", fields: { value: makeCanary() } },
+      { title: "b-login", category: "LOGIN", fields: { username: makeCanary() } },
+    ])
+    return Effect.gen(function* () {
+      const provider = yield* SecretProvider
+      expect(provider.info).toEqual({
+        id: "onepassword",
+        label: "1Password",
+        location: "Agents",
+        expiry: undefined,
+        removable: false,
+      })
+      expect([provider.remove, provider.sweep]).toEqual([undefined, undefined])
+      const list = yield* provider.list
+      expect(list.map((m) => m.name)).toEqual(["A_KEY", "b-login"])
+      for (const m of list) {
+        expect(m.expiresAt).toBeUndefined()
+        expect(m.revision).toBeUndefined()
+        expect(m.unusable).toBeUndefined()
+      }
+    }).pipe(Effect.provide(providerFor(fake)))
+  })
+
+  it.effect(
+    "T4: put with a lifetime is refused as invalid input before any op call, never faked",
+    () => {
+      const fake = fakeOp([])
+      return Effect.gen(function* () {
+        const provider = yield* SecretProvider
+        const error = yield* Effect.flip(
+          provider.put(secretName("NEW"), [pf("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: 3600,
+          }),
+        )
+        expect(error._tag === "InvalidInput" && error.kind).toBe("storage")
+        expect(fake.log()).toEqual([])
+      }).pipe(Effect.provide(providerFor(fake)))
+    },
+  )
+
+  it.effect(
+    "C4: resolve with a revision 1Password does not report fails with SecretChanged",
+    () => {
+      const fake = fakeOp([{ title: "A_KEY", fields: { value: makeCanary() } }])
+      return Effect.gen(function* () {
+        const provider = yield* SecretProvider
+        const error = yield* Effect.flip(
+          provider.resolve(ref("A_KEY"), {
+            link: null,
+            revision: "0123456789abcdef0123456789abcdef",
+          }),
+        )
+        expect(error._tag).toBe("SecretChanged")
+        expect(fake.log().filter((r) => !isMetadataOnlyOpCall(r.argv))).toEqual([])
+      }).pipe(Effect.provide(providerFor(fake)))
+    },
+  )
+})
