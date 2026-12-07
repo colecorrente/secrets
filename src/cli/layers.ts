@@ -1,8 +1,9 @@
+import { join } from "node:path"
 /**
  * The layer graph of `secrets mcp`: the one place the services are chosen
  * and wired. Everything below takes its dependencies as services or plain
- * configuration; only this module knows that the provider is 1Password, the
- * platform is Bun, and the guard uses the per-user lock and the descendant
+ * configuration; only this module knows which providers exist (the enabled
+ * ones of the local store and 1Password), the platform is Bun, and the guard uses the per-user lock and the descendant
  * sweep opened by `startup.ts`.
  *
  * ```
@@ -12,17 +13,20 @@
  *        <- SecretSink -> SecretRegistry.put               (sinkLayer)
  *        <- IntakePage -> ui's renderLocalPage             (pageLayer)
  *        <- IntakeListener -> Bun's HTTP server            (intakeListenerBun)
+ *   <- sweep fiber: SecretRegistry.sweep at start and every 10 minutes (T4)
  *   <- SecretRegistry over the guarded providers, and the guarded Runner
  *        <- Exclusive (X5, X6): one guard instance for all of them
- *             <- OnePassword (op) and Runner
+ *             <- the enabled providers (LocalStore, OnePassword (op)) and Runner
  * ```
  *
  * One registry over the guarded providers serves the tools and intake's sink
  * alike, so a store takes the same lock as `op` calls and runs (X6).
  */
 import { BunHttpServer } from "@effect/platform-bun"
-import { Effect, Layer, type Stdio } from "effect"
+import { Duration, Effect, Layer, Schedule, type Stdio } from "effect"
 import * as Approval from "../approval/Approval.ts"
+import { LOCAL_SWEEP_INTERVAL_SECONDS } from "../domain/limits.ts"
+import { PROVIDER_LABELS } from "../domain/storage.ts"
 import * as Exclusive from "../guard/Exclusive.ts"
 import { AlreadyExists, LinkTargetFailed, SinkUnavailable } from "../intake/errors.ts"
 import { IntakeListener, LISTEN } from "../intake/IntakeListener.ts"
@@ -32,12 +36,13 @@ import { IntakePage, SecretSink } from "../intake/ports.ts"
 import * as McpServerLive from "../mcp/server.ts"
 import { clearDescendants } from "../process/reaper.ts"
 import { userLock } from "../process/userLock.ts"
+import * as LocalStore from "../provider/local/LocalStore.ts"
+import { OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
 import * as OnePassword from "../provider/onepassword/OnePassword.ts"
 import * as Registry from "../provider/Registry.ts"
-import { SecretProvider } from "../provider/SecretProvider.ts"
 import * as Runner from "../runner/Runner.ts"
 import { renderLocalPage } from "../ui/index.ts"
-import type { ServerSettings } from "./config.ts"
+import { DEFAULT_VAULT, type ServerSettings } from "./config.ts"
 
 /**
  * `SecretSink` -> `SecretRegistry.put`. The registry's providers must be the
@@ -115,10 +120,41 @@ export const intakeListenerBun: Layer.Layer<IntakeListener> = Layer.succeed(
 )
 
 /**
- * The secret registry over the guarded provider, and the guarded runner
+ * T1, section 5 of the store design: the local store is `store` inside the
+ * per-user lock directory, so servers that share a store share the lock
+ * (X6). In a runtime directory (shared with other programs) it goes one
+ * level deeper, under `secrets/`. Not configurable (P6).
+ */
+export const localStoreDir = (lock: { readonly path: string; readonly runtimeDir: boolean }) =>
+  lock.runtimeDir ? join(lock.path, "secrets", "store") : join(lock.path, "store")
+
+/**
+ * The enabled providers, unguarded, in `SECRETS_PROVIDERS` order. Only these
+ * are constructed: with 1Password off, `OnePassword.make` never runs and
+ * `op` is never started. The local store needs the per-user lock opened at
+ * startup (its directory is inside it); without it, it fails closed.
+ */
+const enabledProviders = (settings: ServerSettings) =>
+  Effect.forEach(settings.providers, (id) => {
+    if (id === "onepassword") {
+      return OnePassword.make({
+        vault: settings.vault ?? DEFAULT_VAULT,
+        linkVaults: settings.linkVaults,
+      })
+    }
+    const lock = userLock()
+    const uid = process.getuid?.()
+    return lock === undefined || uid === undefined
+      ? Effect.fail(LocalStore.storeUnavailable())
+      : LocalStore.make({ dir: localStoreDir(lock), uid, ttl: settings.localTtl })
+  })
+
+/**
+ * The secret registry over the guarded providers, and the guarded runner
  * (X5, X6): one guard instance (the per-user lock opened at startup and the
  * Linux descendant sweep) around every provider call and run. Only the
- * registry is exposed, never the provider itself.
+ * registry is exposed, never a provider itself. X3: the registry always
+ * reserves 1Password's variables, whether or not 1Password is enabled.
  */
 const guarded = (settings: ServerSettings) =>
   Layer.unwrap(
@@ -127,23 +163,34 @@ const guarded = (settings: ServerSettings) =>
         lock: userLock(),
         clear: () => clearDescendants(),
       })
-      const provider = guards.provider(yield* SecretProvider)
+      const providers = (yield* enabledProviders(settings)).map(guards.provider)
+      const registry = yield* Registry.make(providers, {
+        defaultProvider: settings.defaultProvider,
+        reservedEnv: OP_RESERVED_ENV,
+      })
       const runner = guards.runner(yield* Runner.Runner)
       return Layer.merge(
-        Registry.layerFromProvider.pipe(
-          Layer.provide(Layer.succeed(SecretProvider, SecretProvider.of(provider))),
-        ),
+        Layer.succeed(Registry.SecretRegistry, Registry.SecretRegistry.of(registry)),
         Layer.succeed(Runner.Runner, runner),
       )
     }),
-  ).pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        OnePassword.layer({ vault: settings.vault, linkVaults: settings.linkVaults }),
-        Runner.layer(),
-      ),
-    ),
-  )
+  ).pipe(Layer.provide(Runner.layer()))
+
+/**
+ * T4: every provider's sweep (expired entries, a crash's temporary files),
+ * through the registry and so under the per-user lock (X6): once at start,
+ * then every `LOCAL_SWEEP_INTERVAL_SECONDS`, in a fiber that lives as long
+ * as the server. A failed sweep is logged by the registry and retried at the
+ * next interval.
+ */
+export const sweepLayer: Layer.Layer<never, never, Registry.SecretRegistry> = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const secrets = yield* Registry.SecretRegistry
+    yield* Effect.forkScoped(
+      Effect.repeat(secrets.sweep, Schedule.spaced(Duration.seconds(LOCAL_SWEEP_INTERVAL_SECONDS))),
+    )
+  }),
+)
 
 /**
  * Sessions and the localhost server. Their finalizers end pending sessions
@@ -166,9 +213,12 @@ export const serverLayer = (
   const services = Layer.mergeAll(
     intake,
     Approval.layer({ timeout: settings.approvalTimeout }),
+    sweepLayer,
   ).pipe(Layer.provideMerge(guarded(settings)))
   return McpServerLive.layerStdio({
-    vault: settings.vault,
+    // The prompts still name a vault (until they name the store from the
+    // registry): the local store's label stands in when 1Password is off.
+    vault: settings.vault ?? PROVIDER_LABELS.local,
     ttl: settings.intakeTtl,
     wait: settings.intakeWait,
     passEnv: settings.passEnv,

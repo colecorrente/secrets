@@ -358,4 +358,109 @@ describe(`secrets mcp (${serverMode()})`, () => {
   it("L4: startServer with an invalid SECRETS_LINK_VAULTS rejects (the server never serves)", async () => {
     await expect(startServer({ linkVaults: ["Agents"] })).rejects.toThrow()
   })
+
+  /** Start `secrets mcp` with exactly `env` (plus PATH and HOME) and no input; it must refuse. */
+  const refusedStart = (env: Record<string, string>) => {
+    const [cmd, ...rest] = secretsCommand()
+    return spawnSync(cmd as string, rest, {
+      encoding: "utf8",
+      input: "",
+      timeout: 20_000,
+      cwd: tmpdir(),
+      env: { PATH: process.env.PATH ?? "", HOME: tmpdir(), ...env },
+    })
+  }
+
+  const MIGRATION =
+    "secrets now keeps secrets in a local store by default; to keep using 1Password set " +
+    "SECRETS_PROVIDERS=onepassword (or local,onepassword)"
+  const STORES = "(use a comma-separated list of local and onepassword)"
+  const refusedStores: ReadonlyArray<readonly [string, Record<string, string>, string]> = [
+    ["P6: SECRETS_VAULT without SECRETS_PROVIDERS", { SECRETS_VAULT: "Agents" }, MIGRATION],
+    [
+      "P6: SECRETS_LINK_VAULTS without SECRETS_PROVIDERS",
+      { SECRETS_LINK_VAULTS: "Personal" },
+      MIGRATION,
+    ],
+    [
+      "P6: a 1Password credential without SECRETS_PROVIDERS",
+      { OP_SERVICE_ACCOUNT_TOKEN: "TOKEN" },
+      MIGRATION,
+    ],
+    [
+      "P4: an unknown store",
+      { SECRETS_PROVIDERS: "local,memory" },
+      `SECRETS_PROVIDERS: entry 2 is not a store ${STORES}`,
+    ],
+    [
+      "P4: an empty entry",
+      { SECRETS_PROVIDERS: "local," },
+      `SECRETS_PROVIDERS: entry 2 is empty ${STORES}`,
+    ],
+    [
+      "P4: a repeated store",
+      { SECRETS_PROVIDERS: "onepassword,onepassword" },
+      "SECRETS_PROVIDERS: entry 2 repeats an earlier entry",
+    ],
+    [
+      "P6: a default store that is not enabled",
+      { SECRETS_PROVIDERS: "local", SECRETS_DEFAULT_PROVIDER: "onepassword" },
+      "SECRETS_DEFAULT_PROVIDER must name one of the stores enabled in SECRETS_PROVIDERS",
+    ],
+    [
+      "P6: SECRETS_VAULT while 1Password is not enabled",
+      { SECRETS_PROVIDERS: "local", SECRETS_VAULT: "Agents" },
+      "SECRETS_VAULT is set but 1Password is not enabled; add onepassword to SECRETS_PROVIDERS or unset SECRETS_VAULT",
+    ],
+    [
+      "P6: SECRETS_LINK_VAULTS while 1Password is not enabled",
+      { SECRETS_PROVIDERS: "local", SECRETS_LINK_VAULTS: "Personal" },
+      "SECRETS_LINK_VAULTS is set but 1Password is not enabled; add onepassword to SECRETS_PROVIDERS or unset SECRETS_LINK_VAULTS",
+    ],
+  ]
+
+  for (const [title, env, text] of refusedStores) {
+    it(`${title} stops the server from starting (exit 78, fixed text)`, () => {
+      const token = makeCanary("sa")
+      const r = refusedStart(
+        Object.fromEntries(Object.entries(env).map(([k, v]) => [k, v === "TOKEN" ? token : v])),
+      )
+      expect(r.status, r.stderr).toBe(78)
+      expect(r.stdout).toBe("")
+      expect(r.stderr).toContain(text)
+      expect(r.stderr).not.toContain(token)
+    })
+  }
+
+  it("P6: startServer with 1Password settings but only the local store rejects (the server never serves)", async () => {
+    await expect(startServer({ providers: ["local"], vault: "Agents" })).rejects.toThrow()
+  })
+
+  it("P4 P6: with only the local store enabled the server serves without ever invoking op", async () => {
+    const server = await startServer({
+      providers: ["local"],
+      // A credential in the environment, with the stores chosen explicitly, is fine.
+      env: { OP_SERVICE_ACCOUNT_TOKEN: makeCanary("sa") },
+    })
+    expect(server.client.getServerVersion()?.name).toBe("secrets")
+    const result = await server.callTool("secrets_list")
+    if (result.isError === true) {
+      // The local store's fixed error (while its directory cannot be used).
+      expect(resultText(result)).toMatch(/local store/)
+    } else {
+      expect(result.structuredContent).toEqual({ secrets: [] })
+    }
+    // X3: OP_* stays reserved although 1Password is off.
+    const injected = await server.callTool("run", {
+      command: ["true"],
+      env: { OP_FORMAT: "API_KEY" },
+    })
+    expect(injected.isError).toBe(true)
+    expect(resultText(injected)).toBe(
+      "Invalid run request: an environment variable name is reserved for the password manager. Nothing was run.",
+    )
+    expect(server.elicitations).toEqual([])
+    expect(server.opLog()).toEqual([])
+    expect(server.storeDir.startsWith(server.dir)).toBe(true)
+  })
 })

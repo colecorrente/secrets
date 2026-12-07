@@ -10,16 +10,14 @@
  * - `put` refuses a name another provider holds (any case) and never moves a
  *   secret.
  *
- * This module currently implements the registry over exactly one provider
- * (`single`, used by `layerFromProvider` and by `make` with one provider),
- * where none of the cross-provider rules can apply. The multi-provider
- * registry is the seam `multi` below: until it is implemented, `make` with
- * more than one provider fails closed.
+ * The rules that span providers live here and nowhere else; with one
+ * provider they cannot apply, so the registry then behaves exactly like that
+ * provider (`layerFromProvider`).
  */
 import { Context, Effect, Layer } from "effect"
 import type { EnvNamePattern } from "../domain/env.ts"
-import { InvalidInput, type ProviderError } from "../domain/errors.ts"
-import type { SecretMetadata } from "../domain/metadata.ts"
+import { InvalidInput, type ProviderError, SecretAlreadyExists } from "../domain/errors.ts"
+import { byName, type SecretMetadata } from "../domain/metadata.ts"
 import type { SecretName, SecretRef } from "../domain/names.ts"
 import type { ReferenceSyntax } from "../domain/reference.ts"
 import { isProviderId, type ProviderId } from "../domain/storage.ts"
@@ -96,61 +94,138 @@ const notEnabled = () => badStorage("that store is not enabled")
 const unionOf = (lists: ReadonlyArray<ReadonlyArray<EnvNamePattern>>) => [...new Set(lists.flat())]
 
 /**
- * The registry over exactly one provider. With one provider there is no
- * cross-provider clash, so nothing is ever `ambiguous`, and `find` matches
- * the exact name as the provider lists it.
+ * P5: the key names are compared by across providers. ASCII only, like X4's
+ * environment-name rule: `toLowerCase` would also fold non-ASCII letters
+ * (U+212A KELVIN SIGN to "k"), and names are ASCII anyway.
  */
-const single = (
-  p: SecretProviderService,
-  reservedEnv: ReadonlyArray<EnvNamePattern>,
+const foldAscii = (name: string): string =>
+  name.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32))
+
+/** Listings in provider order, then by name; ties keep provider order. */
+const byNameThenOrder = (order: ReadonlyArray<ProviderId>) => (a: ListedSecret, b: ListedSecret) =>
+  byName(a, b) || order.indexOf(a.provider) - order.indexOf(b.provider)
+
+/**
+ * The registry over the enabled providers (already checked by `make`).
+ *
+ * - `list` asks every provider; one that cannot be listed fails the whole
+ *   listing (fail closed: without it, nothing can say a name is not held
+ *   twice). A name another provider also holds, ignoring ASCII case, is
+ *   returned from both, each marked `ambiguous` (P5): never hidden, never
+ *   merged. Two entries of one provider are that provider's business
+ *   (1Password refuses duplicates at `resolve`).
+ * - `find` is `list` narrowed to one name: `ambiguous` when two providers
+ *   hold it ignoring case, otherwise the exact name or `none`.
+ * - `resolve`, `put` and `remove` go to the named provider only (C4); one that
+ *   is not enabled is `InvalidInput` (`storage`), and no provider is called.
+ * - `put` first lists every other provider and refuses (`SecretAlreadyExists`)
+ *   a name one of them holds, ignoring case, whatever `overwrite` says: a
+ *   secret is never moved or shadowed. If another provider cannot be listed,
+ *   its error is returned and nothing is written (fail closed). Each call
+ *   takes the lock on its own, so another server can create the clash between
+ *   the check and the write; the listing then marks it ambiguous, which
+ *   refuses every run (documented in docs/security.md, P5).
+ */
+const build = (
+  providers: ReadonlyArray<SecretProviderService>,
+  options: RegistryOptions,
 ): SecretRegistryService => {
-  const id = p.info.id
-  const listed = (m: SecretMetadata): ListedSecret => ({ ...m, provider: id, ambiguous: false })
-  const list = Effect.map(p.list, (all) => all.map(listed))
+  const order = providers.map((p) => p.info.id)
+  const byId = new Map(providers.map((p) => [p.info.id, p] as const))
+  const route = <A>(
+    id: ProviderId,
+    use: (p: SecretProviderService) => Effect.Effect<A, ProviderError>,
+  ): Effect.Effect<A, ProviderError> => {
+    const p = byId.get(id)
+    return p === undefined ? Effect.fail(notEnabled()) : use(p)
+  }
+
+  const listOf = (p: SecretProviderService) =>
+    Effect.map(p.list, (all) =>
+      all.map((m): ListedSecret => ({ ...m, provider: p.info.id, ambiguous: false })),
+    )
+
+  const list: Effect.Effect<ReadonlyArray<ListedSecret>, ProviderError> = Effect.map(
+    Effect.forEach(providers, listOf),
+    (perProvider) => {
+      const holders = new Map<string, Set<ProviderId>>()
+      for (const entry of perProvider.flat()) {
+        const key = foldAscii(entry.name)
+        const set = holders.get(key) ?? new Set<ProviderId>()
+        set.add(entry.provider)
+        holders.set(key, set)
+      }
+      return perProvider
+        .flat()
+        .map((entry) =>
+          (holders.get(foldAscii(entry.name))?.size ?? 0) > 1
+            ? { ...entry, ambiguous: true }
+            : entry,
+        )
+        .sort(byNameThenOrder(order))
+    },
+  )
+
+  /** P5: whether a provider other than `id` holds `name`, ignoring ASCII case. */
+  const heldElsewhere = (id: ProviderId, name: SecretName) =>
+    Effect.map(
+      Effect.forEach(
+        providers.filter((p) => p.info.id !== id),
+        (p) => p.list,
+      ),
+      (lists) => lists.flat().some((m) => foldAscii(m.name) === foldAscii(name)),
+    )
+
   return {
-    providers: [p.info],
-    defaultProvider: id,
-    referencesFor: (which) => (which === id ? p.references : undefined),
+    providers: providers.map((p) => p.info),
+    defaultProvider: options.defaultProvider,
+    referencesFor: (id) => byId.get(id)?.references,
     list,
     find: (input) =>
       Effect.gen(function* () {
         const name = yield* checkName(input)
-        const secret = (yield* list).find((m) => m.name === name)
+        const key = foldAscii(name)
+        const matches = (yield* list).filter((m) => foldAscii(m.name) === key)
+        const holders = [...new Set(matches.map((m) => m.provider))]
+        if (holders.length > 1) return { _tag: "ambiguous" as const, providers: holders }
+        const secret = matches.find((m) => m.name === name)
         return secret === undefined ? { _tag: "none" as const } : { _tag: "one" as const, secret }
       }),
     resolve: (ref, expect) =>
-      expect.provider === id
-        ? p.resolve(ref, { link: expect.link, revision: expect.revision })
-        : Effect.fail(notEnabled()),
-    put: (which, name, fields, options) =>
-      which === id ? p.put(name, fields, options) : Effect.fail(notEnabled()),
-    remove: (which, name) =>
-      which !== id
-        ? Effect.fail(notEnabled())
-        : p.remove === undefined
+      route(expect.provider, (p) =>
+        p.resolve(ref, { link: expect.link, revision: expect.revision }),
+      ),
+    put: (id, input, fields, putOptions) =>
+      route(id, (p) =>
+        Effect.gen(function* () {
+          const name = yield* checkName(input)
+          if (yield* heldElsewhere(id, name)) {
+            return yield* new SecretAlreadyExists({ secret: name })
+          }
+          return yield* p.put(name, fields, putOptions)
+        }),
+      ),
+    remove: (id, name) =>
+      route(id, (p) =>
+        p.remove === undefined
           ? Effect.fail(badStorage("that store does not remove secrets"))
           : p.remove(name),
-    sweep:
-      p.sweep === undefined
-        ? Effect.void
-        : p.sweep.pipe(
-            Effect.catch(() => Effect.logWarning("sweeping expired secrets failed", { store: id })),
-          ),
-    childEnvDenylist: unionOf([p.childEnvDenylist, reservedEnv]),
+      ),
+    sweep: Effect.forEach(
+      providers,
+      (p) =>
+        p.sweep === undefined
+          ? Effect.void
+          : p.sweep.pipe(
+              Effect.catch(() =>
+                Effect.logWarning("sweeping expired secrets failed", { store: p.info.id }),
+              ),
+            ),
+      { discard: true },
+    ),
+    childEnvDenylist: unionOf([...providers.map((p) => p.childEnvDenylist), options.reservedEnv]),
   }
 }
-
-/**
- * The seam for the multi-provider registry (P5 across stores, routing by
- * the frozen provider, the put clash check, every provider's sweep). Not
- * implemented yet: fails closed so nothing can run with two stores enabled
- * and none of those rules in force.
- */
-const multi = (
-  _providers: ReadonlyArray<SecretProviderService>,
-  _options: RegistryOptions,
-): Effect.Effect<SecretRegistryService, InvalidInput> =>
-  Effect.fail(badStorage("more than one store is not supported yet"))
 
 /**
  * Build the registry over the enabled providers, in `SECRETS_PROVIDERS`
@@ -168,9 +243,7 @@ export const make = (
   if (!ids.includes(options.defaultProvider)) {
     return Effect.fail(badStorage("the default store is not enabled"))
   }
-  return providers.length === 1
-    ? Effect.succeed(single(providers[0] as SecretProviderService, options.reservedEnv))
-    : multi(providers, options)
+  return Effect.succeed(build(providers, options))
 }
 
 /**
@@ -181,6 +254,9 @@ export const make = (
 export const layerFromProvider: Layer.Layer<SecretRegistry, never, SecretProvider> = Layer.effect(
   SecretRegistry,
   Effect.gen(function* () {
-    return SecretRegistry.of(single(yield* SecretProvider, []))
+    const provider = yield* SecretProvider
+    return SecretRegistry.of(
+      build([provider], { defaultProvider: provider.info.id, reservedEnv: [] }),
+    )
   }),
 )

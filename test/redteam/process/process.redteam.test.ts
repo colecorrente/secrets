@@ -530,7 +530,12 @@ describe(`X6 S1 X2: the server is closed to its children and other same-user pro
             ["-c", 'ulimit -c unlimited && exec "$@"', "sh", cmd as string, ...args],
             {
               cwd: dir,
-              env: { PATH: "/usr/bin:/bin", HOME: dir, OP_SERVICE_ACCOUNT_TOKEN: token },
+              env: {
+                PATH: "/usr/bin:/bin",
+                HOME: dir,
+                SECRETS_PROVIDERS: "onepassword",
+                OP_SERVICE_ACCOUNT_TOKEN: token,
+              },
               stdio: ["pipe", "pipe", "ignore"],
             },
           )

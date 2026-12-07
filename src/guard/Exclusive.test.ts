@@ -4,9 +4,11 @@ import { makeCanary } from "../../test/support/canary.ts"
 import type { SecretName } from "../domain/names.ts"
 import { SecretRef } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
+import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
 import type { ClearResult } from "../process/reaper.ts"
 import type { TryLock, UserLock } from "../process/userLock.ts"
 import * as InMemory from "../provider/InMemory.ts"
+import * as Registry from "../provider/Registry.ts"
 import { SecretProvider, type SecretProviderService } from "../provider/SecretProvider.ts"
 import { Runner } from "../runner/Runner.ts"
 import { layer as guardLayer, makeGuard, makeGuards } from "./Exclusive.ts"
@@ -281,5 +283,55 @@ describe("provider/run guard (X6, X5)", () => {
     await first
     expect(Exit.isSuccess(await run(other.list))).toBe(true)
     expect(ran).toBe(1)
+  })
+
+  it("X6: the registry over two guarded stores runs each store's sweep, put check and write under the lock", async () => {
+    const lock = fakeLock()
+    const calls: Array<string> = []
+    const guards = await Effect.runPromise(
+      makeGuards({
+        lock: lock.handle(),
+        clear: async () => ({ ok: true, killed: 0 }),
+        lockWaitMs: 1000,
+      }),
+    )
+    const held = (what: string) =>
+      Effect.sync(() => void calls.push(`${what}(held=${lock.held()})`))
+    const local = await Effect.runPromise(InMemory.make([], { expiry: LOCAL_EXPIRY_POLICY }))
+    const op = await Effect.runPromise(InMemory.make())
+    const registry = await Effect.runPromise(
+      Registry.make(
+        [
+          guards.provider({
+            ...local,
+            sweep: held("local.sweep"),
+            put: (name, fields, options) =>
+              held("local.put").pipe(Effect.andThen(local.put(name, fields, options))),
+          }),
+          guards.provider({
+            ...op,
+            sweep: held("op.sweep"),
+            list: held("op.list").pipe(Effect.andThen(op.list)),
+          }),
+        ],
+        { defaultProvider: "local", reservedEnv: [] },
+      ),
+    )
+    await Effect.runPromise(registry.sweep)
+    await Effect.runPromise(
+      registry.put(
+        "local",
+        "NPM" as SecretName,
+        [{ name: "value" as never, sensitive: true, value: Redacted.make(makeCanary()) }],
+        { overwrite: false, ttlSeconds: 3600 },
+      ),
+    )
+    expect(calls).toEqual([
+      "local.sweep(held=true)",
+      "op.sweep(held=true)",
+      "op.list(held=true)",
+      "local.put(held=true)",
+    ])
+    expect(lock.held()).toBe(false)
   })
 })

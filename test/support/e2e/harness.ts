@@ -8,6 +8,10 @@
  *   state file (seeded from `seed`) and an invocation log.
  * - The servers of one test share a private per-user lock directory
  *   (`XDG_RUNTIME_DIR`), never the developer's real one; `env` overrides it.
+ *   The local store lives inside it (`storeDir`), so it is isolated too.
+ * - Stores: `providers` (default `["onepassword"]` with the vault `Agents`,
+ *   as before the local store existed); pass `["local"]` to test the local
+ *   store, whose directory is then `storeDir`.
  * - Every byte the server writes to stdout and stderr is recorded.
  * - After every test (see ./setup.ts), each server started in that test is
  *   closed and its transcript checked: no canary in any S2 form on stdout or
@@ -129,10 +133,18 @@ export interface ReceivedElicitation {
 // Starting servers
 // ---------------------------------------------------------------------------
 
+/** A store the server can enable (`SECRETS_PROVIDERS`). */
+export type E2EProvider = "local" | "onepassword"
+
 export interface StartOptions {
+  /**
+   * SECRETS_PROVIDERS, joined with commas. Default `["onepassword"]`, so a
+   * test written before the local store keeps running against 1Password.
+   */
+  readonly providers?: ReadonlyArray<E2EProvider>
   /** Fake-op state. Default: an empty `Agents` vault. */
   readonly seed?: SeedState
-  /** SECRETS_VAULT. Default `Agents`. */
+  /** SECRETS_VAULT. Default `Agents` when `onepassword` is enabled, else unset. */
   readonly vault?: string
   /** SECRETS_LINK_VAULTS, joined with commas (L4). Default unset: linking off. */
   readonly linkVaults?: ReadonlyArray<string>
@@ -162,6 +174,14 @@ export interface E2EServer {
   readonly transcript: Transcript
   readonly fakeOp: FakeOp
   readonly dir: string
+  /**
+   * Where the server keeps its local store: `secrets/store` inside the
+   * test's per-user lock directory (`XDG_RUNTIME_DIR`, a runtime directory
+   * to `userLock`). Exists only once the store has created it. Assumes the
+   * lock anchors there: an `env` whose `XDG_RUNTIME_DIR` is not a private
+   * directory moves the lock, and the store, under `HOME` instead.
+   */
+  readonly storeDir: string
   readonly elicitations: ReadonlyArray<ReceivedElicitation>
   /** The fake `op` invocation log. */
   readonly opLog: () => ReadonlyArray<LogRecord>
@@ -226,6 +246,9 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     ...(options.logLevel === undefined ? [] : ["--log-level", options.logLevel]),
   ]
   if (command === undefined) throw new Error("e2e: empty command")
+  const providers = options.providers ?? ["onepassword"]
+  const testRuntime = runtimeDirFor(dir)
+  const runtimeDir = options.env?.XDG_RUNTIME_DIR ?? testRuntime
   const transport = new RecordingStdioTransport({
     command,
     args,
@@ -236,12 +259,17 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
       HOME: home,
       TMPDIR: dir,
       LANG: "C.UTF-8",
-      SECRETS_VAULT: options.vault ?? "Agents",
+      SECRETS_PROVIDERS: providers.join(","),
+      ...(options.vault !== undefined
+        ? { SECRETS_VAULT: options.vault }
+        : providers.includes("onepassword")
+          ? { SECRETS_VAULT: "Agents" }
+          : {}),
       ...(options.linkVaults === undefined
         ? {}
         : { SECRETS_LINK_VAULTS: options.linkVaults.join(",") }),
       // Overridden by `options.env` (tests of the lock itself pass their own).
-      XDG_RUNTIME_DIR: runtimeDirFor(dir),
+      XDG_RUNTIME_DIR: runtimeDir,
       ...fakeOp.env,
       ...options.env,
     },
@@ -297,6 +325,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     transcript: transport.transcript,
     fakeOp,
     dir,
+    storeDir: join(runtimeDir, "secrets", "store"),
     elicitations: received,
     opLog: () => fakeOp.log(),
     callTool: async (name, toolArgs = {}, requestOptions) =>
