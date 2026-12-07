@@ -369,6 +369,14 @@ password manager.
 How it works is in [docs/design.md](docs/design.md); what it promises, and the
 test behind each promise, in [docs/security.md](docs/security.md).
 
+## Inspiration
+
+`secrets` was inspired by the secret handling in
+[T3 Code](https://github.com/pingdotgg/t3code): when an agent there needs a
+credential, you type it into a private card the agent never sees, instead of
+pasting it into the chat. `secrets` brings that experience to any agent that
+speaks MCP, and keeps the values in your password manager.
+
 ## License
 
 [MIT](LICENSE).
