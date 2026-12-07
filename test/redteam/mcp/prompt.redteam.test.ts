@@ -271,7 +271,7 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
     for (let i = 0; i < hostile.length; i++) {
       const result = await server.callTool("run", { command: ["true"], env: { T: `H${i}` } })
       expect(resultText(result)).toBe(
-        `Secret H${i} field value is a link whose stored reference is not valid. Nothing was run.`,
+        `Secret H${i} field value is a link that cannot be used: its stored reference is not valid or its vault is not allowed. Nothing was run.`,
       )
     }
     expect(server.elicitations).toEqual([])

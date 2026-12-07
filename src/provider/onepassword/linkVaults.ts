@@ -36,7 +36,8 @@ export class InvalidLinkVaults extends Schema.TaggedError<InvalidLinkVaults>()(
       case "invalid-name":
         return (
           `${entry} is not a vault name a link can use (1 to 100 letters, digits, spaces, ` +
-          '"_", "." or "-", not starting with "-" or a space; use comma-separated vault names)'
+          '"_", "." or "-", not starting with "-" or a space, without two spaces in a row; ' +
+          "use comma-separated vault names)"
         )
       case "duplicate":
         return `${entry} repeats an earlier entry`

@@ -61,11 +61,14 @@ export const seedOf = (...items: ReadonlyArray<SeedItem>): SeedState => ({
 
 /**
  * The 1Password tag that makes `field` of an item a link to `reference`
- * (L3): `secrets/link/<field>/<lowercase hex of the UTF-8 reference>`.
- * Written here independently of the provider's own encoder.
+ * (L3): `secrets/link/<field>/<N>x<hex>`, where `<hex>` is the lowercase hex
+ * of the UTF-8 reference and `<N>` its length in decimal. Written here
+ * independently of the provider's own encoder.
  */
-export const linkTag = (field: string, reference: string): string =>
-  `secrets/link/${field}/${Buffer.from(reference, "utf8").toString("hex")}`
+export const linkTag = (field: string, reference: string): string => {
+  const hex = Buffer.from(reference, "utf8").toString("hex")
+  return `secrets/link/${field}/${hex.length}x${hex}`
+}
 
 /**
  * An item in the configured vault whose fields are links only (no stored

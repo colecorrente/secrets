@@ -12,7 +12,7 @@ import { randomBytes } from "node:crypto"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
 import { serverMode, startServer, waitFor } from "../support/e2e/harness.ts"
-import { APPROVE, itemOf, NODE, ok } from "../support/e2e/run-helpers.ts"
+import { APPROVE, itemOf, linkTag, NODE, ok } from "../support/e2e/run-helpers.ts"
 import { scanForLeaks } from "../support/leak-scanner.ts"
 import { closeBrowser, frameSurfaces, openPage } from "../support/ui/browser.ts"
 
@@ -162,7 +162,7 @@ describe(`secret intake in a real browser (${serverMode()})`, { timeout: 60_000 
       if (answer === "approve") {
         expect(status).toBe("stored")
         expect((stored?.tags ?? []).filter((t) => t.startsWith("secrets/link/"))).toEqual([
-          `secrets/link/token/${Buffer.from(ref, "utf8").toString("hex")}`,
+          linkTag("token", ref),
         ])
       } else {
         expect(status).toBe("declined")

@@ -1,3 +1,6 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { NodeServices } from "@effect/platform-node"
 import { afterAll, describe, expect, it } from "@effect/vitest"
 import { Effect, Layer, Redacted, Result } from "effect"
@@ -30,8 +33,9 @@ import {
   SecretProvider,
 } from "../SecretProvider.ts"
 import { OP_RESERVED_ENV } from "./env.ts"
-import { categoryForShape, itemTemplate, tagsFor } from "./mapping.ts"
+import { categoryForShape, itemTemplate, linksFromTags, linkTag, tagsFor } from "./mapping.ts"
 import * as OnePassword from "./OnePassword.ts"
+import { parseOpReference } from "./reference.ts"
 
 const fakes: Array<FakeOp> = []
 afterAll(() => {
@@ -645,7 +649,10 @@ describe("OnePassword provider: failures", () => {
 // Each test spawns the fake `op` (node) ten to twenty times.
 describe("OnePassword provider: links", { timeout: 30_000 }, () => {
   const hex = (text: string) => Buffer.from(text, "utf8").toString("hex")
-  const linkTagOf = (field: string, reference: string) => `secrets/link/${field}/${hex(reference)}`
+  /** A link tag's payload: the hex's length, `x`, the hex (written independently of `mapping.ts`). */
+  const payload = (h: string) => `${h.length}x${h}`
+  const linkTagOf = (field: string, reference: string) =>
+    `secrets/link/${field}/${payload(hex(reference))}`
   const expectRef = (reference: string): ResolveExpectation => ({
     link: reference as LinkReference,
   })
@@ -1025,21 +1032,49 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
     }).pipe(Effect.provide(linkedProvider(fake)))
   })
 
+  it("L3: a link tag cut short anywhere is never a link, least of all the shorter reference it still spells", () => {
+    const policy = { configuredVault: "Agents", linkVaults: ["Linked"] }
+    const parse = (text: string) => parseOpReference(text, policy)
+    // Every prefix of the long reference's hex that ends on a byte spells a
+    // valid shorter reference somewhere ("op://Linked/one/token", ...).
+    const long = "op://Linked/one/token_with_a_long_name"
+    const full = linkTag({ name: fieldName("token"), reference: long as LinkReference })
+    expect(linksFromTags([full], parse).get(fieldName("token"))).toMatchObject({ _tag: "link" })
+    let shorterValid = 0
+    for (let cut = 1; cut < full.length; cut++) {
+      const tag = full.slice(0, cut)
+      const hexAt = tag.indexOf("x", "secrets/link/token/".length)
+      if (hexAt > 0 && (tag.length - hexAt - 1) % 2 === 0) {
+        const spelled = Buffer.from(tag.slice(hexAt + 1), "hex").toString("utf8")
+        if (Result.isSuccess(parse(spelled))) shorterValid++
+      }
+      const link = linksFromTags([tag], parse).get(fieldName("token"))
+      expect(link === undefined || link._tag === "invalid", tag).toBe(true)
+    }
+    // The cuts did include tags whose remaining hex is a valid reference.
+    expect(shorterValid).toBeGreaterThan(0)
+  })
+
   it.effect(
     "L3: hostile link tags are listed invalid and refused before any call on the link vault",
     () => {
       const good = "op://Linked/one/token"
       const hostile: Record<string, ReadonlyArray<string>> = {
-        nothex: ["secrets/link/nothex/zz"],
-        upper: [`secrets/link/upper/${hex(good).toUpperCase()}`],
-        odd: [`secrets/link/odd/${hex(good).slice(1)}`],
-        toolong: [`secrets/link/toolong/${"61".repeat(201)}`],
+        nothex: ["secrets/link/nothex/2xzz"],
+        upper: [`secrets/link/upper/${payload(hex(good).toUpperCase())}`],
+        odd: [`secrets/link/odd/${payload(hex(good).slice(1))}`],
+        toolong: [`secrets/link/toolong/${payload("61".repeat(201))}`],
+        nolength: [`secrets/link/nolength/${hex(good)}`],
+        shortlength: [`secrets/link/shortlength/${hex(good).length - 2}x${hex(good)}`],
+        zerolength: [`secrets/link/zerolength/0${payload(hex(good))}`],
+        truncated: [linkTagOf("truncated", `${good}2`).slice(0, -2)],
+        doubled: [linkTagOf("doubled", "op://Linked/one  two/token")],
         query: [linkTagOf("query", `${good}?attribute=otp`)],
         hinted: [linkTagOf("hinted", good), "secrets/field/hinted/concealed"],
         twice: [linkTagOf("twice", good), linkTagOf("twice", "op://Linked/one/other")],
         spaced: [linkTagOf("spaced", ` ${good}`)],
         upperscheme: [linkTagOf("upperscheme", "OP://Linked/one/token")],
-        badutf: ["secrets/link/badutf/c3"],
+        badutf: ["secrets/link/badutf/2xc3"],
         bidi: [linkTagOf("bidi", "op://Linked/one/tok\u202Een")],
         extra: [`${linkTagOf("extra", good)}/x`],
         empty: ["secrets/link/empty/"],
@@ -1152,5 +1187,111 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
       expect(error._tag).toBe("ProviderUnavailable")
       expect(error.message).not.toContain("SECRETS_VAULT ")
     }).pipe(Effect.provide(NodeServices.layer)),
+  )
+})
+
+// A scripted `op` printing field JSON the fake `op` never would: sections in
+// shapes we do not expect.
+describe("OnePassword provider: section information it cannot use", { timeout: 30_000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "secrets-op-sections-"))
+  afterAll(() => rmSync(dir, { recursive: true, force: true }))
+  let n = 0
+  const ID = "abcdefghijklmnopqrstuvwxyz"
+  const ID2 = "zyxwvutsrqponmlkjihgfedcba"
+  const sh = (v: unknown) => `printf '%s' '${JSON.stringify(v).replaceAll("'", "'\\''")}'`
+
+  /** An `op` that lists `agents` / `linked` by `--vault` and answers every `item get` with `field`. */
+  const scriptedOp = (agents: unknown, linked: unknown, field: unknown) => {
+    const path = join(dir, `op${n++}`)
+    writeFileSync(
+      path,
+      `#!/bin/sh
+case "$1 $2 $4" in
+  "item list Agents") ${sh(agents)} ;;
+  "item list Linked") ${sh(linked)} ;;
+  "item get Agents"|"item get Linked") ${sh(field)} ;;
+  *) exit 1 ;;
+esac
+`,
+    )
+    chmodSync(path, 0o755)
+    return path
+  }
+  const agentsVault = { id: "v1", name: "Agents" }
+  const linkedVault = { id: "v2", name: "Linked" }
+  const unusable: ReadonlyArray<unknown> = [
+    42,
+    "Prod",
+    null,
+    [],
+    [{ id: "Prod", label: "Prod" }],
+    {},
+    { id: 5 },
+    { label: { text: "Prod" } },
+    { id: "", label: "" },
+  ]
+  const run = <A, E>(op: string, f: (p: SecretProvider["Service"]) => Effect.Effect<A, E>) =>
+    Effect.gen(function* () {
+      const p = yield* OnePassword.make({
+        vault: "Agents",
+        command: op,
+        timeout: 10_000,
+        linkVaults: ["Linked"],
+      })
+      return yield* f(p)
+    }).pipe(Effect.provide(NodeServices.layer))
+
+  it.live("L4: a plain (non-link) field resolves whatever its section information looks like", () =>
+    Effect.gen(function* () {
+      for (const section of unusable) {
+        const v = makeCanary("plain")
+        const op = scriptedOp(
+          [{ id: ID, title: "PLAIN", category: "SECURE_NOTE", vault: agentsVault }],
+          [],
+          { id: "f", type: "CONCEALED", label: "token", value: v, section },
+        )
+        const r = yield* run(op, (p) => p.resolve(ref("PLAIN.token"), NO_LINK))
+        expect(Redacted.value(r.value), JSON.stringify(section)).toBe(v)
+      }
+    }),
+  )
+
+  it.live(
+    "L4: a link naming a section never matches a field whose section information is unusable (field-not-found); without a section it still resolves",
+    () =>
+      Effect.gen(function* () {
+        for (const section of unusable) {
+          for (const reference of ["op://Linked/one/Prod/token", "op://Linked/one/token"]) {
+            const v = makeCanary("linked")
+            const hex = Buffer.from(reference, "utf8").toString("hex")
+            const op = scriptedOp(
+              [
+                {
+                  id: ID,
+                  title: "LINKED",
+                  category: "SECURE_NOTE",
+                  vault: agentsVault,
+                  tags: [`secrets/link/token/${hex.length}x${hex}`],
+                },
+              ],
+              [{ id: ID2, title: "one", category: "SECURE_NOTE", vault: linkedVault }],
+              { id: "f", type: "CONCEALED", label: "token", value: v, section },
+            )
+            const r = yield* Effect.result(
+              run(op, (p) => p.resolve(ref("LINKED.token"), { link: reference as LinkReference })),
+            )
+            const what = `${reference} ${JSON.stringify(section)}`
+            if (reference.includes("/Prod/")) {
+              expect(Result.isFailure(r), what).toBe(true)
+              if (Result.isFailure(r)) {
+                expect((r.failure as unknown as LinkFailed).reason, what).toBe("field-not-found")
+              }
+            } else {
+              expect(Result.isSuccess(r), what).toBe(true)
+              if (Result.isSuccess(r)) expect(Redacted.value(r.success.value), what).toBe(v)
+            }
+          }
+        }
+      }),
   )
 })

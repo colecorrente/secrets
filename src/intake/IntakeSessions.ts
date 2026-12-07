@@ -200,9 +200,10 @@ export interface IntakeSessionsService {
   /** The user cancelled from the page: end the session with `cancelled`. */
   readonly cancel: (token: string) => Effect.Effect<CancelResult>
   /**
-   * L1: claim the oldest unclaimed confirming session of `name`, so the
-   * caller (a `secret_request` call in flight) can ask the user to approve
-   * its link.
+   * L1: claim the oldest unclaimed confirming session of `name` created with
+   * `linkClaimableByRequest` (the localhost path), so the caller (a
+   * `secret_request` call in flight) can ask the user to approve its link.
+   * Sessions of the MCP App path are invisible here.
    */
   readonly claimLink: (name: SecretName) => Effect.Effect<LinkClaim>
   /** Open and confirming sessions (I1). */
@@ -240,6 +241,8 @@ interface Entry {
   held: Held | undefined
   /** Whether a caller has claimed the link approval. */
   claimed: boolean
+  /** L1: whether `claimLink` (a `secret_request` call) may claim it: the localhost path only. */
+  readonly claimableByRequest: boolean
   timer: Fiber.Fiber<void> | undefined
 }
 
@@ -453,6 +456,7 @@ export const make = Effect.gen(function* () {
         state: "open",
         held: undefined,
         claimed: false,
+        claimableByRequest: request.linkClaimableByRequest === true,
         timer: undefined,
       }
       open.set(entry.key, entry)
@@ -549,7 +553,8 @@ export const make = Effect.gen(function* () {
   const claimLink = (name: SecretName) =>
     Effect.sync((): LinkClaim => {
       const waiting = [...confirming]
-        .filter((e) => e.view.name === name && e.held !== undefined)
+        // L1: never a session whose approval belongs to the App's `secret_submit`.
+        .filter((e) => e.view.name === name && e.claimableByRequest && e.held !== undefined)
         .sort((a, b) => a.id - b.id)
       if (waiting.length === 0) return { _tag: "none" }
       const entry = waiting.find((e) => !e.claimed)

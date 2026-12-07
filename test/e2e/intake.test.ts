@@ -24,7 +24,7 @@ import {
   waitFor,
 } from "../support/e2e/harness.ts"
 import * as Page from "../support/e2e/intake-page.ts"
-import { APPROVE, DECLINE, itemOf, js, ok, sleep } from "../support/e2e/run-helpers.ts"
+import { APPROVE, DECLINE, itemOf, js, linkTag, ok, sleep } from "../support/e2e/run-helpers.ts"
 import {
   isMetadataOnlyOpCall,
   type LogRecord,
@@ -1012,8 +1012,6 @@ describe(`secret links (${serverMode()})`, () => {
   const linkTags = (server: E2EServer, title: string) =>
     (itemOf(server, title)?.tags ?? []).filter((t) => t.startsWith("secrets/link/"))
 
-  const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
-
   const linkVaultCalls = (records: ReadonlyArray<LogRecord>) =>
     records.filter((r) => vaultOf(r.argv) === LINK_VAULT)
 
@@ -1071,7 +1069,7 @@ describe(`secret links (${serverMode()})`, () => {
     expect(linkVaultCalls(after).length).toBeGreaterThan(0)
     for (const r of linkVaultCalls(after)) expect(isMetadataOnlyOpCall(r.argv)).toBe(true)
     expect(writes(server)).toHaveLength(1)
-    expect(linkTags(server, "NPM_LINK")).toEqual([`secrets/link/token/${hex(ref)}`])
+    expect(linkTags(server, "NPM_LINK")).toEqual([linkTag("token", ref)])
     expect(fieldsOf(server, "NPM_LINK", { username })).toEqual({
       username: { type: "STRING", matches: true },
     })
@@ -1086,6 +1084,46 @@ describe(`secret links (${serverMode()})`, () => {
 
     await server.close()
     expect(referenceElsewhere(server, item)).toEqual([])
+  })
+
+  it("L1: App mode, a secret_request for the name while the link prompt is open neither takes nor ends the approval; the user's link is stored", async () => {
+    const item = uniqueItem()
+    const ref = `op://${LINK_VAULT}/${item}/token`
+    let release: () => void = () => {}
+    const held = new Promise<void>((r) => {
+      release = r
+    })
+    const server = await startServer({
+      apps: true,
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(item),
+      elicitation: {
+        answers: [
+          async () => {
+            await held
+            return { action: "accept", content: { approve: true } }
+          },
+        ],
+      },
+    })
+    const session = appSession(
+      ok(await request(server, { name: "HELD", fields: ["token"], reason: "t" })),
+    )
+    const submitting = submit(server, {
+      token: session.token,
+      fields: { token: { reference: ref } },
+    })
+    expect(await waitFor(() => server.elicitations.length === 1)).toBe(true)
+    // The agent asks for the same name while the user reads the prompt: it
+    // gets a form of its own, never the approval (it belongs to secret_submit).
+    const second = ok(await request(server, { name: "HELD", fields: ["token"], reason: "t" }))
+    expect(second.structuredContent).toMatchObject({ status: "pending" })
+    expect(resultText(second)).not.toContain("already being asked")
+    expect(appSession(second).token).not.toBe(session.token)
+    expect(server.elicitations).toHaveLength(1)
+    release()
+    expect(ok(await submitting).structuredContent).toEqual({ status: "stored" })
+    expect(linkTags(server, "HELD")).toEqual([linkTag("token", ref)])
   })
 
   it.each([
@@ -1238,7 +1276,7 @@ describe(`secret links (${serverMode()})`, () => {
     expect(status(result)).toBe("stored")
     expect(user.seen.prompt?.message.split("\n")[0]).toBe("Link a secret to an existing item?")
     expect(linkVaultCalls(user.seen.opWhileOpen ?? [])).toEqual([])
-    expect(linkTags(server, "URL_LINK")).toEqual([`secrets/link/token/${hex(ref)}`])
+    expect(linkTags(server, "URL_LINK")).toEqual([linkTag("token", ref)])
     // I5: the spent token is gone, like any unknown one.
     expect((await Page.loadPage(page.url)).status).toBe(404)
     await server.close()

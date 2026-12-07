@@ -4,6 +4,10 @@
  * (not by its author). Each test writes a tiny `op` that prints what a vault
  * writer, a misconfiguration or a buggy `op` release could make it print, and
  * logs every argv.
+ *
+ * One test was re-expressed by the feature's author, and the link tag helper
+ * follows the tag format's change (length before the hex); the test says
+ * why, in a comment above it.
  */
 import {
   chmodSync,
@@ -75,7 +79,9 @@ esac
 
 const json = (v: unknown) => `printf '%s' '${JSON.stringify(v).replaceAll("'", "'\\''")}'`
 const hex = (text: string) => Buffer.from(text, "utf8").toString("hex")
-const linkTag = (field: string, reference: string) => `secrets/link/${field}/${hex(reference)}`
+/** `secrets/link/<field>/<N>x<hex>`: the hex's length, `x`, the hex (L3). */
+const linkTag = (field: string, reference: string) =>
+  `secrets/link/${field}/${hex(reference).length}x${hex(reference)}`
 
 const item = (title: string, id: string, vault: { id: string; name: string }, extra = {}) => ({
   id,
@@ -133,10 +139,44 @@ describe("L4 P1: no link into the configured vault, whatever name reaches it", (
   const agents = { id: AGENTS_ID, name: "Agents" }
   const SELF_REF = "op://Agents/one/token"
 
-  it("L4: SECRETS_LINK_VAULTS naming the configured vault, given by ID in SECRETS_VAULT, refuses to start", () => {
-    const parsed = parseLinkVaults("Agents", AGENTS_ID)
-    expect(Result.isFailure(parsed)).toBe(true)
-  })
+  // Re-expressed by the feature's author (the reviewer's version asserted a
+  // refusal at start-up): the server cannot tell that a vault name and a
+  // vault ID are the same vault without an `op` call, so start-up compares
+  // the two settings as written (docs/security.md, L4). This asserts what
+  // holds instead: the alias is refused at first use, before any write or
+  // value read.
+  it.live(
+    "L4: SECRETS_LINK_VAULTS naming the configured vault, given by ID in SECRETS_VAULT, is refused at first use: nothing is stored or read through it",
+    () =>
+      Effect.gen(function* () {
+        // Start-up cannot know the alias: the settings differ as written.
+        expect(Result.isSuccess(parseLinkVaults("Agents", AGENTS_ID))).toBe(true)
+        const op = hostileOp({
+          list: byVault({
+            [AGENTS_ID]: [item("SELF", ID, agents, { tags: [linkTag("token", SELF_REF)] })],
+            Agents: [item("one", ID2, agents)],
+          }),
+          get: json({ id: "t", type: "CONCEALED", label: "token", value: makeCanary("alias") }),
+        })
+        const stored = yield* Effect.result(
+          provider(config, op.path, (p) =>
+            p.put(name("OTHER"), [], {
+              overwrite: false,
+              links: [{ name: "token" as FieldName, reference: SELF_REF as LinkReference }],
+            }),
+          ),
+        )
+        expect(failure(stored)).toBe("not-allowed")
+        const read = yield* Effect.result(
+          provider(config, op.path, (p) =>
+            p.resolve(ref("SELF.token"), { link: SELF_REF as LinkReference }),
+          ),
+        )
+        expect(failure(read)).toBe("not-allowed")
+        expect(writes(op.calls())).toEqual([])
+        expect(op.calls().filter((a) => a[1] === "get")).toEqual([])
+      }),
+  )
 
   it.live(
     "L4 P1: storing a link into the configured vault under its name is refused, even while the configured vault lists no secret",

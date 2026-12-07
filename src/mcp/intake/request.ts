@@ -11,11 +11,12 @@
  * 2. `chooseChannel` from the client's declared capabilities
  *    (`capabilities.ts`). Neither channel: fixed guidance for adding the item
  *    by hand; no provider call, no session.
- * 2a. `finishLink` (L1, localhost): if a session of this name was submitted
- *    with a link and waits for its approval, this call asks it (the client's
+ * 2a. `finishLink` (L1, localhost): if a localhost session of this name was
+ *    submitted with a link and waits for its approval, this call asks it (the client's
  *    request in flight), settles the session and returns its outcome. The
  *    agent decides only when the prompt appears, never what it says or what
- *    the user answers.
+ *    the user answers. A session of the MCP App path is never claimed here:
+ *    its approval belongs to the App's own `secret_submit` call.
  * 3. The pending cap (I1).
  * 4. `checkOverwrite`: a metadata-only existence check (S8). If the secret
  *    exists, a second metadata-only `list` names the item's other fields
@@ -224,6 +225,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
     args: RequestArgs,
     plan: OverwritePlan,
     client: Client,
+    channel: Exclude<Channel, "none">,
   ): Effect.Effect<Step<IntakeSession>> =>
     Effect.gen(function* () {
       const created = yield* Effect.exit(
@@ -236,6 +238,9 @@ export const makeRequestHandler = (deps: RequestDeps) => {
           ttl: deps.ttl,
           // L1: offer linking only to a client that can show the link approval.
           linkApproval: supportsFormElicitation(client.clientCapabilities),
+          // L1: on the App path the approval belongs to `secret_submit`; only
+          // the localhost path lets a later `secret_request` ask it (step 2a).
+          linkClaimableByRequest: channel === "url",
         }),
       )
       if (Exit.isSuccess(created)) return Result.succeed(created.value)
@@ -342,7 +347,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       const plan = yield* checkOverwrite(args, client)
       if (Result.isFailure(plan)) return plan.failure
 
-      const created = yield* createSession(args, plan.success, client)
+      const created = yield* createSession(args, plan.success, client, channel)
       if (Result.isFailure(created)) return created.failure
       const session = created.success
       yield* Effect.logInfo(`secret_request: session ${session.id} created (${channel})`)

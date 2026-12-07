@@ -607,6 +607,7 @@ describe("IntakeSessions: links (L1)", () => {
           fields: [password, token],
           reason: "",
           linkApproval: true,
+          linkClaimableByRequest: true,
         })
         const result = yield* intake.submit(tokenOf(s), withLink(` ${REF} `))
         expect(result._tag).toBe("confirming")
@@ -800,7 +801,13 @@ describe("IntakeSessions: links (L1)", () => {
       const made: Array<IntakeSessions.IntakeSession> = []
       for (let i = 0; i < MAX_PENDING_INTAKES; i++) {
         made.push(
-          yield* intake.create({ name, fields: [password, token], reason: "", linkApproval: true }),
+          yield* intake.create({
+            name,
+            fields: [password, token],
+            reason: "",
+            linkApproval: true,
+            linkClaimableByRequest: true,
+          }),
         )
       }
       for (const s of made) {
@@ -827,6 +834,7 @@ describe("IntakeSessions: links (L1)", () => {
         fields: [password, token],
         reason: "",
         linkApproval: true,
+        linkClaimableByRequest: true,
       })
       expect(yield* intake.claimLink(name)).toEqual({ _tag: "none" })
       const other = yield* intake.create({
@@ -834,6 +842,7 @@ describe("IntakeSessions: links (L1)", () => {
         fields: [password, token],
         reason: "",
         linkApproval: true,
+        linkClaimableByRequest: true,
       })
       yield* intake.submit(tokenOf(other), withLink())
       expect(yield* intake.claimLink(name)).toEqual({ _tag: "none" })
@@ -845,6 +854,28 @@ describe("IntakeSessions: links (L1)", () => {
       expect(Option.isNone(yield* (yield* confirm(open)).claim)).toBe(true)
     }).pipe(Effect.provide(layer))
   })
+
+  it.effect(
+    "L1: claimLink never claims a session of the App path; its own submit keeps the approval",
+    () => {
+      const { layer } = linking()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        // Default: not claimable by a `secret_request` call (the App path).
+        const s = yield* intake.create({
+          name,
+          fields: [password, token],
+          reason: "",
+          linkApproval: true,
+        })
+        const result = yield* intake.submit(tokenOf(s), withLink())
+        if (result._tag !== "confirming") throw new Error("expected confirming")
+        expect(yield* intake.claimLink(name)).toEqual({ _tag: "none" })
+        const approval = Option.getOrThrow(yield* result.link.claim)
+        expect(yield* approval.settle(true)).toEqual({ _tag: "stored" })
+      }).pipe(Effect.provide(layer))
+    },
+  )
 
   it.effect("I2: a refused link's result contains neither its reference nor a value", () => {
     const { layer } = linking()

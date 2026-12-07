@@ -3,8 +3,10 @@
  *
  * Grammar: `op://VAULT/ITEM/FIELD` or `op://VAULT/ITEM/SECTION/FIELD`, where
  * each segment is 1 to 100 characters of `[A-Za-z0-9 _.-]`, starts with
- * neither a space nor `-`, ends without a space, and is not made only of
- * dots. Surrounding ASCII whitespace is trimmed and the scheme is matched
+ * neither a space nor `-`, ends without a space, holds no two spaces in a
+ * row (a doubled space reads like one in a prompt, so `deploy  key` could
+ * pass for `deploy key`; such an item is named by its ID), and is not made
+ * only of dots. Surrounding ASCII whitespace is trimmed and the scheme is matched
  * without regard to case (the canonical form is lowercase `op://`); the whole
  * is at most `MAX_REFERENCE_LENGTH`. There is no query (`?attribute=otp`),
  * fragment or percent-escape: `?`, `#`, `%`, `=`, `,` and `/` inside a
@@ -39,7 +41,7 @@ export const OP_REFERENCE_PREFIX = "op://"
 const SEGMENT_PATTERN = /^[A-Za-z0-9_.-](?:[A-Za-z0-9 _.-]{0,98}[A-Za-z0-9_.-])?$/
 
 const isSegment = (s: string): boolean =>
-  SEGMENT_PATTERN.test(s) && !s.startsWith("-") && !/^\.+$/.test(s)
+  SEGMENT_PATTERN.test(s) && !s.startsWith("-") && !s.includes("  ") && !/^\.+$/.test(s)
 
 /** Whether a configured link vault can be named by a reference at all. */
 export const isLinkableVaultName = (name: string): boolean =>

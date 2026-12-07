@@ -269,7 +269,10 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
 
 describe("L3 L4 P3 P5 S5 S6: links against a hostile `op`", () => {
   const hex = (text: string) => Buffer.from(text, "utf8").toString("hex")
-  const linkTag = (field: string, reference: string) => `secrets/link/${field}/${hex(reference)}`
+  /** `secrets/link/<field>/<N>x<hex>`: the hex's length, `x`, the hex. */
+  const payload = (h: string) => `${h.length}x${h}`
+  const linkTag = (field: string, reference: string) =>
+    `secrets/link/${field}/${payload(hex(reference))}`
   const GOOD = "op://Linked/one/token"
   const expectGood = { link: GOOD as LinkReference }
   /** A listing per vault: `$4` is the value of `--vault`. */
@@ -302,7 +305,7 @@ describe("L3 L4 P3 P5 S5 S6: links against a hostile `op`", () => {
     () =>
       Effect.gen(function* () {
         const tags = [
-          `secrets/link/huge/${"61".repeat(50_000)}`,
+          `secrets/link/huge/${payload("61".repeat(50_000))}`,
           linkTag("nul", "op://Linked/one/tok\u0000en"),
           linkTag("bidi", "op://Linked/one/\u202Etoken"),
           linkTag("lower", "op://linked/one/token"),
@@ -310,8 +313,8 @@ describe("L3 L4 P3 P5 S5 S6: links against a hostile `op`", () => {
           linkTag("self", "op://Agents/one/token"),
           linkTag("flag", "op://Linked/one/--reveal"),
           linkTag("otp", "op://Linked/one/token?attribute=otp"),
-          `secrets/link/upper/${hex(GOOD).toUpperCase()}`,
-          `secrets/link/sep/${hex(GOOD)},secrets/link/sep/00`,
+          `secrets/link/upper/${payload(hex(GOOD).toUpperCase())}`,
+          `secrets/link/sep/${payload(hex(GOOD))},secrets/link/sep/2x00`,
         ]
         const op = hostileOp({
           list: byVault([summary("TOKEN", ID, "Agents", { tags })], [linkedSummary("one")]),

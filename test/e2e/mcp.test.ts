@@ -316,7 +316,8 @@ describe(`secrets mcp (${serverMode()})`, () => {
     [
       "Personal,-x",
       "SECRETS_LINK_VAULTS: entry 2 is not a vault name a link can use (1 to 100 letters, digits, " +
-        'spaces, "_", "." or "-", not starting with "-" or a space; use comma-separated vault names)',
+        'spaces, "_", "." or "-", not starting with "-" or a space, without two spaces in a row; ' +
+        "use comma-separated vault names)",
     ],
     ["Personal,a/b", "SECRETS_LINK_VAULTS: entry 2 is not a vault name a link can use"],
     ["Personal,Personal", "SECRETS_LINK_VAULTS: entry 2 repeats an earlier entry"],

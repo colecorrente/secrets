@@ -74,6 +74,7 @@ import {
   VAULT_NAME_PATTERN,
 } from "./reference.ts"
 import {
+  fieldSection,
   OP_ITEM_ID_PATTERN,
   OpFieldsOutput,
   type OpFieldValue,
@@ -309,6 +310,20 @@ export const make = (config: OnePasswordConfig) =>
         return fields.filter((f) => f.label === label && f.value !== undefined && f.value !== "")
       })
 
+    /**
+     * L4, P1: whether a vault (as an item's listing reports it) is the
+     * configured vault, under any name: its ID or name equals the
+     * `SECRETS_VAULT` setting (compared ignoring case), or its ID is
+     * the configured vault's ID when known.
+     */
+    const isConfiguredVault = (
+      vault: { readonly id: string; readonly name: string },
+      configuredVaultId: string | undefined,
+    ) =>
+      vault.id.toLowerCase() === config.vault.toLowerCase() ||
+      vault.name.toLowerCase() === config.vault.toLowerCase() ||
+      (configuredVaultId !== undefined && vault.id === configuredVaultId)
+
     /** The one item of a link vault the reference names (by ID or exact title), metadata only. */
     const findTarget = (
       secret: SecretName,
@@ -322,16 +337,15 @@ export const make = (config: OnePasswordConfig) =>
           Effect.mapError(linkUnavailable(secret, field)),
         )
         const items = yield* decodeJson(OpItemList, out)
+        // L4, P1: the configured vault under another of its names. Judged by
+        // each item's own vault, so it holds even when the configured vault
+        // lists nothing and its ID is not known yet.
+        if (items.some((i) => isConfiguredVault(i.vault, configuredVaultId))) {
+          return yield* fail("not-allowed")
+        }
         const inVault = items.filter(
           (i) => i.vault.name === link.vault.name || i.vault.id === link.vault.name,
         )
-        // The configured vault under another name or its ID (L4: no aliases).
-        if (
-          configuredVaultId !== undefined &&
-          inVault.some((i) => i.vault.id === configuredVaultId)
-        ) {
-          return yield* fail("not-allowed")
-        }
         const matches = inVault.filter(
           (i) => OP_ITEM_ID_PATTERN.test(i.id) && (i.id === link.item || i.title === link.item),
         )
@@ -354,12 +368,15 @@ export const make = (config: OnePasswordConfig) =>
             ? fail("item-not-found")
             : linkUnavailable(ref.name, ref.field)(e),
         )
-        const matches = fields.filter(
-          (f) =>
-            link.section === undefined ||
-            f.section?.label === link.section ||
-            f.section?.id === link.section,
-        )
+        // A field whose section information is missing or unusable never
+        // matches a reference that names a section (fail closed).
+        const matches = fields.filter((f) => {
+          if (link.section === undefined) return true
+          const section = fieldSection(f)
+          return (
+            section !== undefined && (section.label === link.section || section.id === link.section)
+          )
+        })
         if (matches.length === 0) return yield* fail("field-not-found")
         if (matches.length > 1) return yield* fail("field-ambiguous")
         const field = matches[0] as OpFieldValue

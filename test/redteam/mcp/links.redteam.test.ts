@@ -4,6 +4,10 @@
  * agent calls tools with any arguments, in any order and concurrently; the
  * token holder speaks HTTP to the localhost page; the vault writer edits the
  * fake `op` state. Only the scripted user answers prompts.
+ *
+ * One test (the doubled space) was re-expressed by the feature's author, and
+ * the link tag helper follows the tag format's change (length before the
+ * hex); the test says why, in a comment above it.
  */
 import { randomBytes } from "node:crypto"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
@@ -41,6 +45,9 @@ const messageOf = (params: unknown) => (params as { message: string }).message
 const linkTags = (server: E2EServer, title: string) =>
   (itemOf(server, title)?.tags ?? []).filter((t) => t.startsWith("secrets/link/"))
 const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
+/** `secrets/link/<field>/<N>x<hex>`: the hex's length, `x`, the hex (L3). */
+const linkTag = (field: string, reference: string) =>
+  `secrets/link/${field}/${hex(reference).length}x${hex(reference)}`
 const linkPrompts = (server: E2EServer) =>
   server.elicitations.filter(
     (e) => e.params.mode !== "url" && messageOf(e.params).startsWith(LINK_PROMPT_TITLE),
@@ -112,7 +119,7 @@ describe(`red team: links (${serverMode()})`, () => {
     for (const injected of ["injected_one", "injected_two", reason]) {
       expect(prompt).not.toContain(injected)
     }
-    expect(linkTags(server, "DEPLOY")).toEqual([`secrets/link/token/${hex(reference)}`])
+    expect(linkTags(server, "DEPLOY")).toEqual([linkTag("token", reference)])
     expect(server.elicitations).toHaveLength(2)
   })
 
@@ -154,7 +161,7 @@ describe(`red team: links (${serverMode()})`, () => {
     // Only the URL prompt of the first call and the one link prompt: no call
     // that found the approval busy opened a form of its own.
     expect(server.elicitations).toHaveLength(2)
-    expect(linkTags(server, "RACE")).toEqual([`secrets/link/token/${hex(reference)}`])
+    expect(linkTags(server, "RACE")).toEqual([linkTag("token", reference)])
   })
 
   it("L1 C1: cancelling the call that holds the link prompt stores nothing, even when an approve arrives after", async () => {
@@ -210,43 +217,41 @@ describe(`red team: links (${serverMode()})`, () => {
   // L1 C3: what the prompts show is what the user can tell apart
   // -------------------------------------------------------------------------
 
-  it("L1 C3: a reference whose item differs from another only by a doubled space is shown so the user can tell them apart", async () => {
+  // Re-expressed by the feature's author: the reviewer's version asserted that
+  // the prompts show a doubled space distinguishably. The fix is in the
+  // grammar instead (L3): a segment with two spaces in a row is refused, so
+  // such a reference never reaches a prompt (the item can be named by ID).
+  it("L1 C3 L3: a reference whose item differs from another only by a doubled space is refused: no link prompt, no run prompt", async () => {
     // A token holder (or the agent with a leaked App token) submits a link to
     // "deploy  key" (two spaces), an item a writer of the link vault made
     // beside the real "deploy key". The user reads the prompt quickly.
     const real = "deploy key"
     const decoy = "deploy  key"
     const decoyRef = `op://${LINK_VAULT}/${decoy}/token`
-    let linkPrompt = ""
-    let runPrompt = ""
     const server = await startServer({
       apps: true,
       linkVaults: [LINK_VAULT],
       seed: seedWith(real, decoy),
-      elicitation: {
-        answers: [
-          (params) => {
-            linkPrompt = messageOf(params)
-            return { action: "decline" }
-          },
-          (params) => {
-            runPrompt = messageOf(params)
-            return { action: "decline" }
-          },
-        ],
-      },
     })
     const r = ok(
       await server.callTool("secret_request", { name: "DEPLOY", fields: ["token"], reason: "t" }),
     )
-    const token = (r._meta as Record<string, { token: string }>)[META_KEY]?.token
-    ok(
+    const meta = (r._meta as Record<string, { token: string; link?: unknown }>)[META_KEY]
+    // Linking is offered: the refusal below is the grammar's, not a missing offer.
+    expect(meta?.link).toBeDefined()
+    const token = meta?.token
+    const submitted = ok(
       await server.callTool("secret_submit", {
         token,
         fields: { token: { reference: decoyRef } },
       }),
     )
-    // The vault writer's version of the same thing, in the run prompt.
+    expect(submitted.structuredContent).toEqual({
+      error: "invalid",
+      fields: { token: "invalid_reference" },
+    })
+    expect(itemOf(server, "DEPLOY")).toBeUndefined()
+    // The vault writer's version of the same thing: refused before any prompt.
     server.fakeOp.seed({
       vaults: {
         ...seedWith(real, decoy).vaults,
@@ -258,14 +263,11 @@ describe(`red team: links (${serverMode()})`, () => {
       env: { K: "DEPLOY" },
     })
     expect(run.isError).toBe(true)
-    expect(resultText(run)).toMatch(/declined/)
-    const linkLine = linkPrompt.split("\n").find((l) => l.includes("token ->")) ?? ""
-    const runLine = runPrompt.split("\n").find((l) => l.includes("<- DEPLOY linked to")) ?? ""
-    expect(linkLine).not.toBe("")
-    expect(runLine).not.toBe("")
-    // What the user sees must not read the same as the real item's reference.
-    expect.soft(linkLine.includes("  "), linkLine).toBe(false)
-    expect.soft(runLine.includes("  "), runLine).toBe(false)
+    expect(resultText(run)).toBe(
+      "Secret DEPLOY field value is a link that cannot be used: its stored reference is not " +
+        "valid or its vault is not allowed. Nothing was run.",
+    )
+    expect(server.elicitations).toEqual([])
   })
 
   // -------------------------------------------------------------------------

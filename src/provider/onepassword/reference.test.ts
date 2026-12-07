@@ -70,6 +70,10 @@ describe("1Password references (L3, L4)", () => {
     ["a dots-only field", "op://Personal/npm/..."],
     ["a leading space in a segment", "op://Personal/ npm/token"],
     ["a trailing space in a segment", "op://Personal/npm /token"],
+    ["a doubled space in the item", "op://Personal/deploy  key/token"],
+    ["a doubled space in the field", "op://Personal/npm/api  key"],
+    ["a doubled space in the section", "op://Personal/npm/Sec  1/token"],
+    ["a tripled space", "op://Personal/deploy   key/token"],
     ["a leading dash (flag injection)", "op://Personal/npm/--reveal"],
     ["a dash item", "op://Personal/-/token"],
     ["a query", "op://Personal/npm/token?attribute=otp"],
@@ -130,7 +134,7 @@ describe("1Password references (L3, L4)", () => {
   it("L4: only vault names a reference can hold are linkable", () => {
     expect(isLinkableVaultName("Personal")).toBe(true)
     expect(isLinkableVaultName("Shared Ops")).toBe(true)
-    for (const bad of ["", "-x", "a/b", "My Vault (old)", " x", "x ", "..", "a\u0000"]) {
+    for (const bad of ["", "-x", "a/b", "My Vault (old)", " x", "x ", "..", "a\u0000", "a  b"]) {
       expect(isLinkableVaultName(bad), JSON.stringify(bad)).toBe(false)
     }
   })
@@ -139,7 +143,14 @@ describe("1Password references (L3, L4)", () => {
   const segment = fc
     .array(segmentChar, { minLength: 1, maxLength: 12 })
     .map((cs) => cs.join(""))
-    .filter((s) => !s.startsWith(" ") && !s.endsWith(" ") && !s.startsWith("-") && !/^\.+$/.test(s))
+    .filter(
+      (s) =>
+        !s.startsWith(" ") &&
+        !s.endsWith(" ") &&
+        !s.startsWith("-") &&
+        !s.includes("  ") &&
+        !/^\.+$/.test(s),
+    )
 
   it("L3: every accepted reference is canonical printable ASCII and parses back to itself", () => {
     fc.assert(
@@ -179,6 +190,7 @@ describe("1Password references (L3, L4)", () => {
           expect(isLinkReferenceText(r.success.reference)).toBe(true)
           expect(r.success.reference.length).toBeLessThanOrEqual(MAX_REFERENCE_LENGTH)
           expect(r.success.reference).toMatch(/^op:\/\/[A-Za-z0-9 _./-]+$/)
+          expect(r.success.reference).not.toContain("  ")
           const again = parse(r.success.reference)
           expect(Result.isSuccess(again) && again.success.reference).toBe(r.success.reference)
         },

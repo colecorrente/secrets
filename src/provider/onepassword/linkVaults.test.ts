@@ -34,13 +34,14 @@ describe("parseLinkVaults (L4)", () => {
       "a\u202Eb",
       "a\u0000b",
       "Tab\tInside",
+      "Two  Spaces",
     ]) {
       const error = refused(`Personal,${bad}`)
       expect(error.reason, JSON.stringify(bad)).toBe("invalid-name")
       expect(error.message).toBe(
         "SECRETS_LINK_VAULTS: entry 2 is not a vault name a link can use (1 to 100 letters, " +
-          'digits, spaces, "_", "." or "-", not starting with "-" or a space; use ' +
-          "comma-separated vault names)",
+          'digits, spaces, "_", "." or "-", not starting with "-" or a space, without two ' +
+          "spaces in a row; use comma-separated vault names)",
       )
       if (bad.length > 3) expect(error.message).not.toContain(bad)
       expect(error[Runtime.errorExitCode]).toBe(78)

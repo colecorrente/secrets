@@ -336,7 +336,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
 
   it("C3: a reference with spaces, dots and a section is shown exactly as stored", async () => {
     const target = makeCanary("sectioned")
-    const reference = "op://Shared Team/npm.prod/Publish  Keys/api token"
+    const reference = "op://Shared Team/npm.prod/Publish Keys/api token"
     const server = await startServer({
       linkVaults: ["Personal", "Shared Team"],
       seed: {
@@ -345,7 +345,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
           "Shared Team": [
             {
               title: "npm.prod",
-              fields: [{ label: "api token", value: target, section: "Publish  Keys" }],
+              fields: [{ label: "api token", value: target, section: "Publish Keys" }],
             },
           ],
         },
@@ -380,6 +380,14 @@ describe(`run approval prompt (${serverMode()})`, () => {
     },
     { title: "a tag that is not hex", tags: ["secrets/link/value/zz"] },
     {
+      title: "a tag cut short whose remaining hex spells a shorter valid reference",
+      tags: [linkTag("value", "op://Personal/npm/token2").slice(0, -2)],
+    },
+    {
+      title: "a reference with two spaces in a row",
+      tags: [linkTag("value", "op://Personal/npm  key/token")],
+    },
+    {
       title: "a reference with a query",
       tags: [linkTag("value", "op://Personal/npm/token?attribute=otp")],
     },
@@ -410,7 +418,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
       const result = await server.callTool("run", { command: ["true"], env: { T: "NPM" } })
       expect(result.isError).toBe(true)
       expect(resultText(result)).toBe(
-        "Secret NPM field value is a link whose stored reference is not valid. Nothing was run.",
+        "Secret NPM field value is a link that cannot be used: its stored reference is not valid or its vault is not allowed. Nothing was run.",
       )
       expect(server.elicitations).toEqual([])
       for (const rec of server.opLog()) {

@@ -438,7 +438,7 @@ server must never register for them.
 
 The handler is `makeRunHandler` in `src/mcp/run.ts`. Each step either hands
 its output to the next or ends the call with fixed text ending in "Nothing
-was run." Nothing executes before step 6.
+was run." Nothing executes before step 7.
 
 ```mermaid
 sequenceDiagram
@@ -452,18 +452,20 @@ sequenceDiagram
   participant C as Command
 
   A->>H: run(command, env, cwd)
-  H->>H: freeze, render prompt
-  Note over H: C3, C4
+  H->>H: check request
   H->>H: stat cwd
   H->>G: list
   G->>P: op item list
-  P-->>G: metadata only
-  G-->>H: names
+  P-->>G: metadata only, link tags
+  G-->>H: names, link states
+  Note over H: missing secret or unusable link: refused, no prompt
+  H->>H: freeze with links, render prompt
+  Note over H: C3, C4
   H->>U: approval form
   Note over U: C1: approve true
   U-->>H: accept
   loop each reference
-    H->>G: resolve(ref)
+    H->>G: resolve(ref, frozen link)
     G->>P: op item get --reveal
     P-->>G: value
     G-->>H: Redacted value
@@ -483,7 +485,7 @@ sequenceDiagram
   H-->>A: masked output, notes
 ```
 
-1. **Freeze** (`freezeRunRequest`, `src/approval/request.ts`). Checks, in
+1. **Check** (`checkRunRequest`, `src/approval/request.ts`). Checks, in
    order: `command` (non-empty array of at most 64 strings, each without NUL
    or unpaired surrogate (S9), at most 4096 code units, non-empty
    executable); `env` (a plain object of at most 32 bindings; each name passes
@@ -491,31 +493,38 @@ sequenceDiagram
    case; each reference is `NAME` or `NAME.field`, P2); `cwd` (absolute, at
    most 1024, default the server's working directory); `timeoutSeconds`
    (whole seconds 1..1800, default 120). It then computes which
-   `SECRETS_PASS_ENV` names are set and not shadowed by a binding, renders the
-   prompt from the checked values, refuses a prompt longer than
-   `MAX_PROMPT_CHARS` (8000), and returns one `Object.freeze`d object holding
-   the values and the prompt text (C4). Errors are `InvalidRunInput` with a
-   fixed reason; the input is never quoted.
+   `SECRETS_PASS_ENV` names are set and not shadowed by a binding, and copies
+   everything. Errors are `InvalidRunInput` with a fixed reason; the input is
+   never quoted.
 2. **Working directory.** `fs.stat` before the prompt, so the user is never
    asked to approve a run that cannot start. The runner checks again at spawn
    time (`checkCwdAtSpawn`), because the directory can disappear while the
    prompt is open.
-3. **Existence.** One metadata-only `provider.list` (S8, C2); every
-   referenced secret name must be listed. Skipped when the request binds no
-   secret.
-4. **Approval** (`Approval.ask`, C1, C5). See [4.2](#42-the-approval-prompt).
-5. **Resolve.** Each distinct reference is resolved once, through the guard,
-   only now (C2). A value that is not a string, or that contains NUL or an
-   unpaired surrogate, ends the call (S9).
-6. **Execute.** `Runner.run` through the guard. See [4.4](#44-the-runner).
-7. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
+3. **List** (`listBindings`). One metadata-only `provider.list` (S8, C2);
+   every referenced secret name must be listed, and for each bound field it
+   records whether it is a link and the reference it reads. A missing secret,
+   or a bound field listed as an invalid link (L3, L4), refuses the run here,
+   before anyone is asked. Skipped when the request binds no secret.
+4. **Freeze** (`freezeRunRequest`). Adds each bound field's link state,
+   renders the prompt from the frozen values (each link shown with its
+   reference, C3), refuses a prompt longer than `MAX_PROMPT_CHARS` (8000),
+   and returns one `Object.freeze`d object holding the values and the prompt
+   text (C4).
+5. **Approval** (`Approval.ask`, C1, C5). See [4.2](#42-the-approval-prompt).
+6. **Resolve.** Each distinct reference is resolved once, through the guard,
+   only now (C2), passing the link state the prompt showed: a different one
+   ends the call (`SecretChanged`, C4), and a link that cannot be followed
+   ends it with the link's fixed text (L4). A value that is not a string, or
+   that contains NUL or an unpaired surrogate, ends the call (S9).
+7. **Execute.** `Runner.run` through the guard. See [4.4](#44-the-runner).
+8. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
    masked `stdout`/`stderr`, the bindings with whether each was masked, and
    `notes` (`runNotes`) in a fixed order.
 
 The lock is taken separately for the listing, for each resolve, and for the
 run; it is never held while the prompt is open. Between resolving and running,
 the values exist only in the hardened server process. Cancelling the MCP call
-(`notifications/cancelled`) interrupts the handler: before step 6 nothing has
+(`notifications/cancelled`) interrupts the handler: before step 7 nothing has
 run; during it, the runner's scope kills the process group.
 
 ### 4.1 Ways a request ends without running
@@ -527,11 +536,13 @@ flowchart TD
   f -- "yes" --> d{"cwd ok?"}
   d -- "no" --> e2["cwd error"]
   d -- "yes" --> l{"secrets listed?"}
-  l -- "no" --> e3["not found,<br/>provider error, busy"]
-  l -- "yes" --> a{"approved?"}
+  l -- "no" --> e3["not found, unusable link,<br/>provider error, busy"]
+  l -- "yes" --> fr{"prompt fits?"}
+  fr -- "no" --> e4["InvalidRunInput"]
+  fr -- "yes" --> a{"approved?"}
   a -- "no" --> e5["not approved:<br/>reason"]
   a -- "yes" --> r{"values ok?"}
-  r -- "no" --> e6["not found, ambiguous,<br/>NUL or surrogate"]
+  r -- "no" --> e6["not found, ambiguous, changed,<br/>link failed, NUL or surrogate"]
   r -- "yes" --> g{"lock and sweep?"}
   g -- "no" --> e7["busy or stuck"]
   g -- "yes" --> m{"maskable?"}
@@ -543,11 +554,12 @@ flowchart TD
 
 | Check | Fails when |
 |---|---|
-| valid? | `freezeRunRequest` refuses a field, or the prompt would exceed 8000 characters. |
+| valid? | `checkRunRequest` refuses a field. |
 | cwd ok? | The working directory does not exist or is not a directory. |
-| secrets listed? | A referenced secret is not in the listing, or the listing failed (provider unavailable, lock busy, sweep stuck). |
+| secrets listed? | A referenced secret is not in the listing, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), or the listing failed (provider unavailable, lock busy, sweep stuck). |
+| prompt fits? | `freezeRunRequest` refuses: the prompt, links included, would exceed 8000 characters. |
 | approved? | The client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
-| values ok? | Resolving fails (not found, field not found, ambiguous, unavailable) or a value contains NUL or an unpaired surrogate. |
+| values ok? | Resolving fails (not found, field not found, ambiguous, unavailable), a link differs from what the prompt showed (`SecretChanged`) or cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
 | lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
 | maskable? | A sensitive value is under 8 code points, a value is too large, or it collides with the mask token. |
 | spawned? | Command not found, permission denied, the cwd vanished, or another spawn failure. |
@@ -834,12 +846,16 @@ stored and resolved is in [7.2](#72-how-1password-maps-onto-it).
    is refused: the user decides those in the form (S5, L1). The arguments are
    parsed by hand, never Schema-decoded, so no error can quote them.
 2. `chooseChannel`.
-   - `finishLink` (L1, localhost): if a session of this name was submitted
-     with a link and is waiting for its approval, and no other call is asking
-     it, this call claims it (`IntakeSessions.claimLink`), asks the link
+   - `finishLink` (L1, localhost): if a localhost session of this name was
+     submitted with a link and is waiting for its approval, and no other call
+     is asking it, this call claims it (`IntakeSessions.claimLink`), asks the link
      approval (`askLinkApproval`, `src/mcp/intake/link.ts`), settles the
      session and returns its outcome. If another call is asking it, the
      result is `pending` with fixed text. Otherwise the call goes on below.
+     Sessions of the MCP App channel are never claimed here (they are
+     created without `linkClaimableByRequest`): their approval belongs to
+     the App's own `secret_submit` call, so another `secret_request` can
+     neither take nor cancel it.
 3. The pending cap: at most 8 sessions (`MAX_PENDING_INTAKES`, I1).
 4. `checkOverwrite` (I6): a metadata-only `provider.exists`. If the secret
    exists, a metadata-only `provider.list` names the item's other known fields
@@ -1105,7 +1121,7 @@ Who moves a session:
   the outcome, and is never written anywhere. The session exposes it only as
   a `LinkProposal` (names and references, never values) through
   `PendingLink.claim` (the in-flight caller) and `claimLink(name)` (the next
-  `secret_request`). A claim is exclusive, so the user is asked at most once;
+  `secret_request`, localhost sessions only). A claim is exclusive, so the user is asked at most once;
   the claimed `LinkApproval.settle(approved)` stores under the session lock,
   uninterruptibly, only for `true`. Confirming sessions count toward the cap
   of 8 (I1). The approval is raced against the session's outcome, so expiry,
@@ -1350,17 +1366,26 @@ hostile input is rejected before any call (P2, P3).
   per field in `--tags`.
 - **Links** (L1-L4). A linked field is stored as one tag on the item
   titled `NAME` in the configured vault:
-  `secrets/link/<field>/<lowercase hex of the UTF-8 reference>`. Hex because
-  `/` nests tags, case folding is unknown and commas cannot go through
-  `--tags`; tags ride on `op item list`, so reading links is metadata-only
-  (S8). The reference parser (`src/provider/onepassword/reference.ts`)
+  `secrets/link/<field>/<N>x<hex>`, where `<hex>` is the lowercase hex of
+  the UTF-8 reference and `<N>` the length of `<hex>` in decimal (no leading
+  zero). Hex because `/` nests tags, case folding is unknown and commas
+  cannot go through `--tags`; the length because a tag cut short (by a store
+  that limits tag length, say) would otherwise leave hex that may spell a
+  shorter, different, valid reference: a length that does not match makes
+  the link invalid. The tag is at most 450 characters. Tags ride on `op item
+  list`, so reading links is metadata-only (S8). The reference parser (`src/provider/onepassword/reference.ts`)
   accepts `op://VAULT/ITEM/FIELD` and `op://VAULT/ITEM/SECTION/FIELD`, each
-  segment 1 to 100 characters of `[A-Za-z0-9 _.-]`, without edge spaces, not
-  only dots and not starting with `-`; the scheme in any case (stored
+  segment 1 to 100 characters of `[A-Za-z0-9 _.-]`, without edge spaces,
+  without two spaces in a row (they read as one in a prompt), not only dots
+  and not starting with `-`; the scheme in any case (stored
   lowercase); at most 200 characters after trimming; the vault in
   `SECRETS_LINK_VAULTS` (matched exactly) and never the configured vault. Only
   the parser constructs a `LinkVault`, the only other vault `itemCommand`
-  accepts. A tag read back is hostile: it is decoded, re-parsed with the full
+  accepts. Because `SECRETS_VAULT` may be a vault ID and a link vault its
+  name, every link-vault listing is also checked item by item: an item whose
+  own vault ID or name is `SECRETS_VAULT` (ignoring case), or whose vault ID
+  is the configured vault's ID when known, fails the link (`not-allowed`),
+  when storing and when resolving. A tag read back is hostile: it is decoded, re-parsed with the full
   grammar and allowlist, and any failure makes the field an invalid link,
   listed as such and refusing every run. A link tag wins over a stored field
   of the same label; a link tag and a hint tag for one field, or two link
@@ -1380,7 +1405,10 @@ hostile input is rejected before any call (P2, P3).
   (to find the link), the target vault's listing (to find the one item by ID
   or exact title), then `op item get --vault <link vault> --format json
   --reveal --fields label=<field> -- <target id>`, filtered by exact label
-  and, when the reference has one, by section label or ID. Missing,
+  and, when the reference has one, by section label or ID. A field's
+  `section` is decoded loosely (any JSON); only an object with a string `id`
+  or `label` can match, so section information in an unexpected shape makes
+  a sectioned link `field-not-found` and never breaks plain reads. Missing,
   ambiguous (P5), unreachable, a target that is itself a link (`chain`) and
   an `OTP` field (`unsupported-field`) fail with `LinkFailed`. The value is
   always sensitive.
@@ -1484,17 +1512,21 @@ check first with the live run ([testing.md](testing.md#the-live-run-against-a-re
   (`isn't a field`, from user reports; older versions printed nothing, which
   is also handled).
 - The stderr wording `classifyStderr` relies on.
-- Links: a tag of about 420 characters of `[a-z0-9/]` round-trips through
-  `--tags` and `op item list`; the error wording of `op item list --vault
+- Links: a link tag of up to 450 characters of `[a-z0-9_/]` round-trips
+  through `--tags` and `op item list` unchanged (a tag cut short is refused
+  by its length, never misread); the error wording of `op item list --vault
   <unreachable>` for a service account (the fake prints the missing-vault
   error); `--fields label=X` with spaces and dots in the label, and the
-  `section` object in `op item get` output (parsed strictly: a section
-  without a string `id` makes reads of its fields fail); `op item create`
-  with an empty `fields` array; whether `op` matches vault names
-  case-sensitively (the allowlist matches exactly, so a vault renamed to an
-  allowed name becomes linkable); and `op`'s case-insensitive references
-  versus our exact matching (users should paste what "Copy Secret Reference"
-  gives).
+  `section` object in `op item get` output (read loosely: an unexpected
+  shape makes a sectioned link `field-not-found`); whether `--fields
+  label=X` returns every field with that label, as the fake does (if a real
+  `op` returns only the first, the rule that two fields with one label fail
+  as ambiguous, P5, silently does not hold); `op item create` with an empty
+  `fields` array; whether `op` matches vault names case-sensitively (the
+  allowlist matches exactly, so a vault renamed to an allowed name becomes
+  linkable); and whether `op` matches item titles and field labels ignoring
+  case, versus our exact matching (users should paste what "Copy Secret
+  Reference" gives).
 
 ## 8. Cross-cutting concerns
 

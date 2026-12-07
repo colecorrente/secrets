@@ -58,6 +58,14 @@ export interface IntakeRequest {
    * when the sink has a reference syntax. Default `false`.
    */
   readonly linkApproval?: boolean | undefined
+  /**
+   * L1: `true` only on the localhost (URL) path, where the page's submit is
+   * not a tool call, so a `secret_request` call for the name asks the link
+   * approval (`IntakeSessions.claimLink`). On the MCP App path the approval
+   * belongs to the App's own `secret_submit` call, and no `secret_request`
+   * may claim it. Default `false`.
+   */
+  readonly linkClaimableByRequest?: boolean | undefined
 }
 
 /**

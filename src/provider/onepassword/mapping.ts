@@ -7,8 +7,10 @@
  * - Listing (S8) never reads fields. Field hints come from tags that `put`
  *   writes (`secrets/field/<name>/<concealed|text>`), or, for items without
  *   any `secrets/` tag (made by hand in 1Password), from the item category.
- * - A link (L4) is a tag `secrets/link/<field>/<lowercase hex of the UTF-8
- *   reference>`. Read back, it is hostile input: decoded and re-parsed with
+ * - A link (L4) is a tag `secrets/link/<field>/<N>x<hex>`: `<hex>` is the
+ *   lowercase hex of the UTF-8 reference and `<N>` its length in decimal, so
+ *   a tag cut short anywhere is never a shorter valid link. Read back, it is
+ *   hostile input: checked against its length, decoded and re-parsed with
  *   the full grammar and allowlist; anything wrong makes the link invalid.
  * - `resolve` looks a field up by exact label. `value` on an API Credential or
  *   Password item without a field labelled `value` falls back to the
@@ -64,7 +66,8 @@ export const hintTag = (field: FieldName, sensitive: boolean): string =>
 
 export const LINK_TAG_PREFIX = "secrets/link/"
 const LINK_TAG_PATTERN = /^secrets\/link\/([a-z][a-z0-9_]{0,31})\/([\s\S]*)$/
-const HEX_PATTERN = /^(?:[0-9a-f]{2})+$/
+/** A link tag's payload: the hex's length (decimal, no leading zero), `x`, the hex. */
+const LINK_PAYLOAD_PATTERN = /^([1-9][0-9]{0,3})x((?:[0-9a-f]{2})+)$/
 
 /** Tags `put` manages: dropped and rewritten on every overwrite. */
 const isManagedTag = (tag: string) =>
@@ -77,8 +80,16 @@ export const hasLinkTag = (tags: ReadonlyArray<string> | undefined): boolean =>
 const toHex = (text: string): string =>
   [...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, "0")).join("")
 
-const fromHex = (hex: string): string | undefined => {
-  if (hex.length > 2 * MAX_REFERENCE_LENGTH || !HEX_PATTERN.test(hex)) return undefined
+/**
+ * The reference a link tag's payload carries, or `undefined` when the payload
+ * is malformed, its length does not match (a truncated tag), it is too long,
+ * or it is not UTF-8.
+ */
+const fromPayload = (payload: string): string | undefined => {
+  const m = LINK_PAYLOAD_PATTERN.exec(payload)
+  if (m === null) return undefined
+  const hex = m[2] as string
+  if (Number(m[1]) !== hex.length || hex.length > 2 * MAX_REFERENCE_LENGTH) return undefined
   const bytes = new Uint8Array(hex.length / 2)
   for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(hex.slice(2 * i, 2 * i + 2), 16)
   try {
@@ -88,8 +99,10 @@ const fromHex = (hex: string): string | undefined => {
   }
 }
 
-export const linkTag = (link: PutLink): string =>
-  `${LINK_TAG_PREFIX}${link.name}/${toHex(link.reference)}`
+export const linkTag = (link: PutLink): string => {
+  const hex = toHex(link.reference)
+  return `${LINK_TAG_PREFIX}${link.name}/${hex.length}x${hex}`
+}
 
 /** A field's link as read back from tags: followable, or refused and why. */
 export type TagLink =
@@ -99,7 +112,8 @@ export type TagLink =
 /**
  * The links an item's tags declare, by field (L3). Each tag is decoded and
  * re-parsed with `parse` (the full grammar and the allowlist); the decoded
- * text must already be canonical. Bad hex, too long, invalid UTF-8, a parse
+ * text must already be canonical. A length that does not match the hex (a
+ * truncated tag), bad hex, too long, invalid UTF-8, a parse
  * failure, two link tags for one field, or a link tag and a hint tag for one
  * field: the link is invalid. A tag whose field part is not a field name
  * cannot be bound by any run and is ignored.
@@ -122,7 +136,7 @@ export const linksFromTags = (
     if (Result.isFailure(name)) continue
     const field = name.success
     count.set(field, (count.get(field) ?? 0) + 1)
-    const text = fromHex(m[2] as string)
+    const text = fromPayload(m[2] as string)
     const parsed = text === undefined ? undefined : parse(text)
     out.set(
       field,

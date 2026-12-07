@@ -95,7 +95,8 @@ export const LinkFailureReason = Schema.Literals([
 export type LinkFailureReason = typeof LinkFailureReason.Type
 
 const LINK_FAILURE_TEXT: Readonly<Record<LinkFailureReason, string>> = {
-  invalid: "is a link whose stored reference is not valid",
+  invalid:
+    "is a link that cannot be used: its stored reference is not valid or its vault is not allowed",
   "not-allowed": "is a link into a vault that SECRETS_LINK_VAULTS does not allow",
   unreachable: "is a link into a vault that cannot be reached",
   "item-not-found": "is a link to an item that was not found",

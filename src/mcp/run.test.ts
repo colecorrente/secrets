@@ -329,7 +329,7 @@ describe("run handler", () => {
           })
           const error = yield* Effect.flip(run({ command: ["true"], env: { T: "NPM" } }))
           expect(error.message).toBe(
-            "Secret NPM field value is a link whose stored reference is not valid. Nothing was run.",
+            "Secret NPM field value is a link that cannot be used: its stored reference is not valid or its vault is not allowed. Nothing was run.",
           )
           expect(rec.events).toEqual(["list"])
         }
