@@ -135,8 +135,8 @@ const fresh: AppConfig = {
   providers: undefined,
   vault: undefined,
 }
-const noCredential = { onePasswordCredentialSet: false }
-const credential = { onePasswordCredentialSet: true }
+const noCredential = { onePasswordVariableSet: false }
+const credential = { onePasswordVariableSet: true }
 
 describe("store settings (P4, P6)", () => {
   it.effect(
@@ -299,20 +299,38 @@ describe("store settings (P4, P6)", () => {
       }),
   )
 
-  it("P6: a 1Password credential counts as set only when non-empty; other OP_ variables do not count", () => {
+  it("P6 X3: any OP_ variable counts as 1Password use, but only when non-empty", () => {
     const token = makeCanary("sa")
     for (const name of [
       "OP_SERVICE_ACCOUNT_TOKEN",
       "OP_SESSION",
       "OP_SESSION_abc",
       "OP_CONNECT_TOKEN",
+      "OP_ACCOUNT",
+      "OP_FORMAT",
+      "OP_BIOMETRIC_UNLOCK_ENABLED",
+      "OP_",
     ]) {
-      expect(environmentFacts({ [name]: token }).onePasswordCredentialSet, name).toBe(true)
-      expect(environmentFacts({ [name]: "" }).onePasswordCredentialSet, name).toBe(false)
+      expect(environmentFacts({ [name]: token }).onePasswordVariableSet, name).toBe(true)
+      expect(environmentFacts({ [name]: "" }).onePasswordVariableSet, name).toBe(false)
     }
-    expect(environmentFacts({ OP_FORMAT: "json", OP_ACCOUNT: "x" }).onePasswordCredentialSet).toBe(
-      false,
-    )
-    expect(environmentFacts({}).onePasswordCredentialSet).toBe(false)
+    for (const name of ["op_account", "Op_ACCOUNT", "XOP_ACCOUNT", "OPACCOUNT", "SECRETS_OP"]) {
+      expect(environmentFacts({ [name]: "x" }).onePasswordVariableSet, name).toBe(false)
+    }
+    expect(environmentFacts({}).onePasswordVariableSet).toBe(false)
   })
+
+  it.effect(
+    "P6: OP_ACCOUNT alone, with SECRETS_PROVIDERS unset, refuses to start with the migration text",
+    () =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          resolveSettings(fresh, environmentFacts({ OP_ACCOUNT: "my.1password.com" })),
+        )
+        expect(error.message).toBe(MIGRATION_TEXT)
+        expect(error[Runtime.errorExitCode]).toBe(78)
+        const empty = yield* resolveSettings(fresh, environmentFacts({ OP_ACCOUNT: "" }))
+        expect(empty.providers).toEqual(["local"])
+      }),
+  )
 })

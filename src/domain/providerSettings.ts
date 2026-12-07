@@ -10,8 +10,10 @@
  * it (a user could have pasted a value by mistake).
  *
  * The migration rule: before the local store existed, 1Password was always
- * on. When `SECRETS_PROVIDERS` is unset but a 1Password setting or
- * credential is present, the user very likely relies on 1Password, so the
+ * on. When `SECRETS_PROVIDERS` is unset but a 1Password setting or variable
+ * is present (any non-empty `OP_*`, the prefix X3 reserves: an account
+ * shorthand like `OP_ACCOUNT` shows 1Password use as clearly as a
+ * credential), the user very likely relies on 1Password, so the
  * server refuses to start instead of switching them to the local store,
  * where their secrets would silently vanish from the listing.
  *
@@ -80,8 +82,8 @@ export interface ProviderSettingsInput {
   readonly vaultSet: boolean
   /** Whether `SECRETS_LINK_VAULTS` is set. */
   readonly linkVaultsSet: boolean
-  /** Whether a 1Password credential variable is set (`OP_CREDENTIAL_ENV`, non-empty). */
-  readonly onePasswordCredentialSet: boolean
+  /** Whether a 1Password variable is set (any `OP_*`, X3's `OP_RESERVED_ENV`, non-empty). */
+  readonly onePasswordVariableSet: boolean
 }
 
 export interface ProviderSettings {
@@ -94,7 +96,7 @@ export interface ProviderSettings {
 /**
  * Parses the store choice. `SECRETS_PROVIDERS`: ASCII whitespace around each
  * entry ignored; ids exact (case-sensitive); every entry non-empty; no
- * repeats; unset means `local`, unless a 1Password setting or credential is
+ * repeats; unset means `local`, unless a 1Password setting or variable is
  * present (`migration`). `SECRETS_VAULT` and `SECRETS_LINK_VAULTS` are
  * refused unless `onepassword` is enabled. `SECRETS_DEFAULT_PROVIDER`:
  * defaults to `local` when enabled, else the first (only) store; otherwise it
@@ -105,7 +107,7 @@ export const parseProviderSettings = (
 ): Result.Result<ProviderSettings, InvalidProviders> => {
   const providers: Array<ProviderId> = []
   if (input.providers === undefined) {
-    if (input.vaultSet || input.linkVaultsSet || input.onePasswordCredentialSet) {
+    if (input.vaultSet || input.linkVaultsSet || input.onePasswordVariableSet) {
       return Result.fail(new InvalidProviders({ reason: "migration" }))
     }
     providers.push("local")

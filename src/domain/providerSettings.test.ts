@@ -7,7 +7,7 @@ const none: ProviderSettingsInput = {
   defaultProvider: undefined,
   vaultSet: false,
   linkVaultsSet: false,
-  onePasswordCredentialSet: false,
+  onePasswordVariableSet: false,
 }
 
 const reasonOf = (input: ProviderSettingsInput) => {
@@ -26,13 +26,13 @@ describe("parseProviderSettings", () => {
     for (const set of [
       { vaultSet: true },
       { linkVaultsSet: true },
-      { onePasswordCredentialSet: true },
+      { onePasswordVariableSet: true },
       { vaultSet: true, defaultProvider: "nope" },
     ]) {
       expect(reasonOf({ ...none, ...set })).toBe("migration")
     }
     expect(reasonOf({ ...none, providers: "onepassword", vaultSet: true })).toBe("ok")
-    expect(reasonOf({ ...none, providers: "local", onePasswordCredentialSet: true })).toBe("ok")
+    expect(reasonOf({ ...none, providers: "local", onePasswordVariableSet: true })).toBe("ok")
   })
 
   it("P4: only the shipped ids, exactly, each once, and none empty", () => {

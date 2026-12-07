@@ -19,7 +19,6 @@
  * (`InvalidProviders`, exit 78).
  */
 import { Config, Duration, Effect } from "effect"
-import { matchesEnvNamePattern } from "../domain/env.ts"
 import {
   APPROVAL_TIMEOUT_DEFAULT_SECONDS,
   APPROVAL_TIMEOUT_MAX_SECONDS,
@@ -37,7 +36,11 @@ import {
 import { type InvalidPassEnv, parsePassEnv } from "../domain/passEnv.ts"
 import { type InvalidProviders, parseProviderSettings } from "../domain/providerSettings.ts"
 import type { ExpiryPolicy, ProviderId } from "../domain/storage.ts"
-import { OP_CREDENTIAL_ENV, OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
+import {
+  isOnePasswordVariable,
+  OP_CREDENTIAL_ENV,
+  OP_RESERVED_ENV,
+} from "../provider/onepassword/env.ts"
 import { type InvalidLinkVaults, parseLinkVaults } from "../provider/onepassword/linkVaults.ts"
 
 /** The environment as written (after Config's own type checks). */
@@ -140,17 +143,19 @@ export const DEFAULT_VAULT = "Agents"
 
 /** What `resolveSettings` needs from the environment beyond `AppConfig`. */
 export interface EnvironmentFacts {
-  /** P6: a 1Password credential variable (`OP_CREDENTIAL_ENV`) is set to a non-empty value. */
-  readonly onePasswordCredentialSet: boolean
+  /**
+   * P6: a 1Password variable is set to a non-empty value: any `OP_*`, the
+   * prefix X3 reserves (`OP_RESERVED_ENV`), not only the credentials.
+   */
+  readonly onePasswordVariableSet: boolean
 }
 
 /** P6: the facts of `env` (the process environment by default). */
 export const environmentFacts = (
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): EnvironmentFacts => ({
-  onePasswordCredentialSet: Object.entries(env).some(
-    ([name, value]) =>
-      value !== undefined && value !== "" && matchesEnvNamePattern(OP_CREDENTIAL_ENV, name),
+  onePasswordVariableSet: Object.entries(env).some(
+    ([name, value]) => value !== undefined && value !== "" && isOnePasswordVariable(name),
   ),
 })
 
@@ -173,7 +178,7 @@ export const resolveSettings = (
           defaultProvider: config.defaultProvider,
           vaultSet: config.vault !== undefined,
           linkVaultsSet: config.linkVaults !== "",
-          onePasswordCredentialSet: env.onePasswordCredentialSet,
+          onePasswordVariableSet: env.onePasswordVariableSet,
         }),
       ),
     ]),

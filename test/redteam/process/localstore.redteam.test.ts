@@ -365,15 +365,10 @@ describe("P6 P4 X3: the store choice is configuration, checked at start-up", () 
     expect(op.log()).toEqual([])
   })
 
-  // DEFECT (P6, medium: fails open in an edge case): the migration refusal
-  // looks only at SECRETS_VAULT, SECRETS_LINK_VAULTS and the four credential
-  // patterns. A desktop-app user who set `OP_ACCOUNT` (or any other `OP_*`
-  // that only a 1Password user sets) is visibly a 1Password user, yet the
-  // server starts with the local store alone: their 1Password secrets vanish
-  // from the listing and new ones go to the weaker store without the user
-  // choosing it. Any non-empty `OP_*` should count, as X3 already reserves
-  // the whole prefix.
-  it.fails("P6: an environment that shows 1Password use (OP_ACCOUNT) is never switched to the local store unasked", () => {
+  // The migration refusal counts any non-empty `OP_*` (the prefix X3
+  // reserves), not only the credentials: a desktop-app user who set
+  // `OP_ACCOUNT` is visibly a 1Password user.
+  it("P6: an environment that shows 1Password use (OP_ACCOUNT) is never switched to the local store unasked", () => {
     const h = home()
     const r = startMcp(h.env({ OP_ACCOUNT: "my.1password.com" }))
     expect(r.status).toBe(78)
