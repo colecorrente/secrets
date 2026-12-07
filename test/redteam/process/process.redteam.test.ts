@@ -28,6 +28,7 @@ import {
   serverMode,
   startServer,
   waitFor,
+  isolatedProcessEnv,
 } from "../../support/e2e/harness.ts"
 import { isListening } from "../../support/intake/raw-http.ts"
 
@@ -129,7 +130,7 @@ const startRefused = (env: Record<string, string>) => {
       input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "rt", version: "0" } } })}\n`,
       timeout: 20_000,
       cwd: home,
-      env: { PATH: "/usr/bin:/bin", HOME: home, ...env },
+      env: { PATH: "/usr/bin:/bin", HOME: home, ...isolatedProcessEnv(), ...env },
     })
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -533,6 +534,7 @@ describe(`X6 S1 X2: the server is closed to its children and other same-user pro
               env: {
                 PATH: "/usr/bin:/bin",
                 HOME: dir,
+                ...isolatedProcessEnv(),
                 SECRETS_PROVIDERS: "onepassword",
                 OP_SERVICE_ACCOUNT_TOKEN: token,
               },

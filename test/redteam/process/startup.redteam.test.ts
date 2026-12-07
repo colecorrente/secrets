@@ -19,7 +19,15 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { bunExecutable, REPO_ROOT, secretsCommand, serverMode } from "../../support/e2e/harness.ts"
+import {
+  bunExecutable,
+  privateRuntimeDir,
+  REPO_ROOT,
+  secretsCommand,
+  serverMode,
+  isolatedProcessEnv,
+  noTranspilerCacheEnv,
+} from "../../support/e2e/harness.ts"
 
 const INIT = JSON.stringify({
   jsonrpc: "2.0",
@@ -40,7 +48,10 @@ interface Run {
 
 /**
  * Run `secrets <args>` with a clean environment, send an initialize request,
- * keep stdin open for `holdMs`, then close it.
+ * keep stdin open for `holdMs`, then close it. Every run gets its own private
+ * runtime directory (`XDG_RUNTIME_DIR`): without one, the per-user lock and
+ * the local store (the default store) would be the developer's real
+ * `/run/user/<uid>/secrets`.
  */
 const runSecrets = (
   args: ReadonlyArray<string>,
@@ -49,10 +60,18 @@ const runSecrets = (
   const [cmd, ...rest] = secretsCommand()
   const base = rest.slice(0, -1) // drop the trailing "mcp"
   const cwd = options.cwd ?? mkdtempSync(join(tmpdir(), "secrets-rt-cli-"))
+  const runtimeParent = mkdtempSync(join(tmpdir(), "secrets-rt-runtime-"))
+  const runtime = privateRuntimeDir(runtimeParent)
   return new Promise((resolve) => {
     const child = spawn(cmd as string, [...base, ...args], {
       cwd,
-      env: { PATH: "/usr/bin:/bin", HOME: cwd, ...options.env },
+      env: {
+        PATH: "/usr/bin:/bin",
+        HOME: cwd,
+        XDG_RUNTIME_DIR: runtime,
+        ...noTranspilerCacheEnv(),
+        ...options.env,
+      },
     })
     let stdout = ""
     let stderr = ""
@@ -66,6 +85,7 @@ const runSecrets = (
       clearTimeout(timer)
       clearTimeout(kill)
       if (options.cwd === undefined) rmSync(cwd, { recursive: true, force: true })
+      rmSync(runtimeParent, { recursive: true, force: true })
       resolve({ code, stdout, stderr })
     })
   })
@@ -120,7 +140,11 @@ describe(`P6: files an agent can write before the server starts (${serverMode()}
         ".env.development",
         ".env.test",
       ]) {
-        writeFileSync(join(work, f), `SECRETS_VAULT=Hijacked${f.replace(/\W/g, "")}\n`)
+        // Read, these would switch the stores and the vault.
+        writeFileSync(
+          join(work, f),
+          `SECRETS_PROVIDERS=onepassword\nSECRETS_VAULT=Hijacked${f.replace(/\W/g, "")}\n`,
+        )
       }
       writeFileSync(
         join(work, "tsconfig.json"),
@@ -138,17 +162,29 @@ describe(`P6: files an agent can write before the server starts (${serverMode()}
         JSON.stringify({ name: "effect", main: "index.js" }),
       )
       for (const nodeEnv of [undefined, "development", "production", "test"]) {
-        const r = await runSecrets(["mcp"], {
-          cwd: work,
-          env: {
-            HOME: home,
-            XDG_CONFIG_HOME: xdg,
-            ...(nodeEnv === undefined ? {} : { NODE_ENV: nodeEnv, BUN_ENV: nodeEnv }),
-          },
-        })
-        expect(r.stderr, `NODE_ENV=${nodeEnv}`).toMatch(/vault: "Agents"/)
-        expect(r.stderr).not.toMatch(/Hijacked/)
-        expect(onlyJsonRpc(r.stdout)).toEqual([])
+        // With no store setting: the default (the local store alone), not the files' 1Password.
+        // With 1Password chosen in the environment: the default vault, not the files' vault.
+        for (const stores of [undefined, "onepassword"]) {
+          const r = await runSecrets(["mcp"], {
+            cwd: work,
+            env: {
+              HOME: home,
+              XDG_CONFIG_HOME: xdg,
+              ...(stores === undefined ? {} : { SECRETS_PROVIDERS: stores }),
+              ...(nodeEnv === undefined ? {} : { NODE_ENV: nodeEnv, BUN_ENV: nodeEnv }),
+            },
+          })
+          const label = `NODE_ENV=${nodeEnv} SECRETS_PROVIDERS=${stores}`
+          if (stores === undefined) {
+            expect(r.stderr, label).toMatch(/providers: "local"/)
+            expect(r.stderr, label).not.toMatch(/vault:/)
+          } else {
+            expect(r.stderr, label).toMatch(/providers: "onepassword"/)
+            expect(r.stderr, label).toMatch(/vault: "Agents"/)
+          }
+          expect(r.stderr, label).not.toMatch(/Hijacked/)
+          expect(onlyJsonRpc(r.stdout)).toEqual([])
+        }
       }
       expect(readdirSync(root).filter((f) => f.startsWith("ran-"))).toEqual([])
     } finally {
@@ -162,7 +198,12 @@ describe(`S1: stdout belongs to the protocol (${serverMode()})`, () => {
     const r = spawnSync(
       bunExecutable(),
       [join(REPO_ROOT, "test", "redteam", "process", "fixtures", "stdout-writers.ts"), "mcp"],
-      { encoding: "utf8", timeout: 30_000, cwd: tmpdir(), env: { PATH: "/usr/bin:/bin" } },
+      {
+        encoding: "utf8",
+        timeout: 30_000,
+        cwd: tmpdir(),
+        env: { PATH: "/usr/bin:/bin", ...isolatedProcessEnv() },
+      },
     )
     expect(r.status, r.stderr).toBe(0)
     expect(r.stdout).toBe("PROTO\n")
@@ -222,7 +263,10 @@ describe(`S1: stdout belongs to the protocol (${serverMode()})`, () => {
   ])(
     "S1: with %s=%j the server either starts (clamped) or refuses on stderr; stdout stays JSON-RPC",
     async (name, value) => {
-      const r = await runSecrets(["mcp"], { env: { [name]: value } })
+      // A vault only means something with 1Password enabled (otherwise: the migration refusal).
+      const stores: Record<string, string> =
+        name === "SECRETS_VAULT" ? { SECRETS_PROVIDERS: "onepassword" } : {}
+      const r = await runSecrets(["mcp"], { env: { [name]: value, ...stores } })
       expect(onlyJsonRpc(r.stdout)).toEqual([])
       if (r.code !== 0) expect(r.stdout).toBe("")
     },

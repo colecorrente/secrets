@@ -22,7 +22,7 @@ import type { FieldName, SecretName, SecretRef } from "../../../src/domain/names
 import { LOCAL_EXPIRY_POLICY } from "../../../src/domain/storage.ts"
 import * as LocalStore from "../../../src/provider/local/LocalStore.ts"
 import { scanForLeaks } from "../leak-scanner.ts"
-import { REPO_ROOT, secretsCommand } from "./harness.ts"
+import { noTranspilerCacheEnv, REPO_ROOT, secretsCommand } from "./harness.ts"
 
 /** argv of `secrets` (no subcommand) in the current mode. */
 export const cliCommand = (): ReadonlyArray<string> => secretsCommand().slice(0, -1)
@@ -61,6 +61,7 @@ export const makeCliHome = (options: { readonly pathFirst?: string } = {}): CliH
       LANG: "C.UTF-8",
       TERM: "xterm",
       XDG_RUNTIME_DIR: runtimeDir,
+      ...noTranspilerCacheEnv(),
       ...extra,
     }),
     cleanup: () => rmSync(dir, { recursive: true, force: true }),

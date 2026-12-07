@@ -8,6 +8,7 @@ import {
   secretsCommand,
   serverMode,
   startServer,
+  isolatedProcessEnv,
 } from "../support/e2e/harness.ts"
 import { linkedItem, linkTag } from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall, type SeedItem, vaultOf } from "../support/fake-op/index.ts"
@@ -347,6 +348,7 @@ describe(`secrets mcp (${serverMode()})`, () => {
         env: {
           PATH: process.env.PATH ?? "",
           HOME: tmpdir(),
+          ...isolatedProcessEnv(),
           SECRETS_VAULT: "Agents",
           SECRETS_LINK_VAULTS: linkVaults,
           OP_SERVICE_ACCOUNT_TOKEN: token,
@@ -371,7 +373,7 @@ describe(`secrets mcp (${serverMode()})`, () => {
       input: "",
       timeout: 20_000,
       cwd: tmpdir(),
-      env: { PATH: process.env.PATH ?? "", HOME: tmpdir(), ...env },
+      env: { PATH: process.env.PATH ?? "", HOME: tmpdir(), ...isolatedProcessEnv(), ...env },
     })
   }
 

@@ -20,6 +20,7 @@ import {
   serverMode,
   startServer,
   waitFor,
+  isolatedProcessEnv,
 } from "../support/e2e/harness.ts"
 import { PROMPT_ALPHABET, parsePrompt } from "../support/e2e/prompt.ts"
 import { APPROVE, js, linkedItem, NODE, output, seedOf, touch } from "../support/e2e/run-helpers.ts"
@@ -292,6 +293,7 @@ describe(`run execution (${serverMode()})`, () => {
       env: {
         PATH: process.env.PATH ?? "",
         HOME: tmpdir(),
+        ...isolatedProcessEnv(),
         SECRETS_PASS_ENV: "AWS_PROFILE,OP_FORMAT",
         OP_SERVICE_ACCOUNT_TOKEN: token,
       },
