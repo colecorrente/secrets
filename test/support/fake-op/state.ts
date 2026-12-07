@@ -82,6 +82,12 @@ export interface FakeOpState {
   readonly signedIn: boolean
   readonly account: FakeAccount
   readonly vaults: ReadonlyArray<FakeVault>
+  /**
+   * The vaults (by name) the principal can reach; all when absent. Any other
+   * vault behaves as if it did not exist, like a service account scoped to
+   * some vaults.
+   */
+  readonly access?: ReadonlyArray<string>
 }
 
 /** 1Password item and vault IDs are 26 lowercase alphanumerics. */
@@ -166,6 +172,8 @@ export interface SeedItem {
 
 export interface SeedState {
   readonly signedIn?: boolean
+  /** See `FakeOpState.access`. */
+  readonly access?: ReadonlyArray<string>
   /** Vault name to items. Vaults are created even when empty. */
   readonly vaults: Readonly<Record<string, ReadonlyArray<SeedItem>>>
 }
@@ -225,4 +233,5 @@ export const buildState = (seed: SeedState): FakeOpState => ({
     name,
     items: items.map(buildItem),
   })),
+  ...(seed.access === undefined ? {} : { access: seed.access }),
 })

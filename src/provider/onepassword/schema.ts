@@ -31,6 +31,10 @@ export const OpFieldValue = Schema.Struct({
   type: Schema.String,
   label: Schema.optional(Schema.String),
   value: Schema.optional(Schema.String),
+  /** The field's section, when it has one: matched by a link with a section (L4). */
+  section: Schema.optional(
+    Schema.Struct({ id: Schema.String, label: Schema.optional(Schema.String) }),
+  ),
 })
 export type OpFieldValue = typeof OpFieldValue.Type
 

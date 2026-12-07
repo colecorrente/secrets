@@ -6,31 +6,49 @@
  * categories, fields and tags.
  *
  * P1: every `op item` call goes through `itemCommand`, which always appends
- * `--vault <configured vault>`. Nothing the agent sends can name a vault.
+ * `--vault` with a vault the server chose: the configured vault, or a link
+ * vault (`LinkVault`, which only the reference parser constructs, after the
+ * `SECRETS_LINK_VAULTS` allowlist check, L4). Nothing the agent sends can
+ * name a vault.
  * P3: positional arguments are item IDs from `op`'s own output (checked
  * against OP_ITEM_ID_PATTERN) or `-`, always after `--`. Agent-derived
- * strings (validated field names) only appear as flag values.
- * S8: `list` and `exists` run `op item list` only, which carries no fields.
- * `resolve` is the only call that reads a value: `op item get --fields`.
+ * strings (validated field names) and a link's field only appear as flag
+ * values; a link's item is matched against the listing, its section never
+ * reaches argv.
+ * S8: `list` and `exists` run `op item list` only, which carries no fields;
+ * links are read from its tags. Storing a link checks the target with
+ * `op item list` on the link vault. `resolve` is the only call that reads a
+ * value: `op item get --fields`, never `op read`.
  * S6: `put` sends values in a JSON template on stdin and discards stdout.
  */
 import { Effect, Layer, Redacted, Result, Schema } from "effect"
 import type { ChildProcessSpawner } from "effect/process"
 import {
   FieldNotFound,
+  LinkFailed,
+  type LinkFailureReason,
   ProviderUnavailable,
   SecretAlreadyExists,
   SecretAmbiguous,
+  SecretChanged,
   SecretNotFound,
 } from "../../domain/errors.ts"
+import { MAX_LINK_VAULTS } from "../../domain/limits.ts"
 import { byName, SecretMetadata } from "../../domain/metadata.ts"
-import { parseSecretName, type SecretName, type SecretRef } from "../../domain/names.ts"
 import {
+  type FieldName,
+  parseSecretName,
+  type SecretName,
+  type SecretRef,
+} from "../../domain/names.ts"
+import {
+  checkExpectation,
   checkName,
-  checkPutFields,
+  checkPutContent,
   checkRef,
   type PutField,
   type PutOptions,
+  type ResolveExpectation,
   type ResolvedField,
   SecretProvider,
 } from "../SecretProvider.ts"
@@ -38,12 +56,23 @@ import { OP_RESERVED_ENV } from "./env.ts"
 import {
   categoryForShape,
   fieldHints,
+  hasLinkTag,
   isSensitiveType,
   itemTemplate,
   labelsToTry,
+  linksFromTags,
   tagsFor,
 } from "./mapping.ts"
 import { makeOpCli, OpFailure } from "./OpCli.ts"
+import {
+  isLinkableVaultName,
+  type LinkVault,
+  type OpLinkPolicy,
+  opReferenceSyntax,
+  type ParsedOpReference,
+  parseOpReference,
+  VAULT_NAME_PATTERN,
+} from "./reference.ts"
 import {
   OP_ITEM_ID_PATTERN,
   OpFieldsOutput,
@@ -52,6 +81,8 @@ import {
   type OpItemSummary,
 } from "./schema.ts"
 
+export { VAULT_NAME_PATTERN } from "./reference.ts"
+
 export interface OnePasswordConfig {
   /** The only vault this provider touches (P1). */
   readonly vault: string
@@ -59,16 +90,20 @@ export interface OnePasswordConfig {
   readonly command?: string
   /** Per-call timeout in milliseconds (default `OP_CALL_TIMEOUT_MS`). */
   readonly timeout?: number
+  /**
+   * `SECRETS_LINK_VAULTS`: the vaults links may point into (L4). Default
+   * none, which turns linking off. Never the configured vault.
+   */
+  readonly linkVaults?: ReadonlyArray<string>
 }
 
 /** How long one `op` call may run before it is killed and fails with `timed-out`. */
 export const OP_CALL_TIMEOUT_MS = 30_000
 
-/**
- * Vault names come from the user's configuration, not the agent, but are
- * still checked: they end up in argv.
- */
-export const VAULT_NAME_PATTERN = /^[^\s\-/\\\p{Cc}][^/\\\p{Cc}]{0,99}$/u
+/** Where an `op item` call goes (P1): the configured vault, or an allowed link vault. */
+export type ItemVault = { readonly kind: "configured" } | LinkVault
+
+const CONFIGURED: ItemVault = { kind: "configured" }
 
 const unavailable = (failure: OpFailure): ProviderUnavailable => {
   switch (failure.kind) {
@@ -94,6 +129,17 @@ const unavailable = (failure: OpFailure): ProviderUnavailable => {
       })
   }
 }
+
+/**
+ * A failure of a call on a link's vault. Never the `SECRETS_VAULT` text: a
+ * vault that is missing or out of reach is `unreachable`.
+ */
+const linkUnavailable =
+  (secret: string, field: string) =>
+  (failure: OpFailure): ProviderUnavailable | LinkFailed =>
+    failure.kind === "not-installed" || failure.kind === "not-signed-in"
+      ? unavailable(failure)
+      : new LinkFailed({ secret, field, reason: "unreachable" })
 
 const unexpectedOutput = () =>
   new ProviderUnavailable({ reason: "failed", detail: "unexpected output from the 1Password CLI" })
@@ -121,16 +167,35 @@ export const make = (config: OnePasswordConfig) =>
         detail: "SECRETS_VAULT is not a valid vault name",
       })
     }
+    const linkVaults = config.linkVaults ?? []
+    if (
+      !Array.isArray(linkVaults) ||
+      linkVaults.length > MAX_LINK_VAULTS ||
+      new Set(linkVaults).size !== linkVaults.length ||
+      !linkVaults.every((v) => typeof v === "string" && isLinkableVaultName(v)) ||
+      linkVaults.some((v) => v.toLowerCase() === config.vault.toLowerCase())
+    ) {
+      return yield* new ProviderUnavailable({
+        reason: "vault-not-found",
+        detail: "SECRETS_LINK_VAULTS is not a valid list of link vaults",
+      })
+    }
+    const policy: OpLinkPolicy = { configuredVault: config.vault, linkVaults: [...linkVaults] }
+    const parseLink = (text: string) => parseOpReference(text, policy)
+    const references = opReferenceSyntax(policy)
+
     const op = yield* makeOpCli({
       command: config.command ?? "op",
       timeout: config.timeout ?? OP_CALL_TIMEOUT_MS,
     })
 
     /**
-     * P1/P3: the single place `op item` argv is built. `--vault` is always
-     * the configured vault; positionals (op item IDs or `-`) follow `--`.
+     * P1/P3: the single place `op item` argv is built. `--vault` is the
+     * configured vault or a `LinkVault` from the parser (L4); positionals
+     * (op item IDs or `-`) follow `--`.
      */
     const itemCommand = (
+      vault: ItemVault,
       subcommand: "list" | "get" | "create" | "edit",
       positionals: ReadonlyArray<string>,
       flags: ReadonlyArray<string>,
@@ -144,13 +209,25 @@ export const make = (config: OnePasswordConfig) =>
           return Effect.fail(new OpFailure("failed"))
         }
       }
-      const args = ["item", subcommand, "--vault", config.vault, ...flags]
+      const target = vaultName(vault)
+      if (target === undefined) return Effect.fail(new OpFailure("failed"))
+      // A link vault never writes (L1 stores in the configured vault only).
+      if (vault.kind !== "configured" && subcommand !== "list" && subcommand !== "get") {
+        return Effect.fail(new OpFailure("failed"))
+      }
+      const args = ["item", subcommand, "--vault", target, ...flags]
       return op.run(positionals.length === 0 ? args : [...args, "--", ...positionals], options)
+    }
+
+    /** The vault name for argv, re-checked against the policy (defence in depth). */
+    const vaultName = (vault: ItemVault): string | undefined => {
+      if (vault.kind === "configured") return config.vault
+      return policy.linkVaults.includes(vault.name) ? vault.name : undefined
     }
 
     /** S8: metadata only. Items are grouped by valid title; others are invisible. */
     const index = Effect.gen(function* () {
-      const out = yield* itemCommand("list", [], ["--format", "json"]).pipe(
+      const out = yield* itemCommand(CONFIGURED, "list", [], ["--format", "json"]).pipe(
         Effect.mapError(unavailable),
       )
       const items = yield* decodeJson(OpItemList, out)
@@ -187,7 +264,7 @@ export const make = (config: OnePasswordConfig) =>
         out.push(
           new SecretMetadata({
             name,
-            fields: fieldHints(item),
+            fields: fieldHints(item, parseLink),
             ...(item.updated_at === undefined ? {} : { updatedAt: item.updated_at }),
           }),
         )
@@ -204,9 +281,15 @@ export const make = (config: OnePasswordConfig) =>
      * The value-returning call (S8): one field of one item, by label. Returns
      * the non-empty matches; a missing label is an empty list.
      */
-    const readField = (secret: SecretName, id: string, label: string) =>
+    const readField = (
+      vault: ItemVault,
+      id: string,
+      label: string,
+      onError: (e: OpFailure) => ProviderUnavailable | SecretNotFound | LinkFailed,
+    ) =>
       Effect.gen(function* () {
         const out = yield* itemCommand(
+          vault,
           "get",
           [id],
           ["--format", "json", "--reveal", "--fields", `label=${label}`],
@@ -215,10 +298,7 @@ export const make = (config: OnePasswordConfig) =>
             (e) => e.kind === "field-not-found",
             () => Effect.succeed(""),
           ),
-          // Deleted between listing and reading.
-          Effect.mapError((e) =>
-            e.kind === "item-not-found" ? new SecretNotFound({ secret }) : unavailable(e),
-          ),
+          Effect.mapError(onError),
         )
         // Older `op` versions print nothing for a missing field.
         if (out.trim() === "") return []
@@ -229,11 +309,88 @@ export const make = (config: OnePasswordConfig) =>
         return fields.filter((f) => f.label === label && f.value !== undefined && f.value !== "")
       })
 
-    const resolve = Effect.fn("OnePassword.resolve")(function* (input: SecretRef) {
+    /** The one item of a link vault the reference names (by ID or exact title), metadata only. */
+    const findTarget = (
+      secret: SecretName,
+      field: FieldName,
+      link: ParsedOpReference,
+      configuredVaultId: string | undefined,
+    ) =>
+      Effect.gen(function* () {
+        const fail = (reason: LinkFailureReason) => new LinkFailed({ secret, field, reason })
+        const out = yield* itemCommand(link.vault, "list", [], ["--format", "json"]).pipe(
+          Effect.mapError(linkUnavailable(secret, field)),
+        )
+        const items = yield* decodeJson(OpItemList, out)
+        const inVault = items.filter(
+          (i) => i.vault.name === link.vault.name || i.vault.id === link.vault.name,
+        )
+        // The configured vault under another name or its ID (L4: no aliases).
+        if (
+          configuredVaultId !== undefined &&
+          inVault.some((i) => i.vault.id === configuredVaultId)
+        ) {
+          return yield* fail("not-allowed")
+        }
+        const matches = inVault.filter(
+          (i) => OP_ITEM_ID_PATTERN.test(i.id) && (i.id === link.item || i.title === link.item),
+        )
+        if (matches.length === 0) return yield* fail("item-not-found")
+        if (matches.length > 1) return yield* fail("item-ambiguous")
+        const target = matches[0] as OpItemSummary
+        // L4: one hop. A target that is itself a link is never followed.
+        if (hasLinkTag(target.tags)) return yield* fail("chain")
+        return target
+      })
+
+    /** L4/C2: read exactly one field of the one item a link names. Always sensitive (S5). */
+    const resolveLink = (ref: SecretRef, link: ParsedOpReference, configuredVaultId: string) =>
+      Effect.gen(function* () {
+        const fail = (reason: LinkFailureReason) =>
+          new LinkFailed({ secret: ref.name, field: ref.field, reason })
+        const target = yield* findTarget(ref.name, ref.field, link, configuredVaultId)
+        const fields = yield* readField(link.vault, target.id, link.field, (e) =>
+          e.kind === "item-not-found"
+            ? fail("item-not-found")
+            : linkUnavailable(ref.name, ref.field)(e),
+        )
+        const matches = fields.filter(
+          (f) =>
+            link.section === undefined ||
+            f.section?.label === link.section ||
+            f.section?.id === link.section,
+        )
+        if (matches.length === 0) return yield* fail("field-not-found")
+        if (matches.length > 1) return yield* fail("field-ambiguous")
+        const field = matches[0] as OpFieldValue
+        if (field.type === "OTP") return yield* fail("unsupported-field")
+        const resolved: ResolvedField = {
+          value: Redacted.make(field.value ?? "", { label: `${ref.name}.${ref.field}` }),
+          sensitive: true,
+        }
+        return resolved
+      })
+
+    const resolve = Effect.fn("OnePassword.resolve")(function* (
+      input: SecretRef,
+      inputExpect: ResolveExpectation,
+    ) {
       const ref = yield* checkRef(input)
+      const expect = yield* checkExpectation(inputExpect)
       const item = yield* findOne(ref.name)
+      const link = linksFromTags(item.tags, parseLink).get(ref.field)
+      if (link?._tag === "invalid") {
+        return yield* new LinkFailed({ secret: ref.name, field: ref.field, reason: link.reason })
+      }
+      // C4: the link state must be what the prompt showed; nothing is read otherwise.
+      const actual = link === undefined ? null : link.parsed.reference
+      if (actual !== expect.link) return yield* new SecretChanged({ secret: ref.name })
+      if (link !== undefined) return yield* resolveLink(ref, link.parsed, item.vault.id)
       for (const label of labelsToTry(ref.field, item.category)) {
-        const matches = yield* readField(ref.name, item.id, label)
+        const matches = yield* readField(CONFIGURED, item.id, label, (e) =>
+          // Deleted between listing and reading.
+          e.kind === "item-not-found" ? new SecretNotFound({ secret: ref.name }) : unavailable(e),
+        )
         if (matches.length > 1) return yield* new SecretAmbiguous({ secret: ref.name })
         const field = matches[0]
         if (field?.value !== undefined) {
@@ -253,26 +410,42 @@ export const make = (config: OnePasswordConfig) =>
       options: PutOptions,
     ) {
       const name = yield* checkName(input)
-      const fields = yield* checkPutFields(inputFields)
-      const existing = (yield* index).get(name) ?? []
+      const { fields, links } = yield* checkPutContent(inputFields, options.links ?? [], references)
+      const byTitle = yield* index
+      const existing = byTitle.get(name) ?? []
       if (existing.length > 1) return yield* new SecretAmbiguous({ secret: name })
       const current = existing[0]
+      if (current !== undefined && options.overwrite !== true) {
+        return yield* new SecretAlreadyExists({ secret: name })
+      }
+      // S8/L4: each link target is checked with metadata-only calls before anything is written.
+      for (const l of links) {
+        const parsed = parseLink(l.reference)
+        if (Result.isFailure(parsed)) {
+          return yield* new LinkFailed({ secret: name, field: l.name, reason: "not-allowed" })
+        }
+        const configuredVaultId = [...byTitle.values()][0]?.[0]?.vault.id
+        yield* findTarget(name, l.name, parsed.success, configuredVaultId)
+      }
       if (current === undefined) {
         const category = categoryForShape(fields)
-        yield* itemCommand("create", ["-"], [`--tags=${tagsFor(fields)}`], {
+        yield* itemCommand(CONFIGURED, "create", ["-"], [`--tags=${tagsFor(fields, links)}`], {
           stdin: itemTemplate(name, category, fields),
           discardStdout: true,
         }).pipe(Effect.mapError(unavailable))
         return
       }
-      if (options.overwrite !== true) return yield* new SecretAlreadyExists({ secret: name })
       // I6: an approved overwrite edits the item in place, so 1Password
-      // keeps the previous version in its item history.
+      // keeps the previous version in its item history. Old hint and link
+      // tags are replaced (no stale link survives).
       const category = current.category ?? categoryForShape(fields)
-      yield* itemCommand("edit", [current.id], [`--tags=${tagsFor(fields, current.tags)}`], {
-        stdin: itemTemplate(name, category, fields),
-        discardStdout: true,
-      }).pipe(Effect.mapError(unavailable))
+      yield* itemCommand(
+        CONFIGURED,
+        "edit",
+        [current.id],
+        [`--tags=${tagsFor(fields, links, current.tags)}`],
+        { stdin: itemTemplate(name, category, fields), discardStdout: true },
+      ).pipe(Effect.mapError(unavailable))
     })
 
     return SecretProvider.of({
@@ -280,6 +453,7 @@ export const make = (config: OnePasswordConfig) =>
       exists,
       resolve,
       put,
+      references,
       childEnvDenylist: OP_RESERVED_ENV,
     })
   })

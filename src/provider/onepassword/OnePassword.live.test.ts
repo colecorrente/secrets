@@ -7,6 +7,11 @@
  * the vault. `SECRETS_LIVE_OP_COMMAND` overrides the executable (default `op`
  * on PATH). Use a dedicated, otherwise empty test vault.
  *
+ * Links (L1-L4): with `SECRETS_LIVE_LINK_VAULT=<second vault>` (also
+ * dedicated, writable, and a name a reference can hold), the contract's link
+ * tests run too: their targets are created in that vault under the same
+ * prefix and removed the same way. Without it they are skipped.
+ *
  * Safety: every item this suite creates is titled `secretsLive-<random>-...`
  * (a fresh random prefix per run). Cleanup lists the vault (metadata only)
  * and deletes only items whose title starts with that prefix, after each
@@ -32,9 +37,10 @@ import {
   setupFakeOp,
   setupOpRecorder,
 } from "../../../test/support/fake-op/index.ts"
-import { fieldName, providerContract } from "../../../test/support/provider-contract.ts"
+import { fieldName, providerContract, secretName } from "../../../test/support/provider-contract.ts"
 import { SecretProvider } from "../SecretProvider.ts"
 import * as OnePassword from "./OnePassword.ts"
+import { isLinkableVaultName } from "./reference.ts"
 
 const PREFIX_PATTERN = /^secretsLive-[a-z0-9]{8}-$/
 
@@ -83,6 +89,8 @@ interface LiveTargetOptions {
   /** The `op` to run (real, or the fake for the wiring check). */
   readonly op: string
   readonly vault: string
+  /** A second vault for link targets; absent: the link tests are skipped. */
+  readonly linkVault?: string
   readonly skip: boolean
   readonly timeout: number
   /** Runs after the tests, before the final sweep. */
@@ -104,6 +112,7 @@ const liveContract = (options: LiveTargetOptions) => {
       if (options.skip) return
       options.beforeSweep?.()
       deletePrefixed(options.op, options.vault, prefix)
+      if (options.linkVault !== undefined) deletePrefixed(options.op, options.linkVault, prefix)
     } finally {
       recorder?.cleanup()
       options.afterSweep?.()
@@ -115,18 +124,50 @@ const liveContract = (options: LiveTargetOptions) => {
     prefix,
     skip: options.skip,
     timeout: options.timeout,
-    setup: (seed) => {
+    ...(options.linkVault === undefined
+      ? {}
+      : {
+          links: {
+            reference: (key: string) => `op://${options.linkVault}/${prefix}${key}/token`,
+            notAllowed: "op://secretsLiveNotAllowed/item/token",
+          },
+        }),
+    setup: (seed, setupOptions) => {
       const rec = getRecorder()
+      const linkVault = options.linkVault
+      const targets = setupOptions?.linkTargets
       const provider = Effect.gen(function* () {
         // Each test starts from no prefixed items and leaves none behind.
-        yield* Effect.acquireRelease(
-          Effect.sync(() => deletePrefixed(options.op, options.vault, prefix)),
-          () => Effect.sync(() => deletePrefixed(options.op, options.vault, prefix)),
-        )
+        const sweep = () => {
+          deletePrefixed(options.op, options.vault, prefix)
+          if (linkVault !== undefined) deletePrefixed(options.op, linkVault, prefix)
+        }
+        yield* Effect.acquireRelease(Effect.sync(sweep), () => Effect.sync(sweep))
+        if (targets !== undefined && linkVault !== undefined) {
+          const targetVault = yield* OnePassword.make({
+            vault: linkVault,
+            command: rec.opPath,
+            timeout: 60_000,
+          })
+          for (const t of targets) {
+            yield* targetVault.put(
+              secretName(`${prefix}${t.key}`),
+              [
+                {
+                  name: fieldName("token"),
+                  sensitive: t.sensitive,
+                  value: Redacted.make(t.value),
+                },
+              ],
+              { overwrite: false },
+            )
+          }
+        }
         const service = yield* OnePassword.make({
           vault: options.vault,
           command: rec.opPath,
           timeout: 60_000,
+          linkVaults: targets !== undefined && linkVault !== undefined ? [linkVault] : [],
         })
         for (const s of seed) {
           yield* service.put(
@@ -159,12 +200,23 @@ const LIVE_VAULT = process.env.SECRETS_LIVE_VAULT ?? ""
 if (LIVE && LIVE_VAULT === "") {
   throw new Error("SECRETS_LIVE_OP=1 needs SECRETS_LIVE_VAULT (use a dedicated test vault)")
 }
+const LIVE_LINK_VAULT = process.env.SECRETS_LIVE_LINK_VAULT
+if (
+  LIVE &&
+  LIVE_LINK_VAULT !== undefined &&
+  (!isLinkableVaultName(LIVE_LINK_VAULT) || LIVE_LINK_VAULT === LIVE_VAULT)
+) {
+  throw new Error(
+    "SECRETS_LIVE_LINK_VAULT must be a second dedicated vault whose name a reference can hold",
+  )
+}
 
 describe.skipIf(!LIVE)("live op", () => {
   liveContract({
     name: `OnePassword (live op, vault ${LIVE_VAULT || "<unset>"})`,
     op: process.env.SECRETS_LIVE_OP_COMMAND ?? "op",
     vault: LIVE_VAULT,
+    ...(LIVE_LINK_VAULT === undefined ? {} : { linkVault: LIVE_LINK_VAULT }),
     skip: !LIVE,
     timeout: 120_000,
   })
@@ -183,12 +235,14 @@ describe("live wiring (fake op)", () => {
         // Shares the contract's base name but not the run prefix.
         { title: "GITHUB_TOKEN", fields: { value: untouched } },
       ],
+      SharedLinks: [{ title: "npm", fields: { token: untouched } }],
     },
   })
   const { prefix } = liveContract({
     name: "OnePassword (live wiring, fake op)",
     op: fake.opPath,
     vault: "Shared",
+    linkVault: "SharedLinks",
     skip: false,
     timeout: 60_000,
     // The per-test finalizers alone must have removed every prefixed item,
@@ -199,6 +253,7 @@ describe("live wiring (fake op)", () => {
       expect(items.map((i) => [i.title, i.version])).toEqual([
         ["BYSTANDER", 1],
         ["GITHUB_TOKEN", 1],
+        ["npm", 1],
       ])
     },
     afterSweep: () => fake.cleanup(),
@@ -215,7 +270,7 @@ describe("live wiring (fake op)", () => {
     expect(run(["item", "create", "--vault", "Shared", "--", "-"], template)).toBe(0)
     expect(deletePrefixed(fake.opPath, "Shared", prefix)).toBe(1)
     const titles = fake.state().vaults.flatMap((v) => v.items.map((i) => i.title))
-    expect(titles).toEqual(["BYSTANDER", "GITHUB_TOKEN"])
+    expect(titles).toEqual(["BYSTANDER", "GITHUB_TOKEN", "npm"])
     expect(() => deletePrefixed(fake.opPath, "Shared", "secrets")).toThrow(/unexpected prefix/)
   })
 })

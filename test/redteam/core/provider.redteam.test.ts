@@ -4,6 +4,9 @@
  * `op` in test/support is cooperative; here each test writes a tiny `op` that
  * prints whatever a compromised vault, a buggy `op` release or a malicious
  * executable earlier on PATH could print.
+ *
+ * The last section (links: L3, L4) was written by the author of the link
+ * code, not by an independent reviewer; it still needs one.
  */
 import {
   chmodSync,
@@ -25,6 +28,7 @@ import {
   type SecretName,
   type SecretRef,
 } from "../../../src/domain/names.ts"
+import type { LinkReference } from "../../../src/domain/reference.ts"
 import * as OnePassword from "../../../src/provider/onepassword/OnePassword.ts"
 import type { SecretProvider } from "../../../src/provider/SecretProvider.ts"
 import { makeCanary } from "../../support/canary.ts"
@@ -33,6 +37,9 @@ import { scanForLeaks } from "../../support/leak-scanner.ts"
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "secrets-redteam-op-")))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
 let n = 0
+
+/** C4: what the prompt showed for a field that is not a link. */
+const NO_LINK = { link: null }
 
 const ID = "abcdefghijklmnopqrstuvwxyz"
 const ID2 = "zyxwvutsrqponmlkjihgfedcba"
@@ -144,7 +151,9 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
             summary("G\u{399}THUB", ID), // Greek capital iota
           ]),
         })
-        const r = yield* Effect.result(withProvider(op.path, (p) => p.resolve(ref("GITHUB"))))
+        const r = yield* Effect.result(
+          withProvider(op.path, (p) => p.resolve(ref("GITHUB"), NO_LINK)),
+        )
         expect(Result.isFailure(r) && r.failure._tag).toBe("SecretNotFound")
         for (const argv of op.calls()) {
           expect(argv.slice(0, 2)).toEqual(["item", "list"])
@@ -159,7 +168,7 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
     () =>
       Effect.gen(function* () {
         const op = hostileOp({ list: json([summary("DUP"), summary("DUP", ID2)]) })
-        const r = yield* Effect.result(withProvider(op.path, (p) => p.resolve(ref("DUP"))))
+        const r = yield* Effect.result(withProvider(op.path, (p) => p.resolve(ref("DUP"), NO_LINK)))
         expect(Result.isFailure(r) && r.failure._tag).toBe("SecretAmbiguous")
         const w = yield* Effect.result(
           withProvider(op.path, (p) =>
@@ -189,7 +198,9 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
           `printf '[ERROR] ${v} isn'"'"'t a field' >&2; exit 1`,
         ]) {
           const op = hostileOp({ list: json([summary("TOKEN")]), get })
-          const r = yield* Effect.result(withProvider(op.path, (p) => p.resolve(ref("TOKEN"))))
+          const r = yield* Effect.result(
+            withProvider(op.path, (p) => p.resolve(ref("TOKEN"), NO_LINK)),
+          )
           expect(Result.isFailure(r)).toBe(true)
           if (Result.isFailure(r)) {
             const e = r.failure as unknown as Record<string, unknown>
@@ -210,7 +221,7 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
             list: json([summary("TOKEN")]),
             get: json({ id: "x", type, label: "value", value: v }),
           })
-          const r = yield* withProvider(op.path, (p) => p.resolve(ref("TOKEN")))
+          const r = yield* withProvider(op.path, (p) => p.resolve(ref("TOKEN"), NO_LINK))
           expect(r.sensitive, type).toBe(true)
           expect(Redacted.value(r.value)).toBe(v)
         }
@@ -229,7 +240,7 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
             { id: "b", type: "CONCEALED", label: "password", value: v },
           ]),
         })
-        const r = yield* withProvider(op.path, (p) => p.resolve(ref("TOKEN.password")))
+        const r = yield* withProvider(op.path, (p) => p.resolve(ref("TOKEN.password"), NO_LINK))
         expect(Redacted.value(r.value)).toBe(v)
       }),
   )
@@ -249,5 +260,175 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
         expect(scanForLeaks(JSON.stringify(listed), [v])).toEqual([])
         expect(op.calls().every((a) => a[0] === "item" && a[1] === "list")).toBe(true)
       }),
+  )
+})
+
+// ---------------------------------------------------------------------------
+// L3 L4 P3 P5 S5 S6: links against a hostile `op`
+// ---------------------------------------------------------------------------
+
+describe("L3 L4 P3 P5 S5 S6: links against a hostile `op`", () => {
+  const hex = (text: string) => Buffer.from(text, "utf8").toString("hex")
+  const linkTag = (field: string, reference: string) => `secrets/link/${field}/${hex(reference)}`
+  const GOOD = "op://Linked/one/token"
+  const expectGood = { link: GOOD as LinkReference }
+  /** A listing per vault: `$4` is the value of `--vault`. */
+  const byVault = (agents: unknown, linked: unknown) =>
+    `case "$4" in Agents) ${json(agents)} ;; Linked) ${json(linked)} ;; *) exit 1 ;; esac`
+  const linkedSummary = (title: string, id = ID2, extra: object = {}) =>
+    summary(title, id, "Linked", { vault: { id: "v2", name: "Linked" }, ...extra })
+  const withLinks = <A, E>(
+    opPath: string,
+    f: (p: SecretProvider["Service"]) => Effect.Effect<A, E>,
+  ) =>
+    Effect.gen(function* () {
+      const p = yield* OnePassword.make({
+        vault: "Agents",
+        command: opPath,
+        timeout: 10_000,
+        linkVaults: ["Linked"],
+      })
+      return yield* f(p)
+    }).pipe(Effect.provide(NodeServices.layer))
+  const failure = (r: Result.Result<unknown, { readonly _tag: string }>) =>
+    Result.isFailure(r)
+      ? r.failure._tag === "LinkFailed"
+        ? (r.failure as unknown as { reason: string }).reason
+        : r.failure._tag
+      : "succeeded"
+
+  it.live(
+    "L3: hostile link tags (huge, control characters, non-canonical, other vaults) are listed invalid and never followed",
+    () =>
+      Effect.gen(function* () {
+        const tags = [
+          `secrets/link/huge/${"61".repeat(50_000)}`,
+          linkTag("nul", "op://Linked/one/tok\u0000en"),
+          linkTag("bidi", "op://Linked/one/\u202Etoken"),
+          linkTag("lower", "op://linked/one/token"),
+          linkTag("private", "op://Private/one/token"),
+          linkTag("self", "op://Agents/one/token"),
+          linkTag("flag", "op://Linked/one/--reveal"),
+          linkTag("otp", "op://Linked/one/token?attribute=otp"),
+          `secrets/link/upper/${hex(GOOD).toUpperCase()}`,
+          `secrets/link/sep/${hex(GOOD)},secrets/link/sep/00`,
+        ]
+        const op = hostileOp({
+          list: byVault([summary("TOKEN", ID, "Agents", { tags })], [linkedSummary("one")]),
+          get: json({ id: "x", type: "CONCEALED", label: "token", value: makeCanary() }),
+        })
+        const listed = yield* withLinks(op.path, (p) => p.list)
+        const fields = listed[0]?.fields ?? []
+        expect(fields.map((f) => f.name)).toEqual([
+          "bidi",
+          "flag",
+          "huge",
+          "lower",
+          "nul",
+          "otp",
+          "private",
+          "self",
+          "sep",
+          "upper",
+        ])
+        for (const f of fields) expect([f.name, f.link]).toEqual([f.name, { invalid: true }])
+        for (const f of fields) {
+          const r = yield* Effect.result(
+            withLinks(op.path, (p) => p.resolve(ref(`TOKEN.${f.name}`), expectGood)),
+          )
+          expect(["invalid", "not-allowed"]).toContain(failure(r))
+        }
+        expect(op.calls().every((a) => a[1] === "list" && a[3] === "Agents")).toBe(true)
+      }),
+  )
+
+  it.live(
+    "P3 L4: a hostile link-vault listing cannot put a flag, another vault's item or the configured vault in argv",
+    () =>
+      Effect.gen(function* () {
+        const agents = [summary("TOKEN", ID, "Agents", { tags: [linkTag("value", GOOD)] })]
+        for (const [linked, expected] of [
+          [[linkedSummary("one", "--vault=Private"), linkedSummary("one", "-")], "item-not-found"],
+          [
+            [summary("one", ID2, "Private", { vault: { id: "v3", name: "Private" } })],
+            "item-not-found",
+          ],
+          [
+            [linkedSummary("one "), linkedSummary("One"), linkedSummary("on\u0435")],
+            "item-not-found",
+          ],
+          [[linkedSummary("one"), linkedSummary("one", "a".repeat(26))], "item-ambiguous"],
+          // The configured vault answering under the link vault's name.
+          [[summary("one", ID2, "Linked", { vault: { id: "v1", name: "Linked" } })], "not-allowed"],
+          [[linkedSummary("one", ID2, { tags: [linkTag("x", GOOD)] })], "chain"],
+        ] as const) {
+          const op = hostileOp({
+            list: byVault(agents, linked),
+            get: json({ id: "x", type: "CONCEALED", label: "token", value: makeCanary() }),
+          })
+          const r = yield* Effect.result(
+            withLinks(op.path, (p) => p.resolve(ref("TOKEN"), expectGood)),
+          )
+          expect(failure(r)).toBe(expected)
+          for (const argv of op.calls()) {
+            expect(argv[1]).toBe("list")
+            expect(["Agents", "Linked"]).toContain(argv[3])
+          }
+        }
+      }),
+  )
+
+  it.live(
+    "S5 P5 L4: whatever a hostile `op item get` reports, a linked field is sensitive, and OTP, several or relabelled fields are refused",
+    () =>
+      Effect.gen(function* () {
+        const v = makeCanary("linked")
+        const agents = [summary("TOKEN", ID, "Agents", { tags: [linkTag("value", GOOD)] })]
+        const field = (extra: object) => ({
+          id: "x",
+          type: "STRING",
+          label: "token",
+          value: v,
+          ...extra,
+        })
+        for (const [get, expected] of [
+          [json(field({})), "succeeded"],
+          [json(field({ type: "EMAIL" })), "succeeded"],
+          [json(field({ type: "OTP" })), "unsupported-field"],
+          [json([field({}), field({ id: "y" })]), "field-ambiguous"],
+          [json(field({ label: "Token" })), "field-not-found"],
+          [json(field({ value: "" })), "field-not-found"],
+          [`printf '[ERROR] ${v} isn'"'"'t a vault in this account' >&2; exit 1`, "unreachable"],
+        ] as const) {
+          const op = hostileOp({ list: byVault(agents, [linkedSummary("one")]), get })
+          const r = yield* Effect.result(
+            withLinks(op.path, (p) => p.resolve(ref("TOKEN"), expectGood)),
+          )
+          expect(failure(r), get).toBe(expected)
+          if (Result.isSuccess(r)) {
+            expect(r.success.sensitive).toBe(true)
+            expect(Redacted.value(r.success.value)).toBe(v)
+          } else {
+            const text = `${String(r.failure.message)} ${JSON.stringify(r.failure)}`
+            expect(scanForLeaks(text, [v])).toEqual([])
+            expect(text).not.toContain("op://")
+          }
+          expect(op.calls().filter((a) => a[1] === "get").length).toBeLessThanOrEqual(1)
+        }
+      }),
+  )
+
+  it.live("S6 L4: a failing link-vault listing that quotes a value surfaces fixed text only", () =>
+    Effect.gen(function* () {
+      const v = makeCanary("stderr")
+      const op = hostileOp({
+        list: `if [ "$4" = Agents ]; then ${json([summary("TOKEN", ID, "Agents", { tags: [linkTag("value", GOOD)] })])}; else printf '%s' '${v}' >&2; exit 1; fi`,
+      })
+      const r = yield* Effect.result(withLinks(op.path, (p) => p.resolve(ref("TOKEN"), expectGood)))
+      expect(failure(r)).toBe("unreachable")
+      if (Result.isFailure(r)) {
+        expect(scanForLeaks(`${r.failure.message} ${JSON.stringify(r.failure)}`, [v])).toEqual([])
+      }
+    }),
   )
 })

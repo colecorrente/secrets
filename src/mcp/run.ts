@@ -236,7 +236,7 @@ export const makeRunHandler = (config: RunToolConfig) =>
         for (const b of bindings) {
           if (resolved.has(b.label)) continue
           const field = yield* provider
-            .resolve(b.ref)
+            .resolve(b.ref, { link: null })
             .pipe(Effect.mapError((e) => toToolError(e, NOTHING_RUN)))
           const value: unknown = Redacted.isRedacted(field.value)
             ? Redacted.value(field.value)

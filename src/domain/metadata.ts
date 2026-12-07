@@ -1,5 +1,18 @@
 import { Schema } from "effect"
 import { FieldName, SecretName } from "./names.ts"
+import { LinkReference } from "./reference.ts"
+
+/**
+ * What a linked field reads (L1-L4), as listing found it: the reference, or
+ * `invalid` when the stored link could not be read back (L3) or is not
+ * allowed (L4). An invalid link refuses every run that binds it. Never
+ * returned to the agent (S7): `secrets_list` says only that a field is a link.
+ */
+export const FieldLink = Schema.Union([
+  Schema.Struct({ reference: LinkReference }),
+  Schema.Struct({ invalid: Schema.Literal(true) }),
+])
+export type FieldLink = typeof FieldLink.Type
 
 /**
  * A field as listing describes it: its name and whether it is sensitive (S5).
@@ -9,6 +22,8 @@ import { FieldName, SecretName } from "./names.ts"
 export class FieldMetadata extends Schema.Class<FieldMetadata>("secrets/domain/FieldMetadata")({
   name: FieldName,
   sensitive: Schema.Boolean,
+  /** Present when the field is a link (L4); then `sensitive` is true (S5). */
+  link: Schema.optional(FieldLink),
 }) {}
 
 /**

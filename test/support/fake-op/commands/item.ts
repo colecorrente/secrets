@@ -20,13 +20,21 @@ import {
   withBuiltIns,
 } from "../state.ts"
 
-/** The vaults a command may see: one if `--vault` was given, all otherwise. */
+/**
+ * The vaults a command may see: one if `--vault` was given, all reachable
+ * ones otherwise. A vault outside `state.access` is reported exactly like a
+ * missing one.
+ */
 export const selectVaults = (
   state: FakeOpState,
   vault: string | undefined,
 ): ReadonlyArray<FakeVault> => {
-  if (vault === undefined) return state.vaults
-  const found = state.vaults.find((v) => v.id === vault || v.name === vault)
+  const reachable =
+    state.access === undefined
+      ? state.vaults
+      : state.vaults.filter((v) => state.access?.includes(v.name) === true)
+  if (vault === undefined) return reachable
+  const found = reachable.find((v) => v.id === vault || v.name === vault)
   if (found === undefined) {
     throw new OpError(
       `"${vault}" isn't a vault in this account. Specify the vault with its UUID or name.`,

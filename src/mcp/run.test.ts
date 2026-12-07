@@ -56,10 +56,10 @@ const setup = (
           rec.events.push("list")
           return inner.list
         }),
-        resolve: (ref) =>
+        resolve: (ref, expectation) =>
           Effect.suspend(() => {
             rec.events.push(`resolve ${ref.name}.${ref.field}`)
-            return inner.resolve(ref)
+            return inner.resolve(ref, expectation)
           }),
       })
     }),

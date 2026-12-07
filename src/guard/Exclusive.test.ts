@@ -1,8 +1,15 @@
-import { Effect, Exit } from "effect"
+import { Effect, Exit, Layer, Redacted } from "effect"
 import { describe, expect, it } from "vitest"
+import { makeCanary } from "../../test/support/canary.ts"
+import type { SecretName } from "../domain/names.ts"
+import { SecretRef } from "../domain/names.ts"
+import type { LinkReference } from "../domain/reference.ts"
 import type { ClearResult } from "../process/reaper.ts"
 import type { TryLock, UserLock } from "../process/userLock.ts"
-import { makeGuard } from "./Exclusive.ts"
+import * as InMemory from "../provider/InMemory.ts"
+import { SecretProvider } from "../provider/SecretProvider.ts"
+import { Runner } from "../runner/Runner.ts"
+import { layer as guardLayer, makeGuard } from "./Exclusive.ts"
 
 class Refused {
   readonly kind: "busy" | "stuck"
@@ -178,6 +185,36 @@ describe("provider/run guard (X6, X5)", () => {
     await run(guard(Effect.fail("boom"), (k) => new Refused(k)))
     expect(sweeps).toBe(2)
     await run(guard(Effect.never, (k) => new Refused(k)).pipe(Effect.timeout("50 millis")))
+    expect(sweeps).toBe(4)
+  })
+
+  it("C4 L4: the guarded provider passes resolve's expectation and the reference syntax through unchanged", async () => {
+    const value = makeCanary("guarded")
+    let sweeps = 0
+    const runner = Layer.succeed(Runner, Runner.of({ run: () => Effect.die("not used") }))
+    const provider = InMemory.layer(
+      [{ name: "LINKED" as SecretName, fields: {}, links: { value: "mem://npm" } }],
+      { linkTargets: { npm: value } },
+    )
+    const guarded = guardLayer({
+      lock: undefined,
+      clear: async () => {
+        sweeps++
+        return { ok: true, killed: 0 }
+      },
+      lockWaitMs: 1000,
+    }).pipe(Layer.provide(Layer.merge(provider, runner)))
+    const ref = new SecretRef({ name: "LINKED" as SecretName, field: "value" as never })
+    const program = Effect.gen(function* () {
+      const p = yield* SecretProvider
+      expect(p.references).toBe(InMemory.memReferenceSyntax)
+      const linked = yield* p.resolve(ref, { link: "mem://npm" as LinkReference })
+      expect([Redacted.value(linked.value), linked.sensitive]).toEqual([value, true])
+      const changed = yield* Effect.flip(p.resolve(ref, { link: null }))
+      expect(changed._tag).toBe("SecretChanged")
+    }).pipe(Effect.provide(guarded))
+    await Effect.runPromise(program)
+    // Each resolve went through the guard (a sweep before and after).
     expect(sweeps).toBe(4)
   })
 })
