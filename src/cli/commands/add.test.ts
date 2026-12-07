@@ -1,14 +1,32 @@
 import { NodeServices } from "@effect/platform-node"
 import { describe, expect, it } from "@effect/vitest"
-import { type Cause, Effect, Exit, Layer, Option, Queue, Redacted, Result, Terminal } from "effect"
+import {
+  type Cause,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Queue,
+  Redacted,
+  Result,
+  Terminal,
+} from "effect"
 import { Prompt } from "effect/cli"
 import { makeCanary } from "../../../test/support/canary.ts"
 import { secretName } from "../../../test/support/provider-contract.ts"
 import { LOCAL_EXPIRY_POLICY } from "../../domain/storage.ts"
 import * as InMemory from "../../provider/InMemory.ts"
 import * as Registry from "../../provider/Registry.ts"
-import { addSecret, CANCELLED_TEXT, parseAddArgs } from "./add.ts"
-import { CONTROL_TEXT, hiddenValue } from "./hiddenPrompt.ts"
+import { addSecret, CANCELLED_TEXT, MORE_THAN_ONE_LINE_TEXT, parseAddArgs } from "./add.ts"
+import {
+  afterLineBreak,
+  CONTROL_TEXT,
+  type HiddenAnswer,
+  hiddenValue,
+  LineBreakWindow,
+  readHidden,
+} from "./hiddenPrompt.ts"
 import { removeSecret } from "./remove.ts"
 import { CommandFailed, CommandIo, NOT_INTERACTIVE_TEXT, requireTerminal } from "./shared.ts"
 import { valueProblem } from "./text.ts"
@@ -25,6 +43,7 @@ const key = (name: string, input?: string, ctrl = false): Key => ({
 })
 const typed = (text: string): Array<Key> => Array.from(text, (c) => key(c.toLowerCase(), c))
 const ENTER = key("return", "\r")
+const LF = key("enter", "\n")
 const BACKSPACE = key("backspace", "\x7f")
 const CTRL_U = key("u", "\x15", true)
 const CTRL_C = key("c", "\x03", true)
@@ -68,6 +87,7 @@ const recordingIo = (onDiscard: () => void = () => {}) => {
         err: (line) => Effect.sync(() => void err.push(line)),
         interactive: () => true,
         discardTypeAhead: () => Effect.sync(onDiscard),
+        holdQuietTerminal: () => Effect.void,
       }),
     ),
   }
@@ -77,6 +97,8 @@ const withTerminal =
   (term: ReturnType<typeof scriptedTerminal>, io = recordingIo()) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
+      // Keys scripted for one prompt arrive together: no need to wait for more.
+      Effect.provideService(LineBreakWindow, Duration.zero),
       Effect.provide(Layer.mergeAll(term.layer, io.layer)),
       Effect.provide(NodeServices.layer),
     )
@@ -91,6 +113,10 @@ const registryWith = (
     const o = yield* InMemory.make(onepassword)
     return yield* Registry.make([l, o], { defaultProvider: "local", reservedEnv: [] })
   })
+
+/** The value a hidden prompt returned, if it returned one. */
+const valueOf = (exit: Exit.Exit<HiddenAnswer, unknown>) =>
+  Exit.isSuccess(exit) && exit.value._tag === "Value" ? Redacted.value(exit.value.value) : undefined
 
 const failureOf = <A>(exit: Exit.Exit<A, unknown>) =>
   Exit.isFailure(exit)
@@ -197,6 +223,7 @@ describe("secrets add: arguments", () => {
             err: () => Effect.void,
             interactive: () => false,
             discardTypeAhead: () => Effect.void,
+            holdQuietTerminal: () => Effect.void,
           }),
         ),
       ),
@@ -205,11 +232,22 @@ describe("secrets add: arguments", () => {
 })
 
 describe("secrets add: the hidden prompt", () => {
+  /**
+   * The prompt alone, as if every Enter were typed on its own (nothing
+   * follows it): how it edits, refuses and writes.
+   */
   const ask = (keys: Array<ReadonlyArray<Key>>, check = (v: string) => valueProblem(v, true)) => {
     const term = scriptedTerminal(keys)
     return Effect.gen(function* () {
       const exit = yield* Effect.exit(
-        Prompt.run(hiddenValue({ message: "Value for NPM", label: "NPM", check })),
+        Prompt.run(
+          hiddenValue({
+            message: "Value for NPM",
+            label: "NPM",
+            check,
+            afterEnter: Effect.succeed("nothing"),
+          }),
+        ),
       )
       return { exit, display: term.display.join("") }
     }).pipe(withTerminal(term))
@@ -226,10 +264,12 @@ describe("secrets add: the hidden prompt", () => {
         expect(a.display).toBe(b.display)
         expect(a.display).not.toContain(short)
         expect(b.display).not.toContain(long)
-        expect(Exit.isSuccess(a.exit) && Redacted.value(a.exit.value)).toBe(short)
-        expect(Exit.isSuccess(b.exit) && Redacted.value(b.exit.value)).toBe(long)
+        expect(valueOf(a.exit)).toBe(short)
+        expect(valueOf(b.exit)).toBe(long)
         // A Redacted with the secret's label: printing it shows no value.
-        expect(Exit.isSuccess(a.exit) && String(a.exit.value)).toBe("<redacted:NPM>")
+        expect(
+          Exit.isSuccess(a.exit) && a.exit.value._tag === "Value" && String(a.exit.value.value),
+        ).toBe("<redacted:NPM>")
       }),
   )
 
@@ -249,7 +289,7 @@ describe("secrets add: the hidden prompt", () => {
             ENTER,
           ],
         ])
-        expect(Exit.isSuccess(r.exit) && Redacted.value(r.exit.value)).toBe(value)
+        expect(valueOf(r.exit)).toBe(value)
         expect(r.display).toContain("at least 8 characters")
         expect(r.display).not.toContain(value)
         expect(r.display).not.toContain("short")
@@ -274,7 +314,7 @@ describe("secrets add: the hidden prompt", () => {
           ],
         ])
         expect(r.display.split(CONTROL_TEXT)).toHaveLength(3)
-        expect(Exit.isSuccess(r.exit) && Redacted.value(r.exit.value)).toBe(value)
+        expect(valueOf(r.exit)).toBe(value)
       }),
   )
 
@@ -313,7 +353,7 @@ describe("secrets add: the hidden prompt", () => {
           [...hostile.flatMap((keys) => [...keys, ENTER]), ...typed(value), ENTER],
         ])
         expect(r.display.split(CONTROL_TEXT)).toHaveLength(hostile.length + 1)
-        expect(Exit.isSuccess(r.exit) && Redacted.value(r.exit.value)).toBe(value)
+        expect(valueOf(r.exit)).toBe(value)
         expect(r.display).not.toContain(value)
       }),
   )
@@ -326,7 +366,7 @@ describe("secrets add: the hidden prompt", () => {
         const r = yield* ask([
           [...typed("abc"), key("g", "\x07", true), CTRL_U, ...typed(value), ENTER],
         ])
-        expect(Exit.isSuccess(r.exit) && Redacted.value(r.exit.value)).toBe(value)
+        expect(valueOf(r.exit)).toBe(value)
         expect(r.display).not.toContain(CONTROL_TEXT)
       }),
   )
@@ -339,6 +379,119 @@ describe("secrets add: the hidden prompt", () => {
       expect(Terminal.isQuitError(failureOf(r.exit))).toBe(true)
       expect(r.display).not.toContain(value)
     }),
+  )
+})
+
+describe("secrets add: a value of more than one line", () => {
+  /** `readHidden` on the scripted terminal: keys in one batch arrive together, like a paste. */
+  const read = (keys: ReadonlyArray<Key>) => {
+    const term = scriptedTerminal([keys])
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(
+        readHidden({ message: "Value for PEM", label: "PEM", check: (v) => valueProblem(v, true) }),
+      )
+      return { exit, display: term.display.join("") }
+    }).pipe(withTerminal(term))
+  }
+  const lines = () => [makeCanary(), `y${makeCanary()}`, `y${makeCanary()}`]
+  const paste = (pasted: ReadonlyArray<string>, eol: ReadonlyArray<Key>) =>
+    pasted.flatMap((l) => [...typed(l), ...eol])
+
+  it("T9: what follows a line break counts by kind: line breaks are nothing, a quit key alone is quit, anything else is more", () => {
+    expect(afterLineBreak([])).toBe("nothing")
+    expect(afterLineBreak([LF])).toBe("nothing")
+    expect(afterLineBreak([ENTER, LF, ENTER])).toBe("nothing")
+    expect(afterLineBreak([key("a", "a")])).toBe("more")
+    expect(afterLineBreak([LF, ...typed("abc"), ENTER])).toBe("more")
+    expect(afterLineBreak([UP])).toBe("more")
+    expect(afterLineBreak([key("u", "\x15", true)])).toBe("more")
+    expect(afterLineBreak([CTRL_C])).toBe("quit")
+    expect(afterLineBreak([LF, key("d", "\x04", true)])).toBe("quit")
+    expect(afterLineBreak([CTRL_C, key("a", "a")])).toBe("more")
+  })
+
+  it.effect(
+    "T9: a pasted value of three lines (CR, LF or CR LF) ends the prompt without a value; what it writes is what it writes for a value",
+    () =>
+      Effect.gen(function* () {
+        const single = yield* read([...typed(makeCanary()), ENTER])
+        for (const eol of [[ENTER], [LF], [ENTER, LF]]) {
+          const pasted = lines()
+          const r = yield* read(paste(pasted, eol))
+          expect(Exit.isSuccess(r.exit) && r.exit.value).toEqual({ _tag: "MoreThanOneLine" })
+          expect(r.display).toBe(single.display)
+          for (const l of pasted) expect(r.display).not.toContain(l)
+        }
+      }),
+  )
+
+  it.effect(
+    "T9: a first line the prompt would refuse (too short, a control character) does not let the second line through",
+    () =>
+      Effect.gen(function* () {
+        for (const first of [typed("short"), [...typed("cnry+abcdef"), UP]]) {
+          const r = yield* read([...first, ENTER, ...typed(makeCanary()), ENTER])
+          expect(Exit.isSuccess(r.exit) && r.exit.value).toEqual({ _tag: "MoreThanOneLine" })
+          expect(r.display).not.toContain("at least 8 characters")
+          expect(r.display).not.toContain(CONTROL_TEXT)
+        }
+      }),
+  )
+
+  it.effect(
+    "T9: one value followed by line breaks only (a trailing CR LF, an empty line) is the value; Enter then Ctrl-C quits",
+    () =>
+      Effect.gen(function* () {
+        for (const tail of [[], [LF], [ENTER, LF], [ENTER, ENTER]]) {
+          const value = makeCanary()
+          const r = yield* read([...typed(value), ENTER, ...tail])
+          expect(valueOf(r.exit)).toBe(value)
+        }
+        const quit = yield* read([...typed(makeCanary()), ENTER, CTRL_C])
+        expect(Exit.isSuccess(quit.exit) && quit.exit.value).toEqual({ _tag: "Quit" })
+      }),
+  )
+
+  it.live(
+    "T9: a line arriving within the window after a line break is seen, one arriving after it is not (the documented timing limit)",
+    () =>
+      Effect.gen(function* () {
+        const run = (delayMs: number) =>
+          Effect.gen(function* () {
+            const queue = yield* Queue.make<Key, Cause.Done>()
+            const term = Terminal.make({
+              columns: Effect.succeed(80),
+              rows: Effect.succeed(24),
+              size: Effect.flatMap(Queue.make<Terminal.Size, never>(), (q) =>
+                Effect.succeed(q),
+              ) as never,
+              readInput: Effect.succeed(queue),
+              readLine: Effect.fail(new Terminal.QuitError({})),
+              display: () => Effect.void,
+            })
+            for (const k of [...typed(makeCanary()), ENTER]) Queue.offerUnsafe(queue, k)
+            yield* Effect.forkChild(
+              Effect.sleep(Duration.millis(delayMs)).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    for (const k of [...typed(makeCanary()), ENTER]) Queue.offerUnsafe(queue, k)
+                  }),
+                ),
+              ),
+            )
+            const answer = yield* readHidden({
+              message: "Value for PEM",
+              label: "PEM",
+              check: () => undefined,
+            }).pipe(
+              Effect.provideService(LineBreakWindow, Duration.millis(200)),
+              Effect.provideService(Terminal.Terminal, term),
+            )
+            return answer._tag
+          }).pipe(Effect.scoped, Effect.provide(NodeServices.layer))
+        expect(yield* run(20)).toBe("MoreThanOneLine")
+        expect(yield* run(600)).toBe("Value")
+      }),
   )
 })
 
@@ -459,6 +612,49 @@ describe("secrets add and remove: the flow", () => {
       })
       expect(Redacted.value(resolved.value)).toBe(replacement)
     }),
+  )
+
+  it.effect(
+    "T9: a pasted value of more than one line is refused (1) with fixed text; nothing is stored, no later field is asked for, and an existing entry is untouched",
+    () =>
+      Effect.gen(function* () {
+        const pasted = [makeCanary(), `y${makeCanary()}`, `y${makeCanary()}`]
+        const keys = pasted.flatMap((l) => [...typed(l), ENTER])
+        const registry = yield* registryWith([])
+        const io = recordingIo()
+        const term = scriptedTerminal([[ENTER], keys, [ENTER], [...typed(makeCanary()), ENTER]])
+        const exit = yield* Effect.exit(
+          addSecret(registry, { name: NAME, fields: ["a", "b"] as never, ttlSeconds: 3600 }).pipe(
+            withTerminal(term, io),
+          ),
+        )
+        expect(failureOf(exit)).toEqual(
+          new CommandFailed({ text: MORE_THAN_ONE_LINE_TEXT, code: 1 }),
+        )
+        expect(yield* registry.list).toEqual([])
+        // The prompts for field b were never shown.
+        expect(term.left()).toBe(2)
+        expect(term.display.join("")).not.toContain(`${NAME}.b`)
+        expect(io.out).toEqual([])
+
+        const old = makeCanary()
+        const existing = yield* registryWith([{ name: NAME, fields: { value: old } }])
+        const before = (yield* existing.list)[0]?.revision
+        const replaced = yield* Effect.exit(
+          addSecret(existing, { name: NAME, fields: ["value"] as never, ttlSeconds: 3600 }).pipe(
+            withTerminal(scriptedTerminal([[key("y", "y")], [ENTER], keys])),
+          ),
+        )
+        expect((failureOf(replaced) as CommandFailed).text).toBe(MORE_THAN_ONE_LINE_TEXT)
+        const after = (yield* existing.list)[0]
+        expect(after?.revision).toBe(before)
+        const resolved = yield* existing.resolve({ name: NAME, field: "value" } as never, {
+          link: null,
+          provider: "local",
+          revision: after?.revision ?? null,
+        })
+        expect(Redacted.value(resolved.value)).toBe(old)
+      }),
   )
 
   it.effect("T9: Ctrl-C at the value prompt stores nothing (exit 130)", () =>

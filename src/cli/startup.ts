@@ -37,7 +37,7 @@ import { constants } from "node:os"
 import { hardenProcess, mustRefuse } from "../process/harden.ts"
 import { refusalMessage, refusedRuntimeVariables } from "../process/runtimeEnv.ts"
 import { guardStdout } from "../process/stdoutGuard.ts"
-import { quietTerminalInput } from "../process/terminal.ts"
+import { discardTerminalInputAtExit, quietTerminalInput } from "../process/terminal.ts"
 import { initUserLock } from "../process/userLock.ts"
 import { isOnePasswordCredential, isOnePasswordVariable } from "../provider/onepassword/env.ts"
 
@@ -183,6 +183,14 @@ if (storeCommandMode && !mcpMode) {
 // the SIGHUP handler, so every way out restores the terminal.
 if (storeCommandMode && !mcpMode && args.includes("add")) {
   quietTerminalInput()
+}
+
+// T9: when `secrets add` or `remove` ends, in any way that runs exit
+// handlers, input still queued on the terminal (the rest of a paste, keys
+// typed while it worked) is discarded, so the shell never reads it as a
+// command (`process/terminal.ts`).
+if (storeCommandMode && !mcpMode && (args.includes("add") || args.includes("remove"))) {
+  discardTerminalInputAtExit()
 }
 
 // ---------------------------------------------------------------------------

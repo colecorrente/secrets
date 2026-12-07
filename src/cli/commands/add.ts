@@ -21,6 +21,15 @@
  * the terminal in raw mode at once) and is discarded before that prompt is
  * shown (`process/terminal.ts`).
  *
+ * Values are single lines. A value that turns out to have had more than
+ * one line (a pasted private key: its line breaks arrive as Enter) is
+ * refused with fixed text, exit 1, before anything is stored, and none of
+ * its later lines answers a later prompt (`hiddenPrompt.ts`, which also
+ * states the timing limit of that check). After the last prompt the
+ * terminal stays quiet (no echo; Ctrl-C signals) until the command ends,
+ * and whatever is still queued on it then is discarded, never left for the
+ * shell (`startup.ts`, `process/terminal.ts`).
+ *
  * Cancelling a prompt (Ctrl-C, Ctrl-D, Esc: the terminal's raw mode turns
  * them into keys, not signals) stores nothing and exits 130.
  */
@@ -30,7 +39,7 @@ import type { FieldName, SecretName } from "../../domain/names.ts"
 import { PROVIDER_LABELS } from "../../domain/storage.ts"
 import type { SecretRegistryService } from "../../provider/Registry.ts"
 import type { PutField } from "../../provider/SecretProvider.ts"
-import { hiddenValue } from "./hiddenPrompt.ts"
+import { readHidden } from "./hiddenPrompt.ts"
 import {
   CommandFailed,
   CommandIo,
@@ -61,11 +70,13 @@ export interface AddRequest {
 
 export const CANCELLED_TEXT = "cancelled at the prompt; nothing was stored"
 
+export const MORE_THAN_ONE_LINE_TEXT =
+  "the value had more than one line; secrets add takes single-line values only, so nothing was stored"
+
+const cancelled = () => new CommandFailed({ text: CANCELLED_TEXT, code: EXIT_CANCELLED })
+
 /** A prompt the user cancelled (or whose terminal input ended): exit 130. */
-const ask = <A>(prompt: Prompt.Prompt<A>) =>
-  Prompt.run(prompt).pipe(
-    Effect.mapError(() => new CommandFailed({ text: CANCELLED_TEXT, code: EXIT_CANCELLED })),
-  )
+const ask = <A>(prompt: Prompt.Prompt<A>) => Prompt.run(prompt).pipe(Effect.mapError(cancelled))
 
 /** P5: the ASCII case-folded name, as the registry compares across stores. */
 const fold = (name: string) => name.replace(/[A-Z]/g, (c) => c.toLowerCase())
@@ -134,15 +145,20 @@ export const addSecret = (registry: SecretRegistryService, request: AddRequest) 
           initial: true,
         }),
       )
-      const value = yield* ask(
-        hiddenValue({
-          message: `Value for ${label} (typing is not shown)`,
-          label,
-          check: (typed) => valueProblem(typed, sensitive),
-        }),
-      )
-      put.push({ name: field, sensitive, value })
+      const answer = yield* readHidden({
+        message: `Value for ${label} (typing is not shown)`,
+        label,
+        check: (typed) => valueProblem(typed, sensitive),
+      }).pipe(Effect.mapError(cancelled))
+      if (answer._tag === "Quit") return yield* Effect.fail(cancelled())
+      if (answer._tag === "MoreThanOneLine") {
+        return yield* fail({ text: MORE_THAN_ONE_LINE_TEXT, code: EXIT_FAILURE })
+      }
+      put.push({ name: field, sensitive, value: answer.value })
     }
+    // No echo while the value is stored (the per-user lock may take a while),
+    // and Ctrl-C a signal again.
+    yield* io.holdQuietTerminal()
     const nowMs = yield* Clock.currentTimeMillis
     yield* Effect.mapError(
       registry.put("local", name, put, { overwrite: existing !== undefined, ttlSeconds }),
@@ -158,7 +174,7 @@ export const addSecret = (registry: SecretRegistryService, request: AddRequest) 
       `Stored ${describeSecret(name, fields)} in the local store until ` +
         `${formatExpiry(nowMs + ttlSeconds * 1000, nowMs)}.`,
     )
-  })
+  }).pipe(Effect.scoped)
 
 /** Parse the arguments into an `AddRequest` (exit 64 on any problem). */
 export const parseAddArgs = (

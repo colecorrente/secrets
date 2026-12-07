@@ -29,6 +29,20 @@
  * milliseconds of the process's life) is already on the screen and cannot be
  * taken back; it is still discarded, never used as an answer.
  *
+ * Also, for the end of `secrets add` and `remove`:
+ *
+ * - `keepTerminalSignals` turns `ISIG` back on while a prompt's raw mode is
+ *   still held, so Ctrl-C signals again after the last prompt (while the
+ *   command waits for the lock to store), and the terminal stays quiet.
+ * - `discardTerminalInputAtExit` makes the process discard, as it exits,
+ *   whatever is still queued on the terminal unread (`tcflush`): the rest
+ *   of a paste, keys typed while the command worked. Without it the user's
+ *   shell would read that input as a command line, and print it. It runs on
+ *   every exit that runs `exit` handlers (`process.exit`, the end of the
+ *   program, the signal handlers of `startup.ts`), not on SIGKILL. Input
+ *   that reaches the terminal after the process is gone (the end of a slow
+ *   paste) is the shell's: nothing can discard it.
+ *
  * Imports only `node:` builtins and `native.ts`: `startup.ts` loads it
  * before anything else.
  */
@@ -111,4 +125,43 @@ export const discardTerminalInput = (): boolean => {
   } catch {
     return false
   }
+}
+
+/**
+ * Turn `ISIG` back on for stdin's terminal while it is in raw mode, so
+ * Ctrl-C, Ctrl-\ and Ctrl-Z signal again. Does nothing unless stdin is a
+ * terminal; returns whether it was done.
+ */
+export const keepTerminalSignals = (): boolean => {
+  if (!isatty(0)) return false
+  if (!setSignals(true, TCSANOW)) return false
+  signalsKept = true
+  return true
+}
+
+/** Discard what stdin's terminal has received and nobody has read; nothing else. */
+const flushTerminalInput = (): void => {
+  if (!isatty(0)) return
+  const n = native()
+  if (n === undefined) return
+  try {
+    n.libc.tcflush(0, TCIFLUSH)
+  } catch {
+    // nothing to do: the process is exiting
+  }
+}
+
+let discardAtExit = false
+
+/**
+ * Discard input still queued on stdin's terminal when the process exits, so
+ * none of it reaches the shell. Registered once; does nothing unless stdin
+ * is a terminal.
+ */
+export const discardTerminalInputAtExit = (): void => {
+  if (discardAtExit || !isatty(0)) return
+  discardAtExit = true
+  // Load libc now: an exit handler must not fail on a `dlopen`.
+  native()
+  process.on("exit", flushTerminalInput)
 }

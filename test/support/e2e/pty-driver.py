@@ -13,6 +13,8 @@ Usage: python3 -I pty-driver.py '<json spec>'. The spec:
   steps     in order, each one of:
               {"expect": "<regex>", "timeout": s}  wait until the terminal output
                                                    after the previous match matches
+                                                   (with "stream": "stderr", stderr
+                                                   after its previous match)
               {"send": "<text>"}                   type it (UTF-8)
               {"signal": "SIGTERM"}                signal the command
               {"probe": true}                      record the terminal's ECHO/ICANON now
@@ -20,7 +22,12 @@ Usage: python3 -I pty-driver.py '<json spec>'. The spec:
                                                    command has turned the terminal's
                                                    echo off
               {"sleep": s}
+              {"touch": "<path>"}                  create that file (a signal to
+                                                   another process of the test)
   timeout   seconds for the whole run (default 30); then the command is killed
+  pending   seconds: after the command exits, wait this long, then read the
+            input still queued on the terminal, unread by the command: what
+            the user's shell would read next (reported as `pending`)
 
 stderr is always a pipe, recorded on its own. The command runs in its own
 session with the pseudo-terminal as its controlling terminal. The driver
@@ -30,7 +37,8 @@ the terminal's final mode: whether echo and canonical input were restored.
 Prints one JSON object: `output` (everything written to the terminal, or to
 the stdout pipe, base64), `stderr` (base64), `status` (exit code, or null),
 `signal` (or null), `failed_step` (index of a step that timed out, or null),
-`echo` and `icanon` after exit, `probes` (one {echo, icanon} per probe step).
+`echo` and `icanon` after exit, `probes` (one {echo, icanon} per probe step),
+`pending` (base64, with the `pending` option; otherwise empty).
 """
 
 import base64
@@ -98,17 +106,19 @@ def main():
                 output.extend(chunk)
 
     deadline = time.monotonic() + spec.get("timeout", 30)
-    failed_step, cursor, probes = None, 0, []
+    failed_step, cursors, probes = None, {"output": 0, "stderr": 0}, []
     for index, step in enumerate(spec.get("steps", [])):
         if "expect" in step:
             pattern = re.compile(step["expect"].encode())
             until = min(deadline, time.monotonic() + step.get("timeout", 15))
+            stream = "stderr" if step.get("stream") == "stderr" else "output"
+            buffer, fd = (errout, err_fd) if stream == "stderr" else (output, out_fd)
             while True:
-                match = pattern.search(bytes(output), cursor)
+                match = pattern.search(bytes(buffer), cursors[stream])
                 if match:
-                    cursor = match.end()
+                    cursors[stream] = match.end()
                     break
-                if time.monotonic() > until or (proc.poll() is not None and not open_fds - {err_fd}):
+                if time.monotonic() > until or (proc.poll() is not None and fd not in open_fds):
                     failed_step = index
                     break
                 pump(0.05)
@@ -129,6 +139,9 @@ def main():
                 pump(0.002)
             if failed_step is not None:
                 break
+        elif "touch" in step:
+            with open(step["touch"], "w"):
+                pass
         elif "sleep" in step:
             until = time.monotonic() + step["sleep"]
             while time.monotonic() < until:
@@ -146,6 +159,22 @@ def main():
 
     code = proc.returncode
     after = mode(slave)
+    pending = bytearray()
+    if "pending" in spec:
+        time.sleep(spec["pending"])
+        # Non-canonical, non-blocking: every queued byte is readable, not only whole lines.
+        attrs = termios.tcgetattr(slave)
+        attrs[3] &= ~termios.ICANON
+        attrs[6][termios.VMIN], attrs[6][termios.VTIME] = 0, 0
+        termios.tcsetattr(slave, termios.TCSANOW, attrs)
+        while True:
+            ready, _, _ = select.select([slave], [], [], 0)
+            if not ready:
+                break
+            chunk = os.read(slave, 65536)
+            if not chunk:
+                break
+            pending.extend(chunk)
     print(
         json.dumps(
             {
@@ -157,6 +186,7 @@ def main():
                 "echo": after["echo"],
                 "icanon": after["icanon"],
                 "probes": probes,
+                "pending": base64.b64encode(bytes(pending)).decode(),
             }
         )
     )

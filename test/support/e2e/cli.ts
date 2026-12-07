@@ -114,12 +114,13 @@ export const runCliAsync = (
 }
 
 export type PtyStep =
-  | { readonly expect: string; readonly timeout?: number }
+  | { readonly expect: string; readonly timeout?: number; readonly stream?: "stderr" }
   | { readonly send: string }
   | { readonly signal: string }
   | { readonly probe: true }
   | { readonly untilNoEcho: number }
   | { readonly sleep: number }
+  | { readonly touch: string }
 
 export interface PtyRun {
   /** Every byte written to the terminal (or the stdout pipe). */
@@ -134,6 +135,11 @@ export interface PtyRun {
   readonly icanon: boolean
   /** The modes at each `probe` step. */
   readonly probes: ReadonlyArray<{ readonly echo: boolean; readonly icanon: boolean }>
+  /**
+   * With the `pending` option: the input still queued on the terminal after
+   * the command exited, which the user's shell would read next. Else empty.
+   */
+  readonly pending: Buffer
   /** `output` as text. */
   readonly text: string
 }
@@ -147,6 +153,8 @@ export const runPty = (
     readonly stdin?: "pty" | "pipe"
     readonly stdout?: "pty" | "pipe"
     readonly input?: string
+    /** Seconds to wait after the command exits before reading `pending`. */
+    readonly pending?: number
   } = {},
 ): PtyRun => {
   const spec = {
@@ -158,6 +166,7 @@ export const runPty = (
     stdin: options.stdin ?? "pty",
     stdout: options.stdout ?? "pty",
     input: options.input ?? "",
+    ...(options.pending === undefined ? {} : { pending: options.pending }),
   }
   const r = spawnSync(
     "python3",
@@ -174,6 +183,7 @@ export const runPty = (
     echo: boolean
     icanon: boolean
     probes: Array<{ echo: boolean; icanon: boolean }>
+    pending: string
   }
   const output = Buffer.from(j.output, "base64")
   return {
@@ -185,6 +195,7 @@ export const runPty = (
     echo: j.echo,
     icanon: j.icanon,
     probes: j.probes,
+    pending: Buffer.from(j.pending, "base64"),
     text: output.toString("utf8"),
   }
 }

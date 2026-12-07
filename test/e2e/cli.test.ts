@@ -225,8 +225,9 @@ describe(`secrets add (${serverMode()})`, () => {
         const r = runPty(
           ["add", "NPM_TOKEN"],
           h.env({ ...op.env, SECRETS_PROVIDERS: "local,onepassword" }),
-          [{ expect: "secrets: " }],
+          [{ expect: "secrets: ", stream: "stderr" }],
         )
+        expect(r.failedStep).toBe(null)
         expect(r.status).toBe(1)
         expect(r.stderr.toString()).toContain("npm_token is already in 1Password")
         expect(r.text).not.toContain("typing is not shown")
@@ -283,6 +284,344 @@ describe(`secrets add (${serverMode()})`, () => {
       expect({ echo: r.echo, icanon: r.icanon }).toEqual({ echo: true, icanon: true })
       expect(r.text + r.stderr.toString()).not.toContain(value.slice(0, 12))
       expect(await listStore(h.storeDir)).toEqual([])
+    },
+  )
+})
+
+describe(`secrets add: a pasted value of more than one line (${serverMode()})`, () => {
+  const REFUSED =
+    "secrets: the value had more than one line; secrets add takes single-line values only, so nothing was stored\n"
+
+  /**
+   * Three canary lines. Each later line starts with `y`, so a line that
+   * reached a later prompt would answer its question with yes.
+   */
+  const lines = () => [makeCanary(), `y${makeCanary()}`, `y${makeCanary()}`]
+
+  /** Entry files in the store directory (none when it was never created). */
+  const entries = (h: CliHome) =>
+    existsSync(h.storeDir) ? readdirSync(h.storeDir).filter((f) => f.endsWith(".secret")) : []
+
+  /** No line anywhere: terminal, stderr, and the input left for the shell. */
+  const nowhere = (r: PtyRun, pasted: ReadonlyArray<string>) => {
+    const seen = [r.text, r.stderr.toString(), r.pending.toString()]
+    for (const line of pasted) for (const where of seen) expect(where).not.toContain(line)
+    expect(
+      leaksIn("terminal", r.output).concat(
+        leaksIn("stderr", r.stderr),
+        leaksIn("pending input", r.pending),
+      ),
+    ).toEqual([])
+  }
+
+  it.runIf(ptyOk).each([
+    ["CR", "\r"],
+    ["LF", "\n"],
+    ["CR LF", "\r\n"],
+  ])(
+    "T9: a pasted value of three lines (%s) is refused (1) with fixed text; nothing is stored, and no line reaches the terminal, stderr or the shell",
+    (_, eol) => {
+      const h = home()
+      const pasted = lines()
+      const r = runPty(
+        ["add", "PEM"],
+        h.env(),
+        [
+          { expect: "secret" },
+          { send: "\r" },
+          { expect: "typing is not shown" },
+          { send: pasted.join(eol) + eol },
+          { expect: "secrets: ", stream: "stderr" },
+        ],
+        { pending: 0.3 },
+      )
+      expect(r.failedStep).toBe(null)
+      expect(r.status).toBe(1)
+      expect(r.stderr.toString()).toBe(REFUSED)
+      expect(r.text).not.toContain("Stored")
+      expect(entries(h)).toEqual([])
+      nowhere(r, pasted)
+      expect(r.pending.length).toBe(0)
+    },
+  )
+
+  it.runIf(ptyOk)(
+    "T9: a paste whose later lines arrive a moment after the first line break is refused just the same",
+    () => {
+      const h = home()
+      const pasted = lines()
+      const r = runPty(
+        ["add", "PEM"],
+        h.env(),
+        [
+          { expect: "secret" },
+          { send: "\r" },
+          { expect: "typing is not shown" },
+          { send: `${pasted[0]}\r` },
+          { sleep: 0.05 },
+          { send: `${pasted.slice(1).join("\r")}\r` },
+          { expect: "secrets: ", stream: "stderr" },
+        ],
+        { pending: 0.3 },
+      )
+      expect(r.failedStep).toBe(null)
+      expect(r.status).toBe(1)
+      expect(r.stderr.toString()).toBe(REFUSED)
+      expect(entries(h)).toEqual([])
+      nowhere(r, pasted)
+    },
+  )
+
+  it.runIf(ptyOk)(
+    "T9: with --field a --field b, the second line never becomes field b or answers its question; nothing is stored",
+    () => {
+      const h = home()
+      const pasted = lines()
+      const r = runPty(
+        ["add", "DB", "--field", "a", "--field", "b"],
+        h.env(),
+        [
+          { expect: "DB.a secret" },
+          { send: "\r" },
+          { expect: "Value for DB.a" },
+          { send: `${pasted.join("\r")}\r` },
+          { expect: "secrets: ", stream: "stderr" },
+        ],
+        { pending: 0.3 },
+      )
+      expect(r.failedStep).toBe(null)
+      expect(r.status).toBe(1)
+      expect(r.stderr.toString()).toBe(REFUSED)
+      expect(r.text).not.toContain("DB.b")
+      expect(entries(h)).toEqual([])
+      nowhere(r, pasted)
+    },
+  )
+
+  it.runIf(ptyOk)(
+    "I6 T9: replacing an existing secret with a pasted value of more than one line is refused; the old entry is untouched",
+    async () => {
+      const h = home()
+      const old = makeCanary()
+      add(h, "NPM_TOKEN", old)
+      const [before] = await listStore(h.storeDir)
+      const pasted = lines()
+      const r = runPty(
+        ["add", "NPM_TOKEN"],
+        h.env(),
+        [
+          { expect: "Replace" },
+          { send: "y" },
+          ...typeValue(`${pasted.join("\r")}`),
+          { expect: "secrets: ", stream: "stderr" },
+        ],
+        { pending: 0.3 },
+      )
+      expect(r.failedStep).toBe(null)
+      expect(r.status).toBe(1)
+      expect(r.stderr.toString()).toBe(REFUSED)
+      nowhere(r, pasted)
+      const [after] = await listStore(h.storeDir)
+      expect(after?.revision).toBe(before?.revision)
+      expect(await readStored(h.storeDir, "NPM_TOKEN")).toBe(old)
+    },
+  )
+
+  it.runIf(ptyOk).each([
+    ["CR", "\r"],
+    ["LF", "\n"],
+    ["CR LF", "\r\n"],
+  ])(
+    "T9: a single-line value pasted with one trailing line break (%s) is stored as it is",
+    async (_, eol) => {
+      const h = home()
+      const value = makeCanary()
+      const r = runPty(
+        ["add", "NPM_TOKEN"],
+        h.env(),
+        [
+          { expect: "secret" },
+          { send: "\r" },
+          { expect: "typing is not shown" },
+          { send: value + eol },
+          { expect: "Stored" },
+        ],
+        { pending: 0.3 },
+      )
+      expect(r.status, r.text + r.stderr.toString()).toBe(0)
+      noLeaks(r)
+      expect(r.pending.length).toBe(0)
+      expect(await readStored(h.storeDir, "NPM_TOKEN")).toBe(value)
+    },
+  )
+
+  it.runIf(ptyOk)(
+    "T9: input left unread when add or remove ends (declined, cancelled) is discarded, never left for the shell",
+    async () => {
+      const h = home()
+      add(h, "NPM_TOKEN", makeCanary())
+      const left = [makeCanary(), makeCanary(), makeCanary()]
+      const declined = runPty(
+        ["add", "NPM_TOKEN"],
+        h.env(),
+        [{ expect: "Replace" }, { send: `\r${left[0]}\r` }],
+        { pending: 0.3 },
+      )
+      expect(declined.status).toBe(1)
+      const cancelled = runPty(
+        ["add", "OTHER"],
+        h.env(),
+        [
+          { expect: "secret" },
+          { send: "\r" },
+          { expect: "typing is not shown" },
+          { send: `abc\x03${left[1]}\r` },
+        ],
+        { pending: 0.3 },
+      )
+      expect(cancelled.status).toBe(130)
+      const removeDeclined = runPty(
+        ["remove", "NPM_TOKEN"],
+        h.env(),
+        [{ expect: "Remove NPM_TOKEN" }, { send: `\r${left[2]}\r` }],
+        { pending: 0.3 },
+      )
+      expect(removeDeclined.status).toBe(1)
+      for (const [r, line] of [
+        [declined, left[0]],
+        [cancelled, left[1]],
+        [removeDeclined, left[2]],
+      ] as const) {
+        expect(r.pending.toString()).not.toContain(line)
+        expect(r.text).not.toContain(line)
+        expect(leaksIn("pending input", r.pending)).toEqual([])
+      }
+      expect((await listStore(h.storeDir)).map((m) => m.name)).toEqual(["NPM_TOKEN"])
+    },
+  )
+
+  /**
+   * A process that takes the per-user lock once `go` exists and keeps it
+   * for `seconds`: the command's store call after its last prompt waits.
+   */
+  const lockWhenTold = (h: CliHome, go: string, seconds: number) => {
+    const holder = spawn(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import fcntl, os, sys, time\n" +
+          `while not os.path.exists(${JSON.stringify(go)}): time.sleep(0.01)\n` +
+          `fd = os.open(${JSON.stringify(h.runtimeDir)}, os.O_RDONLY)\n` +
+          `fcntl.flock(fd, fcntl.LOCK_EX)\ntime.sleep(${seconds})\n`,
+      ],
+      { stdio: ["ignore", "ignore", "inherit"] },
+    )
+    return holder
+  }
+
+  it.runIf(ptyOk)(
+    "T9 X6: what is typed while add waits for the lock after its last prompt is not echoed, answers nothing and never reaches the shell; the value is stored",
+    async () => {
+      const h = home()
+      expect(runCli(["list"], h.env()).status).toBe(0)
+      const go = join(h.dir, "go")
+      const holder = lockWhenTold(h, go, 2)
+      try {
+        const value = makeCanary()
+        const typedLater = makeCanary()
+        const r = runPty(
+          ["add", "NPM_TOKEN"],
+          h.env(),
+          [
+            { expect: "secret" },
+            { send: "\r" },
+            { expect: "typing is not shown" },
+            { touch: go },
+            { sleep: 0.3 },
+            { send: `${value}\r` },
+            { sleep: 0.6 },
+            { send: `${typedLater}\r` },
+            { expect: "Stored", timeout: 10 },
+          ],
+          { pending: 0.3 },
+        )
+        expect(r.failedStep).toBe(null)
+        expect(r.status, r.text + r.stderr.toString()).toBe(0)
+        noLeaks(r)
+        expect(r.text).not.toContain(typedLater)
+        expect(r.pending.toString()).not.toContain(typedLater)
+        expect(leaksIn("pending input", r.pending)).toEqual([])
+        expect({ echo: r.echo, icanon: r.icanon }).toEqual({ echo: true, icanon: true })
+        expect(await readStored(h.storeDir, "NPM_TOKEN")).toBe(value)
+      } finally {
+        holder.kill()
+      }
+    },
+  )
+
+  it.runIf(ptyOk)(
+    "T9 X6: Ctrl-C while add waits for the lock after its last prompt is a signal: nothing is stored and the terminal echoes again",
+    async () => {
+      const h = home()
+      expect(runCli(["list"], h.env()).status).toBe(0)
+      const go = join(h.dir, "go")
+      const holder = lockWhenTold(h, go, 4)
+      try {
+        const r = runPty(["add", "NPM_TOKEN"], h.env(), [
+          { expect: "secret" },
+          { send: "\r" },
+          { expect: "typing is not shown" },
+          { touch: go },
+          { sleep: 0.3 },
+          { send: `${makeCanary()}\r` },
+          { sleep: 0.6 },
+          { send: "\x03" },
+          { sleep: 1 },
+        ])
+        expect(r.failedStep).toBe(null)
+        expect(r.status === 130 || r.signal === 2, `${r.status} ${r.signal}`).toBe(true)
+        expect(r.text).not.toContain("Stored")
+        noLeaks(r)
+        expect({ echo: r.echo, icanon: r.icanon }).toEqual({ echo: true, icanon: true })
+        expect(await listStore(h.storeDir)).toEqual([])
+      } finally {
+        holder.kill()
+      }
+    },
+  )
+
+  it.runIf(ptyOk)(
+    "T9 X6: a line typed while remove waits for the lock after its confirmation, which nothing reads, is discarded at exit, never left for the shell",
+    async () => {
+      const h = home()
+      add(h, "NPM_TOKEN", makeCanary())
+      const go = join(h.dir, "go")
+      const holder = lockWhenTold(h, go, 2)
+      try {
+        const left = makeCanary()
+        const r = runPty(
+          ["remove", "NPM_TOKEN"],
+          h.env(),
+          [
+            { expect: "Remove NPM_TOKEN" },
+            { touch: go },
+            { sleep: 0.3 },
+            { send: "y" },
+            { sleep: 0.5 },
+            { send: `${left}\r` },
+            { expect: "Removed", timeout: 10 },
+          ],
+          { pending: 0.3 },
+        )
+        expect(r.failedStep).toBe(null)
+        expect(r.status, r.stderr.toString()).toBe(0)
+        expect(r.pending.toString()).not.toContain(left)
+        expect(leaksIn("pending input", r.pending)).toEqual([])
+        expect(await listStore(h.storeDir)).toEqual([])
+      } finally {
+        holder.kill()
+      }
     },
   )
 })
@@ -445,7 +784,7 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
     const off = runCli(args, home().env({ SECRETS_PROVIDERS: "onepassword" }))
     expect(off.status).toBe(78)
     expect(off.stderr).toBe(
-      "secrets: the local store is not enabled (SECRETS_PROVIDERS does not include local); secrets add, list and remove work only while it is\n",
+      "secrets: the local store is not enabled (SECRETS_PROVIDERS does not include local); secrets add and remove work only while it is\n",
     )
   })
 
@@ -458,7 +797,9 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
       expect(bad.stderr).toContain("SECRETS_PROVIDERS: entry 2 is not a store")
       const migration = runCli(args, h.env({ SECRETS_VAULT: "Agents", SECRETS_PROVIDERS: "" }))
       expect(migration.status).toBe(78)
-      expect(migration.stderr).toContain("secrets now keeps secrets in a local store by default")
+      expect(migration.stderr).toContain(
+        "this environment is set up for 1Password; set SECRETS_PROVIDERS to choose",
+      )
     },
   )
 

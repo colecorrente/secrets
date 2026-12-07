@@ -17,8 +17,8 @@
  *   could quote anything, a typed value included (S1, T9).
  */
 import { isatty } from "node:tty"
-import { Cause, Context, Effect, Layer, Runtime, Schema } from "effect"
-import { discardTerminalInput } from "../../process/terminal.ts"
+import { Cause, Context, Effect, Layer, Runtime, Schema, type Scope, Terminal } from "effect"
+import { discardTerminalInput, keepTerminalSignals } from "../../process/terminal.ts"
 import { userLock } from "../../process/userLock.ts"
 import * as Registry from "../../provider/Registry.ts"
 import { readConfig, resolveSettings, type ServerSettings } from "../config.ts"
@@ -53,6 +53,12 @@ export interface CommandIoService {
    * (`process/terminal.ts`).
    */
   readonly discardTypeAhead: () => Effect.Effect<void>
+  /**
+   * T9: after the last prompt, until the scope closes: keep the terminal in
+   * raw mode with its input read (nothing typed or pasted is echoed, or
+   * answers anything), with Ctrl-C a signal again (`process/terminal.ts`).
+   */
+  readonly holdQuietTerminal: () => Effect.Effect<void, never, Scope.Scope | Terminal.Terminal>
 }
 
 export class CommandIo extends Context.Service<CommandIo, CommandIoService>()(
@@ -73,6 +79,13 @@ export const commandIoLive: Layer.Layer<CommandIo> = Layer.succeed(
     err: (line) => writeLine(process.stderr, line),
     interactive: () => isatty(0) && isatty(1),
     discardTypeAhead: () => Effect.sync(() => void discardTerminalInput()),
+    // A reader of its own: the platform's terminal keeps raw mode while one is open.
+    holdQuietTerminal: () =>
+      Effect.gen(function* () {
+        const terminal = yield* Terminal.Terminal
+        yield* terminal.readInput
+        keepTerminalSignals()
+      }),
   }),
 )
 
@@ -116,7 +129,7 @@ export const requireTerminal = Effect.gen(function* () {
 
 export const LOCAL_NOT_ENABLED_TEXT =
   "the local store is not enabled (SECRETS_PROVIDERS does not include local); " +
-  "secrets add, list and remove work only while it is"
+  "secrets add and remove work only while it is"
 
 /**
  * The server's settings (`resolveSettings`, same refusals, exit 78), with
