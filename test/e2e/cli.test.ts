@@ -10,7 +10,8 @@
  * local store code from the test's own store directory.
  */
 import { spawn } from "node:child_process"
-import { existsSync, readdirSync } from "node:fs"
+import { existsSync, readdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
 import {
@@ -324,6 +325,20 @@ describe(`secrets list and remove (${serverMode()})`, () => {
     } finally {
       op.cleanup()
     }
+  })
+
+  it("T3 T4: list sweeps the local store once: a temporary file a crash left is removed", () => {
+    const h = home()
+    expect(runCli(["list"], h.env()).status).toBe(0)
+    const leftover = join(h.storeDir, `.tmp-${"ab".repeat(16)}`)
+    const other = join(h.storeDir, "notes.txt")
+    writeFileSync(leftover, "half-written", { mode: 0o600 })
+    writeFileSync(other, "keep", { mode: 0o600 })
+    const r = runCli(["list"], h.env())
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stdout).toBe("Stores: local store\nNo secrets.\n")
+    expect(existsSync(leftover)).toBe(false)
+    expect(existsSync(other)).toBe(true)
   })
 
   it.runIf(ptyOk)(

@@ -151,6 +151,11 @@ export const providerFailure = (error: { readonly message: string }): CommandFai
  * Run `use` with the secret registry over `settings`' stores, guarded by the
  * per-user lock (X6). Refuses (exit 78) without the lock: never in-process
  * only. A store that cannot be opened is a provider failure (exit 1).
+ *
+ * T3, T4: every store's sweep runs once first (expired entries, a crash's
+ * temporary files), under the lock like every store call, as a server does
+ * at start. A failed sweep is logged by the registry with fixed text and
+ * never fails the command.
  */
 export const withRegistry = <A, R>(
   settings: ServerSettings,
@@ -161,6 +166,7 @@ export const withRegistry = <A, R>(
       return yield* fail({ text: NO_LOCK_TEXT, code: EXIT_CONFIG })
     }
     const registry = yield* Registry.SecretRegistry
+    yield* registry.sweep
     return yield* use(registry)
   }).pipe(
     Effect.provide(guarded(settings)),
