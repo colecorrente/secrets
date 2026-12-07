@@ -102,3 +102,11 @@ export const RUNNER_TIMEOUT_CEILING_SECONDS = 86_400
 
 /** X5: the largest per-stream output cap the runner accepts from any caller, in bytes (64 MiB). */
 export const RUNNER_OUTPUT_CEILING_BYTES = 64 * 1024 * 1024
+
+// --- Links (L3, L4) ----------------------------------------------------------
+
+/** L3: the longest reference a link may hold, in UTF-16 code units. */
+export const MAX_REFERENCE_LENGTH = 200
+
+/** L4: the most vaults `SECRETS_LINK_VAULTS` may list. */
+export const MAX_LINK_VAULTS = 16
