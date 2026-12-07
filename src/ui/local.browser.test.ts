@@ -97,6 +97,36 @@ const LINK = {
   example: "op://Private/npm/token",
 } as const
 
+const DAY = 86_400
+
+/** The local store as the server offers it (24 hours by default, 60 s to 7 days). */
+const LOCAL = {
+  id: "local",
+  label: "local store",
+  expiry: { defaultSeconds: DAY, minSeconds: 60, maxSeconds: 7 * DAY },
+  links: false,
+} as const
+
+const ONEPASSWORD = {
+  id: "onepassword",
+  label: "1Password",
+  location: "Agents",
+  links: true,
+} as const
+
+/** Both stores, the local one preselected, with linking for 1Password. */
+const BOTH = {
+  link: LINK,
+  storage: { providers: [LOCAL, ONEPASSWORD], defaultProvider: "local" },
+} as const
+
+const storeRadio = (page: Page, name: "Local store, on this computer" | "1Password") =>
+  page.getByRole("radio", { name, exact: true })
+const lifetimeRadio = (page: Page, name: string) => page.getByRole("radio", { name, exact: true })
+const storeNote = (page: Page) => page.locator(".store-note")
+const sentBody = (server: LocalTestServer, i = 0) =>
+  JSON.parse(server.posts[i]!.body) as Record<string, unknown>
+
 describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, () => {
   it("I2/I10: authenticates the server, then submits {challenge, fields} to its own URL and leaves no value on any surface", async () => {
     const canary = makeCanary()
@@ -120,6 +150,8 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       expect(server.posts[0]!.url).toBe("/s/tok1")
       expect(server.posts[0]!.contentType).toBe("application/json")
       const sent = JSON.parse(server.posts[0]!.body) as { challenge: string; fields: unknown }
+      // I11: without a storage offer the body carries no storage.
+      expect(Object.keys(sent)).toEqual(["challenge", "fields"])
       expect(sent.challenge).toMatch(/^[A-Za-z0-9_-]{43}$/)
       expect(sent.challenge).not.toBe(hello.challenge)
       expect(sent.fields).toEqual({
@@ -559,6 +591,160 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
       ).toBe(true)
     })
+  })
+
+  it("I11: the offer's default store and lifetime start selected; the submit carries exactly the choice", async () => {
+    const canary = makeCanary()
+    await withPage(tokenPage(BOTH), async (page, server) => {
+      expect(await page.getByRole("group", { name: "Where to keep it" }).isVisible()).toBe(true)
+      expect(await page.getByRole("group", { name: "How long to keep it" }).isVisible()).toBe(true)
+      expect(await storeRadio(page, "Local store, on this computer").isChecked()).toBe(true)
+      expect(await storeRadio(page, "1Password").isChecked()).toBe(false)
+      expect(await lifetimeRadio(page, "24 hours").isChecked()).toBe(true)
+      // I11: what the local store means is visible without any interaction.
+      expect(await storeNote(page).isVisible()).toBe(true)
+      expect(await storeNote(page).textContent()).toContain(
+        "Kept on this computer for up to 24 hours. Any program running as you can read it",
+      )
+      await lifetimeRadio(page, "1 hour").check()
+      expect(await storeNote(page).textContent()).toContain("for up to 1 hour.")
+      await field(page, "value").fill(canary)
+      // I9: the choice adds nothing that holds the value.
+      const typed = await frameSurfaces(page)
+      expect(scanForLeaks(typed.html + typed.text)).toEqual([])
+      await store(page).click()
+      await page.getByRole("heading", { name: "Stored" }).waitFor()
+      const sent = sentBody(server)
+      expect(Object.keys(sent)).toEqual(["challenge", "fields", "storage"])
+      expect(sent.storage).toStrictEqual({ provider: "local", ttlSeconds: 3600 })
+      expect(sent.fields).toStrictEqual({ value: { value: canary, sensitive: true } })
+      await page.getByText("is now in the local store on this computer, for up to 1 hour").waitFor()
+      const after = await frameSurfaces(page)
+      expect(after.inputValues).toEqual([])
+      expect(after.localStorage).toBe("{}")
+      expect(after.sessionStorage).toBe("{}")
+      expect(scanForLeaks(JSON.stringify(after))).toEqual([])
+    })
+  })
+
+  it("I11: picking 1Password hides the lifetime picker and sends no lifetime", async () => {
+    await withPage(tokenPage(BOTH), async (page, server) => {
+      await storeRadio(page, "1Password").check()
+      expect(await page.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
+      expect(await storeNote(page).textContent()).toBe(
+        "Kept in 1Password, in the vault \u201CAgents\u201D, until you delete it.",
+      )
+      await field(page, "value").fill("long enough value")
+      await store(page).click()
+      await page.getByRole("heading", { name: "Stored" }).waitFor()
+      expect(sentBody(server).storage).toStrictEqual({ provider: "onepassword" })
+      await page.getByText("is now in 1Password, in the vault", { exact: false }).waitFor()
+    })
+  })
+
+  it("I11: one store: no store picker; a store without expiry has no lifetime picker either", async () => {
+    await withPage(
+      tokenPage({ storage: { providers: [LOCAL], defaultProvider: "local" } }),
+      async (page, server) => {
+        expect(await page.getByRole("group", { name: "Where to keep it" }).count()).toBe(0)
+        expect(await page.getByRole("radio").count()).toBe(3)
+        expect(await storeNote(page).isVisible()).toBe(true)
+        await field(page, "value").fill("long enough value")
+        await store(page).click()
+        await page.getByRole("heading", { name: "Stored" }).waitFor()
+        expect(sentBody(server).storage).toStrictEqual({ provider: "local", ttlSeconds: DAY })
+      },
+    )
+    await withPage(
+      tokenPage({ storage: { providers: [ONEPASSWORD], defaultProvider: "onepassword" } }),
+      async (page, server) => {
+        expect(await page.getByRole("radio").count()).toBe(0)
+        expect(await page.locator("fieldset").count()).toBe(0)
+        expect(await storeNote(page).textContent()).toContain("until you delete it")
+        await field(page, "value").fill("long enough value")
+        await store(page).click()
+        await page.getByRole("heading", { name: "Stored" }).waitFor()
+        expect(sentBody(server).storage).toStrictEqual({ provider: "onepassword" })
+      },
+    )
+  })
+
+  it("I11/L2: works with the keyboard alone; the link choice follows the selected store", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    await withPage(tokenPage(BOTH), async (page, server) => {
+      await field(page, "value").focus()
+      await page.keyboard.type(ref)
+      // The local store takes no links: no choice, the text is a value.
+      expect(await page.getByRole("radio", { name: /Link to the existing item/ }).count()).toBe(0)
+      await page.keyboard.press("Tab")
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toContain("Show")
+      await page.keyboard.press("Tab")
+      expect(await page.evaluate(() => (document.activeElement as HTMLInputElement).value)).toBe(
+        "local",
+      )
+      await page.keyboard.press("ArrowDown")
+      expect(await storeRadio(page, "1Password").isChecked()).toBe(true)
+      expect(await radio(page, "Link to the existing item", "value").isChecked()).toBe(false)
+      expect(await page.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
+      await page.keyboard.press("ArrowUp")
+      expect(await storeRadio(page, "Local store, on this computer").isChecked()).toBe(true)
+      expect(await page.getByRole("radio", { name: /Link to the existing item/ }).count()).toBe(0)
+      await page.keyboard.press("Tab")
+      expect(await page.evaluate(() => (document.activeElement as HTMLInputElement).value)).toBe(
+        String(DAY),
+      )
+      await page.keyboard.press("ArrowDown")
+      expect(await lifetimeRadio(page, "7 days").isChecked()).toBe(true)
+      await page.keyboard.press("Tab")
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe("Store secret")
+      await page.keyboard.press("Enter")
+      await page.getByRole("heading", { name: "Stored" }).waitFor()
+      expect(sentBody(server).fields).toStrictEqual({ value: { value: ref, sensitive: true } })
+      expect(sentBody(server).storage).toStrictEqual({ provider: "local", ttlSeconds: 7 * DAY })
+    })
+  })
+
+  it("L2: a link chosen for 1Password is dropped when the user switches to the local store", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    await withPage(tokenPage(BOTH), async (page, server) => {
+      await storeRadio(page, "1Password").check()
+      await field(page, "value").fill(ref)
+      await radio(page, "Link to the existing item", "value").check()
+      await storeRadio(page, "Local store, on this computer").check()
+      expect(await page.getByRole("radio", { name: /Link to the existing item/ }).count()).toBe(0)
+      expect(await secretBox(page, "value").isChecked()).toBe(true)
+      await storeRadio(page, "1Password").check()
+      expect(await radio(page, "Link to the existing item", "value").isChecked()).toBe(false)
+      server.respondWith({ status: 202, body: { status: "confirming" } })
+      await radio(page, "Link to the existing item", "value").check()
+      await store(page).click()
+      await page.getByRole("heading", { name: "Approve the link in your MCP client" }).waitFor()
+      expect(sentBody(server)).toMatchObject({
+        fields: { value: { reference: ref } },
+        storage: { provider: "onepassword" },
+      })
+    })
+  })
+
+  it("I11: the pickers and the store sentence fit a 360 px viewport without horizontal scrolling", async () => {
+    await withPage(
+      loginPage({
+        ...BOTH,
+        storage: {
+          ...BOTH.storage,
+          providers: [LOCAL, { ...ONEPASSWORD, location: "V".repeat(100) }],
+        },
+      }),
+      async (page) => {
+        await page.setViewportSize({ width: 360, height: 800 })
+        const fits = () =>
+          page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+        expect(await fits()).toBe(true)
+        await storeRadio(page, "1Password").check()
+        expect(await fits()).toBe(true)
+        expect(await storeNote(page).isVisible()).toBe(true)
+      },
+    )
   })
 
   it("readable in light and dark schemes", async () => {

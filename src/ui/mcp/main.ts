@@ -10,7 +10,9 @@
  *    the model's unvalidated arguments).
  * 3. Mount the form. Submit is a `tools/call` of the app-only
  *    `secret_submit` with
- *    `{ token, fields: { <name>: { value, sensitive } | { reference } } }`;
+ *    `{ token, fields: { <name>: { value, sensitive } | { reference } } }`,
+ *    plus `storage: { provider, ttlSeconds? }` when the session offered a
+ *    store choice (I11);
  *    Cancel is `secret_submit` with `{ token, cancel: true }`, so the session
  *    ends at once rather than at its expiry. The host relays these; the page
  *    does not authenticate a server (no HTTP is involved).
@@ -25,11 +27,11 @@
 import { Effect, Option } from "effect"
 import { APPROVAL_TIMEOUT_MAX_SECONDS } from "../../domain/limits.ts"
 import { mountIntake, showStatic } from "../browser/mount.ts"
-import { carriesReference, toWireFields } from "../browser/wire.ts"
+import { carriesReference, toWireFields, toWireStorage } from "../browser/wire.ts"
 import type { IntakeFormEvents, SubmitFields } from "../form/model.ts"
 import { APP_ELEMENT_ID } from "../ids.ts"
 import { hostLayer } from "../IntakeForm.ts"
-import { outcomeFromBody, SubmitOutcome } from "../session.ts"
+import { outcomeFromBody, SubmitOutcome, type SubmitStorage } from "../session.ts"
 import { type Bridge, connect } from "./bridge.ts"
 import { type IntakeAppSession, SUBMIT_TOOL_NAME, sessionFromToolResult } from "./contract.ts"
 
@@ -44,26 +46,30 @@ const LINK_SUBMIT_TIMEOUT_MS = APPROVAL_TIMEOUT_MAX_SECONDS * 1000 + SUBMIT_TIME
 /** The request reached the host, so the values may have been stored: never claim otherwise. */
 const unconfirmed = SubmitOutcome.cases.Unconfirmed.make({})
 
-const submitVia = (bridge: Bridge, token: string) => (fields: SubmitFields) =>
-  Effect.tryPromise({
-    try: () =>
-      bridge.request(
-        "tools/call",
-        {
-          name: SUBMIT_TOOL_NAME,
-          arguments: { token, fields: toWireFields(fields) },
-        },
-        carriesReference(fields) ? LINK_SUBMIT_TIMEOUT_MS : SUBMIT_TIMEOUT_MS,
+const submitVia =
+  (bridge: Bridge, token: string) => (fields: SubmitFields, storage?: SubmitStorage) =>
+    Effect.tryPromise({
+      try: () =>
+        bridge.request(
+          "tools/call",
+          {
+            name: SUBMIT_TOOL_NAME,
+            arguments:
+              storage === undefined
+                ? { token, fields: toWireFields(fields) }
+                : { token, fields: toWireFields(fields), storage: toWireStorage(storage) },
+          },
+          carriesReference(fields) ? LINK_SUBMIT_TIMEOUT_MS : SUBMIT_TIMEOUT_MS,
+        ),
+      catch: () => unconfirmed,
+    }).pipe(
+      Effect.map((result) =>
+        typeof result === "object" && result !== null && "structuredContent" in result
+          ? outcomeFromBody((result as { readonly structuredContent: unknown }).structuredContent)
+          : unconfirmed,
       ),
-    catch: () => unconfirmed,
-  }).pipe(
-    Effect.map((result) =>
-      typeof result === "object" && result !== null && "structuredContent" in result
-        ? outcomeFromBody((result as { readonly structuredContent: unknown }).structuredContent)
-        : unconfirmed,
-    ),
-    Effect.catch(() => Effect.succeed(unconfirmed)),
-  )
+      Effect.catch(() => Effect.succeed(unconfirmed)),
+    )
 
 /** Ends the session on the server; the outcome does not change what the form shows. */
 const cancelVia = (bridge: Bridge, token: string) => () =>
@@ -77,13 +83,19 @@ const cancelVia = (bridge: Bridge, token: string) => () =>
     catch: () => undefined,
   }).pipe(Effect.ignore)
 
-/** Fixed wording; the name is validated (P2) and the values are never mentioned. */
-const conversationText = (name: string, event: IntakeFormEvents) => {
+/**
+ * Fixed wording; the name is validated (P2) and the values are never
+ * mentioned. With a store choice (I11) the text does not say where: the
+ * `secret_request` result tells the agent that.
+ */
+const conversationText = (name: string, event: IntakeFormEvents, choice: boolean) => {
   switch (event._tag) {
     case "Stored":
       return {
         status: "stored",
-        text: `The user stored the secret "${name}" in their password manager.`,
+        text: choice
+          ? `The user stored the secret "${name}".`
+          : `The user stored the secret "${name}" in their password manager.`,
       }
     case "Cancelled":
       return {
@@ -98,8 +110,13 @@ const conversationText = (name: string, event: IntakeFormEvents) => {
   }
 }
 
-const tellConversation = (bridge: Bridge, name: string, event: IntakeFormEvents) => {
-  const { status, text } = conversationText(name, event)
+const tellConversation = (
+  bridge: Bridge,
+  name: string,
+  event: IntakeFormEvents,
+  choice: boolean,
+) => {
+  const { status, text } = conversationText(name, event, choice)
   const ignore = () => {}
   bridge
     .request("ui/update-model-context", {
@@ -148,7 +165,7 @@ const main = async () => {
       container,
       session: form,
       host: hostLayer({ submit: submitVia(bridge, token), cancel: cancelVia(bridge, token) }),
-      onEmit: (event) => tellConversation(bridge, form.name, event),
+      onEmit: (event) => tellConversation(bridge, form.name, event, form.storage !== undefined),
     }).then((mounted) => {
       clear = mounted.clear
     })

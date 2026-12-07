@@ -346,6 +346,60 @@ input[type="radio"] {
   overflow-wrap: anywhere;
 }
 
+/* I11: where and for how long. Radio groups with legends, and the sentence
+   saying what the selected store means (never hidden). */
+.storage {
+  display: grid;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.choice {
+  margin: 0;
+  padding: 0.6rem 0.75rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.1rem;
+  min-width: 0;
+}
+
+.choice legend {
+  padding: 0 0.25rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.choice-option {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.store-note {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border-radius: var(--radius);
+  background: var(--quote-bg);
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+
+.store-note-local {
+  background: var(--warning-bg);
+  border: 1px solid var(--warning);
+}
+
+.store-location {
+  font-weight: 600;
+  unicode-bidi: isolate;
+}
+
 button {
   font: inherit;
   border-radius: var(--radius);
@@ -477,6 +531,8 @@ button.reveal {
   .badge-secret,
   .badge-link,
   .mode-choice,
+  .choice,
+  .store-note,
   .callout,
   .outcome {
     border: 1px solid CanvasText;

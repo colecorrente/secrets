@@ -110,3 +110,80 @@ export const LINK_TEXT = {
     "The link was approved, but secrets couldn't store it (the item may be missing, or its vault isn't one links may point into). Nothing was stored for ",
   askAgain: ". Ask the agent to make a new request if you still want it.",
 } as const
+
+// ---------------------------------------------------------------------------
+// Where the secret is kept (I11): fixed wording per store id. The offer's
+// `location` (1Password: the vault) is shown only through `displayText`, like
+// agent text. The offer's `label` is not shown: these names are fixed here.
+
+/** A store location (a vault name), as shown. */
+export const MAX_LOCATION_DISPLAY = 100
+
+/** A lifetime in words: "1 hour", "24 hours", "7 days", "90 minutes". */
+export const formatLifetime = (seconds: number): string => {
+  const unit = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
+  if (seconds >= 2 * 86_400 && seconds % 86_400 === 0) return unit(seconds / 86_400, "day")
+  if (seconds >= 3600 && seconds % 3600 === 0) return unit(seconds / 3600, "hour")
+  if (seconds % 60 === 0) return unit(seconds / 60, "minute")
+  return unit(seconds, "second")
+}
+
+/** A date and time in the user's locale ("Tue, Dec 8, 14:05"); `undefined` if it cannot be formatted. */
+export const formatDateTime = (ms: number): string | undefined => {
+  try {
+    return new Date(ms).toLocaleString(undefined, {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+  } catch {
+    return undefined
+  }
+}
+
+export const STORE_TEXT = {
+  /** The picker's legend (only when two stores are offered). */
+  storeLegend: "Where to keep it",
+  /** The lifetime picker's legend (only for a store that expires). */
+  lifetimeLegend: "How long to keep it",
+  /** Radio labels. */
+  option: { local: "Local store, on this computer", onepassword: "1Password" },
+  /** How the outcome and notices name a store. */
+  name: { local: "the local store", onepassword: "1Password" },
+  /** The header when the form shows where the secret goes. */
+  titleStart: "Store ",
+  lede: "What you type here goes straight to the store shown below. The AI agent is never given it.",
+  /** I11: what the local store means; shown whenever it is the selected store. */
+  localStart: "Kept on this computer for up to ",
+  localEnd:
+    ". Any program running as you can read it, including every command you approve and an AI agent with its own shell.",
+  /** Added when 1Password is offered too. */
+  localPreferOnePassword: " For a credential that would do real harm if leaked, choose 1Password.",
+  /** What 1Password means, with and without a vault name. */
+  onePasswordInVaultStart: "Kept in 1Password, in the vault \u201C",
+  onePasswordInVaultEnd: "\u201D, until you delete it.",
+  onePassword: "Kept in 1Password until you delete it.",
+  /** The stored outcome. */
+  storedLocalStart: " is now in the local store on this computer",
+  storedUntil: ", until ",
+  storedForUpTo: ", for up to ",
+  storedOnePasswordStart: " is now in 1Password",
+  storedInVaultStart: ", in the vault \u201C",
+  storedInVaultEnd: "\u201D",
+  storedEnd: ". The agent can use it without ever being given it.",
+  /** Notices and outcomes for the local store, where "password manager" would be wrong. */
+  localUnavailable:
+    "The local store couldn't take the secret right now. Nothing was stored. Try again.",
+  localUnconfirmed:
+    "Your values were sent, but secrets didn't confirm whether they were stored. Trying again is safe: if it was stored, this page will say the request is no longer valid.",
+  localUncertainStart: "An earlier attempt from this page may have reached secrets, so ",
+  localUncertainEnd:
+    " may be in the local store. Ask the agent to list your secrets before asking again.",
+  existsStart: "Nothing was changed: ",
+  existsEnd: " already exists, and this request didn't ask to replace it.",
+  /** I6: the overwrite callout for the local store. */
+  overwriteLocalIntro: " already exists in the local store. Saving replaces it: ",
+  overwriteLocalHistory: "The local store keeps no copy of the previous version.",
+} as const

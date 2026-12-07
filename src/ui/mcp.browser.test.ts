@@ -418,6 +418,118 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
     })
   })
 
+  it("I11/I2: the App sends the store choice beside the fields and shows where and until when", async () => {
+    const canary = makeCanary()
+    const until = "2026-12-08T14:05:00.000Z"
+    const storage = {
+      providers: [
+        {
+          id: "local",
+          label: "local store",
+          expiry: { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_800 },
+          links: false,
+        },
+        { id: "onepassword", label: "1Password", location: "Agents", links: true },
+      ],
+      defaultProvider: "local",
+    }
+    await withHost(
+      {
+        toolInput: {},
+        toolResult: toolResult(session({ link: LINK, storage })),
+        toolCallResults: [submitted({ status: "stored", provider: "local", storedUntil: until })],
+      },
+      async (page, frame) => {
+        expect(await frame.getByRole("radio", { name: "24 hours", exact: true }).isChecked()).toBe(
+          true,
+        )
+        expect(await frame.locator(".store-note").isVisible()).toBe(true)
+        await frame.getByRole("radio", { name: "7 days", exact: true }).check()
+        await field(frame, "value").fill(canary)
+        await frame.getByRole("button", { name: "Store secret" }).click()
+        await frame.getByRole("heading", { name: "Stored" }).waitFor()
+        const formatted = await frame.evaluate(
+          (ms) =>
+            new Date(ms).toLocaleString(undefined, {
+              weekday: "short",
+              month: "short",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+          Date.parse(until),
+        )
+        await frame
+          .getByText(`is now in the local store on this computer, until ${formatted}`, {
+            exact: false,
+          })
+          .waitFor()
+        await waitForMethod(page, "ui/message")
+        const messages = await log(page)
+        const call = messages.find((m) => m.method === "tools/call")!
+        expect(call.params).toStrictEqual({
+          name: "secret_submit",
+          arguments: {
+            token: TOKEN,
+            fields: { value: { value: canary, sensitive: true } },
+            storage: { provider: "local", ttlSeconds: 604_800 },
+          },
+        })
+        const text = 'The user stored the secret "GITHUB_TOKEN".'
+        expect(messages.find((m) => m.method === "ui/message")!.params).toEqual({
+          role: "user",
+          content: [{ type: "text", text }],
+        })
+        const surfaces = await frameSurfaces(frame)
+        expect(surfaces.inputValues).toEqual([])
+        expect(scanForLeaks(JSON.stringify(surfaces))).toEqual([])
+      },
+    )
+  })
+
+  it("I11/L2: picking 1Password sends no lifetime and offers the link choice", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    const storage = {
+      providers: [
+        {
+          id: "local",
+          label: "local store",
+          expiry: { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_800 },
+          links: false,
+        },
+        { id: "onepassword", label: "1Password", location: "Agents", links: true },
+      ],
+      defaultProvider: "local",
+    }
+    await withHost(
+      {
+        toolInput: {},
+        toolResult: toolResult(session({ link: LINK, storage })),
+        toolCallResults: [submitted({ status: "stored" })],
+      },
+      async (page, frame) => {
+        await field(frame, "value").fill(ref)
+        expect(await frame.getByRole("radio", { name: /Link to the existing item/ }).count()).toBe(
+          0,
+        )
+        await frame.getByRole("radio", { name: "1Password", exact: true }).check()
+        expect(await frame.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
+        await frame.getByRole("radio", { name: "Store this text as the value (value)" }).check()
+        await frame.getByRole("button", { name: "Store secret" }).click()
+        await frame.getByRole("heading", { name: "Stored" }).waitFor()
+        const call = (await log(page)).find((m) => m.method === "tools/call")!
+        expect(call.params).toStrictEqual({
+          name: "secret_submit",
+          arguments: {
+            token: TOKEN,
+            fields: { value: { value: ref, sensitive: true } },
+            storage: { provider: "onepassword" },
+          },
+        })
+      },
+    )
+  })
+
   it("I5: a cancelled tool call shows that nothing will be stored", async () => {
     await withHost({ toolInput: {} }, async (page, frame) => {
       await waitForMethod(page, "ui/notifications/initialized")

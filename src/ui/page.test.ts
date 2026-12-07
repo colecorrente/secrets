@@ -102,6 +102,31 @@ describe("renderLocalPage", () => {
     )
   })
 
+  it("I11: the storage offer reaches the data block only when the server gives one", () => {
+    expect(sessionJson(renderLocalPage(input))).not.toHaveProperty("storage")
+    const storage = {
+      providers: [
+        {
+          id: "local",
+          label: "local store",
+          expiry: { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_800 },
+          links: false,
+        },
+        { id: "onepassword", label: "1Password", location: "</script><b>", links: true },
+      ],
+      defaultProvider: "local",
+    } as const
+    const html = renderLocalPage({ ...input, storage })
+    expect(sessionJson(html)).toMatchObject({ storage })
+    expect([...html.matchAll(/<script\b/g)].length).toBe(2)
+    expect(() =>
+      renderLocalPage({
+        ...input,
+        storage: { ...storage, defaultProvider: "onepassword", providers: [storage.providers[0]] },
+      }),
+    ).toThrow(LocalPageError)
+  })
+
   it("jsonForHtml escapes every character that could end the data block", () => {
     expect(jsonForHtml({ a: "</script>&<!--\u2028" })).toBe(
       '{"a":"\\u003c/script\\u003e\\u0026\\u003c!--\\u2028"}',

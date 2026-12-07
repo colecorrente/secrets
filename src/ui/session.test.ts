@@ -85,7 +85,97 @@ describe("session decoding", () => {
   })
 })
 
+describe("storage offer decoding", () => {
+  const LOCAL = {
+    id: "local",
+    label: "local store",
+    expiry: { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_800 },
+    links: false,
+  }
+  const ONEPASSWORD = { id: "onepassword", label: "1Password", location: "Agents", links: true }
+  const storage = { providers: [LOCAL, ONEPASSWORD], defaultProvider: "local" }
+
+  it("I11: an offer is optional; one or two distinct stores, the default among them", () => {
+    expect(decodeSession({ ...session, storage })).toEqual(Option.some({ ...session, storage }))
+    expect(
+      Option.isSome(
+        decodeSession({
+          ...session,
+          storage: { providers: [ONEPASSWORD], defaultProvider: "onepassword" },
+        }),
+      ),
+    ).toBe(true)
+    for (const bad of [
+      { providers: [], defaultProvider: "local" },
+      { providers: [LOCAL, LOCAL], defaultProvider: "local" },
+      { providers: [LOCAL, ONEPASSWORD, LOCAL], defaultProvider: "local" },
+      // The default must be offered (an overwrite offers only the existing store).
+      { providers: [LOCAL], defaultProvider: "onepassword" },
+      { providers: [{ ...LOCAL, id: "memory" }], defaultProvider: "local" },
+      { providers: [LOCAL], defaultProvider: "memory" },
+      { providers: [{ ...LOCAL, label: "x".repeat(33) }], defaultProvider: "local" },
+      {
+        providers: [{ ...ONEPASSWORD, location: "x".repeat(101) }],
+        defaultProvider: "onepassword",
+      },
+      { providers: [{ ...LOCAL, links: "yes" }], defaultProvider: "local" },
+      { providers: [LOCAL] },
+      "local",
+      null,
+    ]) {
+      expect(Option.isNone(decodeSession({ ...session, storage: bad }))).toBe(true)
+    }
+  })
+
+  it("I11: an expiry policy outside T4's bounds or out of order refuses the session", () => {
+    for (const expiry of [
+      { defaultSeconds: 86_400, minSeconds: 30, maxSeconds: 604_800 },
+      { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_801 },
+      { defaultSeconds: 30, minSeconds: 60, maxSeconds: 604_800 },
+      { defaultSeconds: 700_000, minSeconds: 60, maxSeconds: 604_800 },
+      { defaultSeconds: 86_400.5, minSeconds: 60, maxSeconds: 604_800 },
+      { defaultSeconds: 86_400, minSeconds: 60 },
+    ]) {
+      expect(
+        Option.isNone(
+          decodeSession({
+            ...session,
+            storage: { providers: [{ ...LOCAL, expiry }], defaultProvider: "local" },
+          }),
+        ),
+      ).toBe(true)
+    }
+    const appSession = { ...session, storage, token: "t".repeat(32) }
+    expect(sessionFromToolResult({ _meta: { [INTAKE_META_KEY]: appSession } })).toEqual(
+      Option.some(appSession),
+    )
+  })
+})
+
 describe("submit outcomes (MCP App structuredContent)", () => {
+  it("I2: a stored result may say where and until when; a malformed time is dropped", () => {
+    const until = "2026-12-08T14:05:00.000Z"
+    expect(outcomeFromBody({ status: "stored", provider: "local", storedUntil: until })).toEqual({
+      _tag: "Stored",
+      provider: "local",
+      storedUntil: Date.parse(until),
+    })
+    expect(outcomeFromBody({ status: "stored", provider: "onepassword" })).toEqual({
+      _tag: "Stored",
+      provider: "onepassword",
+    })
+    for (const bad of [
+      "tomorrow",
+      "2026-12-08",
+      "2026-12-08T14:05:00+01:00",
+      "2026-13-40T99:99:99Z",
+    ]) {
+      expect(outcomeFromBody({ status: "stored", storedUntil: bad })).toEqual({ _tag: "Stored" })
+    }
+    // A store the form does not know is not a trustworthy answer.
+    expect(outcomeFromBody({ status: "stored", provider: "memory" })._tag).toBe("Unconfirmed")
+  })
+
   it("maps every documented secret_submit result", () => {
     expect(outcomeFromBody({ status: "stored" })._tag).toBe("Stored")
     expect(outcomeFromBody({ error: "invalid", fields: { value: "too_short" } })).toEqual({

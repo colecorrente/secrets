@@ -15,7 +15,11 @@
 import { Redacted, Schema } from "effect"
 import { UiSchema } from "effect/ui"
 import { Html } from "effect/ui/html"
+import { PROVIDER_IDS } from "../../domain/storage.ts"
 import { FieldProblems, IntakeFormProps, SubmitOutcome } from "../session.ts"
+
+/** I11: a store id, as the form's choice carries it. */
+const ProviderIdSchema = Schema.Literals(PROVIDER_IDS)
 
 /** A typed value. */
 export const Secret = Schema.Redacted(Schema.String)
@@ -53,6 +57,10 @@ export const IntakeFormMessage = UiSchema.TaggedEnum({
   ToggledReveal: { field: Schema.String },
   ToggledSecret: { field: Schema.String },
   ChoseMode: { field: Schema.String, mode: Schema.Literals(["value", "link"]) },
+  /** I11: the user picked a store (taken only for an offered one). */
+  ChoseStore: { provider: ProviderIdSchema },
+  /** I11: the user picked a lifetime (taken only for one the form lists). */
+  ChoseLifetime: { seconds: Schema.Int },
   SubmittedForm: {},
   Submitted: { outcome: SubmitOutcome },
   ClickedCancel: {},
@@ -89,6 +97,12 @@ export const IntakeFormModel = Schema.Struct({
   notice: Notice,
   /** An earlier submit was sent without a trustworthy answer: it may have stored. */
   uncertain: Schema.Boolean,
+  /** I11: the selected store; `null` exactly when the session offers no choice. */
+  provider: Schema.NullOr(ProviderIdSchema),
+  /** I11: the selected lifetime (seconds) per expiring store; starts at each default. */
+  lifetimes: Schema.Record(Schema.String, Schema.Int),
+  /** I2: when a stored secret expires, if the server's result said (epoch ms). */
+  storedUntil: Schema.NullOr(Schema.Finite),
 })
 export type IntakeFormModel = typeof IntakeFormModel.Type
 
