@@ -22,6 +22,14 @@
  *   to another tab or app (`visibilitychange`) keeps them: the user may be
  *   copying a value from their password manager.
  *
+ * Values of more than one line (I9): a field is a single-line `<input>`,
+ * which would drop a pasted value's line breaks without a word. A paste
+ * whose text has a line break before its end is cancelled in the view (the
+ * field keeps its value) and only the field's name reaches `update`
+ * (`PastedMoreThanOneLine`): the field shows the problem and the form does
+ * not submit until the field is edited again. Only a paste is checked:
+ * text dropped into a field is not.
+ *
  * Sensitivity (S5): the agent names the fields, the user decides which are
  * secret. Every field starts secret (masked, at least 8 characters); the
  * user can untick "Secret" for a value such as a username, which makes it a
@@ -181,6 +189,7 @@ export const IntakeForm = IntakeFormDef.make({
     touched: [],
     attempted: false,
     rejected: {},
+    multiline: [],
     phase: "editing" as const,
     notice: null,
     uncertain: false,
@@ -199,7 +208,14 @@ export const IntakeForm = IntakeFormDef.make({
               ? $.model.mode
               : without($.model.mode, field),
             rejected: withoutRejection($.model.rejected, field),
+            multiline: $.model.multiline.filter((name) => name !== field),
           },
+    PastedMoreThanOneLine: ($, { field }) =>
+      $.model.phase !== "editing" ||
+      !Object.hasOwn($.model.values, field) ||
+      $.model.multiline.includes(field)
+        ? $.model
+        : { ...$.model, multiline: [...$.model.multiline, field] },
     LeftField: ($, { field }) =>
       $.model.touched.includes(field) || !Object.hasOwn($.model.values, field)
         ? $.model
@@ -340,7 +356,7 @@ export const IntakeForm = IntakeFormDef.make({
     HidPage: ($) =>
       $.model.phase === "editing" || $.model.phase === "submitting"
         ? // L2: the choices go with the text they were made for.
-          { ...$.model, values: blankValues($.props), mode: {}, revealed: [] }
+          { ...$.model, values: blankValues($.props), mode: {}, revealed: [], multiline: [] }
         : $.model,
   },
   subscriptions: ($) => [

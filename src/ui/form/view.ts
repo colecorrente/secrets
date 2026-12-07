@@ -19,6 +19,10 @@
  *   own input (I9). The offer's label and example go through `text.ts`.
  * - Submit is the button's `click` and Enter in a field, never only the
  *   form's `submit` event (see `formView`).
+ * - I9: a paste with a line break before its end is cancelled, so the field
+ *   keeps its value, and only the field's name is sent on
+ *   (`PastedMoreThanOneLine`); the clipboard text is looked at here and
+ *   nowhere else. Any other paste is the browser's own.
  * - I11, only with a `storage` offer: a store picker (a radio group with a
  *   legend) when two stores are offered, a lifetime picker for a store that
  *   expires, and always one fixed sentence saying what the selected store
@@ -30,7 +34,13 @@ import { Redacted } from "effect"
 import { Html } from "effect/ui/html"
 import { MIN_SENSITIVE_LENGTH } from "../../domain/limits.ts"
 import type { IntakeFormProps } from "../session.ts"
-import { type FieldMode, fieldMode, problemText, shownProblem } from "./checks.ts"
+import {
+  type FieldMode,
+  fieldMode,
+  hasInnerLineBreak,
+  problemText,
+  shownProblem,
+} from "./checks.ts"
 import {
   EMPTY_VALUE,
   type FinalPhase,
@@ -280,6 +290,15 @@ const fieldView = IntakeFormDef.fragment(
               IntakeFormMessage.ChangedField({ field: fieldName, value: Redacted.make(typed) }),
             )
             .on("blur", IntakeFormMessage.LeftField({ field: fieldName }))
+            // I9: a value of more than one line is refused, not stored altered.
+            .on(
+              "paste",
+              ({ text }) =>
+                hasInnerLineBreak(text)
+                  ? IntakeFormMessage.PastedMoreThanOneLine({ field: fieldName })
+                  : undefined,
+              { preventDefault: true },
+            )
             // Enter submits. Not through the form's `submit` event: see
             // `formView`.
             .on(

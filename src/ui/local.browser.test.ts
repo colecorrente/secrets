@@ -273,6 +273,44 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
     })
   })
 
+  it("I9: a real paste of more than one line is refused: the field keeps its value and says why, and submitting never sends the pasted text; a single line with a trailing line break pastes as usual", async () => {
+    const lines = [makeCanary(), makeCanary(), makeCanary()]
+    await withPage(tokenPage(), async (page, server) => {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: new URL(server.url("tok1")).origin,
+      })
+      const paste = async (text: string) => {
+        await page.evaluate((t) => navigator.clipboard.writeText(t), text)
+        await field(page, "value").focus()
+        await page.keyboard.press("ControlOrMeta+V")
+      }
+      const single = makeCanary()
+      await paste(`${single}\n`)
+      expect(await field(page, "value").inputValue()).toBe(single)
+
+      await field(page, "value").fill("long enough value")
+      await paste(`${lines.join("\n")}\n`)
+      expect(await field(page, "value").inputValue()).toBe("long enough value")
+      await page
+        .getByText("This value has more than one line, so it was not pasted.", { exact: false })
+        .waitFor({ timeout: 5000 })
+      expect(await field(page, "value").getAttribute("aria-invalid")).toBe("true")
+      await store(page).click()
+      expect(server.hellos).toEqual([])
+      expect(server.posts).toEqual([])
+
+      await field(page, "value").fill("another long value")
+      await store(page).click()
+      await page.getByRole("heading", { name: "Stored" }).waitFor()
+      expect(server.posts).toHaveLength(1)
+      expect(sentBody(server).fields).toEqual({
+        value: { value: "another long value", sensitive: true },
+      })
+      for (const line of lines) expect(server.posts[0]!.body).not.toContain(line)
+      expect(scanForLeaks(JSON.stringify(await frameSurfaces(page)))).toEqual([])
+    })
+  })
+
   it("S5: unticking Secret makes a plain text field that may be short, and says what that means", async () => {
     await withPage(loginPage(), async (page, server) => {
       await secretBox(page, "username").click()

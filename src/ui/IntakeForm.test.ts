@@ -13,7 +13,13 @@ import { HtmlLocator, HtmlPlay, HtmlScene } from "effect/ui/html/testing"
 import { Locator, Story, TestHost } from "effect/ui/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
-import { checkField, checkReference, fieldMode, matchesLinkPrefix } from "./form/checks.ts"
+import {
+  checkField,
+  checkReference,
+  fieldMode,
+  hasInnerLineBreak,
+  matchesLinkPrefix,
+} from "./form/checks.ts"
 import {
   IntakeFormEvents,
   IntakeFormMessage,
@@ -21,7 +27,7 @@ import {
   type SubmitFields,
 } from "./form/model.ts"
 import { submitStorage } from "./form/storage.ts"
-import { displayText, formatDateTime } from "./form/text.ts"
+import { displayText, formatDateTime, MORE_THAN_ONE_LINE_TEXT } from "./form/text.ts"
 import { CancelSecret, hostLayer, IntakeForm, SubmitSecret } from "./IntakeForm.ts"
 import { type IntakeFormProps, SubmitOutcome } from "./session.ts"
 
@@ -564,6 +570,95 @@ describe("IntakeForm message log (Play on TestHost)", () => {
       assert.deepStrictEqual(scanForLeaks(inspect(log, { depth: 12 })), [])
       assert.deepStrictEqual(scanForLeaks(TestHost.formatTimeline(log)), [])
     }).pipe(Effect.provide(Layer.empty.pipe(Layer.provideMerge(TestHost.layer())))),
+  )
+})
+
+describe("IntakeForm values of more than one line", () => {
+  const field = (name: string) => HtmlLocator.label(name, { exact: true })
+  const pasted = () => [makeCanary(), makeCanary(), makeCanary()]
+
+  it("I9: a line break before the end of pasted text counts; trailing ones (a copied line's own) do not", () => {
+    for (const text of [
+      "a\nb",
+      "a\rb",
+      "a\r\nb\r\n",
+      "\nabc",
+      "a\n\nb",
+      "-----BEGIN\nx\n-----END\n",
+    ]) {
+      assert.isTrue(hasInnerLineBreak(text), JSON.stringify(text))
+    }
+    for (const text of ["", "abc", "abc\n", "abc\r\n", "abc\n\n", "\n", "a b\tc", "a\u2028b"]) {
+      assert.isFalse(hasInnerLineBreak(text), JSON.stringify(text))
+    }
+  })
+
+  it.effect(
+    "I9: a refused paste marks the field without changing its value and blocks submit until the field is edited",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, login)
+        s.send(untick("username"))
+          .send(changed("username", "builder"))
+          .send(changed("password", "long enough value"))
+          .send(IntakeFormMessage.PastedMoreThanOneLine({ field: "password" }))
+          .send(IntakeFormMessage.PastedMoreThanOneLine({ field: "ghost" }))
+        assert.deepStrictEqual(s.model.multiline, ["password"])
+        assert.deepStrictEqual(values(s.model), {
+          username: "builder",
+          password: "long enough value",
+        })
+        s.send(IntakeFormMessage.SubmittedForm()).expectNone()
+        assert.strictEqual(s.model.phase, "editing")
+        s.send(changed("password", "another long value"))
+        assert.deepStrictEqual(s.model.multiline, [])
+        s.send(IntakeFormMessage.SubmittedForm()).expectExact(SubmitSecret)
+        const args = s.pending[0]!.command.args as { fields: SubmitFields }
+        assert.strictEqual(
+          Redacted.value(asValue(args.fields.password).value),
+          "another long value",
+        )
+        s.resolve(SubmitSecret, outcome(cases.Stored.make({})))
+          .emitted(IntakeFormEvents.Stored())
+          .resolve(HtmlCommand.Focus, focused)
+      }),
+  )
+
+  it.effect(
+    "I9: pasting text of more than one line is cancelled: the input keeps its value, the field shows the fixed problem (aria-invalid, described by it), and the text is nowhere",
+    () =>
+      Effect.gen(function* () {
+        const lines = pasted()
+        const s = yield* HtmlScene.make(IntakeForm, token)
+        s.type(field("value"), "long enough value")
+        for (const eol of ["\n", "\r\n", "\r"]) {
+          s.fire(field("value"), "paste", { text: `${lines.join(eol)}${eol}`, files: [] })
+          assert.isTrue(s.defaultPrevented)
+        }
+        const input = s.get(field("value"))
+        assert.strictEqual(input.props?.value, "long enough value")
+        assert.strictEqual(input.attrs?.["aria-invalid"], "true")
+        const error = s.get(Locator.className("error"))
+        assert.strictEqual(Locator.textOf(error), MORE_THAN_ONE_LINE_TEXT)
+        assert.include((input.attrs?.["aria-describedby"] ?? "").split(" "), error.attrs?.id)
+        assert.deepStrictEqual(scanForLeaks(inspect(s.root, { depth: 30 })), [])
+        // The button does not send the old value while the problem shows.
+        s.click(HtmlLocator.role("button", { name: "Store secret" })).expectNone()
+      }),
+  )
+
+  it.effect(
+    "I9: a single-line paste, with or without a trailing line break, is the browser's own",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(IntakeForm, token)
+        for (const text of [makeCanary(), `${makeCanary()}\n`, `${makeCanary()}\r\n`]) {
+          s.fire(field("value"), "paste", { text, files: [] })
+            .expectIgnored()
+            .expectDefaultPrevented(false)
+        }
+        s.expect(Locator.className("error")).toBeAbsent()
+      }),
   )
 })
 

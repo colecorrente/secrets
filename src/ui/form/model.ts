@@ -53,6 +53,11 @@ export type Notice = Exclude<typeof Notice.Type, null>
 
 export const IntakeFormMessage = UiSchema.TaggedEnum({
   ChangedField: { field: Schema.String, value: Secret },
+  /**
+   * I9: a paste into `field` was refused for having more than one line. The
+   * message carries no text: the pasted text is never in the Model or a message.
+   */
+  PastedMoreThanOneLine: { field: Schema.String },
   LeftField: { field: Schema.String },
   ToggledReveal: { field: Schema.String },
   ToggledSecret: { field: Schema.String },
@@ -93,6 +98,8 @@ export const IntakeFormModel = Schema.Struct({
   touched: Schema.Array(Schema.String),
   attempted: Schema.Boolean,
   rejected: FieldProblems,
+  /** I9: fields whose last paste was refused for having more than one line, until edited. */
+  multiline: Schema.Array(Schema.String),
   phase: Phase,
   notice: Notice,
   /** An earlier submit was sent without a trustworthy answer: it may have stored. */

@@ -63,6 +63,15 @@ export const formatExpiry = (expiresAt: number): string => {
   }
 }
 
+/**
+ * I9: shown under a field when a paste was refused because the pasted text
+ * had a line break before its end. A single-line `<input>` would silently
+ * drop the line breaks (or turn them into spaces), so a pasted private key
+ * would be stored altered; the form refuses the paste instead.
+ */
+export const MORE_THAN_ONE_LINE_TEXT =
+  "This value has more than one line, so it was not pasted. Only single-line values can be stored for now."
+
 // ---------------------------------------------------------------------------
 // Linking (L1, L2): fixed wording. The offer's `label` and `example` come from
 // the session data and are shown only through `displayText`, like agent text.

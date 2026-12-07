@@ -403,6 +403,38 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
     )
   })
 
+  it("I9: in the App too, a real paste of more than one line is refused and its text is never sent", async () => {
+    const lines = [makeCanary(), makeCanary(), makeCanary()]
+    await withHost({ toolInput: {}, toolResult: toolResult(session()) }, async (page, frame) => {
+      // The clipboard is written from the host page; the paste is the user's Ctrl+V in the App.
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: new URL(page.url()).origin,
+      })
+      await page.evaluate((t) => navigator.clipboard.writeText(t), `${lines.join("\r\n")}\r\n`)
+      await field(frame, "value").fill("long enough value")
+      await field(frame, "value").focus()
+      await page.keyboard.press("ControlOrMeta+V")
+      expect(await field(frame, "value").inputValue()).toBe("long enough value")
+      await frame
+        .getByText("This value has more than one line, so it was not pasted.", { exact: false })
+        .waitFor({ timeout: 5000 })
+      await frame.getByRole("button", { name: "Store secret" }).click()
+      expect((await log(page)).filter((m) => m.method === "tools/call")).toEqual([])
+      await field(frame, "value").fill("another long value")
+      await frame.getByRole("button", { name: "Store secret" }).click()
+      await frame.getByRole("heading", { name: "Stored" }).waitFor()
+      const call = (await log(page)).find((m) => m.method === "tools/call")!
+      expect(call.params).toEqual({
+        name: "secret_submit",
+        arguments: {
+          token: TOKEN,
+          fields: { value: { value: "another long value", sensitive: true } },
+        },
+      })
+      expect(scanForLeaks(JSON.stringify(await log(page)))).toEqual([])
+    })
+  })
+
   it("L2: without a link offer, the App shows no choice and sends a prefixed value as typed", async () => {
     const ref = `op://Private/${makeCanary()}/password`
     await withHost({ toolInput: {}, toolResult: toolResult(session()) }, async (page, frame) => {
