@@ -15,7 +15,7 @@ import {
   CommandFailed,
   CommandIo,
   fail,
-  loadSettings,
+  loadLocalSettings,
   providerFailure,
   requireTerminal,
   runCommand,
@@ -64,7 +64,7 @@ export const removeCommand = Command.make(
   (input) =>
     runCommand(
       Effect.gen(function* () {
-        const settings = yield* loadSettings
+        const settings = yield* loadLocalSettings
         const name = parseName(input.name)
         if (Result.isFailure(name)) return yield* fail(name.failure)
         yield* requireTerminal

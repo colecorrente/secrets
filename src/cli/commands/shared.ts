@@ -4,8 +4,8 @@
  * registry they work through.
  *
  * - Settings come from `resolveSettings`, exactly as for `secrets mcp`, and
- *   fail with the same exit-78 texts. The commands then need the local store
- *   to be enabled.
+ *   fail with the same exit-78 texts. `add` and `remove` then need the local
+ *   store to be enabled; `list` lists whichever stores are.
  * - The registry is the server's (`guarded` in `cli/layers.ts`): one guard
  *   with the per-user lock that `startup.ts` opened, so every store call of a
  *   command waits for any running command or store call of every `secrets`
@@ -120,22 +120,28 @@ export const LOCAL_NOT_ENABLED_TEXT =
 
 /**
  * The server's settings (`resolveSettings`, same refusals, exit 78), with
- * the local store enabled. A variable of the wrong type is fixed text too.
+ * whichever stores are enabled (`secrets list`). A variable of the wrong
+ * type is fixed text too.
  */
 export const loadSettings: Effect.Effect<ServerSettings, CommandFailed> = Effect.gen(function* () {
   const config = yield* Effect.mapError(readConfig, (error) => ({
     text: error.message,
     code: EXIT_CONFIG,
   }))
-  const settings = yield* Effect.mapError(resolveSettings(config), (error) => ({
+  return yield* Effect.mapError(resolveSettings(config), (error) => ({
     text: error.message,
     code: EXIT_CONFIG,
   }))
-  if (!settings.providers.includes("local")) {
-    return yield* Effect.fail({ text: LOCAL_NOT_ENABLED_TEXT, code: EXIT_CONFIG })
-  }
-  return settings
 }).pipe(Effect.mapError((refusal) => new CommandFailed(refusal)))
+
+/** `loadSettings`, refusing (exit 78) unless the local store is enabled (`secrets add`, `remove`). */
+export const loadLocalSettings: Effect.Effect<ServerSettings, CommandFailed> = Effect.flatMap(
+  loadSettings,
+  (settings) =>
+    settings.providers.includes("local")
+      ? Effect.succeed(settings)
+      : fail({ text: LOCAL_NOT_ENABLED_TEXT, code: EXIT_CONFIG }),
+)
 
 export const NO_LOCK_TEXT =
   "the per-user lock is not open, so this command could overlap a command run by a secrets server"

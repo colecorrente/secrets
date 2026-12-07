@@ -28,7 +28,7 @@ import {
 } from "../support/e2e/cli.ts"
 import { serverMode } from "../support/e2e/harness.ts"
 import { hasPython, isLinux } from "../support/e2e/run-helpers.ts"
-import { setupFakeOp } from "../support/fake-op/index.ts"
+import { isMetadataOnlyOpCall, setupFakeOp } from "../support/fake-op/index.ts"
 
 const homes: Array<CliHome> = []
 const home = (options?: Parameters<typeof makeCliHome>[0]) => {
@@ -327,6 +327,40 @@ describe(`secrets list and remove (${serverMode()})`, () => {
     }
   })
 
+  it("T9 S7 S8: with 1Password alone, list works and shows names and fields, never a value; no item title or field label prints an escape sequence", () => {
+    const hostile = [`\x1b]0;${makeCanary()}\x07`, `EVIL\x1b[2J`, `BAD\u202Ename`, `ok\rCRLF`]
+    const op = setupFakeOp({
+      vaults: {
+        Agents: [
+          { title: "GH", fields: { token: makeCanary(), "\x1b[31mred": makeCanary() } },
+          { title: "DB", fields: [{ label: "user", value: "builder", type: "STRING" }] },
+          ...hostile.map((title) => ({ title, fields: { value: makeCanary() } })),
+        ],
+      },
+    })
+    const h = home({ pathFirst: op.binDir })
+    try {
+      const r = runCli(["list"], h.env({ ...op.env, SECRETS_PROVIDERS: "onepassword" }))
+      expect(r.status, r.stderr).toBe(0)
+      expect(r.stdout.split("\n")[0]).toBe('Stores: 1Password (vault "Agents")')
+      // One row per valid title (the metadata-only listing), the hostile ones left out.
+      const rows = r.stdout.trimEnd().split("\n").slice(2)
+      expect(rows.map((row) => row.split(/\s+/)[0])).toEqual(["DB", "GH"])
+      for (const row of rows) expect(row).toMatch(/^\w+\s+1Password\s+never\s+\w+ \(secret\)$/)
+      // Printable ASCII and newlines only: no escape sequence, no control character.
+      expect(r.stdout).toMatch(/^[\x20-\x7e\n]*$/)
+      expect(r.stderr).toMatch(/^[\x20-\x7e\n]*$/)
+      expect(r.stdout).not.toContain("EVIL")
+      expect(leaksIn("stdout", r.stdout).concat(leaksIn("stderr", r.stderr))).toEqual([])
+      // Metadata only: no value-returning call, and the local store was never created.
+      for (const call of op.log())
+        expect(isMetadataOnlyOpCall(call.argv), call.argv.join(" ")).toBe(true)
+      expect(existsSync(h.storeDir)).toBe(false)
+    } finally {
+      op.cleanup()
+    }
+  })
+
   it("T3 T4: list sweeps the local store once: a temporary file a crash left is removed", () => {
     const h = home()
     expect(runCli(["list"], h.env()).status).toBe(0)
@@ -404,15 +438,21 @@ describe(`secrets list and remove (${serverMode()})`, () => {
 })
 
 describe(`settings, lock and hardening of the commands (${serverMode()})`, () => {
+  it.each([
+    ["add", "NPM_TOKEN"],
+    ["remove", "NPM_TOKEN"],
+  ])("P4 T9: `secrets %s` refuses (78) when the local store is not enabled", (...args) => {
+    const off = runCli(args, home().env({ SECRETS_PROVIDERS: "onepassword" }))
+    expect(off.status).toBe(78)
+    expect(off.stderr).toBe(
+      "secrets: the local store is not enabled (SECRETS_PROVIDERS does not include local); secrets add, list and remove work only while it is\n",
+    )
+  })
+
   it.each([["list"], ["add", "NPM_TOKEN"], ["remove", "NPM_TOKEN"]])(
-    "P4 T9: `secrets %s` refuses (78) when the local store is not enabled, and with the server's own texts for bad settings",
+    "P4 T9: `secrets %s` refuses (78) with the server's own texts for bad settings",
     (...args) => {
       const h = home()
-      const off = runCli(args, h.env({ SECRETS_PROVIDERS: "onepassword" }))
-      expect(off.status).toBe(78)
-      expect(off.stderr).toBe(
-        "secrets: the local store is not enabled (SECRETS_PROVIDERS does not include local); secrets add, list and remove work only while it is\n",
-      )
       const bad = runCli(args, h.env({ SECRETS_PROVIDERS: "local,vault" }))
       expect(bad.status).toBe(78)
       expect(bad.stderr).toContain("SECRETS_PROVIDERS: entry 2 is not a store")

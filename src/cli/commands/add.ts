@@ -35,7 +35,7 @@ import {
   CommandFailed,
   CommandIo,
   fail,
-  loadSettings,
+  loadLocalSettings,
   providerFailure,
   requireTerminal,
   runCommand,
@@ -198,7 +198,7 @@ export const addCommand = Command.make(
     runCommand(
       Effect.gen(function* () {
         // Settings (78; the default lifetime is one), then usage (64), then the terminal (64).
-        const settings = yield* loadSettings
+        const settings = yield* loadLocalSettings
         const request = parseAddArgs(input, settings.localTtl)
         if (Result.isFailure(request)) return yield* fail(request.failure)
         yield* requireTerminal

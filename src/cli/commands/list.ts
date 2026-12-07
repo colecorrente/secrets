@@ -5,7 +5,8 @@
  * never a value, never a length. Plain text; no terminal needed.
  *
  * 1Password is listed too when it is enabled (the same `op item list` as
- * `secrets_list`, under the per-user lock).
+ * `secrets_list`, under the per-user lock). Works with whichever stores are
+ * enabled: 1Password alone too, where `add` and `remove` refuse.
  */
 import { Clock, Effect } from "effect"
 import { Command } from "effect/cli"
