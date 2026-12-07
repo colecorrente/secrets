@@ -34,7 +34,7 @@ import { listCommand } from "./commands/list.ts"
 import { removeCommand } from "./commands/remove.ts"
 import { commandIoLive } from "./commands/shared.ts"
 import { presenterLayer, usageExitCode } from "./commands/usage.ts"
-import { AppConfig, resolveSettings, type ServerSettings } from "./config.ts"
+import { readConfig, resolveSettings, type ServerSettings } from "./config.ts"
 import { serverLayer } from "./layers.ts"
 import { EXIT_UNSAFE, onFatal } from "./startup.ts"
 
@@ -117,7 +117,7 @@ const mcp = Command.make("mcp", {}, () =>
   Effect.gen(function* () {
     const out = protocolOutput()
     if (out === undefined) return yield* new StdoutNotGuarded()
-    const config = yield* AppConfig
+    const config = yield* readConfig
     const settings = yield* resolveSettings(config)
     yield* Effect.logInfo("starting MCP server on stdio", startupFacts(settings))
     const server = serverLayer(settings, layerProtocolStdio(out))

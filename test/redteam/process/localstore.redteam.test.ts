@@ -399,12 +399,9 @@ describe("P6 P4 X3: the store choice is configuration, checked at start-up", () 
     expect(readdirSync(h.runtimeDir)).toEqual([])
   })
 
-  // DEFECT (P6, low): P6 says an invalid SECRETS_LOCAL_TTL_SECONDS "refuses
-  // to start (fixed text, exit 78)". A value that is not an integer makes
-  // `secrets mcp` exit 1 with effect's ConfigError report (it does not
-  // quote the value). The store commands map the same error to 78
-  // (`loadSettings`); `secrets mcp` should too.
-  it.fails("P6: a SECRETS_LOCAL_TTL_SECONDS that is not a whole number refuses to start with exit 78", () => {
+  // A value that is not an integer cannot be clamped: `secrets mcp` refuses
+  // it with fixed text and exit 78, as the store commands do.
+  it("P6: a SECRETS_LOCAL_TTL_SECONDS that is not a whole number refuses to start with exit 78", () => {
     const h = home()
     for (const v of ["1.5", "abc", "1e3x"]) {
       const r = startMcp(h.env({ SECRETS_PROVIDERS: "local", SECRETS_LOCAL_TTL_SECONDS: v }))

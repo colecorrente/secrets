@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Duration, Effect, Runtime } from "effect"
+import { ConfigProvider, Duration, Effect, Runtime } from "effect"
 import { makeCanary } from "../../test/support/canary.ts"
 import { LOCAL_TTL_MAX_SECONDS, LOCAL_TTL_MIN_SECONDS } from "../domain/limits.ts"
 import {
@@ -7,7 +7,9 @@ import {
   environmentFacts,
   InvalidProviders,
   MIGRATION_TEXT,
+  readConfig,
   resolveSettings,
+  WRONG_TYPE_TEXT,
 } from "./config.ts"
 
 /** 1Password enabled and configured, as every test before the local store assumed. */
@@ -331,6 +333,37 @@ describe("store settings (P4, P6)", () => {
         expect(error[Runtime.errorExitCode]).toBe(78)
         const empty = yield* resolveSettings(fresh, environmentFacts({ OP_ACCOUNT: "" }))
         expect(empty.providers).toEqual(["local"])
+      }),
+  )
+})
+
+describe("reading the environment (P6)", () => {
+  const read = (env: Record<string, string>) =>
+    readConfig.pipe(
+      Effect.provideService(ConfigProvider.ConfigProvider, ConfigProvider.fromEnv({ env })),
+    )
+
+  it.effect(
+    "P6: a numeric setting that is not a whole number refuses to start with fixed text (exit 78) that never quotes it",
+    () =>
+      Effect.gen(function* () {
+        const canary = makeCanary()
+        for (const name of [
+          "SECRETS_LOCAL_TTL_SECONDS",
+          "SECRETS_APPROVAL_TIMEOUT_SECONDS",
+          "SECRETS_INTAKE_TTL_SECONDS",
+          "SECRETS_INTAKE_WAIT_SECONDS",
+        ]) {
+          for (const value of ["1.5", "abc", "1e3x", canary]) {
+            const error = yield* Effect.flip(read({ [name]: value }))
+            expect(error._tag, `${name}=${value}`).toBe("InvalidConfigValue")
+            expect(error.message).toBe(WRONG_TYPE_TEXT)
+            expect(error.message).not.toContain(canary)
+            expect(error[Runtime.errorExitCode]).toBe(78)
+          }
+        }
+        const ok = yield* read({ SECRETS_LOCAL_TTL_SECONDS: "-5" })
+        expect(ok.localTtlSeconds).toBe(-5)
       }),
   )
 })

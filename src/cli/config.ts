@@ -16,9 +16,11 @@
  * change what commands get without the user noticing. `SECRETS_LINK_VAULTS`
  * is refused the same way (`InvalidLinkVaults`, exit 78): it decides which
  * vaults links may read (L4). The store choice is refused the same way
- * (`InvalidProviders`, exit 78).
+ * (`InvalidProviders`, exit 78). A value of the wrong type for any variable
+ * (a duration that is not a whole number) is refused too
+ * (`InvalidConfigValue`, exit 78): it cannot be clamped.
  */
-import { Config, Duration, Effect } from "effect"
+import { Config, Duration, Effect, Runtime, Schema } from "effect"
 import {
   APPROVAL_TIMEOUT_DEFAULT_SECONDS,
   APPROVAL_TIMEOUT_MAX_SECONDS,
@@ -104,6 +106,34 @@ export const AppConfig = Config.all({
 })
 
 export type AppConfig = Config.Success<typeof AppConfig>
+
+/** The fixed text of `InvalidConfigValue`: never the variable's value. */
+export const WRONG_TYPE_TEXT =
+  "a SECRETS_ variable in the environment has a value of the wrong type"
+
+/**
+ * P6: a variable `AppConfig` reads has a value of the wrong type (a
+ * duration that is not a whole number, say). Refuses to start (exit 78) with
+ * fixed text, like every other invalid setting; the value is never quoted.
+ */
+export class InvalidConfigValue extends Schema.TaggedError<InvalidConfigValue>()(
+  "InvalidConfigValue",
+  {},
+) {
+  /** EX_CONFIG: the server refuses to start. */
+  override readonly [Runtime.errorExitCode]: number = 78
+  override get message(): string {
+    return WRONG_TYPE_TEXT
+  }
+}
+
+/** `AppConfig` read from the environment; a value of the wrong type is `InvalidConfigValue`. */
+export const readConfig: Effect.Effect<AppConfig, InvalidConfigValue> = Effect.mapError(
+  Effect.gen(function* () {
+    return yield* AppConfig
+  }),
+  () => new InvalidConfigValue(),
+)
 
 /** Everything the server is configured with, resolved and in range. */
 export interface ServerSettings {

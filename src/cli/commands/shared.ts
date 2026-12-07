@@ -20,7 +20,7 @@ import { isatty } from "node:tty"
 import { Cause, Context, Effect, Layer, Runtime, Schema } from "effect"
 import { userLock } from "../../process/userLock.ts"
 import * as Registry from "../../provider/Registry.ts"
-import { AppConfig, resolveSettings, type ServerSettings } from "../config.ts"
+import { readConfig, resolveSettings, type ServerSettings } from "../config.ts"
 import { guarded } from "../layers.ts"
 import { EXIT_CONFIG, EXIT_FAILURE, EXIT_SOFTWARE, EXIT_USAGE, type Refusal } from "./text.ts"
 
@@ -116,11 +116,8 @@ export const LOCAL_NOT_ENABLED_TEXT =
  * the local store enabled. A variable of the wrong type is fixed text too.
  */
 export const loadSettings: Effect.Effect<ServerSettings, CommandFailed> = Effect.gen(function* () {
-  const read = Effect.gen(function* () {
-    return yield* AppConfig
-  })
-  const config = yield* Effect.mapError(read, () => ({
-    text: "a SECRETS_ variable in the environment has a value of the wrong type",
+  const config = yield* Effect.mapError(readConfig, (error) => ({
+    text: error.message,
     code: EXIT_CONFIG,
   }))
   const settings = yield* Effect.mapError(resolveSettings(config), (error) => ({
