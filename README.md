@@ -67,11 +67,13 @@ on.
 
 - **The local store** (the default). One file per secret, readable and
   writable only by your user account, in a private directory of `secrets`'
-  own: `$XDG_RUNTIME_DIR/secrets/store` on Linux when there is a runtime
-  directory (normally `/run/user/<uid>`, which is in memory and is cleared
-  when you log out or restart), otherwise `~/.local/state/secrets/store`
-  (Linux) or `~/Library/Application Support/secrets/store` (macOS). The
-  location cannot be changed. Files are not encrypted. **Every entry
+  own: `secrets/store` in your runtime directory when there is one
+  (`$XDG_RUNTIME_DIR`, or on Linux `/run/user/<uid>`; on Linux that is
+  normally in memory and is cleared when you log out or restart), otherwise
+  `~/.local/state/secrets/store` (Linux) or
+  `~/Library/Application Support/secrets/store` (macOS). The location cannot
+  be changed, but it follows `XDG_RUNTIME_DIR`: a program started with a
+  different value uses a different store. Files are not encrypted. **Every entry
   expires**: you choose 1 hour, 24 hours or 7 days when you save it (24 hours
   is preselected). The directory may be cleared earlier, so a secret is kept
   *for up to* the time you chose.
@@ -178,8 +180,9 @@ about what it is:
 - **Deleting does not erase.** An expired or removed secret's file is
   deleted, not overwritten. Outside a memory-backed runtime directory (macOS,
   or Linux without one), the bytes can survive in backups (Time Machine),
-  file-system snapshots and on SSDs. An expired entry can stay in its file
-  for up to 10 minutes until the next clean-up.
+  file-system snapshots and on SSDs. An expired entry stays in its file
+  until the next clean-up: every 10 minutes while `secrets mcp` runs, when
+  it starts, and whenever you run `secrets add`, `list` or `remove`.
 - **What it is for:** short-lived tokens, test keys, getting started, and the
   same convenience the in-chat secret card of
   [T3 Code](#inspiration) gives: the value never passes through the chat.
@@ -366,15 +369,17 @@ secrets remove NAME
 
 - **`secrets add NAME`** asks, for each field, whether it is secret (default
   yes), then for the value at a hidden prompt: nothing you type is shown, not
-  even its length. One field `value` unless you give `--field` (repeatable,
+  even its length. A value is one line: a value with line breaks, such as
+  a private key, cannot be stored yet, neither here nor through the form.
+  One field `value` unless you give `--field` (repeatable,
   e.g. `--field username --field password`). `--ttl` sets the lifetime, from
   `1m` to `7d` (default 24 hours, or `SECRETS_LOCAL_TTL_SECONDS`). If the
   name is already in the local store, it asks before replacing it (default
   No); if it is in 1Password, it refuses. It prints the name, the fields and
   until when it is kept:
   `Stored NPM_TOKEN (field value) in the local store until 2026-12-08 14:05 UTC (in 1 day).`
-- **`secrets list`** prints every secret of every enabled store, never a
-  value:
+- **`secrets list`** prints every secret of every enabled store (the local
+  store, 1Password, or both), never a value:
 
   ```
   Stores: local store, 1Password (vault "Agents")
@@ -390,15 +395,24 @@ secrets remove NAME
 Rules: values are only ever read at the hidden prompt, never from an
 argument, the environment or a pipe, so `secrets add` and `secrets remove`
 need a terminal and refuse otherwise. Wait for the prompt before you type:
-anything typed earlier is shown by the terminal as usual. A value cannot
-contain control characters (a tab, a line break). Neither `secrets add` nor
-the form can take a value with line breaks, such as a private key: the
-form's field is one line and drops them.
+`secrets add` never uses what you typed earlier as an answer, but what you
+type in the first moments after starting it can still be shown by the
+terminal, and an early `y` does answer `secrets remove`'s question. A value
+cannot contain control characters (a tab, an arrow key, an escape
+sequence). If you paste something of more than one line (a private key),
+`secrets add` stores nothing and says so; the form refuses such a paste
+too. `secrets add` notices the extra lines by their arriving within a
+quarter of a second after the line break, so after pressing Enter, wait for
+the next question before you type.
+
 The commands read their settings from your terminal's environment, not from
-your MCP client's configuration, and work only while the local store is
-enabled there. Exit codes: 0 done, 1 refused or failed (nothing changed),
-64 wrong arguments or no terminal, 78 a settings problem, 130 cancelled at a
-prompt.
+your MCP client's configuration: give the terminal the same
+`SECRETS_PROVIDERS` (and the same `XDG_RUNTIME_DIR`) as the client's
+configuration, or you work on another store. `secrets add` and
+`secrets remove` work only while the local store is enabled there;
+`secrets list` works with whichever stores are. Exit codes: 0 done, 1
+refused or failed, 64 wrong arguments or no terminal, 78 a settings
+problem, 130 cancelled at a prompt.
 
 ## Using 1Password
 
@@ -446,23 +460,32 @@ In a JSON configuration: `"env": { "SECRETS_PROVIDERS": "onepassword" }`.
 
 ### Upgrading from 0.1.0
 
-v0.1.0 always used 1Password. Now the local store is the default, so a
-v0.1.0 configuration (`SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or a 1Password
-token such as `OP_SERVICE_ACCOUNT_TOKEN` set, and no `SECRETS_PROVIDERS`)
-refuses to start, rather than quietly hide your 1Password secrets, with:
+v0.1.0 always used 1Password. Now the local store is the default, so an
+environment set up for 1Password (`SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or
+any `OP_*` variable such as `OP_SERVICE_ACCOUNT_TOKEN` or `OP_ACCOUNT` set,
+and no `SECRETS_PROVIDERS`) refuses to start, rather than quietly hide your
+1Password secrets, with:
 
 ```
-secrets now keeps secrets in a local store by default; to keep using 1Password set SECRETS_PROVIDERS=onepassword (or local,onepassword)
+secrets: secrets now keeps secrets in a local store by default, and this environment is set up for 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword
 ```
 
-**Fix:** add `SECRETS_PROVIDERS=onepassword` to the server's environment
+**Fix:** add `SECRETS_PROVIDERS` to the server's environment
 (`claude mcp add ... -e SECRETS_PROVIDERS=onepassword ...`, or the `env`
-block). Use `local,onepassword` to have both.
+block), with one of:
 
-If you used the 1Password desktop app and set none of those variables,
-`secrets` cannot tell, and starts with the local store only: your 1Password
-secrets are then missing from `secrets_list`. Set `SECRETS_PROVIDERS` the
-same way.
+- `onepassword`: keep using 1Password only, as in v0.1.0;
+- `local`: use only the local store (your 1Password items are then not
+  used);
+- `local,onepassword`: both, with the local store preselected in the form.
+
+`secrets add`, `list` and `remove` read the same variables from your
+terminal, so set the same value there.
+
+If you used the 1Password desktop app with the default vault and set none of
+those variables, `secrets` cannot tell, and starts with the local store
+only: your 1Password secrets are then missing from `secrets_list`. Set
+`SECRETS_PROVIDERS` the same way.
 
 ### Linking to an existing item
 
@@ -526,11 +549,14 @@ Environment variables, set in your MCP client's configuration for the server
 `list` and `remove` read the same variables from your terminal. `secrets`
 ignores `.env`, `bunfig.toml`, `tsconfig.json` and `package.json` files in
 its working directory. Any invalid value of the variables marked *refuses*
-stops `secrets` from starting (exit code 78).
+stops `secrets` from starting (exit code 78), with one line of text that
+never repeats the value. So does a number setting that is not a whole number
+(`a SECRETS_ variable in the environment has a value of the wrong type`); a
+whole number out of range is clamped.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SECRETS_PROVIDERS` | `local` | The stores to enable: `local`, `onepassword`, or both comma-separated (`local,onepassword`). Refuses an unknown, empty or repeated entry. Unset while a 1Password setting or token is present refuses too ([Upgrading from 0.1.0](#upgrading-from-010)). |
+| `SECRETS_PROVIDERS` | `local` | The stores to enable: `local`, `onepassword`, or both comma-separated (`local,onepassword`). Refuses an unknown, empty or repeated entry. Unset while `SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable is set refuses too ([Upgrading from 0.1.0](#upgrading-from-010)). |
 | `SECRETS_DEFAULT_PROVIDER` | `local` if enabled, else the only store | The store the form preselects for a new secret. Must be one of `SECRETS_PROVIDERS` (refuses). |
 | `SECRETS_LOCAL_TTL_SECONDS` | `86400` (24 hours) | The lifetime the form preselects for the local store, and `secrets add`'s default. Clamped to 60 to 604800 (7 days). The bounds themselves cannot be changed. |
 | `SECRETS_VAULT` | `Agents` | The one 1Password vault `secrets` uses. Refuses when 1Password is not enabled. |
@@ -545,12 +571,13 @@ No setting moves the local store, and none takes or prints a secret value.
 
 ## Troubleshooting
 
-**`secrets now keeps secrets in a local store by default; to keep using
-1Password set SECRETS_PROVIDERS=onepassword (or local,onepassword)`** (exit
-code 78). See [Upgrading from 0.1.0](#upgrading-from-010). `secrets add`,
-`list` and `remove` say the same when `OP_SERVICE_ACCOUNT_TOKEN` (or another
-1Password token) is set in your terminal: set `SECRETS_PROVIDERS=local`
-there, or unset the token.
+**`secrets now keeps secrets in a local store by default, and this
+environment is set up for 1Password; set SECRETS_PROVIDERS to choose:
+onepassword, local, or local,onepassword`** (exit code 78). See
+[Upgrading from 0.1.0](#upgrading-from-010). `secrets add`, `list` and
+`remove` say the same when any `OP_*` variable (`OP_SERVICE_ACCOUNT_TOKEN`,
+`OP_ACCOUNT`, ...) is set in your terminal: set `SECRETS_PROVIDERS` there to
+the value your MCP client uses.
 
 **`SECRETS_PROVIDERS: entry N is not a store`**, **`... is empty`**,
 **`... repeats an earlier entry`** or **`SECRETS_DEFAULT_PROVIDER must name
@@ -563,8 +590,13 @@ SECRETS_PROVIDERS or unset SECRETS_VAULT`** (or the same for
 1Password.
 
 **`secrets: the local store is not enabled (SECRETS_PROVIDERS does not
-include local); secrets add, list and remove work only while it is`** (exit
+include local); secrets add and remove work only while it is`** (exit
 code 78). The terminal's `SECRETS_PROVIDERS` leaves out `local`.
+`secrets list` still works.
+
+**`a SECRETS_ variable in the environment has a value of the wrong type`**
+(exit code 78). One of the number settings
+([Configuration](#configuration)) is not a whole number.
 
 **`secrets: this command reads its answers only from a terminal: stdin and
 stdout must both be a terminal ...`** (exit code 64). You piped a value into
@@ -573,9 +605,15 @@ type the value at the prompt. A value given as an argument is refused too
 (exit code 64) and never printed back.
 
 **`The value contained a control character (an arrow key, a tab, an escape
-sequence)`** at the hidden prompt. Type it again without arrow keys or tabs.
-A value with line breaks (a private key) cannot be stored yet, neither here
-nor through the form.
+sequence)`** at the hidden prompt. What you typed was discarded; type it
+again without arrow keys or tabs. A value with line breaks (a private key)
+cannot be stored yet, neither here nor through the form.
+
+**`secrets: the value had more than one line; secrets add takes single-line
+values only, so nothing was stored`** (exit code 1). You pasted text with a
+line break in it, or typed something right after pressing Enter. Nothing
+was stored or changed, and the rest of what you pasted was discarded, not
+passed to your shell. A value with line breaks cannot be stored yet.
 
 **`Secret NAME has expired; ask the user to store it again`**, or **`Secret
 NAME was not found (see secrets_list)`** for a local secret you stored
@@ -597,10 +635,11 @@ name is marked `[another store has this name: ...]`. Remove one copy: the
 local one with `secrets remove NAME`, the 1Password one in 1Password.
 
 **`Local store unavailable (store-unavailable): the local store's directory
-is missing or not private to you`**. The store's directory
-([Where secrets are kept](#where-secrets-are-kept)) or the directory around
-it is not a real directory owned by you with mode 0700 (a symbolic link, or
-readable by others). `secrets` never repairs it, because a loose directory
+is missing or not private to you`**. `secrets mcp` then does not start
+(exit code 78); `secrets add`, `list` and `remove` exit with 1. The store's
+directory ([Where secrets are kept](#where-secrets-are-kept)) or the
+directory around it is not a real directory owned by you with mode 0700 (a
+symbolic link, or readable by others). `secrets` never repairs it, because a loose directory
 may already have been read. Delete the directory, treat what was in it as
 exposed if others could read it, and store the secrets again. **`... holds
 too many files`**: something filled the directory; delete it the same way.
@@ -612,11 +651,20 @@ maximum number of secrets`**. The limit is 256 secrets. Remove some with
 **`Local store unavailable (store-failed): the local store could not write
 the change; nothing was changed`**. The disk may be full or read-only.
 
+**`... (store-failed): the local store wrote the change but could not
+confirm that it is saved to disk; a crash now could undo it`** (or, for a
+removal, **`... removed the secret but could not confirm that the removal
+is saved to disk; a crash now could bring it back`**). The change was made;
+the disk did not confirm it. Check the disk, then run `secrets list` to see
+the current state.
+
 **A secret I added with `secrets add` is not listed for the agent.** The
-store is found through `$XDG_RUNTIME_DIR`. If your MCP client starts the
-server with a different `XDG_RUNTIME_DIR` (or none) than your terminal has,
-they use different directories. Run `secrets list` from the same environment,
-or add it through the form instead.
+terminal and the MCP client must agree on two things: `SECRETS_PROVIDERS`
+(the commands read it from the terminal) and `XDG_RUNTIME_DIR` (the store is
+found through it). If your client starts the server with a different
+`XDG_RUNTIME_DIR` (or none) than your terminal has, they use different
+directories. Run `secrets list` with the client's settings, or add the
+secret through the form instead.
 
 **`refusing to start: process hardening failed` (exit code 78).** `secrets`
 could not make its memory unreadable to other processes (some containers and

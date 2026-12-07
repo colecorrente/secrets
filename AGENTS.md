@@ -7,8 +7,9 @@ environment. Secrets are kept in one of two stores (providers): the **local
 store** (`src/provider/local/`, the default: owner-only files in a private
 per-user directory, every entry expiring) or **1Password** (through `op`,
 enabled with `SECRETS_PROVIDERS`). The user, never the agent, picks the store
-and the lifetime in the intake form. `secrets add`, `list` and `remove`
-manage the local store from the user's terminal.
+and the lifetime in the intake form. `secrets add` and `remove` manage the
+local store from the user's terminal; `secrets list` lists every enabled
+store.
 
 Read [docs/security.md](docs/security.md) before changing anything. Security
 is the first priority; convenience never outranks an invariant listed there.
@@ -33,7 +34,13 @@ How the system works is in [docs/design.md](docs/design.md).
   `secrets add`: never add a flag, argument, environment variable or stdin
   mode that takes a value, a `--json` or `--show` that prints one, or an
   error that quotes what was typed (`commands/usage.ts` keeps `effect/cli`
-  from echoing arguments).
+  from echoing arguments, for every command).
+- **Failures are one line of fixed text.** `secrets mcp` ends a failure
+  through `reportEnd` (`src/cli/serverEnd.ts`): `secrets: <fixed text>` on
+  stderr, exit 78 for a refusal to start, 70 for a defect; the store
+  commands through `runCommand` (`src/cli/commands/shared.ts`). A new error
+  that can end the server must be fixed text and be added to `reportEnd`'s
+  list, or it is reported as an internal error.
 - **The agent never chooses the store or the lifetime** (I11). Do not add a
   `secret_request` argument for either, or anything that preselects one from
   agent input.
@@ -82,9 +89,14 @@ src/
   ui/         the intake form (Effect UI): MCP App and localhost page
   guard/      per-user lock around every store call and run, with the sweep
   mcp/        tools, resources, handlers, the stdio server
-  process/    OS level: hardening, stdout guard, user lock, reaper
-  cli/        boot sequence, configuration, layer wiring, command line;
-              commands/: secrets add, list, remove (T9)
+  process/    OS level: hardening, stdout guard, user lock, reaper,
+              terminal.ts (type-ahead before secrets add's first prompt,
+              input left on the terminal at exit)
+  cli/        boot sequence, configuration, layer wiring, command line
+              (serverEnd.ts: reportEnd, how secrets mcp ends);
+              commands/: secrets add, list, remove (T9; each sweeps the
+              stores once before its work; hiddenPrompt.ts refuses a
+              value of more than one line)
 test/         support/ (harnesses, fakes), e2e/, redteam/, release/
 scripts/      UI, binary and release builds, signing, install.sh
 ```
@@ -136,7 +148,9 @@ One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
   told otherwise; pass `["local"]` (store at `server.storeDir`) or
   `"unset"` (the user's true default). The commands: `runCli`, `runPty` in
   `test/support/e2e/cli.ts` (a real pseudo-terminal through
-  `pty-driver.py`).
+  `pty-driver.py`; an `expect` step with `stream: "stderr"` matches stderr,
+  `untilNoEcho` waits for echo to go off). Red-team helpers for the local
+  store in-process: `test/redteam/core/support-localstore.ts`.
 - **Never touch the developer's real runtime directory.** Any test that
   starts the server or a command sets its own private 0700
   `XDG_RUNTIME_DIR` (the harness and `makeCliHome` do), or it would lock

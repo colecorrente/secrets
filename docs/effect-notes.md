@@ -47,8 +47,18 @@ page collects them so they are not rediscovered.
   `Toolkit.toLayer(Effect.gen(... Toolkit.of({ name: handler })))`, then
   `McpServer.toolkit(kit).pipe(Layer.provide(handlers))` as a registration of
   `McpServer.layerStdio({ name, version, protocols, registrations, onStdinEnd: "interrupt" })`
-  (`src/mcp/server.ts`). With `onStdinEnd: "interrupt"`, `Layer.launch`
-  returns when the client closes stdin and the process exits 0.
+  (`src/mcp/server.ts`). With `onStdinEnd: "interrupt"`, the client closing
+  stdin ends the protocol's stdout stream, and the protocol then interrupts
+  the fiber that built it, with `Runtime.InterruptExitCode` 0
+  (`makeProtocolStdio` in `effect/dist/rpc/RpcServer.js`). `main.ts` builds
+  the server in a scope (`Layer.build`, then `Effect.never`, raced against
+  `shutdownRequested`), so that interruption ends the wait, the scope closes
+  (finalizers run: a running command is killed), `reportEnd` leaves an
+  interruption to the runtime, and `runMain` exits 0. Proof:
+  `test/e2e/mcp.test.ts` ("X5: with nothing running, the server exits 0 when
+  the client closes stdin") and `test/e2e/process-shutdown.test.ts` ("X5:
+  when the client closes stdin the server kills a running command and exits
+  0").
 - A declared failure that is an `Error` with a message becomes
   `{ isError: true, content: [{ type: "text", text: message }] }`. Any other
   cause (a defect) is logged with `Effect.logError(cause)` and replaced by a

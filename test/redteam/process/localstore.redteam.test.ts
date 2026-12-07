@@ -5,7 +5,9 @@ import { spawnSync } from "node:child_process"
  * SECRETS_BIN): what an approved command can do to the store, what the
  * store commands print on a terminal and on a bad command line, and how the
  * store choice is configured at start-up. Written by an independent
- * reviewer attacking the code.
+ * reviewer attacking the code; since then the code's author has turned the
+ * tests that expected a failure (`it.fails`) into plain tests as the code was
+ * fixed, rewriting some assertions to match (`git log` of this file).
  *
  * Every test gets its own runtime directory (`XDG_RUNTIME_DIR`), so neither
  * the per-user lock nor the store is ever the developer's. Every value is a

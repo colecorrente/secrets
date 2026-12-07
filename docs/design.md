@@ -61,8 +61,9 @@ Terms used throughout:
 | `secret_request` | model | Asks the user to type a new secret into a form (in the chat, or on a `127.0.0.1` page). The user chooses the store and, for the local store, the lifetime; the value goes from the form to that store. |
 | `secret_submit` | MCP App only | How the in-chat form sends the values and the store choice. Requires the session's one-time token. |
 
-`secrets add`, `secrets list` and `secrets remove` manage the local store
-from the user's own terminal ([3.5](#35-the-store-commands)).
+`secrets add` and `secrets remove` manage the local store from the user's
+own terminal, and `secrets list` lists every enabled store
+([3.5](#35-the-store-commands)).
 
 There is no tool that returns a value (S7). The agent can *use* a secret by
 naming it in a `run` request, and can *create* one by asking the user to type
@@ -202,8 +203,8 @@ structure:
 | `ui` | The intake form (one Effect UI component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
 | `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
 | `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts` |
-| `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `native.ts` |
-| `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `commands/` |
+| `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
+| `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`readConfig`, `resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `serverEnd.ts` (`reportEnd`), `commands/` |
 
 ### How the layers are composed
 
@@ -363,6 +364,14 @@ Step by step (`src/cli/startup.ts`):
 2. **stdout for MCP.** For `secrets mcp`, the interactive flags that would use
    stdin/stdout are refused (exit 64), then `guardStdout`
    (`process/stdoutGuard.ts`) takes stdout over. See [3.2](#32-the-stdout-guard).
+   For a store command, a SIGHUP handler that exits through `process.exit`
+   (so the terminal leaves raw mode); for `secrets add`, then
+   `quietTerminalInput` (`process/terminal.ts`, T9): raw mode at once, with
+   `ISIG` turned back on so Ctrl-C, Ctrl-\ and Ctrl-Z still signal, so what
+   is typed ahead of the first prompt is no longer echoed
+   ([3.5](#35-the-store-commands)). For `secrets add` and `remove`,
+   `discardTerminalInputAtExit`: input still queued on the terminal when the
+   process exits is discarded, so the shell never reads it.
 3. **Hardening** (`process/harden.ts`, `hardenProcess`; X6). Runs for every
    command, not only `mcp`.
    - *Linux:* every `OP_*` value is overwritten with zeros in place in the
@@ -396,17 +405,35 @@ Step by step (`src/cli/startup.ts`):
    re-checked with `fstat`. No suitable directory: exit 78.
 
 Then `src/cli/main.ts` runs: it parses the command line (`effect/cli`), reads
-the configuration (`cli/config.ts`), builds the layer graph and launches it.
-If the stdout guard is not in place it refuses (`StdoutNotGuarded`, exit 78).
-An invalid `SECRETS_PASS_ENV` refuses with `InvalidPassEnv`, an invalid
-`SECRETS_LINK_VAULTS` with `InvalidLinkVaults`, an invalid store choice
-(including the v0.1.0 migration case, [3.3](#33-configuration)) with
-`InvalidProviders`, all exit 78. An invalid `SECRETS_VAULT` name fails the
-1Password provider's construction (`VAULT_NAME_PATTERN` in
-`OnePassword.ts`). The start-up log names the enabled stores, the default
-store and, only with 1Password on, the vault. The local store's directory is
-not checked at start but before every store operation (T1,
-[7.3](#73-the-local-store)).
+the configuration (`readConfig` in `cli/config.ts`), builds the layer graph
+and serves. If the stdout guard is not in place it refuses
+(`StdoutNotGuarded`). A variable of the wrong type (a number setting that is
+not a whole number) refuses with `InvalidConfigValue`, an invalid
+`SECRETS_PASS_ENV` with `InvalidPassEnv`, an invalid `SECRETS_LINK_VAULTS`
+with `InvalidLinkVaults`, an invalid store choice (including the v0.1.0
+migration case, [3.3](#33-configuration)) with `InvalidProviders`. An
+invalid `SECRETS_VAULT` name fails the 1Password provider's construction
+(`VAULT_NAME_PATTERN` in `OnePassword.ts`). The local store checks its
+directory when it is built (creating it 0700 if it is missing and its parent
+is private) and again before every store operation (T1,
+[7.3](#73-the-local-store)); a directory that is not private fails the
+build with `ProviderUnavailable`. Only once the whole graph is built does
+the start-up log name the enabled stores, the default store and, only with
+1Password on, the vault, so a refusal to start is the only line on stderr.
+
+**How `secrets mcp` ends on a failure** (`reportEnd` in `cli/serverEnd.ts`,
+kept out of `main.ts` so a unit test can run it; S1):
+one line `secrets: <fixed text>` on stderr, never the runtime's report (a
+stack trace, source paths) and never an error's own message unless it is
+fixed text. `InvalidConfigValue`, `InvalidProviders`, `InvalidPassEnv`,
+`InvalidLinkVaults`, `StdoutNotGuarded` and a `ProviderUnavailable` while
+the graph is built (the store directory) print their fixed text and exit 78,
+like the refusals in `startup.ts`. A `Shutdown` was already reported by
+`startup.ts` (SIGHUP is reported here) and keeps its code. Anything else is
+a defect: `secrets: internal error; shutting down`, exit 70. An interruption
+(SIGINT, SIGTERM) is left to the runtime (130). The error the runtime then
+sees (`ServerEnded`) carries only the exit code and is marked as already
+reported.
 
 Why hardening comes before everything else: once Effect, the MCP transport
 or any dependency has run, a bug or a planted module could already have
@@ -443,7 +470,7 @@ or `package.json` from its working directory (see [10](#10-build-and-release)).
 
 | Variable | Default | Resolution |
 |---|---|---|
-| `SECRETS_PROVIDERS` | `local` | `parseProviderSettings` (`domain/providerSettings.ts`): a comma list of `local` and `onepassword`, exact ids, ASCII whitespace around entries ignored; an empty, unknown or repeated entry refuses to start. Unset (or empty) means `local`, unless a 1Password setting or credential is present: then the migration refusal below. |
+| `SECRETS_PROVIDERS` | `local` | `parseProviderSettings` (`domain/providerSettings.ts`): a comma list of `local` and `onepassword`, exact ids, ASCII whitespace around entries ignored; an empty, unknown or repeated entry refuses to start. Unset (or empty) means `local`, unless `SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable is set: then the migration refusal below. |
 | `SECRETS_DEFAULT_PROVIDER` | `local` if enabled, else the only store | Which store the form preselects. Must be enabled, or refuses. |
 | `SECRETS_LOCAL_TTL_SECONDS` | 86400 | The local store's default lifetime (`ServerSettings.localTtl.defaultSeconds`), clamped to 60..604800. The bounds are fixed. |
 | `SECRETS_VAULT` | `Agents` (with 1Password on) | The only vault (P1). Checked against `VAULT_NAME_PATTERN` before it goes into `op`'s argv. Set while 1Password is off: refuses. `ServerSettings.vault` is `undefined` with 1Password off. |
@@ -454,7 +481,10 @@ or `package.json` from its working directory (see [10](#10-build-and-release)).
 | `SECRETS_PASS_ENV` | empty | Parsed by `parsePassEnv`; any invalid name, any `OP_*` name, or more than 32 names refuses to start. |
 
 Durations are clamped rather than refused because each only changes how long
-something waits, and the bounds keep it inside what the invariants state.
+something waits, and the bounds keep it inside what the invariants state. A
+duration that is not a whole number cannot be clamped: `readConfig` turns
+the `ConfigError` into `InvalidConfigValue` (exit 78, `WRONG_TYPE_TEXT`,
+never the value), for `secrets mcp` and the store commands alike.
 `SECRETS_PASS_ENV`, `SECRETS_LINK_VAULTS` and the store choice are refused
 instead (exit 78, fixed text that names an entry by position and never
 quotes it), because a silently dropped value would change what commands
@@ -462,20 +492,26 @@ receive or which store is used without the user noticing.
 
 **The store choice** (P4, P6). Only the two shipped ids can be selected; the
 in-memory provider has no id of its own. **Migration:** v0.1.0 always used
-1Password. When `SECRETS_PROVIDERS` is unset and `SECRETS_VAULT`,
-`SECRETS_LINK_VAULTS` or a 1Password credential variable (`OP_CREDENTIAL_ENV`)
-is set, `resolveSettings` refuses with `MIGRATION_TEXT` rather than switch
-the user to the local store, where their 1Password secrets would silently
-vanish from the listing. A desktop-app user who set nothing cannot be told
-apart and gets the local store. X3 is not affected: `OP_*` stays reserved
-for children whether or not 1Password is enabled. The store location is not
-configurable.
+1Password. When `SECRETS_PROVIDERS` is unset (or empty) and `SECRETS_VAULT`,
+`SECRETS_LINK_VAULTS` or any `OP_*` variable is set to a non-empty value
+(`isOnePasswordVariable`, the prefix X3 reserves: `OP_ACCOUNT` shows
+1Password use as clearly as a credential), `resolveSettings` refuses with
+`MIGRATION_TEXT` rather than switch the user to the local store, where their
+1Password secrets would silently vanish from the listing: "secrets now keeps
+secrets in a local store by default, and this environment is set up for
+1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or
+local,onepassword". A desktop-app user with the default vault who set
+nothing cannot be told apart and gets the local store. X3 is not affected:
+`OP_*` stays reserved for children whether or not 1Password is enabled. The
+store location is not configurable; it follows the lock directory, and so
+`XDG_RUNTIME_DIR` ([7.3](#73-the-local-store)).
 
 ### 3.4 Shutdown and signals
 
-The server runs `Layer.launch(server)` raced against `shutdownRequested`
-(`cli/main.ts`). Any of these closes the server's scope, which runs every
-finalizer:
+The server builds its layer graph in a scope and then waits forever, raced
+against `shutdownRequested` (`cli/main.ts`); `reportEnd` turns a failure into
+one line of fixed text ([3.1](#31-startup)). Any of these closes the
+server's scope, which runs every finalizer:
 
 | Trigger | Handled by | Exit code |
 |---|---|---|
@@ -501,16 +537,24 @@ server must never register for them.
 
 ### 3.5 The store commands
 
-`secrets add`, `list` and `remove` (`src/cli/commands/`, T9) work on the
-local store from the user's own terminal. They go through the same boot
-sequence as the server (refused runtime variables, hardening, the per-user
-lock; stdout is not taken over) and the same `resolveSettings`, read from
-the terminal's environment, with the same exit-78 refusals; then they need
-the local store enabled. They reach the stores only through `guarded(settings)`
+`secrets add`, `list` and `remove` (`src/cli/commands/`, T9) work from the
+user's own terminal. They go through the same boot sequence as the server
+(refused runtime variables, hardening, the per-user lock; stdout is not
+taken over) and the same `readConfig` and `resolveSettings`, read from the
+terminal's environment, with the same exit-78 refusals (`loadSettings`).
+`add` and `remove` then need the local store enabled (`loadLocalSettings`,
+`LOCAL_NOT_ENABLED_TEXT`); `list` lists whichever stores are enabled,
+1Password alone too. They reach the stores only through `guarded(settings)`
 (`commands/shared.ts`, `withRegistry`), so every store call waits for any
 running command or store call of every `secrets` server of the user (X6);
 the lock is held per store call, never while the user types. Without the
 lock they refuse (exit 78), never falling back to an in-process lock.
+`withRegistry` first runs the registry's sweep once (T3, T4), under the
+lock, as a server does at start: expired entries and a crash's temporary
+files are deleted even for a user who never runs a server. A failed sweep is
+logged with fixed text and never fails the command. `remove`'s registry
+holds only the local store; `add` and `list` sweep every enabled store that
+has a sweep (1Password has none, so no `op` runs for it).
 
 | Command | What it does |
 |---|---|
@@ -529,21 +573,75 @@ What keeps values out of everything but the store:
   whatever is typed, so the terminal's output does not depend on the value
   (`effect/cli`'s `Prompt.Hidden` redraws per key, which reveals the
   length). Raw mode without echo, restored on every exit path, also on
-  SIGHUP (`startup.ts`). Input with a control character (an arrow key, a
-  pasted tab or line break) marks the value invalid rather than being
-  dropped; a refused value is cleared and its fixed message shown.
-- **No quoting of arguments.** `effect/cli` quotes an unexpected argument in
-  its error (`secrets add NAME <value>` would print the value). For the
-  store commands `commands/usage.ts` shows the help and fixed text per kind
-  of problem instead, then exits 64.
+  SIGHUP (`startup.ts`). Only plain text is appended; Backspace and Ctrl-U
+  edit; Enter (CR or LF) submits. Everything else marks
+  the value invalid rather than being dropped: a control character in the
+  text (a pasted tab), a key that carries no text (an arrow key, and the
+  pieces the terminal layer splits an escape sequence into, such as the
+  `ESC ]` of `ESC ] 0 ; ... BEL`), any other Ctrl key, any Meta key. Enter
+  on an invalid value clears it and shows the fixed message. The rule is on
+  keys, not on the reassembled text, because an escape sequence never
+  reaches the prompt as text.
+- **One line per value** (`commands/hiddenPrompt.ts`, `readHidden`). A
+  pasted line break reaches the prompt as Enter: nothing in the key tells a
+  paste from typing. So on every Enter, before anything else, the prompt
+  waits `LineBreakWindow` (250 ms) and takes off the queue it reads from
+  whatever arrived after the Enter, keeping only its kind
+  (`afterLineBreak`): only line breaks (a pasted CR LF, a trailing empty
+  line) are dropped and the Enter counts; anything else ends the prompt
+  with `MoreThanOneLine` and no value, and `add` refuses with fixed text
+  (exit 1) before storing or asking anything more. Its output is what it
+  writes for a value. Timing, not content: a line that arrives more than
+  250 ms after the line break before it is not seen (it goes to the next
+  prompt or, after the last, is discarded at exit), and keys typed within
+  250 ms after Enter count as a second line. Bracketed paste would mark a
+  paste exactly, but it needs the terminal's support and adds escape
+  sequences the prompt would have to accept; the window works on any
+  terminal. The platform terminal reads keys per prompt and keeps raw mode
+  for 10 ms after one ends, so prompts that follow each other keep it; the
+  window runs inside the prompt, so its reader is still active.
+- **After the last prompt** `add` opens a reader of its own
+  (`CommandIo.holdQuietTerminal`) until the command ends, so the terminal
+  stays in raw mode while the value is stored (the lock may take a while):
+  nothing typed is echoed or answers anything. `keepTerminalSignals` turns
+  `ISIG` back on, so Ctrl-C ends the command there as a signal (130).
+- **Type-ahead** (`process/terminal.ts`). Until a prompt opens, the terminal
+  is in the shell's mode: canonical, with echo, so input typed while Bun
+  loads would be shown and would answer the first prompt. `startup.ts` calls
+  `quietTerminalInput` for `secrets add` (raw mode through
+  `process.stdin.setRawMode`, so Bun records and later restores the
+  original mode; then `ISIG` back on with `tcsetattr`, so signals still
+  work while the command waits for the lock). Just before the first prompt
+  `add` calls `discardTerminalInput` (`CommandIo.discardTypeAhead`): one
+  `tcsetattr(TCSAFLUSH)` that drops unread input and clears `ISIG` again.
+  Not before later prompts, where pending input is the start of the user's
+  answer. What the kernel echoed before `quietTerminalInput` ran stays on
+  the screen. `secrets remove` does neither, so type-ahead can answer its
+  confirmation. Both commands discard what is still queued on the terminal
+  when they exit (`discardTerminalInputAtExit`, a `process.on("exit")`
+  handler calling `tcflush`), so the rest of a paste never reaches the
+  shell. The termios constants and the offset of `c_lflag` differ
+  between Linux and macOS (`process/native.ts`).
+- **No quoting of arguments.** `effect/cli` quotes an offending argument in
+  its error (`secrets add NAME <value>`, a value pasted at the root or after
+  `secrets mcp`, or given to a global flag, would be printed back). For
+  every invalid invocation `commands/usage.ts` shows the help and one fixed
+  line per kind of problem instead (`unknown command`, `unknown option`,
+  ...). A store command then exits 64; the root and `secrets mcp` keep
+  `effect/cli`'s exit code 1. `--help` and `--version` print as usual.
 - **Fixed-text failures.** Every failure prints `secrets: <fixed text>` on
   stderr (`runCommand`); a defect prints `internal error; nothing was
   changed` and exits 70, never its message.
+- **Ctrl-C while waiting for the lock** takes effect once the wait ends
+  (the lock acquired, or the 60 s bound reached): taking the lock is the
+  acquire of an `acquireRelease` in `guard/Exclusive.ts`, which is
+  uninterruptible.
 
-Exit codes: 0; 1 a store error, the lock busy after 60 s, a declined
-confirmation, a name another store holds; 64 bad arguments or no terminal;
-78 settings, local store not enabled, no lock; 130 cancelled at a prompt;
-70 a defect.
+Exit codes: 0; 1 a store error (including a store directory that is not
+private, and a change made but not confirmed on disk), the lock busy after
+60 s, a declined confirmation, a name another store holds; 64 bad arguments
+or no terminal; 78 settings, local store not enabled, no lock; 130 cancelled
+at a prompt; 70 a defect.
 
 ## 4. `run`, step by step
 
@@ -1452,7 +1550,13 @@ switch to their password manager to copy a value. Every field starts as
 username. Agent-written text (name, field names, reason) is rendered only as
 text, with control and bidi characters replaced by U+FFFD (`src/ui/form/text.ts`).
 For an overwrite, the form repeats that the whole item is replaced and lists
-the fields known to be removed. The store and lifetime pickers are described
+the fields known to be removed. A field is a single-line `<input>`, which
+would drop the line breaks of a pasted value without a word, so the view's
+`paste` handler cancels a paste whose text has a line break before its end
+(`hasInnerLineBreak`) and sends only the field's name
+(`PastedMoreThanOneLine`): the field keeps its value and shows a fixed
+problem until it is edited, and the form does not submit meanwhile. The
+clipboard text goes no further than that handler. The store and lifetime pickers are described
 in [6.8](#68-choosing-the-store-and-the-lifetime).
 
 **The build step.** `scripts/build-ui.ts` bundles the two entries with
@@ -1734,14 +1838,19 @@ directory, the user id and `ServerSettings.localTtl`.
 
 **Where it lives.** `store` inside the per-user lock directory that
 `startup.ts` opened (`localStoreDir`): `<runtime dir>/secrets/store` when the
-lock anchors in a runtime directory (on Linux `$XDG_RUNTIME_DIR` or
-`/run/user/<uid>`, normally memory-backed and cleared at logout and
-reboot), otherwise `~/.local/state/secrets/store` (Linux) or
+lock anchors in a runtime directory (`$XDG_RUNTIME_DIR` when it is a private
+directory, on any platform; else on Linux `/run/user/<uid>`, normally
+memory-backed and cleared at logout and reboot), otherwise
+`~/.local/state/secrets/store` (Linux) or
 `~/Library/Application Support/secrets/store` (macOS), under the home
 directory from the user database. So the store and the lock always agree,
-and servers that share a store share the lock (X6). It is not configurable.
+and servers that share a store share the lock (X6). It is not configurable,
+but it follows `XDG_RUNTIME_DIR`: a terminal and an MCP client with
+different values use different stores and locks (security.md, Known gaps).
 A missing directory (and its missing parent) is created 0700, but only
-inside a directory that itself passes the check below.
+inside a directory that itself passes the check below. `make` checks the
+directory once when the store is built (so `secrets mcp` refuses to start,
+exit 78, on a directory that is not private) and again before every call.
 
 **One file per secret.** The file name is the lowercase hex of the secret's
 name plus `.secret` (`NPM` is `4e504d.secret`), so `NPM` and `npm` are
@@ -1814,18 +1923,28 @@ flowchart TD
   `O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW` with mode 0600, written, `fsync`ed,
   renamed over the entry, then the directory `fsync`ed. A failure before the
   rename removes the temporary file and leaves the old entry; the error is
-  `store-failed` with fixed text. Each write gets a new 128-bit revision.
+  `store-failed` with fixed text saying nothing was changed. A failed
+  directory `fsync` after the rename is `store-failed` too, but with
+  `WRITE_UNCONFIRMED_TEXT` (the change was written but not confirmed as
+  saved to disk): the new entry is already in place, and there is no old
+  file to roll back to. Each write gets a new 128-bit revision.
 - **T6, bounds**: at most 256 entries (`store-full` beyond), a header of at
   most 16 KiB and an entry of at most 1 MiB, checked before any allocation;
   more than 512 entry-named files make the store unavailable.
 - **T8, deletion** (`remove`, expiry, the sweep): `unlink` and a directory
-  `fsync`. Nothing is overwritten first.
-- **The sweep** (`sweepLayer` in `cli/layers.ts`) calls `registry.sweep` at
-  start and every 10 minutes (`LOCAL_SWEEP_INTERVAL_SECONDS`), under the
-  lock: it deletes expired entries and temporary files left by a crash.
+  `fsync`. Nothing is overwritten first. A failed unlink says nothing was
+  changed; a failed `fsync` after a successful unlink says the removal was
+  not confirmed (`REMOVE_UNCONFIRMED_TEXT`).
+- **The sweep** deletes expired entries and temporary files left by a
+  crash, under the lock. `sweepLayer` in `cli/layers.ts` calls
+  `registry.sweep` when a server starts and every 10 minutes
+  (`LOCAL_SWEEP_INTERVAL_SECONDS`); `withRegistry` calls it once at the
+  start of every store command ([3.5](#35-the-store-commands)).
 - **Names** are unique ignoring ASCII case within the store: `put` refuses a
   name that differs from an existing one only in case, even with
-  `overwrite`.
+  `overwrite`. `secret_request` looks a name up exactly (`Registry.find`),
+  so a request for such a name is a new request whose submit is then
+  refused.
 - **Values** stay `Redacted`; the bytes read or written are zeroed after
   use. The strings decoded from them cannot be zeroed.
 - **No links.** The local store has no reference syntax; `put` refuses
@@ -1941,7 +2060,8 @@ carry fixed text and non-secret identifiers: the enabled stores, the default
 store and (with 1Password on) the vault at startup, a not-approved reason,
 intake session numbers (a process-local counter, not the token) and their
 outcomes, and a failed sweep with the store's id. The store commands print
-fixed text on stderr ([3.5](#35-the-store-commands)). The HTTP handler and the browser code never log. The e2e
+fixed text on stderr ([3.5](#35-the-store-commands)), and `secrets mcp`
+ends a failure with one line of fixed text ([3.1](#31-startup)). The HTTP handler and the browser code never log. The e2e
 harness scans every byte of stderr for canaries on every test (S1).
 
 ### 8.3 Limits and defaults
@@ -2026,7 +2146,9 @@ the projects and files.
 [Known gaps in the proof](security.md#known-gaps-in-the-proof)): nothing has
 run against a real `op` or 1Password account; no real MCP client, MCP Apps
 host or URL-elicitation client has been used, so how hosts render the prompt,
-the store choice and `_meta` is unverified; macOS is covered by CI only; the
+the store choice and `_meta` is unverified; macOS is covered by CI only, and
+`secrets add`'s terminal handling there not at all (the pseudo-terminal
+tests are Linux only); the
 local store and the store commands have been run only by the test suite,
 never by hand; the release workflow has run once, for v0.1.0, which
 predates the local store.
@@ -2160,6 +2282,12 @@ checked, security.md), GitHub's action pins, and npm packages through
   user can read it ([11](#11-decisions-and-trade-offs)). No local links, no
   renewal without retyping, no `remove` of 1Password items from the command
   line, no backup exclusion on macOS.
+- **Multi-line values** cannot be stored. `secrets add` refuses a value that
+  turns out to have more than one line (by timing, see
+  [3.5](#35-the-store-commands)), and the form refuses a paste with a line
+  break before its end; both store nothing rather than an altered value.
+  Supporting them needs a multi-line field in the form (a `textarea`) and a
+  different way to enter them on the command line.
 - **Sandboxing the approved command.** The minimal environment is not a
   sandbox (X7): the command runs as the user and can read the user's files,
   start daemons outside the server's tree, or kill the server with `SIGKILL`.

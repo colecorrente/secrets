@@ -2,9 +2,11 @@
  * Red team: the local store (T1-T8, S6, S8, C2, C4, P1, P5) in-process,
  * against a real directory, planted and hostile files, and a file-system
  * seam that injects faults and records every byte read. Written by an
- * independent reviewer attacking the code, not by its author; the entry
- * files are written by this suite's own encoder (`support-localstore.ts`),
- * not by `src/provider/local/format.ts`.
+ * independent reviewer attacking the code; since then the code's author has
+ * turned the tests that expected a failure (`it.fails`) into plain tests as
+ * the code was fixed, rewriting some assertions to match (`git log` of this
+ * file). The entry files are written by this suite's own encoder
+ * (`support-localstore.ts`), not by `src/provider/local/format.ts`.
  *
  * The attacker here is whatever can write the store's directory or the
  * store's inputs: a forged name, a lifetime, a planted file. Same-user
