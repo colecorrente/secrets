@@ -359,19 +359,40 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
   // ---------------------------------------------------------------------------
   // Port ownership
 
-  it("I3: no other process can bind or share the intake port while it is open (SO_REUSEPORT)", async () => {
+  // Linux refuses every second bind of the port. macOS (BSD sockets) lets a
+  // wildcard socket (0.0.0.0, ::) share a port with our 127.0.0.1 one when it
+  // sets SO_REUSEPORT; what must hold there is that connections to 127.0.0.1
+  // still reach only our listener, so each bind that succeeds is probed.
+  it("I3: no other process receives connections to the intake port while it is open (SO_REUSEPORT)", async () => {
     const s = await create()
     const script = `
+      const net = require("node:net");
       const port = Number(process.argv[1]);
       const out = [];
+      const probe = () => new Promise((resolve) => {
+        let data = "";
+        const sock = net.connect({ host: "127.0.0.1", port }, () => sock.write("GET / HTTP/1.1\\r\\nHost: 127.0.0.1:" + port + "\\r\\nConnection: close\\r\\n\\r\\n"));
+        sock.on("data", (d) => { data += d.toString(); });
+        sock.on("close", () => resolve(data.includes("thief")));
+        sock.on("error", () => resolve(false));
+        sock.setTimeout(2000, () => sock.destroy());
+      });
+      const verdict = async () => {
+        for (let i = 0; i < 8; i++) if (await probe()) return "stolen";
+        return "bound, never reached";
+      };
       for (const [hostname, reusePort] of [["127.0.0.1", false], ["127.0.0.1", true], ["0.0.0.0", true], ["::", true]]) {
-        try { const srv = Bun.serve({ hostname, port, reusePort, fetch: () => new Response("thief") }); out.push("bound " + hostname + " " + reusePort); srv.stop(true); }
-        catch { out.push("refused"); }
+        let srv;
+        try { srv = Bun.serve({ hostname, port, reusePort, fetch: () => new Response("thief") }); }
+        catch { out.push("refused"); continue; }
+        out.push(await verdict());
+        srv.stop(true);
       }
-      try {
-        const net = require("node:net");
-        await new Promise((resolve) => { const srv = net.createServer(); srv.on("error", () => { out.push("refused"); resolve(); }); srv.listen({ host: "127.0.0.1", port, exclusive: false }, () => { out.push("bound node"); srv.close(); resolve(); }); });
-      } catch { out.push("refused"); }
+      await new Promise((resolve) => {
+        const srv = net.createServer((c) => c.end("HTTP/1.1 200 OK\\r\\nContent-Length: 5\\r\\n\\r\\nthief"));
+        srv.on("error", () => { out.push("refused"); resolve(); });
+        srv.listen({ host: "127.0.0.1", port, exclusive: false }, async () => { out.push(await verdict()); srv.close(); resolve(); });
+      });
       console.log(JSON.stringify(out));
     `
     const out = await new Promise<string>((resolve) => {
@@ -382,7 +403,12 @@ describe.each(["node", "bun"] as const)("red team: intake HTTP on %s", (runtime:
       })
       child.on("exit", () => resolve(data))
     })
-    expect(JSON.parse(out)).toEqual(["refused", "refused", "refused", "refused", "refused"])
+    const [loopback, loopbackShared, anyV4, anyV6, loopbackNode] = JSON.parse(out) as string[]
+    expect([loopback, loopbackShared, loopbackNode]).toEqual(["refused", "refused", "refused"])
+    const wildcard =
+      process.platform === "linux" ? ["refused"] : ["refused", "bound, never reached"]
+    expect(wildcard).toContain(anyV4)
+    expect(wildcard).toContain(anyV6)
     await t.cancel(s.session)
   })
 })

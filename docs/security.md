@@ -636,6 +636,10 @@ request that is not addressed to it from its own origin.
   `null` are refused), and any cross-origin fetch metadata.
 - It sends no CORS headers, accepts `POST` with a JSON content type only, and
   caps the body at 1 MiB and the header block at 16 KiB.
+- While the page is open, no other process receives connections addressed to
+  `127.0.0.1:<port>`. Linux refuses any second bind of the port. macOS lets a
+  socket bound to the wildcard address (`0.0.0.0`, `::`) share it, but
+  delivers loopback connections to the page's own, more specific, socket.
 
 **Proof:** integration, black-box HTTP on Node and Bun
 (`src/intake/localhost.blackbox.test.ts`); redteam-intake
