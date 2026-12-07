@@ -25,6 +25,7 @@
 import { Option, Schema } from "effect"
 import { MAX_FIELDS, MAX_REMOVED_FIELDS } from "../domain/limits.ts"
 import { FIELD_NAME_PATTERN, SECRET_NAME_PATTERN } from "../domain/patterns.ts"
+import { PROVIDER_IDS } from "../domain/storage.ts"
 
 /** P2 syntax only; the server brands field names itself. */
 const FormFieldName = Schema.String.check(Schema.isPattern(FIELD_NAME_PATTERN))
@@ -41,6 +42,39 @@ export const LinkOffer = Schema.Struct({
   example: Schema.String.check(Schema.isMaxLength(128)),
 })
 export type LinkOffer = typeof LinkOffer.Type
+
+/** I11: one store the form may offer (the server's `StorageOfferEntry`). */
+export const StorageOfferEntry = Schema.Struct({
+  id: Schema.Literals(PROVIDER_IDS),
+  label: Schema.String.check(Schema.isMaxLength(32)),
+  location: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
+  expiry: Schema.optional(
+    Schema.Struct({ defaultSeconds: Schema.Int, minSeconds: Schema.Int, maxSeconds: Schema.Int }),
+  ),
+  links: Schema.Boolean,
+})
+export type StorageOfferEntry = typeof StorageOfferEntry.Type
+
+/** I11: the stores the form offers (1 or 2, distinct ids) and the one preselected. */
+export const StorageOffer = Schema.Struct({
+  providers: Schema.Array(StorageOfferEntry).check(
+    Schema.makeFilter(
+      (providers) =>
+        providers.length >= 1 &&
+        providers.length <= PROVIDER_IDS.length &&
+        uniqueNames(providers.map((p) => p.id)),
+    ),
+  ),
+  defaultProvider: Schema.Literals(PROVIDER_IDS),
+})
+export type StorageOffer = typeof StorageOffer.Type
+
+/** I11: the storage choice a submit carries (localhost body and `secret_submit` arguments). */
+export const SubmitStorage = Schema.Struct({
+  provider: Schema.Literals(PROVIDER_IDS),
+  ttlSeconds: Schema.optional(Schema.Int),
+})
+export type SubmitStorage = typeof SubmitStorage.Type
 
 /** What the form shows and asks for. The contract with `src/intake`. */
 export const IntakeFormProps = Schema.Struct({
@@ -64,6 +98,8 @@ export const IntakeFormProps = Schema.Struct({
   ),
   /** L2: absent means linking is not offered, and nothing about it is shown. */
   link: Schema.optional(LinkOffer),
+  /** I11: absent means no choice is offered (not yet sent by the server). */
+  storage: Schema.optional(StorageOffer),
 })
 export type IntakeFormProps = typeof IntakeFormProps.Type
 

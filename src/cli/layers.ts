@@ -9,15 +9,16 @@
  * McpServer (stdio)  tools: secrets_list, run, secret_request, secret_submit
  *   <- Approval (form elicitation, C1)
  *   <- IntakeServer + IntakeSessions (I1-I7)
- *        <- SecretSink -> the guarded SecretProvider.put   (sinkLayer)
+ *        <- SecretSink -> SecretRegistry.put               (sinkLayer)
  *        <- IntakePage -> ui's renderLocalPage             (pageLayer)
  *        <- IntakeListener -> Bun's HTTP server            (intakeListenerBun)
- *   <- Exclusive (X5, X6): the guarded SecretProvider and Runner
- *        <- OnePassword (op) and Runner
+ *   <- SecretRegistry over the guarded providers, and the guarded Runner
+ *        <- Exclusive (X5, X6): one guard instance for all of them
+ *             <- OnePassword (op) and Runner
  * ```
  *
- * One guarded provider serves the tools and intake's sink alike, so a store
- * takes the same lock as `op` calls and runs (X6).
+ * One registry over the guarded providers serves the tools and intake's sink
+ * alike, so a store takes the same lock as `op` calls and runs (X6).
  */
 import { BunHttpServer } from "@effect/platform-bun"
 import { Effect, Layer, type Stdio } from "effect"
@@ -32,38 +33,44 @@ import * as McpServerLive from "../mcp/server.ts"
 import { clearDescendants } from "../process/reaper.ts"
 import { userLock } from "../process/userLock.ts"
 import * as OnePassword from "../provider/onepassword/OnePassword.ts"
+import * as Registry from "../provider/Registry.ts"
 import { SecretProvider } from "../provider/SecretProvider.ts"
 import * as Runner from "../runner/Runner.ts"
 import { renderLocalPage } from "../ui/index.ts"
 import type { ServerSettings } from "./config.ts"
 
 /**
- * `SecretSink` -> `SecretProvider.put`. The provider must be the guarded one,
- * so a store never overlaps a running command or another `op` call (X6). The
- * lock is taken by `put` itself, i.e. only once the user has submitted: never
- * while waiting for the user. `SecretAlreadyExists` becomes `AlreadyExists`
+ * `SecretSink` -> `SecretRegistry.put`. The registry's providers must be the
+ * guarded ones, so a store never overlaps a running command or another `op`
+ * call (X6). The lock is taken by `put` itself, i.e. only once the user has
+ * submitted: never while waiting for the user. Without a storage choice the
+ * secret goes to the registry's default store, with no lifetime.
+ * `SecretAlreadyExists` becomes `AlreadyExists`
  * (I6); `LinkFailed` (a link's target could not be checked, L4) becomes
  * `LinkTargetFailed`; every other provider error becomes `SinkUnavailable`.
  * Their messages are fixed: provider errors carry no value either, but a
  * `LinkFailed` names the field, and intake reports none of it.
  *
- * `references` is the provider's own syntax (L3): intake parses every
+ * `referencesFor` is each store's own syntax (L3): intake parses every
  * submitted reference with it and offers linking only when it is set.
  * Links are passed to `put` only when there are any (L1).
  */
-export const sinkLayer: Layer.Layer<SecretSink, never, SecretProvider> = Layer.effect(
+export const sinkLayer: Layer.Layer<SecretSink, never, Registry.SecretRegistry> = Layer.effect(
   SecretSink,
   Effect.gen(function* () {
-    const provider = yield* SecretProvider
+    const secrets = yield* Registry.SecretRegistry
     return SecretSink.of({
-      references: provider.references,
+      referencesFor: (id) => secrets.referencesFor(id ?? secrets.defaultProvider),
       store: (name, fields, options) =>
-        provider
-          .put(name, fields, {
+        secrets
+          .put(options.storage?.provider ?? secrets.defaultProvider, name, fields, {
             overwrite: options.overwrite,
             ...(options.links === undefined || options.links.length === 0
               ? {}
               : { links: options.links }),
+            ...(options.storage?.ttlSeconds === undefined
+              ? {}
+              : { ttlSeconds: options.storage.ttlSeconds }),
           })
           .pipe(
             Effect.mapError((error) =>
@@ -108,12 +115,27 @@ export const intakeListenerBun: Layer.Layer<IntakeListener> = Layer.succeed(
 )
 
 /**
- * The guarded provider and runner (X5, X6): the per-user lock opened at
- * startup and the Linux descendant sweep around every `op` call and run.
+ * The secret registry over the guarded provider, and the guarded runner
+ * (X5, X6): one guard instance (the per-user lock opened at startup and the
+ * Linux descendant sweep) around every provider call and run. Only the
+ * registry is exposed, never the provider itself.
  */
 const guarded = (settings: ServerSettings) =>
   Layer.unwrap(
-    Effect.sync(() => Exclusive.layer({ lock: userLock(), clear: () => clearDescendants() })),
+    Effect.gen(function* () {
+      const guards = yield* Exclusive.makeGuards({
+        lock: userLock(),
+        clear: () => clearDescendants(),
+      })
+      const provider = guards.provider(yield* SecretProvider)
+      const runner = guards.runner(yield* Runner.Runner)
+      return Layer.merge(
+        Registry.layerFromProvider.pipe(
+          Layer.provide(Layer.succeed(SecretProvider, SecretProvider.of(provider))),
+        ),
+        Layer.succeed(Runner.Runner, runner),
+      )
+    }),
   ).pipe(
     Layer.provide(
       Layer.mergeAll(

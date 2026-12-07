@@ -369,7 +369,10 @@ export const makeHandler = (deps: HandlerDeps) => {
       // The key is read before the submit: a successful store ends the session.
       const view = yield* deps.sessions.view(token)
       if (Option.isNone(view)) return json(nonce, 404, GONE_BODY)
-      const result = yield* deps.sessions.submit(token, parsed.fields)
+      const result = yield* deps.sessions.submit(token, {
+        fields: parsed.fields,
+        storage: undefined,
+      })
       if (result._tag === "gone") return json(nonce, 404, GONE_BODY)
       // `confirming` carries the pending link for the MCP side; the page gets the tag only.
       const proven: ProofResult = result._tag === "confirming" ? { _tag: "confirming" } : result

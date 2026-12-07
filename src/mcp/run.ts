@@ -9,15 +9,16 @@
  *    (`checkRunRequest`).
  * 2. `requireWorkingDirectory`: the working directory exists.
  * 3. `listBindings`: every referenced secret exists, and whether each bound
- *    field is a link and what it reads, by one metadata-only listing (S8,
- *    C2). A bound field whose stored link is invalid refuses here (L3).
- * 4. `freeze`: freeze the request with those link states and render the
+ *    field is a link and what it reads, and which store holds it, by one
+ *    metadata-only listing of the registry (S8, C2). A bound field whose
+ *    stored link is invalid refuses here (L3).
+ * 4. `freeze`: freeze the request with those states and render the
  *    prompt from the frozen values (`freezeRunRequest`, C3/C4).
  * 5. `approve`: ask the user (C1). No caching (C5).
  * 6. `resolveAll`: resolve exactly the referenced secrets, once each (C2),
- *    passing the link state the prompt showed, which `resolve` refuses to
- *    deviate from (C4: `SecretChanged`); refuse values with NUL or unpaired
- *    surrogates (S9).
+ *    from the store frozen with the request only, passing the link state the
+ *    prompt showed, which `resolve` refuses to deviate from (C4:
+ *    `SecretChanged`); refuse values with NUL or unpaired surrogates (S9).
  * 7. `execute`: `Runner.run`: masking plan (S5), minimal env without the
  *    provider's variables (X3, X7), spawn without a shell (X1), timeout and
  *    process-group kill (X5), mask then cap (S2-S4).
@@ -34,10 +35,11 @@
  * before step 7 nothing has run; during it the runner's scope kills the
  * process group.
  */
-import { Effect, FileSystem, Redacted, Result, Schema } from "effect"
+import { Clock, Effect, FileSystem, Redacted, Result, Schema } from "effect"
 import { McpSchema, Tool } from "effect/ai"
 import { Approval, type NotApprovedReason } from "../approval/Approval.ts"
 import {
+  type BindingState,
   type CheckedBinding,
   type CheckedRunRequest,
   checkRunRequest,
@@ -56,9 +58,8 @@ import {
   RUN_TIMEOUT_DEFAULT_SECONDS,
   RUN_TIMEOUT_MAX_SECONDS,
 } from "../domain/limits.ts"
-import type { LinkReference } from "../domain/reference.ts"
 import { hasUnsafeText } from "../domain/unicode.ts"
-import { SecretProvider } from "../provider/SecretProvider.ts"
+import { SecretRegistry } from "../provider/Registry.ts"
 import { presentPassEnv } from "../runner/env.ts"
 import { type Injection, Runner, type RunResult } from "../runner/Runner.ts"
 import { NOTHING_RUN, SecretsToolError, toolError, toToolError } from "./errors.ts"
@@ -181,7 +182,7 @@ export const runNotes = (request: FrozenRunRequest, result: RunResult): Readonly
 /** The handler, separated from MCP for unit tests. */
 export const makeRunHandler = (config: RunToolConfig) =>
   Effect.gen(function* () {
-    const provider = yield* SecretProvider
+    const secrets = yield* SecretRegistry
     const approval = yield* Approval
     const runner = yield* Runner
     const fs = yield* FileSystem.FileSystem
@@ -190,24 +191,26 @@ export const makeRunHandler = (config: RunToolConfig) =>
     const check = (input: RunInput) => {
       const checked = checkRunRequest(input, {
         defaultCwd: config.defaultCwd(),
-        providerEnvDenylist: provider.childEnvDenylist,
-        passEnv: presentPassEnv(config.parentEnv(), config.passEnv, provider.childEnvDenylist),
+        providerEnvDenylist: secrets.childEnvDenylist,
+        passEnv: presentPassEnv(config.parentEnv(), config.passEnv, secrets.childEnvDenylist),
       })
       return Result.isFailure(checked)
         ? Effect.fail(toToolError(checked.failure))
         : Effect.succeed(checked.success)
     }
 
-    /** Step 4 (C3, C4): frozen with the link states, and the prompt rendered from it. */
-    const freeze = (
-      checked: CheckedRunRequest,
-      links: ReadonlyMap<string, LinkReference | null>,
-    ) => {
-      const frozen = freezeRunRequest(checked, links)
-      return Result.isFailure(frozen)
-        ? Effect.fail(toToolError(frozen.failure))
-        : Effect.succeed(frozen.success)
-    }
+    /** Step 4 (C3, C4): frozen with the binding states, and the prompt rendered from it. */
+    const freeze = (checked: CheckedRunRequest, states: ReadonlyMap<string, BindingState>) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis
+        const frozen = freezeRunRequest(checked, states, {
+          now,
+          localStoreEnabled: secrets.providers.some((p) => p.id === "local"),
+        })
+        return Result.isFailure(frozen)
+          ? yield* Effect.fail(toToolError(frozen.failure))
+          : frozen.success
+      })
 
     /**
      * Step 2: checked before the prompt, so the user is never asked to approve
@@ -230,27 +233,27 @@ export const makeRunHandler = (config: RunToolConfig) =>
     /**
      * Step 3 (S8, C2, L3): one metadata-only listing; no value is read. Every
      * referenced secret must be listed. Returns, per bound field (`linkKey`),
-     * the reference it links to or `null`, for the prompt and for `resolve`
-     * (C4). A field listed as an invalid link refuses the run before anyone
-     * is asked; the error names the secret and field, never a reference.
-     * With two items of one name (P5) the first listing decides what is
-     * shown, and `resolve` then fails on the ambiguity.
+     * the reference it links to or `null`, and the store that holds it, for
+     * the prompt and for `resolve` (C4). A field listed as an invalid link
+     * refuses the run before anyone is asked; the error names the secret and
+     * field, never a reference. With two items of one name (P5) the first
+     * listing decides what is shown, and `resolve` then fails on the
+     * ambiguity. A state that cannot be told (an unknown store, an
+     * unreadable expiry) is left out, so freezing refuses it.
      */
     const listBindings = (bindings: ReadonlyArray<CheckedBinding>) =>
       Effect.gen(function* () {
-        const links = new Map<string, LinkReference | null>()
-        if (bindings.length === 0) return links
-        const listed = yield* provider.list.pipe(
-          Effect.mapError((e) => toToolError(e, NOTHING_RUN)),
-        )
+        const states = new Map<string, BindingState>()
+        if (bindings.length === 0) return states
+        const listed = yield* secrets.list.pipe(Effect.mapError((e) => toToolError(e, NOTHING_RUN)))
         for (const b of bindings) {
-          const secrets = listed.filter((s) => s.name === b.ref.name)
-          if (secrets.length === 0) {
+          const matches = listed.filter((s) => s.name === b.ref.name)
+          if (matches.length === 0) {
             return yield* toolError(
               `Secret ${b.ref.name} was not found (see secrets_list)${NOTHING_RUN}`,
             )
           }
-          const fields = secrets.flatMap((s) => s.fields.filter((f) => f.name === b.ref.field))
+          const fields = matches.flatMap((s) => s.fields.filter((f) => f.name === b.ref.field))
           if (fields.some((f) => f.link !== undefined && !("reference" in f.link))) {
             const invalid = new LinkFailed({
               secret: b.ref.name,
@@ -260,12 +263,20 @@ export const makeRunHandler = (config: RunToolConfig) =>
             return yield* toToolError(invalid, NOTHING_RUN)
           }
           const link = fields[0]?.link
-          links.set(
-            linkKey(b.ref),
-            link !== undefined && "reference" in link ? link.reference : null,
-          )
+          const secret = matches[0] as (typeof matches)[number]
+          const info = secrets.providers.find((p) => p.id === secret.provider)
+          const expiresAt = secret.expiresAt === undefined ? null : Date.parse(secret.expiresAt)
+          if (info === undefined || Number.isNaN(expiresAt)) continue
+          states.set(linkKey(b.ref), {
+            link: link !== undefined && "reference" in link ? link.reference : null,
+            provider: secret.provider,
+            storeLabel: info.label,
+            location: info.location,
+            revision: secret.revision ?? null,
+            expiresAt,
+          })
         }
-        return links
+        return states
       })
 
     /** Step 5 (C1, C5): the user approves this exact prompt, every time. */
@@ -280,7 +291,8 @@ export const makeRunHandler = (config: RunToolConfig) =>
 
     /**
      * Step 6 (C2, C4, S9): resolve each distinct reference once, only after
-     * approval, expecting exactly the link state the prompt showed. A
+     * approval, from the store frozen with the request only, expecting
+     * exactly the link state the prompt showed. A
      * different state (`SecretChanged`) or a link that cannot be followed
      * (`LinkFailed`) ends the call with the provider's fixed text, which
      * names the secret and field only.
@@ -290,8 +302,8 @@ export const makeRunHandler = (config: RunToolConfig) =>
         const resolved = new Map<string, { value: Redacted.Redacted<string>; sensitive: boolean }>()
         for (const b of bindings) {
           if (resolved.has(b.label)) continue
-          const field = yield* provider
-            .resolve(b.ref, { link: b.link })
+          const field = yield* secrets
+            .resolve(b.ref, { link: b.link, provider: b.provider })
             .pipe(Effect.mapError((e) => toToolError(e, NOTHING_RUN)))
           const value: unknown = Redacted.isRedacted(field.value)
             ? Redacted.value(field.value)
@@ -327,7 +339,7 @@ export const makeRunHandler = (config: RunToolConfig) =>
             maxOutputBytes: RUN_OUTPUT_MAX_BYTES,
           },
           injections,
-          { childEnvDenylist: provider.childEnvDenylist, passEnv: request.passEnv },
+          { childEnvDenylist: secrets.childEnvDenylist, passEnv: request.passEnv },
         )
         .pipe(Effect.mapError((e) => toToolError(e)))
 
@@ -335,8 +347,8 @@ export const makeRunHandler = (config: RunToolConfig) =>
       Effect.gen(function* () {
         const checked = yield* check(input)
         yield* requireWorkingDirectory(checked.cwd)
-        const links = yield* listBindings(checked.env)
-        const request = yield* freeze(checked, links)
+        const states = yield* listBindings(checked.env)
+        const request = yield* freeze(checked, states)
         yield* approve(request)
         const injections = yield* resolveAll(request.env)
         const result = yield* execute(request, injections)

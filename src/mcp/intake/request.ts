@@ -18,14 +18,16 @@
  *    the user answers. A session of the MCP App path is never claimed here:
  *    its approval belongs to the App's own `secret_submit` call.
  * 3. The pending cap (I1).
- * 4. `checkOverwrite`: a metadata-only existence check (S8). If the secret
- *    exists, a second metadata-only `list` names the item's other fields
+ * 4. `checkOverwrite`: a metadata-only lookup across every store (S8). If
+ *    the secret exists, its listed fields name the item's other fields
  *    (`removedFields`), and the user is asked through the form-mode approval
- *    whether the form may replace it (I6). Any answer but an explicit yes ends
+ *    whether the form may replace it (I6); the session is then pinned to
+ *    the store that holds it. Any answer but an explicit yes ends
  *    the call with the secret untouched; a client that cannot show the
  *    approval gets an "already exists" error.
  * 5. `createSession` (`IntakeSessions.create`, overwrite only if approved;
- *    linking offered only to a client that can show the link approval, L1).
+ *    linking offered only to a client that can show the link approval, L1;
+ *    the stores it may offer, I11).
  * 6. Present it:
  *    - `presentApp`: return at once with `status: "pending"`. The token goes
  *      only in the result's `_meta["secrets/intake"]` (I5), which the host
@@ -49,16 +51,20 @@ import {
 } from "../../approval/Approval.ts"
 import { elicit } from "../../approval/elicit.ts"
 import { renderOverwritePrompt } from "../../approval/prompt.ts"
+import { SecretAmbiguous } from "../../domain/errors.ts"
 import { MAX_PENDING_INTAKES, MAX_REMOVED_FIELDS } from "../../domain/limits.ts"
+import type { FieldMetadata } from "../../domain/metadata.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../../domain/names.ts"
+import type { ProviderId } from "../../domain/storage.ts"
 import type { IntakeServer } from "../../intake/IntakeServer.ts"
 import type {
   IntakeSession,
   IntakeSessions,
   LinkApproval,
   PendingLink,
+  StorageOffer,
 } from "../../intake/IntakeSessions.ts"
-import type { SecretProvider } from "../../provider/SecretProvider.ts"
+import type { SecretRegistry } from "../../provider/Registry.ts"
 import { secretRequestResultMeta } from "../../ui/index.ts"
 import { parseRequestArgs, type RequestArgs } from "./args.ts"
 import { type Channel, channelFor } from "./capabilities.ts"
@@ -74,7 +80,8 @@ import {
 
 export interface RequestDeps {
   readonly registry: McpServer.McpServer["Service"]
-  readonly provider: SecretProvider["Service"]
+  /** The secret registry: every enabled store (metadata only here, S8). */
+  readonly secrets: SecretRegistry["Service"]
   readonly sessions: IntakeSessions["Service"]
   readonly server: IntakeServer["Service"]
   readonly approval: Approval["Service"]
@@ -95,9 +102,11 @@ type Client = McpSchema.McpServerClient["Service"]
 interface OverwritePlan {
   readonly overwrite: boolean
   readonly removedFields: ReadonlyArray<FieldName>
+  /** I6: the store that holds the secret when overwriting; `undefined` for a new one. */
+  readonly provider: ProviderId | undefined
 }
 
-const NO_OVERWRITE: OverwritePlan = { overwrite: false, removedFields: [] }
+const NO_OVERWRITE: OverwritePlan = { overwrite: false, removedFields: [], provider: undefined }
 
 /**
  * A step's output, or (as the failure) the result that ends the call.
@@ -119,7 +128,24 @@ const newElicitationId = (session: IntakeSession) =>
 
 /** The `secret_request` handler. Takes the raw arguments. */
 export const makeRequestHandler = (deps: RequestDeps) => {
-  const { registry, provider, sessions, server, approval } = deps
+  const { registry, secrets, sessions, server, approval } = deps
+
+  /**
+   * I11: the stores the form may offer: every enabled one with the default
+   * preselected, or (I6, an overwrite) only the store that holds the secret.
+   */
+  const storageOffer = (only: ProviderId | undefined): StorageOffer => ({
+    providers: secrets.providers
+      .filter((p) => only === undefined || p.id === only)
+      .map((p) => ({
+        id: p.id,
+        label: p.label,
+        location: p.location,
+        expiry: p.expiry,
+        links: secrets.referencesFor(p.id) !== undefined,
+      })),
+    defaultProvider: only ?? secrets.defaultProvider,
+  })
 
   /** The result of a settled link approval, for the session's own name and fields. */
   const linkResult = (link: LinkApproval | PendingLink, client: Client) =>
@@ -162,23 +188,19 @@ export const makeRequestHandler = (deps: RequestDeps) => {
 
   /**
    * I6: the existing item's fields that an overwrite removes, as far as its
-   * metadata (S8: `list`, no values) knows them. Hints can be incomplete;
-   * the prompt and the form say so.
+   * metadata (S8: the listing, no values) knows them. Hints can be
+   * incomplete; the prompt and the form say so.
    */
-  const knownRemovedFields = (args: RequestArgs) =>
-    provider.list.pipe(
-      Effect.map((listed) => {
-        const asked = new Set<string>(args.fields)
-        const item = listed.find((s) => s.name === args.name)
-        const out: Array<FieldName> = []
-        for (const f of item?.fields ?? []) {
-          if (asked.has(f.name) || out.includes(f.name)) continue
-          if (typeof f.name !== "string" || !FIELD_NAME_PATTERN.test(f.name)) continue
-          out.push(f.name)
-        }
-        return out.slice(0, MAX_REMOVED_FIELDS)
-      }),
-    )
+  const knownRemovedFields = (args: RequestArgs, listed: ReadonlyArray<FieldMetadata>) => {
+    const asked = new Set<string>(args.fields)
+    const out: Array<FieldName> = []
+    for (const f of listed) {
+      if (asked.has(f.name) || out.includes(f.name)) continue
+      if (typeof f.name !== "string" || !FIELD_NAME_PATTERN.test(f.name)) continue
+      out.push(f.name)
+    }
+    return out.slice(0, MAX_REMOVED_FIELDS)
+  }
 
   /** I6: ask before a form may replace an existing secret. */
   const confirmOverwrite = (
@@ -201,12 +223,16 @@ export const makeRequestHandler = (deps: RequestDeps) => {
   /** Step 4: may the form overwrite, and which fields would it remove (I6, S8)? */
   const checkOverwrite = (args: RequestArgs, client: Client): Effect.Effect<Step<OverwritePlan>> =>
     Effect.gen(function* () {
-      const exists = yield* Effect.exit(provider.exists(args.name))
-      if (Exit.isFailure(exists)) return Result.fail(providerFailure(exists.cause))
-      if (!exists.value) return Result.succeed(NO_OVERWRITE)
-      const known = yield* Effect.exit(knownRemovedFields(args))
-      if (Exit.isFailure(known)) return Result.fail(providerFailure(known.cause))
-      const removedFields = known.value
+      const found = yield* Effect.exit(secrets.find(args.name))
+      if (Exit.isFailure(found)) return Result.fail(providerFailure(found.cause))
+      if (found.value._tag === "none") return Result.succeed(NO_OVERWRITE)
+      if (found.value._tag === "ambiguous") {
+        // P5: held by two stores; refused before anyone is asked.
+        const ambiguous = new SecretAmbiguous({ secret: args.name })
+        return Result.fail(errorResult(messages.providerFailed(ambiguous.message)))
+      }
+      const existing = found.value.secret
+      const removedFields = knownRemovedFields(args, existing.fields)
       const decision = yield* confirmOverwrite(args, removedFields, client)
       if (!decision.approved) {
         yield* Effect.logInfo("secret_request: overwrite not approved", {
@@ -217,7 +243,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         }
         return Result.fail(overwriteRefusedResult(args, decision.reason))
       }
-      return Result.succeed({ overwrite: true, removedFields })
+      return Result.succeed({ overwrite: true, removedFields, provider: existing.provider })
     })
 
   /** Step 5: the session, or a fixed error (the cap may have been reached meanwhile). */
@@ -241,6 +267,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
           // L1: on the App path the approval belongs to `secret_submit`; only
           // the localhost path lets a later `secret_request` ask it (step 2a).
           linkClaimableByRequest: channel === "url",
+          storage: storageOffer(plan.provider),
         }),
       )
       if (Exit.isSuccess(created)) return Result.succeed(created.value)

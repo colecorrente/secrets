@@ -9,7 +9,7 @@
 import { Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import type { FieldMetadata } from "../domain/metadata.ts"
-import { SecretProvider } from "../provider/SecretProvider.ts"
+import { SecretRegistry } from "../provider/Registry.ts"
 import { SecretsToolError, toToolError } from "./errors.ts"
 import { makeRunHandler, Run, type RunToolConfig } from "./run.ts"
 
@@ -62,15 +62,15 @@ export const SecretsList = Tool.make("secrets_list", {
 
 export const SecretsToolkit = Toolkit.make(SecretsList, Run)
 
-/** Handlers; require `SecretProvider`, `Approval`, `Runner` and `FileSystem`. */
+/** Handlers; require `SecretRegistry`, `Approval`, `Runner` and `FileSystem`. */
 export const makeHandlers = (config: RunToolConfig) =>
   SecretsToolkit.toLayer(
     Effect.gen(function* () {
-      const provider = yield* SecretProvider
+      const registry = yield* SecretRegistry
       const run = yield* makeRunHandler(config)
       return SecretsToolkit.of({
         secrets_list: () =>
-          provider.list.pipe(
+          registry.list.pipe(
             Effect.map((secrets) => ({
               secrets: secrets.map((s) => ({
                 name: s.name,

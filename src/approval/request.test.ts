@@ -6,6 +6,7 @@ import { Result } from "effect"
 import { RUN_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
 import type { LinkReference } from "../domain/reference.ts"
 import {
+  type BindingState,
   checkRunRequest,
   type FreezeOptions,
   freezeRunRequest,
@@ -19,6 +20,16 @@ const options: FreezeOptions = {
   providerEnvDenylist: ["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_*"],
 }
 
+/** A bound field's state in 1Password with the given link state. */
+const stateOf = (link: LinkReference | null): BindingState => ({
+  link,
+  provider: "onepassword",
+  storeLabel: "1Password",
+  location: "Agents",
+  revision: null,
+  expiresAt: null,
+})
+
 /** Check, then freeze with `links` (default: no bound field is a link). */
 const freeze = (
   input: RunInput,
@@ -26,7 +37,14 @@ const freeze = (
   links?: ReadonlyMap<string, LinkReference | null>,
 ) =>
   Result.flatMap(checkRunRequest(input, opts), (checked) =>
-    freezeRunRequest(checked, links ?? new Map(checked.env.map((b) => [linkKey(b.ref), null]))),
+    freezeRunRequest(
+      checked,
+      new Map(
+        links === undefined
+          ? checked.env.map((b) => [linkKey(b.ref), stateOf(null)])
+          : [...links].map(([key, link]) => [key, stateOf(link)]),
+      ),
+    ),
   )
 
 const reason = (input: RunInput): InvalidRunInputReason | "ok" => {

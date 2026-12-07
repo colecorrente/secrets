@@ -48,7 +48,7 @@ export const INSTRUCTIONS =
 export interface ServerConfig extends Intake.IntakeToolConfig, RunToolConfig {}
 
 /**
- * Tool registrations; requires `SecretProvider`, `Approval`, `Runner`,
+ * Tool registrations; requires `SecretRegistry`, `Approval`, `Runner`,
  * `FileSystem`, `IntakeSessions` and `IntakeServer`.
  */
 export const registrations = (config: ServerConfig) =>

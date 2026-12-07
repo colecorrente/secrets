@@ -161,6 +161,10 @@ export interface PromptInput {
    * configuration, never from the agent. Default none.
    */
   readonly passEnv?: ReadonlyArray<string> | undefined
+  /** Epoch ms when the prompt is rendered (for expiry lines). Not used by the text yet. */
+  readonly now?: number | undefined
+  /** C3: whether the local store is enabled. Not used by the text yet. */
+  readonly localStoreEnabled?: boolean | undefined
 }
 
 /** X7: what the child's environment holds, including the pass-through names. */

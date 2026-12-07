@@ -25,6 +25,7 @@ import {
 } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
 import { InvalidIntakeRequest } from "./errors.ts"
+import type { StorageChoice, StorageOffer } from "./ports.ts"
 
 export const DEFAULT_TTL = Duration.seconds(INTAKE_TTL_DEFAULT_SECONDS)
 export const MIN_TTL = Duration.seconds(INTAKE_TTL_MIN_SECONDS)
@@ -66,6 +67,12 @@ export interface IntakeRequest {
    * may claim it. Default `false`.
    */
   readonly linkClaimableByRequest?: boolean | undefined
+  /**
+   * I11: the stores the form offers (for an overwrite, exactly the store
+   * that holds the secret, I6). Absent: the sink's default store. Linking is
+   * offered for the offer's default store.
+   */
+  readonly storage?: StorageOffer | undefined
 }
 
 /**
@@ -85,6 +92,8 @@ export interface LinkProposal {
   readonly overwrite: boolean
   /** I6: the fields the overwrite is known to remove (empty unless `overwrite`). */
   readonly removedFields: ReadonlyArray<FieldName>
+  /** I11: where the submit asked to store it. Not yet set by intake. */
+  readonly storage?: StorageChoice | undefined
 }
 
 /** The first problem with a request's name, fields, removed fields and reason, if any. */

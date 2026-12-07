@@ -31,6 +31,7 @@ import {
   type SecretRef,
 } from "../domain/names.ts"
 import { isLinkReferenceText, type LinkReference } from "../domain/reference.ts"
+import { isProviderId, type ProviderId } from "../domain/storage.ts"
 import { hasLoneSurrogate, hasUnsafeText } from "../domain/unicode.ts"
 import { MAX_PROMPT_CHARS, renderPrompt } from "./prompt.ts"
 
@@ -87,15 +88,34 @@ export interface CheckedBinding {
   readonly label: string
 }
 
-/** A bound secret as frozen: with what the prompt shows about its link (C3, C4). */
-export interface EnvBinding extends CheckedBinding {
+/**
+ * What the listing found about one bound field, frozen with the request
+ * (C3, C4): its link state and the store that holds it.
+ */
+export interface BindingState {
   /**
    * The reference the bound field links to, or `null` for a field that is
    * not a link. Shown in the prompt and passed to `resolve`, which refuses
    * any other state (C4).
    */
   readonly link: LinkReference | null
+  /** C4: the store that holds the secret; `resolve` reads from it only. */
+  readonly provider: ProviderId
+  /**
+   * C3: the store's label (`PROVIDER_LABELS`). Named `storeLabel`, not
+   * `label`: `CheckedBinding.label` is the secret's mask label.
+   */
+  readonly storeLabel: string
+  /** C3: where the store keeps it (1Password's vault); `undefined` for the local store. */
+  readonly location: string | undefined
+  /** C4: the entry's revision as listed, or `null` for a store without revisions. */
+  readonly revision: string | null
+  /** T4: when the entry expires, epoch ms, or `null` for a store that does not expire. */
+  readonly expiresAt: number | null
 }
+
+/** A bound secret as frozen: with what the prompt shows about it (C3, C4). */
+export interface EnvBinding extends CheckedBinding, BindingState {}
 
 /** The agent's request, checked and copied, before the listing (`checkRunRequest`). */
 export interface CheckedRunRequest {
@@ -123,7 +143,7 @@ export interface FrozenRunRequest extends CheckedRunRequest {
   readonly prompt: string
 }
 
-/** The key of a bound field in the link map `freezeRunRequest` takes. */
+/** The key of a bound field in the state map `freezeRunRequest` takes. */
 export const linkKey = (ref: SecretRef): string => `${ref.name}.${ref.field}`
 
 /** The raw tool input. Every field is untrusted. */
@@ -132,6 +152,14 @@ export interface RunInput {
   readonly env?: unknown
   readonly cwd?: unknown
   readonly timeoutSeconds?: unknown
+}
+
+/** What `freezeRunRequest` may use besides the request and its states. */
+export interface FreezeContext {
+  /** Epoch ms when the prompt is rendered. */
+  readonly now: number
+  /** C3: whether the local store is enabled. */
+  readonly localStoreEnabled: boolean
 }
 
 export interface FreezeOptions {
@@ -280,26 +308,51 @@ export const checkRunRequest = (
     }
   })
 
+/** Whether a state is well formed: never trusted, the prompt never guesses (C3, C4). */
+const isBindingState = (s: BindingState | undefined): s is BindingState =>
+  s !== undefined &&
+  (s.link === null || isLinkReferenceText(s.link)) &&
+  isProviderId(s.provider) &&
+  typeof s.storeLabel === "string" &&
+  (s.location === undefined || typeof s.location === "string") &&
+  (s.revision === null || typeof s.revision === "string") &&
+  (s.expiresAt === null || Number.isFinite(s.expiresAt))
+
 /**
- * Add each bound field's link state from `links` (keyed by `linkKey`, as the
- * listing found it: a reference, or `null` for a field that is not a link),
- * render the prompt from the result, refuse it if it is too long to show in
- * full (C3), then freeze everything into the one object that is shown and
- * run (C4). A bound field missing from `links`, or a value that is not a
- * well-formed reference, is refused: the prompt never guesses.
+ * Add each bound field's state from `states` (keyed by `linkKey`, as the
+ * listing found it: its link, or `null` for a field that is not a link, and
+ * its store), render the prompt from the result, refuse it if it is too
+ * long to show in full (C3), then freeze everything into the one object
+ * that is shown and run (C4). A bound field missing from `states`, or a
+ * state that is malformed (a link that is not a well-formed reference, an
+ * unknown store), is refused: the prompt never guesses.
+ *
+ * `context` is accepted for the store and expiry lines of the prompt; it
+ * does not change the prompt yet.
  */
 export const freezeRunRequest = (
   checked: CheckedRunRequest,
-  links: ReadonlyMap<string, LinkReference | null>,
+  states: ReadonlyMap<string, BindingState>,
+  _context?: FreezeContext,
 ): Result.Result<FrozenRunRequest, InvalidRunInput> =>
   Result.gen(function* () {
     const env: Array<EnvBinding> = []
     for (const b of checked.env) {
-      const link = links.get(linkKey(b.ref))
-      if (link === undefined || (link !== null && !isLinkReferenceText(link))) {
-        return yield* fail("unknown-link-state")
-      }
-      env.push(Object.freeze({ env: b.env, ref: b.ref, label: b.label, link }))
+      const state = states.get(linkKey(b.ref))
+      if (!isBindingState(state)) return yield* fail("unknown-link-state")
+      env.push(
+        Object.freeze({
+          env: b.env,
+          ref: b.ref,
+          label: b.label,
+          link: state.link,
+          provider: state.provider,
+          storeLabel: state.storeLabel,
+          location: state.location,
+          revision: state.revision,
+          expiresAt: state.expiresAt,
+        }),
+      )
     }
     const shown = {
       command: Object.freeze([...checked.command] as [string, ...Array<string>]),

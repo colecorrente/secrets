@@ -66,7 +66,13 @@ import { MAX_PENDING_INTAKES } from "../domain/limits.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import { REFERENCE_PREFIX_PATTERN, type ReferenceSyntax } from "../domain/reference.ts"
 import { type InvalidIntakeRequest, TooManyPendingIntakes } from "./errors.ts"
-import { type LinkOffer, SecretSink, type SinkField, type SinkLink } from "./ports.ts"
+import {
+  type LinkOffer,
+  SecretSink,
+  type SinkField,
+  type SinkLink,
+  type StorageOffer,
+} from "./ports.ts"
 import {
   checkRequest,
   type IntakeRequest,
@@ -76,7 +82,7 @@ import {
 import { digestsEqual, digestToken, makePageKey, makeToken } from "./token.ts"
 import { type FieldProblem, type Submitted, validateSubmission } from "./validate.ts"
 
-export type { LinkOffer } from "./ports.ts"
+export type { LinkOffer, StorageChoice, StorageOffer, StorageOfferEntry } from "./ports.ts"
 export type { IntakeRequest, LinkProposal } from "./sessionRequest.ts"
 
 // ---------------------------------------------------------------------------
@@ -109,6 +115,8 @@ export interface SessionView {
    * the requesting client can show the link approval.
    */
   readonly link: LinkOffer | undefined
+  /** I11: the stores the form offers, as the request gave them; `undefined` when it gave none. */
+  readonly storage?: StorageOffer | undefined
 }
 
 /** What the localhost handler needs for an open session: the view and the page key. */
@@ -177,6 +185,15 @@ export type SubmitResult =
   /** L1: a valid submit with a link; the token is spent, nothing is stored yet. */
   | { readonly _tag: "confirming"; readonly link: PendingLink }
 
+/**
+ * One submit: the field values (already `Redacted`) and the storage choice
+ * as sent (`unknown`: intake checks it against the session's offer, I11).
+ */
+export interface Submission {
+  readonly fields: Submitted
+  readonly storage: unknown
+}
+
 export type CancelResult = { readonly _tag: "cancelled" } | { readonly _tag: "gone" }
 
 /** `claimLink`: the confirming session of a name, for the next `secret_request` call. */
@@ -194,9 +211,11 @@ export interface IntakeSessionsService {
   readonly view: (token: string) => Effect.Effect<Option.Option<PageView>>
   /**
    * Validate and store, or (for a submit with a link) move to `confirming`.
-   * `submitted` values and references must already be `Redacted`.
+   * `submission.fields` values and references must already be `Redacted`.
+   * `submission.storage` is not acted on yet: everything is stored in the
+   * sink's default store.
    */
-  readonly submit: (token: string, submitted: Submitted) => Effect.Effect<SubmitResult>
+  readonly submit: (token: string, submission: Submission) => Effect.Effect<SubmitResult>
   /** The user cancelled from the page: end the session with `cancelled`. */
   readonly cancel: (token: string) => Effect.Effect<CancelResult>
   /**
@@ -434,7 +453,9 @@ export const make = Effect.gen(function* () {
       const token = yield* makeToken
       const digest = digestToken(token)
       const now = yield* Clock.currentTimeMillis
-      const offer = request.linkApproval === true ? offerFor(sink.references) : undefined
+      // L3: linking is offered for the offer's default store (the sink's default without one).
+      const syntax = sink.referencesFor(request.storage?.defaultProvider)
+      const offer = request.linkApproval === true ? offerFor(syntax) : undefined
       const entry: Entry = {
         id: nextId++,
         key: digest.toString("hex"),
@@ -447,8 +468,9 @@ export const make = Effect.gen(function* () {
           overwrite: request.overwrite === true,
           removedFields: request.overwrite === true ? [...(request.removedFields ?? [])] : [],
           link: offer,
+          storage: request.storage,
         },
-        syntax: offer === undefined ? undefined : sink.references,
+        syntax: offer === undefined ? undefined : syntax,
         pageKey: yield* makePageKey,
         lock: yield* Semaphore.make(1),
         outcome: yield* Deferred.make<IntakeOutcome>(),
@@ -495,7 +517,7 @@ export const make = Effect.gen(function* () {
 
   const gone: SubmitResult = { _tag: "gone" }
 
-  const submit = (token: string, submitted: Submitted) =>
+  const submit = (token: string, submission: Submission) =>
     Effect.gen(function* () {
       const found = yield* lookup(token)
       if (found === undefined) return gone
@@ -510,7 +532,7 @@ export const make = Effect.gen(function* () {
             yield* end(entry, { _tag: "expired" })
             return gone
           }
-          const validation = validateSubmission(entry.view.fields, submitted, entry.syntax)
+          const validation = validateSubmission(entry.view.fields, submission.fields, entry.syntax)
           if (validation._tag === "invalid") {
             return { _tag: "invalid", fields: validation.fields } satisfies SubmitResult
           }

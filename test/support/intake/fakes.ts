@@ -117,9 +117,7 @@ export const makeFakeSink = (): FakeSink => {
   let linking = false
   const service = SecretSink.of({
     store,
-    get references() {
-      return linking ? testLinkSyntax : undefined
-    },
+    referencesFor: () => (linking ? testLinkSyntax : undefined),
   })
   return {
     layer: Layer.succeed(SecretSink, service),

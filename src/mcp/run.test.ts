@@ -14,6 +14,7 @@ import { DEFAULT_PASS_ENV } from "../domain/env.ts"
 import type { SecretName } from "../domain/names.ts"
 import * as InMemory from "../provider/InMemory.ts"
 import { OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
+import * as Registry from "../provider/Registry.ts"
 import { type ResolveExpectation, SecretProvider } from "../provider/SecretProvider.ts"
 import {
   type Injection,
@@ -116,7 +117,8 @@ const setup = (
         }),
     }),
   )
-  const layer = Layer.mergeAll(provider, approval, runner, NodeServices.layer)
+  const registry = Registry.layerFromProvider.pipe(Layer.provide(provider))
+  const layer = Layer.mergeAll(registry, approval, runner, NodeServices.layer)
   const session = {} as McpSchema.McpServerClient["Service"]
   const run = (input: Parameters<Effect.Success<ReturnType<typeof makeRunHandler>>>[0]) =>
     makeRunHandler({

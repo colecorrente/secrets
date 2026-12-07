@@ -6,7 +6,33 @@
 import { Context, type Effect, type Redacted } from "effect"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import type { LinkReference, ReferenceSyntax } from "../domain/reference.ts"
+import type { ExpiryPolicy, ProviderId } from "../domain/storage.ts"
 import type { SinkError } from "./errors.ts"
+
+/** I11: one store the form may offer, as the server describes it (never the agent). */
+export interface StorageOfferEntry {
+  readonly id: ProviderId
+  /** `PROVIDER_LABELS[id]`. */
+  readonly label: string
+  /** 1Password's vault; `undefined` for the local store. */
+  readonly location: string | undefined
+  /** T4: present iff the store expires entries; the form then offers a lifetime within it. */
+  readonly expiry: ExpiryPolicy | undefined
+  /** L1: whether this store has a reference syntax (links can be offered for it). */
+  readonly links: boolean
+}
+
+/** I11: the stores a session offers (1 or 2, distinct ids) and the one preselected. */
+export interface StorageOffer {
+  readonly providers: ReadonlyArray<StorageOfferEntry>
+  readonly defaultProvider: ProviderId
+}
+
+/** I11: what the user chose in the form: a store the session offered and, if it expires, a lifetime. */
+export interface StorageChoice {
+  readonly provider: ProviderId
+  readonly ttlSeconds: number | undefined
+}
 
 /** One submitted field, already validated against the session (S5). */
 export interface SinkField {
@@ -29,6 +55,11 @@ export interface SinkStoreOptions {
   readonly overwrite: boolean
   /** L1: fields stored as links (only after the link approval). */
   readonly links?: ReadonlyArray<SinkLink> | undefined
+  /**
+   * I11: where and for how long. Absent means the registry's default store
+   * with no lifetime (what every store did before the choice existed).
+   */
+  readonly storage?: StorageChoice | undefined
 }
 
 export interface SecretSinkService {
@@ -46,11 +77,13 @@ export interface SecretSinkService {
     options: SinkStoreOptions,
   ) => Effect.Effect<void, SinkError>
   /**
-   * The password manager's reference syntax for links, or `undefined` when
-   * linking is off. Intake parses every submitted reference with it (L3)
-   * and offers linking only when it is set (L1).
+   * One store's reference syntax for links, or `undefined` when linking is
+   * off for it (or it is not enabled). Intake parses every submitted
+   * reference with it (L3) and offers linking only when it is set (L1).
+   * `undefined` as the id means the default store (a session created
+   * without a storage offer).
    */
-  readonly references: ReferenceSyntax | undefined
+  readonly referencesFor: (id: ProviderId | undefined) => ReferenceSyntax | undefined
 }
 
 export class SecretSink extends Context.Service<SecretSink, SecretSinkService>()(
@@ -78,6 +111,8 @@ export interface IntakePageInput {
   readonly removedFields?: ReadonlyArray<FieldName> | undefined
   /** L1, L2: set only when the session offers linking; the form offers the choice only then. */
   readonly link?: LinkOffer | undefined
+  /** I11: the stores the form offers. Absent: the form offers no choice. */
+  readonly storage?: StorageOffer | undefined
 }
 
 /**

@@ -40,11 +40,18 @@ const submitted = (entries: Record<string, string | undefined>): Submitted =>
 
 const tokenOf = (s: IntakeSessions.IntakeSession) => Redacted.value(s.token)
 
+/** The service with `submit` taking the fields only (no storage choice is sent). */
+const fieldsOnly = (service: IntakeSessions.IntakeSessionsService) => ({
+  ...service,
+  submit: (token: string, fields: Submitted) =>
+    service.submit(token, { fields, storage: undefined }),
+})
+
 describe("IntakeSessions", () => {
   it.effect("I1: tokens are 256-bit base64url, unique, and never printed", () => {
     const { layer } = setup()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const tokens = new Set<string>()
       for (let i = 0; i < 200; i++) {
         const s = yield* intake.create({
@@ -74,7 +81,7 @@ describe("IntakeSessions", () => {
   it.effect("I1: a session is bound to its name, fields, reason and overwrite flag", () => {
     const { layer } = setup()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const s = yield* intake.create({
         name,
         fields: [username, password],
@@ -110,7 +117,7 @@ describe("IntakeSessions", () => {
   it.effect("I1: default TTL is 10 minutes; the session expires at exactly that point", () => {
     const { layer } = setup()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const s = yield* intake.create({
         name,
         fields: [value],
@@ -134,7 +141,7 @@ describe("IntakeSessions", () => {
     () => {
       const { layer } = setup()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const base = { name, fields: [value], reason: "" }
         const reasonOf = (e: Effect.Effect<unknown, { _tag: string }>) =>
           Effect.flip(e).pipe(Effect.map((x) => ("reason" in x ? x.reason : x._tag)))
@@ -178,7 +185,7 @@ describe("IntakeSessions", () => {
   it.effect("I1, I2: single use; the value reaches the sink as given; a replay is gone", () => {
     const { layer, sink } = setup()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const s = yield* intake.create({
         name,
         fields: [value],
@@ -201,7 +208,7 @@ describe("IntakeSessions", () => {
   it.effect("I1: a validation failure leaves the session pending; the user can correct it", () => {
     const { layer, sink } = setup()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const s = yield* intake.create({
         name,
         fields: [username, password],
@@ -229,7 +236,7 @@ describe("IntakeSessions", () => {
     () => {
       const { layer } = setup()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const s = yield* intake.create({
           name,
           fields: [username, password],
@@ -264,7 +271,7 @@ describe("IntakeSessions", () => {
   it.effect("I5: unknown, expired, used and cancelled tokens give the same answer", () => {
     const { layer } = setup()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const fields = [value]
       const used = yield* intake.create({ name, fields, reason: "" })
       yield* intake.submit(tokenOf(used), submitted({ value: makeCanary() }))
@@ -302,7 +309,7 @@ describe("IntakeSessions", () => {
     const { layer, sink } = setup()
     sink.seedExisting([name])
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const fields = [value]
       const s = yield* intake.create({ name, fields, reason: "" })
       expect(yield* intake.submit(tokenOf(s), submitted({ value: makeCanary() }))).toEqual({
@@ -325,7 +332,7 @@ describe("IntakeSessions", () => {
     () => {
       const { layer } = setup()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const removedFields = [username]
         const over = yield* intake.create({
           name,
@@ -358,7 +365,7 @@ describe("IntakeSessions", () => {
     () => {
       const { layer, sink } = setup()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const s = yield* intake.create({
           name,
           fields: [value],
@@ -383,7 +390,7 @@ describe("IntakeSessions", () => {
   it.effect("I1: concurrent submits on one session store exactly once", () => {
     const { layer, sink } = setup()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const s = yield* intake.create({
         name,
         fields: [value],
@@ -404,7 +411,7 @@ describe("IntakeSessions", () => {
   it.effect("I1: cancel ends a pending session once; later cancels are no-ops", () => {
     const { layer } = setup()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const s = yield* intake.create({
         name,
         fields: [value],
@@ -425,7 +432,7 @@ describe("IntakeSessions", () => {
       const { layer } = setup()
       const s = yield* Effect.scoped(
         Effect.gen(function* () {
-          const intake = yield* IntakeSessions.IntakeSessions
+          const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
           return yield* intake.create({
             name,
             fields: [value],
@@ -439,7 +446,7 @@ describe("IntakeSessions", () => {
   it.effect("I1: at most MAX_PENDING_INTAKES sessions are pending; ended ones free a slot", () => {
     const { layer } = setup()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const made: Array<IntakeSessions.IntakeSession> = []
       for (let i = 0; i < MAX_PENDING_INTAKES; i++) {
         made.push(yield* intake.create({ name, fields: [value], reason: "r".repeat(1000) }))
@@ -463,7 +470,7 @@ describe("IntakeSessions", () => {
     () => {
       const { layer, sink } = setup()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const s = yield* intake.create({ name, fields: [value], reason: "" })
         expect(
           yield* intake.cancel(`${tokenOf(s).slice(0, -1)}${tokenOf(s).endsWith("A") ? "B" : "A"}`),
@@ -488,7 +495,7 @@ describe("IntakeSessions", () => {
     () => {
       const { layer, sink } = setup()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const s = yield* intake.create({ name, fields: [password], reason: "" })
         const short = (sensitive: boolean): Submitted =>
           new Map([["password", { value: Redacted.make("1234"), sensitive }]])
@@ -509,7 +516,7 @@ describe("IntakeSessions", () => {
     () => {
       const { layer, sink } = setup()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const s = yield* intake.create({ name, fields: [username, password], reason: "" })
         const c = makeCanary()
         expect(
@@ -561,7 +568,7 @@ describe("IntakeSessions: links (L1)", () => {
     () => {
       const { layer, sink } = setup()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const offerOf = (linkApproval: boolean) =>
           Effect.map(
             intake.create({ name, fields: [value], reason: "", linkApproval }),
@@ -584,7 +591,7 @@ describe("IntakeSessions: links (L1)", () => {
     () => {
       const { layer, sink } = linking()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const s = yield* intake.create({ name, fields: [password, token], reason: "" })
         expect(yield* intake.submit(tokenOf(s), withLink())).toEqual({
           _tag: "invalid",
@@ -601,7 +608,7 @@ describe("IntakeSessions: links (L1)", () => {
     () => {
       const { layer, sink } = linking()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const s = yield* intake.create({
           name,
           fields: [password, token],
@@ -652,7 +659,7 @@ describe("IntakeSessions: links (L1)", () => {
   it.effect("L1: anything but an approval ends the session declined; nothing is stored", () => {
     const { layer, sink } = linking()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const s = yield* intake.create({
         name,
         fields: [password, token],
@@ -674,7 +681,7 @@ describe("IntakeSessions: links (L1)", () => {
     () => {
       const { layer, sink } = linking()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const run = Effect.gen(function* () {
           const s = yield* intake.create({
             name,
@@ -703,7 +710,7 @@ describe("IntakeSessions: links (L1)", () => {
     () => {
       const { layer, sink } = linking()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const s = yield* intake.create({
           name,
           fields: [password, token],
@@ -729,7 +736,7 @@ describe("IntakeSessions: links (L1)", () => {
     () => {
       const { layer, sink } = linking()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         const s = yield* intake.create({
           name,
           fields: [password, token],
@@ -753,7 +760,7 @@ describe("IntakeSessions: links (L1)", () => {
       const { layer, sink } = linking()
       const { s, approval } = yield* Effect.scoped(
         Effect.gen(function* () {
-          const intake = yield* IntakeSessions.IntakeSessions
+          const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
           const created = yield* intake.create({
             name,
             fields: [password, token],
@@ -774,7 +781,7 @@ describe("IntakeSessions: links (L1)", () => {
   it.effect("I5: a confirming token gets the same answer as an unknown one", () => {
     const { layer } = linking()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const s = yield* intake.create({
         name,
         fields: [password, token],
@@ -797,7 +804,7 @@ describe("IntakeSessions: links (L1)", () => {
   it.effect("I1: confirming sessions count toward the pending cap", () => {
     const { layer } = linking()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const made: Array<IntakeSessions.IntakeSession> = []
       for (let i = 0; i < MAX_PENDING_INTAKES; i++) {
         made.push(
@@ -827,7 +834,7 @@ describe("IntakeSessions: links (L1)", () => {
   it.effect("L1: claimLink finds the oldest unclaimed confirming session of a name, once", () => {
     const { layer } = linking()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       expect(yield* intake.claimLink(name)).toEqual({ _tag: "none" })
       const open = yield* intake.create({
         name,
@@ -860,7 +867,7 @@ describe("IntakeSessions: links (L1)", () => {
     () => {
       const { layer } = linking()
       return Effect.gen(function* () {
-        const intake = yield* IntakeSessions.IntakeSessions
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
         // Default: not claimable by a `secret_request` call (the App path).
         const s = yield* intake.create({
           name,
@@ -881,7 +888,7 @@ describe("IntakeSessions: links (L1)", () => {
     const { layer } = linking()
     const c = makeCanary()
     return Effect.gen(function* () {
-      const intake = yield* IntakeSessions.IntakeSessions
+      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
       const s = yield* intake.create({
         name,
         fields: [password, token],

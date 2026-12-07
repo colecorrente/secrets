@@ -16,7 +16,7 @@ import { Approval } from "../../approval/Approval.ts"
 import { INTAKE_TTL_DEFAULT_SECONDS, INTAKE_WAIT_DEFAULT_SECONDS } from "../../domain/limits.ts"
 import { IntakeServer } from "../../intake/IntakeServer.ts"
 import { IntakeSessions } from "../../intake/IntakeSessions.ts"
-import { SecretProvider } from "../../provider/SecretProvider.ts"
+import { SecretRegistry } from "../../provider/Registry.ts"
 import { intakeAppResourceContents } from "../../ui/index.ts"
 import { appResource, requestTool, submitTool } from "./descriptors.ts"
 import { makeRequestHandler } from "./request.ts"
@@ -39,16 +39,16 @@ const DEFAULT_TTL = Duration.seconds(INTAKE_TTL_DEFAULT_SECONDS)
 export const register = (config: IntakeToolConfig) =>
   Effect.gen(function* () {
     const registry = yield* McpServer.McpServer
-    const provider = yield* SecretProvider
+    const secrets = yield* SecretRegistry
     const sessions = yield* IntakeSessions
     const server = yield* IntakeServer
     const approval = yield* Approval
     const layerScope = yield* Effect.scope
-    /** L1: the link prompt's legend names the provider's syntax. */
-    const label = provider.references?.label ?? "secret reference"
+    /** L1: the link prompt's legend names the default store's syntax. */
+    const label = secrets.referencesFor(secrets.defaultProvider)?.label ?? "secret reference"
     const handleRequest = makeRequestHandler({
       registry,
-      provider,
+      secrets,
       sessions,
       server,
       approval,
@@ -78,7 +78,7 @@ export const register = (config: IntakeToolConfig) =>
   })
 
 /**
- * The registrations. Requires `McpServer`, `SecretProvider` (the exclusive
- * one), `IntakeSessions`, `IntakeServer` and `Approval`.
+ * The registrations. Requires `McpServer`, `SecretRegistry` (over the
+ * guarded providers), `IntakeSessions`, `IntakeServer` and `Approval`.
  */
 export const layer = (config: IntakeToolConfig) => Layer.effectDiscard(register(config))

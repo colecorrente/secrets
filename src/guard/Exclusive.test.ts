@@ -1,4 +1,4 @@
-import { Effect, Exit, Layer, Redacted } from "effect"
+import { Cause, Effect, Exit, Layer, Redacted } from "effect"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import type { SecretName } from "../domain/names.ts"
@@ -7,9 +7,9 @@ import type { LinkReference } from "../domain/reference.ts"
 import type { ClearResult } from "../process/reaper.ts"
 import type { TryLock, UserLock } from "../process/userLock.ts"
 import * as InMemory from "../provider/InMemory.ts"
-import { SecretProvider } from "../provider/SecretProvider.ts"
+import { SecretProvider, type SecretProviderService } from "../provider/SecretProvider.ts"
 import { Runner } from "../runner/Runner.ts"
-import { layer as guardLayer, makeGuard } from "./Exclusive.ts"
+import { layer as guardLayer, makeGuard, makeGuards } from "./Exclusive.ts"
 
 class Refused {
   readonly kind: "busy" | "stuck"
@@ -216,5 +216,70 @@ describe("provider/run guard (X6, X5)", () => {
     await Effect.runPromise(program)
     // Each resolve went through the guard (a sweep before and after).
     expect(sweeps).toBe(4)
+  })
+
+  it("X6: remove and sweep run under the per-user lock, with the sweep around them", async () => {
+    const lock = fakeLock()
+    const calls: Array<string> = []
+    const guards = await Effect.runPromise(
+      makeGuards({
+        lock: lock.handle(),
+        clear: async () => {
+          calls.push("clear")
+          return { ok: true, killed: 0 }
+        },
+        lockWaitMs: 1000,
+      }),
+    )
+    const inner = await Effect.runPromise(InMemory.make([]))
+    const provider: SecretProviderService = {
+      ...inner,
+      remove: () => Effect.sync(() => void calls.push(`remove(held=${lock.held()})`)),
+      sweep: Effect.sync(() => void calls.push(`sweep(held=${lock.held()})`)),
+    }
+    const guarded = guards.provider(provider)
+    expect(guarded.info).toBe(provider.info)
+    await Effect.runPromise(guarded.remove?.("NPM" as SecretName) ?? Effect.die("no remove"))
+    await Effect.runPromise(guarded.sweep ?? Effect.die("no sweep"))
+    expect(calls).toEqual([
+      "clear",
+      "remove(held=true)",
+      "clear",
+      "clear",
+      "sweep(held=true)",
+      "clear",
+    ])
+    expect(lock.held()).toBe(false)
+    // A provider without them stays without them.
+    expect(guards.provider(inner).remove).toBeUndefined()
+    expect(guards.provider(inner).sweep).toBeUndefined()
+  })
+
+  it("X6: two guarded providers and the runner share one lock: a call of one waits for the other", async () => {
+    const lock = fakeLock()
+    const guards = await Effect.runPromise(
+      makeGuards({
+        lock: lock.handle(),
+        clear: async () => ({ ok: true, killed: 0 }),
+        lockWaitMs: 300,
+      }),
+    )
+    const base = await Effect.runPromise(InMemory.make([]))
+    const slow = guards.provider({ ...base, list: Effect.sleep("1000 millis").pipe(Effect.as([])) })
+    let ran = 0
+    const other = guards.provider({ ...base, list: Effect.sync(() => (ran++, [])) })
+    const runner = guards.runner({ run: () => Effect.sync(() => ran++) as never })
+    const first = Effect.runPromise(slow.list)
+    await new Promise((r) => setTimeout(r, 50))
+    const listed = await run(other.list)
+    expect(Exit.isFailure(listed) && Cause.squash(listed.cause)).toMatchObject({
+      _tag: "ProviderUnavailable",
+    })
+    const ran2 = await run(runner.run({} as never, [], {} as never))
+    expect(Exit.isFailure(ran2) && Cause.squash(ran2.cause)).toMatchObject({ _tag: "SpawnFailed" })
+    expect(ran).toBe(0)
+    await first
+    expect(Exit.isSuccess(await run(other.list))).toBe(true)
+    expect(ran).toBe(1)
   })
 })
