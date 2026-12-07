@@ -208,15 +208,10 @@ describe("T9: the command line never prints a value", () => {
     },
   )
 
-  // DEFECT (T9, low; integrity, not secrecy): `hiddenPrompt.ts` says input
-  // carrying a control character "marks the value invalid rather than being
-  // dropped silently, so what is stored is exactly what was typed or
-  // nothing". But a Ctrl key other than U is answered with a beep and
-  // dropped: a pasted value with a 0x02 or a BEL (0x07) inside, or an OSC
-  // sequence `ESC ] ... BEL`, is stored without those characters (verified:
-  // `ESC ]0;<v> BEL` is stored as `0;<v>`). It should mark the value invalid
-  // for any C0 control character it did not act on.
-  it.runIf(ptyOk).fails(
+  // Every piece of an escape sequence (`ESC ]` arrives as a key with no
+  // text), any Ctrl key but U, and any Meta key mark the value invalid:
+  // what is stored is exactly what was typed, or nothing.
+  it.runIf(ptyOk)(
     "T9: a typed value with any control character in it is refused, never stored altered",
     async () => {
       const h = home()

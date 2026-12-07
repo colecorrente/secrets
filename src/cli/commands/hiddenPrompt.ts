@@ -10,12 +10,15 @@
  * `QuitError`).
  *
  * Keys: printable input is appended; Backspace removes the last character;
- * Ctrl-U clears; Enter submits. Any other Ctrl key is ignored. Input that
- * carries a control character (an arrow key's escape sequence, a pasted
- * tab) marks the value invalid rather than being dropped silently, so what
- * is stored is exactly what was typed or nothing. A value `check` refuses is
- * cleared and its fixed message shown (never the value); the user types it
- * again.
+ * Ctrl-U clears; Enter submits. Everything else marks the value invalid
+ * rather than being dropped silently, so what is stored is exactly what was
+ * typed or nothing: a key that carries no text (an arrow key, F1, and the
+ * pieces the terminal layer splits an escape sequence into, such as the
+ * `ESC ]` that starts `ESC ] 0 ; ... BEL`), any other Ctrl key (a pasted
+ * BEL or 0x02), a Meta (Alt or ESC-prefixed) key, and text with a control
+ * character in it (a pasted tab). Ctrl-U clears that mark with the value. A
+ * value `check` refuses is cleared and its fixed message shown (never the
+ * value); the user types it again.
  */
 import { Effect, Option, Redacted } from "effect"
 import { Prompt } from "effect/cli"
@@ -69,22 +72,18 @@ export const hiddenValue = (options: {
             value: Redacted.make(state.value, { label: options.label }),
           } as Prompt.Action<State, Redacted.Redacted<string>>)
         }
-        if (key.ctrl) {
-          return Effect.succeed(
-            key.name === "u"
-              ? next({ value: "", invalid: false, say: "" })
-              : ({ _tag: "Beep" } as Prompt.Action<State, Redacted.Redacted<string>>),
-          )
-        }
-        if (key.name === "backspace") {
+        if (key.ctrl && key.name === "u")
+          return Effect.succeed(next({ ...quiet, value: "", invalid: false }))
+        if (key.name === "backspace" && !key.ctrl && !key.meta) {
           const chars = Array.from(state.value)
           chars.pop()
           return Effect.succeed(next({ ...quiet, value: chars.join("") }))
         }
         const text = Option.getOrElse(input.input, () => "")
-        // A named key without text (an arrow key, F1...): not part of a value.
-        if (text === "") return Effect.succeed(next({ ...quiet, invalid: key.name !== "" }))
-        if (CONTROL.test(text) || key.meta) return Effect.succeed(next({ ...quiet, invalid: true }))
+        // Only plain text is part of a value; anything else marks it invalid.
+        if (text === "" || key.ctrl || key.meta || CONTROL.test(text)) {
+          return Effect.succeed(next({ ...quiet, invalid: true }))
+        }
         return Effect.succeed(next({ ...quiet, value: state.value + text }))
       },
     },

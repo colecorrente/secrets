@@ -276,6 +276,59 @@ describe("secrets add: the hidden prompt", () => {
       }),
   )
 
+  it.effect(
+    "T9: every piece of an escape sequence, any other Ctrl key and any Meta key marks the value invalid; nothing is stored altered",
+    () =>
+      Effect.gen(function* () {
+        const value = makeCanary()
+        // How the terminal layer splits them (checked under Bun): `ESC ]` is a
+        // Meta key with no name and no text, BEL is Ctrl-G, 0x02 is Ctrl-B,
+        // `ESC b` is Meta-B with no text, `ESC [ 2 J` a key with no text.
+        const ESC_BRACKET: Key = {
+          input: Option.none(),
+          key: { name: "", ctrl: false, meta: true, shift: false },
+        }
+        const META_B: Key = {
+          input: Option.none(),
+          key: { name: "b", ctrl: false, meta: true, shift: false },
+        }
+        const META_TEXT: Key = {
+          input: Option.some("x"),
+          key: { name: "x", ctrl: false, meta: true, shift: false },
+        }
+        const BEL = key("g", "\x07", true)
+        const CTRL_B = key("b", "\x02", true)
+        const CLEAR = key("undefined")
+        const hostile: Array<ReadonlyArray<Key>> = [
+          [ESC_BRACKET, ...typed(`0;${value}`), BEL],
+          [...typed(value.slice(0, 10)), CTRL_B, ...typed(value.slice(10))],
+          [...typed(value), BEL],
+          [...typed(value), META_B],
+          [...typed(value), META_TEXT],
+          [...typed(value), CLEAR],
+        ]
+        const r = yield* ask([
+          [...hostile.flatMap((keys) => [...keys, ENTER]), ...typed(value), ENTER],
+        ])
+        expect(r.display.split(CONTROL_TEXT)).toHaveLength(hostile.length + 1)
+        expect(Exit.isSuccess(r.exit) && Redacted.value(r.exit.value)).toBe(value)
+        expect(r.display).not.toContain(value)
+      }),
+  )
+
+  it.effect(
+    "T9: Ctrl-U clears an invalid value, so what is typed after it is stored as typed",
+    () =>
+      Effect.gen(function* () {
+        const value = makeCanary()
+        const r = yield* ask([
+          [...typed("abc"), key("g", "\x07", true), CTRL_U, ...typed(value), ENTER],
+        ])
+        expect(Exit.isSuccess(r.exit) && Redacted.value(r.exit.value)).toBe(value)
+        expect(r.display).not.toContain(CONTROL_TEXT)
+      }),
+  )
+
   it.effect("T9: Ctrl-C quits the prompt with QuitError and returns nothing", () =>
     Effect.gen(function* () {
       const value = makeCanary()
