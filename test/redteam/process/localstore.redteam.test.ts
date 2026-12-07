@@ -96,14 +96,10 @@ describe("C3: an approved command and the local store", () => {
 })
 
 describe("T9: the command line never prints a value", () => {
-  // DEFECT (T9, low): `usage.ts` hides arguments only for `secrets add`,
-  // `list` and `remove`. A value pasted at the root (`secrets <value>`,
-  // a mistyped subcommand), after `secrets mcp`, or as a global flag's value
-  // is quoted back by effect/cli's default presenter ("Unknown subcommand
-  // \"<value>\"", "Unexpected positional argument: \"<value>\"", "Invalid
-  // value for flag --completions: \"<value>\""). T9 says no command prints a
-  // value. The presenter should report every invalid invocation by kind only.
-  it.fails("T9: no invocation of `secrets` echoes an argument it refuses", () => {
+  // `usage.ts` describes every wrong invocation by kind only: at the root
+  // (`secrets <value>`, a mistyped subcommand), after `secrets mcp`, and as a
+  // global flag's value, as for the store commands.
+  it("T9: no invocation of `secrets` echoes an argument it refuses", () => {
     const h = home()
     const value = makeCanary()
     const leaks: Array<string> = []

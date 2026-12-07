@@ -1,10 +1,13 @@
+import { Console, Context, Effect } from "effect"
+import { CliError } from "effect/cli"
 import { describe, expect, it } from "vitest"
+import { makeCanary } from "../../../test/support/canary.ts"
 import { secretName } from "../../../test/support/provider-contract.ts"
 import { FieldMetadata } from "../../domain/metadata.ts"
 import type { FieldName } from "../../domain/names.ts"
 import type { ListedSecret } from "../../provider/Registry.ts"
 import { describeStores, formatDuration, formatUtc, renderList } from "./text.ts"
-import { isStoreCommandPath, usageProblemText } from "./usage.ts"
+import { isStoreCommandPath, presenter, usageProblemText } from "./usage.ts"
 
 const field = (name: string, sensitive: boolean, link = false) =>
   new FieldMetadata({
@@ -88,5 +91,34 @@ describe("secrets add, list, remove: usage errors", () => {
     expect(isStoreCommandPath(["secrets", "remove"])).toBe(true)
     expect(isStoreCommandPath(["secrets", "mcp"])).toBe(false)
     expect(isStoreCommandPath(["secrets"])).toBe(false)
+  })
+
+  it("T9: every wrong invocation, at the root, of `secrets mcp` or of a store command, is printed without the argument typed", async () => {
+    const value = makeCanary()
+    const errors = [
+      new CliError.UnknownSubcommand({ subcommand: value, suggestions: [] }),
+      new CliError.UnexpectedArgument({ arguments: [value] }),
+      new CliError.UnrecognizedOption({ option: `--${value}`, suggestions: [] }),
+      new CliError.InvalidValue({ option: "completions", value, expected: "bash", kind: "flag" }),
+    ]
+    for (const commandPath of [["secrets"], ["secrets", "mcp"], ["secrets", "add"]]) {
+      const printed: Array<string> = []
+      const capture = (...args: ReadonlyArray<unknown>) => void printed.push(args.join(" "))
+      const console = { log: capture, error: capture } as unknown as Console.Console
+      await Effect.runPromise(
+        presenter
+          .present({
+            _tag: "InvalidInvocation",
+            commandPath,
+            helpDoc: { description: "d", usage: "u", flags: [], annotations: Context.empty() },
+            errors,
+          })
+          .pipe(Effect.provideService(Console.Console, console)),
+      )
+      const text = printed.join("\n")
+      expect(text, commandPath.join(" ")).not.toContain(value)
+      expect(text).toContain("secrets: unknown command; see the usage above")
+      expect(text).toContain("secrets: unknown option; see the usage above")
+    }
   })
 })

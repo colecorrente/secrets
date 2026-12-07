@@ -1,11 +1,14 @@
 /**
- * T9: how a wrong invocation of `secrets add`, `list` or `remove` is
- * reported. `effect/cli` quotes the offending argument ("Unexpected
- * positional argument: \"...\""), and someone who types
- * `secrets add NAME <value>` would see the value printed back. For these
- * commands the help is shown as usual and each problem as fixed text by kind
- * only, then the program exits 64. Every other command (`secrets mcp`, the
- * root) is reported exactly as `effect/cli` does.
+ * T9: how a wrong invocation of `secrets` is reported. `effect/cli` quotes
+ * the offending argument ("Unexpected positional argument: \"...\"",
+ * "Unknown subcommand \"...\"", "Invalid value for flag --completions:
+ * \"...\""), and someone who types `secrets add NAME <value>`, pastes a
+ * value at the root or after `secrets mcp`, or as a global flag's value,
+ * would see the value printed back. So for every command the help is shown
+ * as usual and each problem as fixed text by kind only. A store command
+ * (`add`, `list`, `remove`) then exits 64; the root and `secrets mcp` keep
+ * `effect/cli`'s exit code (1). `--help` and `--version` are not invalid
+ * invocations and print as `effect/cli` does.
  */
 import { Console, Effect, Layer } from "effect"
 import { CliError, CliOutput } from "effect/cli"
@@ -21,6 +24,8 @@ export const isStoreCommandPath = (path: ReadonlyArray<string>): boolean =>
 /** Fixed text per kind of problem: never the argument or option as typed. */
 export const usageProblemText = (tag: string): string => {
   switch (tag) {
+    case "UnknownSubcommand":
+      return "unknown command"
     case "MissingArgument":
       return "a required argument is missing"
     case "UnexpectedArgument":
@@ -38,12 +43,10 @@ export const usageProblemText = (tag: string): string => {
   }
 }
 
-/** The presenter: `CliOutput.defaultPresenter`, but without quoting the arguments of a store command. */
+/** The presenter: `CliOutput.defaultPresenter`, but never quoting an argument of a wrong invocation. */
 export const presenter: CliOutput.Presenter = {
   present: (event) => {
-    if (event._tag !== "InvalidInvocation" || !isStoreCommandPath(event.commandPath)) {
-      return CliOutput.defaultPresenter.present(event)
-    }
+    if (event._tag !== "InvalidInvocation") return CliOutput.defaultPresenter.present(event)
     return CliOutput.defaultPresenter
       .present({
         _tag: "Help",
