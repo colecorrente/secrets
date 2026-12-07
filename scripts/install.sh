@@ -41,7 +41,7 @@
 
 set -eu
 
-# PLACEHOLDER: the GitHub repository that publishes the releases.
+# The GitHub repository that publishes the releases.
 SECRETS_REPO="colecorrente/secrets"
 
 main() {
