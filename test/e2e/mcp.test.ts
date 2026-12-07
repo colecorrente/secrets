@@ -1,6 +1,16 @@
+import { spawnSync } from "node:child_process"
+import { tmpdir } from "node:os"
 import { describe, expect, it } from "vitest"
-import { canaryItem, resultText, serverMode, startServer } from "../support/e2e/harness.ts"
-import { isMetadataOnlyOpCall, type SeedItem } from "../support/fake-op/index.ts"
+import { makeCanary } from "../support/canary.ts"
+import {
+  canaryItem,
+  resultText,
+  secretsCommand,
+  serverMode,
+  startServer,
+} from "../support/e2e/harness.ts"
+import { linkedItem, linkTag } from "../support/e2e/run-helpers.ts"
+import { isMetadataOnlyOpCall, type SeedItem, vaultOf } from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
 
 describe(`secrets mcp (${serverMode()})`, () => {
@@ -238,5 +248,113 @@ describe(`secrets mcp (${serverMode()})`, () => {
     await server.close()
     expect(server.transport.exitStatus?.signal ?? null).toBeNull()
     expect(server.transport.exitStatus?.code).toBe(0)
+  })
+
+  // -------------------------------------------------------------------------
+  // Links (S7, P1, L4)
+  // -------------------------------------------------------------------------
+
+  it("S7 P1: secrets_list says a field is linked, or an invalid link, and never where it points; no link vault is touched", async () => {
+    const server = await startServer({
+      linkVaults: ["Personal"],
+      logLevel: "all",
+      seed: {
+        vaults: {
+          Agents: [
+            linkedItem("NPM", { value: "op://Personal/npm-secret-item/token" }),
+            {
+              title: "MIXED",
+              category: "SECURE_NOTE",
+              fields: [],
+              tags: [
+                linkTag("api", "op://Personal/npm-secret-item/api"),
+                linkTag("bad", "op://Private/bank-secret-item/password"),
+              ],
+            },
+          ],
+          Personal: [{ title: "npm-secret-item", fields: { token: makeCanary("t") } }],
+        },
+      },
+    })
+    const result = await server.callTool("secrets_list")
+    expect(result.isError ?? false).toBe(false)
+    expect(result.structuredContent).toEqual({
+      secrets: [
+        {
+          name: "MIXED",
+          fields: [
+            { name: "api", sensitive: true, linked: true },
+            { name: "bad", sensitive: true, linked: true, invalidLink: true },
+          ],
+          updatedAt: "2026-01-02T03:04:05Z",
+        },
+        {
+          name: "NPM",
+          fields: [{ name: "value", sensitive: true, linked: true }],
+          updatedAt: "2026-01-02T03:04:05Z",
+        },
+      ],
+    })
+    // Neither the reference, nor its parts, nor its tag, anywhere the server wrote.
+    const wrote = server.transcript.stdout() + server.transcript.stderr()
+    for (const part of [
+      "op://",
+      "npm-secret-item",
+      "bank-secret-item",
+      "Private",
+      "secrets/link",
+    ]) {
+      expect(wrote, part).not.toContain(part)
+    }
+    for (const rec of server.opLog()) {
+      expect(isMetadataOnlyOpCall(rec.argv), rec.argv.join(" ")).toBe(true)
+      if (rec.argv[0] === "item") expect(vaultOf(rec.argv)).toBe("Agents")
+    }
+  })
+
+  const refusedLinkVaults: ReadonlyArray<readonly [string, string]> = [
+    [
+      "Personal,-x",
+      "SECRETS_LINK_VAULTS: entry 2 is not a vault name a link can use (1 to 100 letters, digits, " +
+        'spaces, "_", "." or "-", not starting with "-" or a space; use comma-separated vault names)',
+    ],
+    ["Personal,a/b", "SECRETS_LINK_VAULTS: entry 2 is not a vault name a link can use"],
+    ["Personal,Personal", "SECRETS_LINK_VAULTS: entry 2 repeats an earlier entry"],
+    [
+      "Personal,agents",
+      "SECRETS_LINK_VAULTS: entry 2 is the configured vault (SECRETS_VAULT), which links may never point into",
+    ],
+    [
+      Array.from({ length: 17 }, (_, i) => `V${i}`).join(","),
+      "SECRETS_LINK_VAULTS may list at most 16 vaults",
+    ],
+  ]
+
+  for (const [linkVaults, text] of refusedLinkVaults) {
+    it(`L4: SECRETS_LINK_VAULTS=${linkVaults.slice(0, 20)}... stops the server from starting (exit 78, fixed text)`, () => {
+      const token = makeCanary("sa")
+      const [cmd, ...rest] = secretsCommand()
+      const r = spawnSync(cmd as string, rest, {
+        encoding: "utf8",
+        input: "",
+        timeout: 20_000,
+        cwd: tmpdir(),
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: tmpdir(),
+          SECRETS_VAULT: "Agents",
+          SECRETS_LINK_VAULTS: linkVaults,
+          OP_SERVICE_ACCOUNT_TOKEN: token,
+        },
+      })
+      expect(r.status, r.stderr).toBe(78)
+      expect(r.stdout).toBe("")
+      expect(r.stderr).toContain(text)
+      expect(r.stderr).not.toContain(token)
+    })
+  }
+
+  it("L4: startServer with an invalid SECRETS_LINK_VAULTS rejects (the server never serves)", async () => {
+    await expect(startServer({ linkVaults: ["Agents"] })).rejects.toThrow()
   })
 })

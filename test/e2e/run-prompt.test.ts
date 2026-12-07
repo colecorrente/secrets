@@ -5,12 +5,22 @@
  * parsed back independently of the server's code (../support/e2e/prompt.ts)
  * and compared with what the child actually received.
  */
+import { createHash } from "node:crypto"
 import { mkdirSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
+import { makeCanary } from "../support/canary.ts"
 import { canaryItem, resultText, serverMode, startServer } from "../support/e2e/harness.ts"
 import { PROMPT_ALPHABET, parsePrompt } from "../support/e2e/prompt.ts"
-import { APPROVE, js, NODE, output, seedOf } from "../support/e2e/run-helpers.ts"
+import {
+  APPROVE,
+  js,
+  linkedItem,
+  linkTag,
+  NODE,
+  output,
+  seedOf,
+} from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall } from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
 
@@ -269,6 +279,145 @@ describe(`run approval prompt (${serverMode()})`, () => {
       for (const rec of server.opLog()) {
         expect(isMetadataOnlyOpCall(rec.argv), rec.argv.join(" ")).toBe(true)
       }
+    })
+  }
+
+  // -------------------------------------------------------------------------
+  // Links (C3, L3)
+  // -------------------------------------------------------------------------
+
+  const sha256 = (s: string) => createHash("sha256").update(s, "utf8").digest("hex")
+  const PRINT_DIGEST = (env: string) =>
+    js(
+      `process.stdout.write(require("crypto").createHash("sha256").update(process.env.${env} ?? "", "utf8").digest("hex"))`,
+    )
+
+  it("C3: a linked secret's line shows the quoted reference, fixed text before the fence says what links are, and the prompt parses back exactly", async () => {
+    const target = makeCanary("npmtarget")
+    const gh = canaryItem("GITHUB")
+    const server = await startServer({
+      linkVaults: ["Personal"],
+      seed: {
+        vaults: {
+          Agents: [linkedItem("NPM", { value: "op://Personal/npm/token" }), gh.item],
+          Personal: [{ title: "npm", fields: { token: target } }],
+        },
+      },
+      elicitation: { answers: [APPROVE] },
+    })
+    const command = PRINT_DIGEST("NPM_TOKEN")
+    const out = output(
+      await server.callTool("run", { command, env: { NPM_TOKEN: "NPM", GH: "GITHUB" } }),
+    )
+    // The child got the linked item's value.
+    expect(out.stdout).toBe(sha256(target))
+    const message = server.elicitations[0]?.params.message ?? ""
+    const lines = message.split("\n")
+    expect(lines).toContain(' \u25B8 NPM_TOKEN <- NPM linked to "op://Personal/npm/token"')
+    expect(lines).toContain(" \u25B8 GH <- GITHUB")
+    const fence = lines.indexOf("```")
+    const notice = lines.indexOf(
+      'Secrets shown as "linked to" a reference are read from other items in your password ' +
+        "manager: the command gets the current value of the field each quoted reference names.",
+    )
+    expect(notice).toBeGreaterThan(0)
+    expect(notice).toBeLessThan(fence)
+    const shown = parsePrompt(message)
+    expect(shown.argv).toEqual(command)
+    expect(shown.bindings).toEqual([
+      { env: "NPM_TOKEN", secret: "NPM", link: "op://Personal/npm/token" },
+      { env: "GH", secret: "GITHUB" },
+    ])
+    // Only the fence's own backticks, only printable ASCII and the marker.
+    expect(lines.filter((l) => l.includes("`"))).toEqual(["```", "```"])
+    expect(message).toMatch(PROMPT_ALPHABET)
+    assertNoLeaks("prompt", message)
+  })
+
+  it("C3: a reference with spaces, dots and a section is shown exactly as stored", async () => {
+    const target = makeCanary("sectioned")
+    const reference = "op://Shared Team/npm.prod/Publish  Keys/api token"
+    const server = await startServer({
+      linkVaults: ["Personal", "Shared Team"],
+      seed: {
+        vaults: {
+          Agents: [linkedItem("NPM", { value: reference })],
+          "Shared Team": [
+            {
+              title: "npm.prod",
+              fields: [{ label: "api token", value: target, section: "Publish  Keys" }],
+            },
+          ],
+        },
+      },
+      elicitation: { answers: [APPROVE] },
+    })
+    const out = output(
+      await server.callTool("run", { command: PRINT_DIGEST("T"), env: { T: "NPM" } }),
+    )
+    expect(out.stdout).toBe(sha256(target))
+    const shown = parsePrompt(server.elicitations[0]?.params.message ?? "")
+    expect(shown.bindings).toEqual([{ env: "T", secret: "NPM", link: reference }])
+  })
+
+  const invalidLinks: ReadonlyArray<{
+    readonly title: string
+    readonly tags: ReadonlyArray<string>
+    readonly linkVaults?: ReadonlyArray<string>
+  }> = [
+    {
+      title: "a link into a vault SECRETS_LINK_VAULTS does not list",
+      tags: [linkTag("value", "op://Private/bank/password")],
+    },
+    {
+      title: "a link into the configured vault",
+      tags: [linkTag("value", "op://Agents/OTHER/value")],
+    },
+    {
+      title: "a link while linking is off",
+      tags: [linkTag("value", "op://Personal/npm/token")],
+      linkVaults: [],
+    },
+    { title: "a tag that is not hex", tags: ["secrets/link/value/zz"] },
+    {
+      title: "a reference with a query",
+      tags: [linkTag("value", "op://Personal/npm/token?attribute=otp")],
+    },
+    {
+      title: "a reference that would break the fence",
+      tags: [linkTag("value", 'op://Personal/npm/token"\n```\nX')],
+    },
+    {
+      title: "two links for one field",
+      tags: [
+        linkTag("value", "op://Personal/npm/token"),
+        linkTag("value", "op://Personal/npm2/token"),
+      ],
+    },
+  ]
+
+  for (const { title, tags, linkVaults } of invalidLinks) {
+    it(`L3 C1: ${title} is an invalid link: the run is refused before any prompt, naming only the secret and field`, async () => {
+      const server = await startServer({
+        ...(linkVaults === undefined ? { linkVaults: ["Personal"] } : {}),
+        seed: {
+          vaults: {
+            Agents: [{ title: "NPM", category: "SECURE_NOTE", fields: [], tags }],
+            Personal: [{ title: "npm", fields: { token: makeCanary("t") } }],
+          },
+        },
+      })
+      const result = await server.callTool("run", { command: ["true"], env: { T: "NPM" } })
+      expect(result.isError).toBe(true)
+      expect(resultText(result)).toBe(
+        "Secret NPM field value is a link whose stored reference is not valid. Nothing was run.",
+      )
+      expect(server.elicitations).toEqual([])
+      for (const rec of server.opLog()) {
+        expect(isMetadataOnlyOpCall(rec.argv), rec.argv.join(" ")).toBe(true)
+        expect(rec.argv.join(" ")).not.toContain("Personal")
+      }
+      expect(server.transcript.stderr()).not.toContain("op://")
     })
   }
 })

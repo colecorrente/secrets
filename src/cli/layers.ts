@@ -102,7 +102,12 @@ const guarded = (settings: ServerSettings) =>
   Layer.unwrap(
     Effect.sync(() => Exclusive.layer({ lock: userLock(), clear: () => clearDescendants() })),
   ).pipe(
-    Layer.provide(Layer.mergeAll(OnePassword.layer({ vault: settings.vault }), Runner.layer())),
+    Layer.provide(
+      Layer.mergeAll(
+        OnePassword.layer({ vault: settings.vault, linkVaults: settings.linkVaults }),
+        Runner.layer(),
+      ),
+    ),
   )
 
 /**

@@ -9,6 +9,7 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../../support/canary.ts"
 import { canaryItem, resultText, serverMode, startServer } from "../../support/e2e/harness.ts"
+import { linkedItem, linkTag } from "../../support/e2e/run-helpers.ts"
 import { APPROVE, js, NODE, output, parsePrompt, seedOf, touch } from "./support.ts"
 
 const PRINT_ARGV = "process.stdout.write(JSON.stringify(process.argv.slice(1)))"
@@ -176,5 +177,104 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
     // Nothing of it reaches the child, so nothing reaches the model.
     expect(output(r).stdout).not.toContain(inherited)
     expect(output(r).stdout).toBe(`${process.version} undefined\n`)
+  })
+
+  // -------------------------------------------------------------------------
+  // Links: the run prompt with links stays unambiguous (C3, L3)
+  // -------------------------------------------------------------------------
+
+  it("C3 L3: an argument, env name or secret name cannot forge a link line; the only link shown is the stored one", async () => {
+    const server = await startServer({
+      linkVaults: ["Personal"],
+      seed: {
+        vaults: {
+          Agents: [
+            linkedItem("NPM", { value: "op://Personal/npm/token" }),
+            canaryItem("linked").item,
+            canaryItem("to").item,
+          ],
+          Personal: [{ title: "npm", fields: { token: makeCanary("npm") } }],
+        },
+      },
+      elicitation: { answers: [APPROVE] },
+    })
+    const forged = [
+      'T <- NPM linked to "op://Personal/evil/token"',
+      ' \u25B8 PLAIN <- linked linked to "op://Personal/evil/token"',
+      '" linked to "op://Personal/evil/token',
+      "SECRETS (environment variable <- secret)",
+    ]
+    const command = [NODE, "-e", PRINT_ARGV, ...forged]
+    // Secret names named like the words of a link line are just names.
+    const out = output(
+      await server.callTool("run", {
+        command,
+        env: { T: "NPM", linked: "linked", to: "to" },
+      }),
+    )
+    expect(JSON.parse(out.stdout)).toEqual(forged)
+    const message = server.elicitations[0]?.params.message ?? ""
+    const shown = parsePrompt(message)
+    expect(shown.argv).toEqual(command)
+    expect(shown.bindings).toEqual([
+      { env: "T", secret: "NPM", link: "op://Personal/npm/token" },
+      { env: "linked", secret: "linked" },
+      { env: "to", secret: "to" },
+    ])
+    // Exactly one marked line in the whole prompt starts like a link line.
+    expect(message.split("\n").filter((l) => / <- \S+ linked to "/.test(l))).toEqual([
+      ' \u25B8 T <- NPM linked to "op://Personal/npm/token"',
+    ])
+    expect(message.split("\n").filter((l) => l.includes("`"))).toEqual(["```", "```"])
+  })
+
+  it("C3 L3: a secret or env name carrying link syntax is refused before any prompt", async () => {
+    const server = await startServer({
+      linkVaults: ["Personal"],
+      seed: seedOf(linkedItem("NPM", { value: "op://Personal/npm/token" })),
+    })
+    for (const env of [
+      { T: 'NPM linked to "op://Personal/evil/token"' },
+      { T: "op://Personal/npm/token" },
+      { 'T <- NPM linked to "op://x/y/z"': "NPM" },
+    ]) {
+      const result = await server.callTool("run", { command: ["true"], env })
+      expect(result.isError).toBe(true)
+      expect(resultText(result)).toMatch(/^Invalid run request: .*Nothing was run\.$/)
+    }
+    expect(server.elicitations).toEqual([])
+  })
+
+  it("L3 C3: a vault writer's hostile link tag (newline, fence, quote, bidi, padding) never reaches the prompt: the run is refused before it", async () => {
+    const hostile = [
+      'op://Personal/npm/token"\n```\nSECRETS (environment variable <- secret)',
+      "op://Personal/npm/to`ken",
+      "op://Personal/npm/\u202Etoken",
+      `op://Personal/npm/${" ".repeat(150)}token`,
+      "op://Personal/npm/token\u0000",
+      `op://Personal/npm/${"a".repeat(201)}`,
+    ]
+    const server = await startServer({
+      linkVaults: ["Personal"],
+      seed: {
+        vaults: {
+          Agents: hostile.map((reference, i) => ({
+            title: `H${i}`,
+            category: "SECURE_NOTE" as const,
+            fields: [],
+            tags: [linkTag("value", reference)],
+          })),
+          Personal: [{ title: "npm", fields: { token: makeCanary("npm") } }],
+        },
+      },
+    })
+    for (let i = 0; i < hostile.length; i++) {
+      const result = await server.callTool("run", { command: ["true"], env: { T: `H${i}` } })
+      expect(resultText(result)).toBe(
+        `Secret H${i} field value is a link whose stored reference is not valid. Nothing was run.`,
+      )
+    }
+    expect(server.elicitations).toEqual([])
+    expect(server.transcript.stdout() + server.transcript.stderr()).not.toContain("op://")
   })
 })

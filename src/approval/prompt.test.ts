@@ -5,7 +5,9 @@ import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
 import fc from "fast-check"
 import { parseEnvVarName, parseSecretRef, refLabel } from "../domain/names.ts"
+import type { LinkReference } from "../domain/reference.ts"
 import {
+  LINKED_SECRETS_TEXT,
   LONG_ARGUMENT_CHARS,
   quoteForPrompt,
   renderOverwritePrompt,
@@ -210,6 +212,69 @@ describe("approval prompt", () => {
     // The fenced block is unchanged by pass-through names.
     expect(lines.slice((fence[0] as number) + 1, fence[1]).join("\n")).not.toContain("AWS_PROFILE")
     expect(/^[\x20-\x7E\n\u25B8]*$/.test(prompt)).toBe(true)
+  })
+
+  it("C3: a bound secret that is a link shows its reference quoted on its own line, with fixed text before the fence", () => {
+    const npm = {
+      env: Result.getOrThrow(parseEnvVarName("NPM_TOKEN")),
+      ref: Result.getOrThrow(parseSecretRef("NPM")),
+      link: "op://Personal/npm/token" as LinkReference,
+    }
+    const db = {
+      env: Result.getOrThrow(parseEnvVarName("DB")),
+      ref: Result.getOrThrow(parseSecretRef("db.password")),
+      link: null,
+    }
+    const prompt = renderPrompt({ command: ["true"], cwd: "/w", env: [npm, db], timeoutSeconds: 5 })
+    const lines = prompt.split("\n")
+    const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
+    expect(fence).toHaveLength(2)
+    const block = lines.slice((fence[0] as number) + 1, fence[1])
+    expect(block).toContain(' \u25B8 NPM_TOKEN <- NPM linked to "op://Personal/npm/token"')
+    expect(block).toContain(" \u25B8 DB <- db.password")
+    const sentence = lines.indexOf(LINKED_SECRETS_TEXT)
+    expect(sentence).toBeGreaterThan(0)
+    expect(sentence).toBeLessThan(fence[0] as number)
+    expect(LINKED_SECRETS_TEXT).not.toContain("`")
+    // Without a link, the sentence is not there and lines look as before.
+    const plain = renderPrompt({
+      command: ["true"],
+      cwd: "/w",
+      env: [{ ...npm, link: null }],
+      timeoutSeconds: 5,
+    })
+    expect(plain).not.toContain(LINKED_SECRETS_TEXT)
+    expect(plain).not.toContain("linked to")
+    expect(plain.split("\n")).toContain(" \u25B8 NPM_TOKEN <- NPM")
+  })
+
+  it("C3 L3: a hostile reference cannot close the fence, add a line or hide text, and round-trips through the quoting", () => {
+    // The grammar refuses all of these first; the prompt must hold even so.
+    const env = Result.getOrThrow(parseEnvVarName("T"))
+    const ref = Result.getOrThrow(parseSecretRef("NPM"))
+    for (const hostile of [
+      'op://a/b/c"\n```\n \u25B8 X <- Y',
+      "op://a/b/c\r\n```",
+      "op://a/b/`c`",
+      `op://a/b/c${" ".repeat(400)}tail`,
+      "op://a/b/\u202Ec\u200B",
+      'op://a/b/c" linked to "op://x/y/z',
+    ]) {
+      const prompt = renderPrompt({
+        command: ["true"],
+        cwd: "/w",
+        env: [{ env, ref, link: hostile as LinkReference }],
+        timeoutSeconds: 5,
+      })
+      const lines = prompt.split("\n")
+      expect(lines.filter((l) => l.includes("`"))).toEqual(["```", "```"])
+      const linkLines = lines.filter((l) => l.startsWith(" \u25B8 T <- NPM linked to "))
+      expect(linkLines).toHaveLength(1)
+      const quoted = (linkLines[0] as string).slice(" \u25B8 T <- NPM linked to ".length)
+      expect(unquote(quoted)).toBe(hostile)
+      expect(/^[\x20-\x7E\n\u25B8]*$/.test(prompt)).toBe(true)
+      expect(quoted).not.toMatch(/ {3}/)
+    }
   })
 
   it("refLabel: NAME for the value field, NAME.field otherwise", () => {

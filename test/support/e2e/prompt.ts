@@ -39,10 +39,34 @@ export const unquote = (quoted: string): string => {
   return out
 }
 
+/** One `SECRETS` line, parsed: `ENV <- SECRET`, or `ENV <- SECRET linked to "REF"` (C3). */
+export interface ShownBinding {
+  readonly env: string
+  readonly secret: string
+  /** The reference a linked secret reads, unquoted; absent for a secret that is not a link. */
+  readonly link?: string
+}
+
+const BINDING_LINE =
+  /^([A-Za-z_][A-Za-z0-9_]*) <- ([A-Za-z][A-Za-z0-9_-]*(?:\.[a-z][a-z0-9_]*)?)(?: linked to (".*"))?$/
+
+/** Parse one marked `SECRETS` line (without the marker). Strict: anything else fails. */
+export const parseBinding = (line: string): ShownBinding => {
+  const m = BINDING_LINE.exec(line)
+  expect(m, line).not.toBeNull()
+  const [, env, secret, quoted] = m as unknown as [string, string, string, string | undefined]
+  return quoted === undefined ? { env, secret } : { env, secret, link: unquote(quoted) }
+}
+
+/** The fixed sentence a prompt with a linked secret carries before the fence (C3). */
+export const LINKED_NOTICE = "are read from other items in your password manager"
+
 /**
  * The argv, cwd, env lines and timeout a `run` prompt shows. Strict: exactly
  * one fenced block; after SECRETS, every line carries the prompt's marker
  * except the single TIMEOUT heading, which is followed by exactly one line.
+ * `bindings` parses each env line (`parseBinding`); a prompt that shows a
+ * link must say before the fence what links are, and one without must not.
  */
 export const parsePrompt = (message: string) => {
   const lines = message.split("\n")
@@ -71,7 +95,11 @@ export const parsePrompt = (message: string) => {
   const env = rest.slice(0, timeoutAt).map((l) => l.slice(3))
   const timeout = rest[timeoutAt + 1]?.slice(3)
   expect(rest).toHaveLength(timeoutAt + 2)
-  return { argv, cwd, env, timeout }
+  const bindings = env.length === 1 && env[0] === "none" ? [] : env.map(parseBinding)
+  const before = lines.slice(0, fence[0]).join("\n")
+  expect(before.includes(LINKED_NOTICE)).toBe(bindings.some((b) => b.link !== undefined))
+  expect(lines.slice((fence[1] as number) + 1).join("\n")).not.toContain(LINKED_NOTICE)
+  return { argv, cwd, env, bindings, timeout }
 }
 
 /** Only printable ASCII, newline, and the prompt's own marker glyph. */

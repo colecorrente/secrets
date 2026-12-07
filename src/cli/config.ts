@@ -11,7 +11,9 @@
  * bounds keep it inside what the invariants state. `SECRETS_PASS_ENV` is the
  * exception: an invalid value or a password-manager variable refuses to
  * start (`InvalidPassEnv`, exit 78), since a silently dropped name would
- * change what commands get without the user noticing.
+ * change what commands get without the user noticing. `SECRETS_LINK_VAULTS`
+ * is refused the same way (`InvalidLinkVaults`, exit 78): it decides which
+ * vaults links may read (L4).
  */
 import { Config, Duration, Effect } from "effect"
 import {
@@ -27,6 +29,7 @@ import {
 } from "../domain/limits.ts"
 import { type InvalidPassEnv, parsePassEnv } from "../domain/passEnv.ts"
 import { OP_CREDENTIAL_ENV, OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
+import { type InvalidLinkVaults, parseLinkVaults } from "../provider/onepassword/linkVaults.ts"
 
 /** The environment as written (after Config's own type checks). */
 export const AppConfig = Config.all({
@@ -61,6 +64,12 @@ export const AppConfig = Config.all({
    * the agent's.
    */
   passEnv: Config.String("SECRETS_PASS_ENV").pipe(Config.withDefault("")),
+  /**
+   * L4: the vaults a link may point into (comma-separated vault names).
+   * Empty, the default, turns linking off. The user's setting, never the
+   * agent's.
+   */
+  linkVaults: Config.String("SECRETS_LINK_VAULTS").pipe(Config.withDefault("")),
 })
 
 export type AppConfig = Config.Success<typeof AppConfig>
@@ -77,16 +86,29 @@ export interface ServerSettings {
   readonly intakeWait: Duration.Duration
   /** X7: the parsed `SECRETS_PASS_ENV` (no defaults, no duplicates, no 1Password variable). */
   readonly passEnv: ReadonlyArray<string>
+  /**
+   * L4: the parsed `SECRETS_LINK_VAULTS` (valid, linkable, unique, at most
+   * `MAX_LINK_VAULTS`, never the configured vault). Empty: linking is off.
+   */
+  readonly linkVaults: ReadonlyArray<string>
 }
 
 const clampSeconds = (value: number, min: number, max: number): Duration.Duration =>
   Duration.seconds(Math.min(max, Math.max(min, value)))
 
-/** Resolve `config`: clamp the durations, parse `SECRETS_PASS_ENV` (fails closed). */
-export const resolveSettings = (config: AppConfig): Effect.Effect<ServerSettings, InvalidPassEnv> =>
+/**
+ * Resolve `config`: clamp the durations, parse `SECRETS_PASS_ENV` and
+ * `SECRETS_LINK_VAULTS` (both fail closed).
+ */
+export const resolveSettings = (
+  config: AppConfig,
+): Effect.Effect<ServerSettings, InvalidPassEnv | InvalidLinkVaults> =>
   Effect.map(
-    Effect.fromResult(parsePassEnv(config.passEnv, OP_RESERVED_ENV, OP_CREDENTIAL_ENV)),
-    (passEnv): ServerSettings => ({
+    Effect.all([
+      Effect.fromResult(parsePassEnv(config.passEnv, OP_RESERVED_ENV, OP_CREDENTIAL_ENV)),
+      Effect.fromResult(parseLinkVaults(config.linkVaults, config.vault)),
+    ]),
+    ([passEnv, linkVaults]): ServerSettings => ({
       vault: config.vault,
       approvalTimeout: clampSeconds(
         config.approvalTimeoutSeconds,
@@ -104,5 +126,6 @@ export const resolveSettings = (config: AppConfig): Effect.Effect<ServerSettings
         INTAKE_WAIT_MAX_SECONDS,
       ),
       passEnv,
+      linkVaults,
     }),
   )
