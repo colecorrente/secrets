@@ -4,11 +4,14 @@ import fc from "fast-check"
 import { makeCanary } from "../../test/support/canary.ts"
 import { TEST_LINK_VAULT, TEST_VAULT, testLinkSyntax } from "../../test/support/intake/fakes.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
-import { MAX_FIELDS, MAX_VALUE_LENGTH } from "../domain/limits.ts"
+import { LOCAL_TTL_MAX_SECONDS, MAX_FIELDS, MAX_VALUE_LENGTH } from "../domain/limits.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../domain/names.ts"
 import type { LinkReference, ReferenceSyntax } from "../domain/reference.ts"
+import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
 import { hasUnsafeText } from "../domain/unicode.ts"
+import type { StorageOffer } from "./ports.ts"
 import {
+  checkStorage,
   parseChallengeBody,
   parseSubmitBody,
   type Submitted,
@@ -305,5 +308,118 @@ describe("links (L2, L3)", () => {
         expect(scanForLeaks(JSON.stringify(result), [c])).toEqual([])
       }
     }
+  })
+})
+
+describe("checkStorage (I11)", () => {
+  const both: StorageOffer = {
+    providers: [
+      {
+        id: "local",
+        label: "local store",
+        location: undefined,
+        expiry: { ...LOCAL_EXPIRY_POLICY, defaultSeconds: 3600 },
+        links: false,
+      },
+      {
+        id: "onepassword",
+        label: "1Password",
+        location: "Agents",
+        expiry: undefined,
+        links: true,
+      },
+    ],
+    defaultProvider: "local",
+  }
+  const onlyOnePassword: StorageOffer = {
+    providers: [both.providers[1] as StorageOffer["providers"][number]],
+    defaultProvider: "onepassword",
+  }
+
+  it("I11: accepts an offered store, with a whole-second lifetime within its bounds exactly when it expires", () => {
+    expect(checkStorage(both, { provider: "onepassword" })).toEqual({
+      provider: "onepassword",
+      ttlSeconds: undefined,
+    })
+    for (const ttlSeconds of [60, 61, 3600, 86_400, 12_345, LOCAL_TTL_MAX_SECONDS]) {
+      expect(checkStorage(both, { provider: "local", ttlSeconds })).toEqual({
+        provider: "local",
+        ttlSeconds,
+      })
+    }
+  })
+
+  it("I11: refuses anything else: other shapes, stores not offered, missing, extra or out-of-bounds lifetimes", () => {
+    for (const storage of [
+      undefined,
+      null,
+      "local",
+      ["local"],
+      {},
+      { provider: "local" },
+      { provider: "onepassword", ttlSeconds: 3600 },
+      { provider: "onepassword", ttlSeconds: undefined },
+      { provider: "local", ttlSeconds: 59 },
+      { provider: "local", ttlSeconds: 0 },
+      { provider: "local", ttlSeconds: -3600 },
+      { provider: "local", ttlSeconds: LOCAL_TTL_MAX_SECONDS + 1 },
+      { provider: "local", ttlSeconds: 3600.5 },
+      { provider: "local", ttlSeconds: "3600" },
+      { provider: "local", ttlSeconds: Number.NaN },
+      { provider: "local", ttlSeconds: Number.POSITIVE_INFINITY },
+      { provider: "local", ttlSeconds: 2 ** 60 },
+      { provider: "local", ttlSeconds: null },
+      { provider: "local", ttlSeconds: 3600, extra: 1 },
+      { provider: "onepassword", extra: 1 },
+      { provider: "LOCAL", ttlSeconds: 3600 },
+      { provider: " onepassword" },
+      { provider: "inmemory" },
+      { provider: ["onepassword"] },
+      { provider: { toString: () => "onepassword" } },
+      { ttlSeconds: 3600 },
+    ]) {
+      expect(checkStorage(both, storage), JSON.stringify(storage)).toBeUndefined()
+    }
+    // A store that exists but was not offered (I6: an overwrite pins one).
+    expect(checkStorage(onlyOnePassword, { provider: "local", ttlSeconds: 3600 })).toBeUndefined()
+    expect(checkStorage(onlyOnePassword, { provider: "onepassword" })).toEqual({
+      provider: "onepassword",
+      ttlSeconds: undefined,
+    })
+  })
+
+  it("I11: the bounds are the offered store's, not only T4's", () => {
+    const narrow: StorageOffer = {
+      providers: [
+        {
+          id: "local",
+          label: "local store",
+          location: undefined,
+          expiry: { defaultSeconds: 3600, minSeconds: 600, maxSeconds: 7200 },
+          links: false,
+        },
+      ],
+      defaultProvider: "local",
+    }
+    expect(checkStorage(narrow, { provider: "local", ttlSeconds: 599 })).toBeUndefined()
+    expect(checkStorage(narrow, { provider: "local", ttlSeconds: 7201 })).toBeUndefined()
+    expect(checkStorage(narrow, { provider: "local", ttlSeconds: 600 })?.ttlSeconds).toBe(600)
+  })
+
+  it("I11: parseSubmitBody passes storage on as sent and refuses any other extra key", () => {
+    const storage = { provider: "local", ttlSeconds: 3600 }
+    const parsed = parseSubmitBody(
+      enc(JSON.stringify({ challenge: CHALLENGE, fields: {}, storage })),
+    )
+    expect(parsed?.storage).toEqual(storage)
+    expect(
+      parseSubmitBody(enc(JSON.stringify({ challenge: CHALLENGE, fields: {} })))?.storage,
+    ).toBe(undefined)
+    expect(
+      parseSubmitBody(enc(JSON.stringify({ challenge: CHALLENGE, fields: {}, storage, ttl: 1 }))),
+    ).toBeUndefined()
+    expect(
+      parseSubmitBody(enc(JSON.stringify({ challenge: CHALLENGE, fields: {}, provider: "local" }))),
+    ).toBeUndefined()
   })
 })

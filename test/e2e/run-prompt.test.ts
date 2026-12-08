@@ -11,15 +11,21 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
 import { canaryItem, resultText, serverMode, startServer } from "../support/e2e/harness.ts"
-import { PROMPT_ALPHABET, parsePrompt } from "../support/e2e/prompt.ts"
+import { LOCAL_STORE_NOTICE, PROMPT_ALPHABET, parsePrompt } from "../support/e2e/prompt.ts"
 import {
   APPROVE,
   js,
   linkedItem,
   linkTag,
   NODE,
+  ok,
   output,
+  ranCount,
   seedOf,
+  settle,
+  sleep,
+  touch,
+  writeLocal,
 } from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall } from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
@@ -63,8 +69,8 @@ describe(`run approval prompt (${serverMode()})`, () => {
         "WORKING DIRECTORY",
         ` \u25B8 "${work}"`,
         "SECRETS (environment variable <- secret)",
-        " \u25B8 GH <- GITHUB",
-        " \u25B8 DB_PASSWORD <- db.password",
+        ' \u25B8 GH <- GITHUB from 1Password "Agents"',
+        ' \u25B8 DB_PASSWORD <- db.password from 1Password "Agents"',
         "TIMEOUT",
         " \u25B8 30 seconds",
         "```",
@@ -313,21 +319,30 @@ describe(`run approval prompt (${serverMode()})`, () => {
     expect(out.stdout).toBe(sha256(target))
     const message = server.elicitations[0]?.params.message ?? ""
     const lines = message.split("\n")
-    expect(lines).toContain(' \u25B8 NPM_TOKEN <- NPM linked to "op://Personal/npm/token"')
-    expect(lines).toContain(" \u25B8 GH <- GITHUB")
+    expect(lines).toContain(
+      ' \u25B8 NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"',
+    )
+    expect(lines).toContain(' \u25B8 GH <- GITHUB from 1Password "Agents"')
     const fence = lines.indexOf("```")
     const notice = lines.indexOf(
-      'Secrets shown as "linked to" a reference are read from other items in your password ' +
-        "manager: the command gets the current value of the field each quoted reference names.",
+      'Secrets shown as "linked to" a reference are read from other items in that store: the ' +
+        "command gets the current value of the field each quoted reference names.",
     )
     expect(notice).toBeGreaterThan(0)
     expect(notice).toBeLessThan(fence)
     const shown = parsePrompt(message)
     expect(shown.argv).toEqual(command)
     expect(shown.bindings).toEqual([
-      { env: "NPM_TOKEN", secret: "NPM", link: "op://Personal/npm/token" },
-      { env: "GH", secret: "GITHUB" },
+      {
+        env: "NPM_TOKEN",
+        secret: "NPM",
+        store: "1Password",
+        location: "Agents",
+        link: "op://Personal/npm/token",
+      },
+      { env: "GH", secret: "GITHUB", store: "1Password", location: "Agents" },
     ])
+    expect(shown.localStoreNotice).toBe(false)
     // Only the fence's own backticks, only printable ASCII and the marker.
     expect(lines.filter((l) => l.includes("`"))).toEqual(["```", "```"])
     expect(message).toMatch(PROMPT_ALPHABET)
@@ -357,7 +372,9 @@ describe(`run approval prompt (${serverMode()})`, () => {
     )
     expect(out.stdout).toBe(sha256(target))
     const shown = parsePrompt(server.elicitations[0]?.params.message ?? "")
-    expect(shown.bindings).toEqual([{ env: "T", secret: "NPM", link: reference }])
+    expect(shown.bindings).toEqual([
+      { env: "T", secret: "NPM", store: "1Password", location: "Agents", link: reference },
+    ])
   })
 
   const invalidLinks: ReadonlyArray<{
@@ -428,4 +445,165 @@ describe(`run approval prompt (${serverMode()})`, () => {
       expect(server.transcript.stderr()).not.toContain("op://")
     })
   }
+
+  // -------------------------------------------------------------------------
+  // Stores (C3, C4, P5)
+  // -------------------------------------------------------------------------
+
+  /** The minute an expiry is shown at (rounded down), as epoch ms. */
+  const minuteOf = (ms: number) => Math.floor(ms / 60_000) * 60_000
+
+  it("C3: with both stores, each secret line names its store (the local one with its expiry in UTC), the local-store sentence is before the fence, and the command gets the values", async () => {
+    const gh = canaryItem("GITHUB")
+    const server = await startServer({
+      providers: ["local", "onepassword"],
+      seed: seedOf(gh.item),
+      elicitation: { answers: [APPROVE] },
+    })
+    ok(await server.callTool("secrets_list"))
+    const npm = await writeLocal(server, "NPM")
+    const listed = ok(await server.callTool("secrets_list")).structuredContent as {
+      secrets: ReadonlyArray<Record<string, unknown>>
+    }
+    // S7: each secret carries its store, the local one its expiry; nothing else new.
+    expect(listed.secrets).toEqual([
+      {
+        name: "GITHUB",
+        provider: "onepassword",
+        fields: [{ name: "value", sensitive: true }],
+        updatedAt: "2026-01-02T03:04:05Z",
+      },
+      {
+        name: "NPM",
+        provider: "local",
+        fields: [{ name: "value", sensitive: true }],
+        updatedAt: new Date(npm.createdAt).toISOString(),
+        expiresAt: new Date(npm.expiresAt).toISOString(),
+      },
+    ])
+    const command = js(
+      'process.stdout.write([process.env.NPM_TOKEN === undefined, process.env.GH === undefined].join(","))',
+    )
+    const out = output(
+      await server.callTool("run", { command, env: { NPM_TOKEN: "NPM", GH: "GITHUB" } }),
+    )
+    expect(out.stdout).toBe("false,false")
+    const message = server.elicitations[0]?.params.message ?? ""
+    expect(message).toMatch(PROMPT_ALPHABET)
+    const shown = parsePrompt(message)
+    expect(shown.argv).toEqual(command)
+    expect(shown.localStoreNotice).toBe(true)
+    const [local, op] = shown.bindings
+    expect(local).toMatchObject({ env: "NPM_TOKEN", secret: "NPM", store: "local store" })
+    expect(local?.location).toBeUndefined()
+    expect(local?.expiresAt).toBe(minuteOf(npm.expiresAt))
+    expect(local?.timeLeft).toMatch(/^(23 h 59 min|1 d 0 h 0 min)$/)
+    expect(op).toEqual({ env: "GH", secret: "GITHUB", store: "1Password", location: "Agents" })
+    expect(message.split("\n").find((l) => l.startsWith(" \u25B8 NPM_TOKEN <- ")) ?? "").toMatch(
+      /^ \u25B8 NPM_TOKEN <- NPM from local store, expires \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC \(in (23 h 59 min|1 d 0 h 0 min)\)$/,
+    )
+    assertNoLeaks("prompt", message)
+  })
+
+  it("C3: with only the local store, a run binding no secret still says every local secret is readable; with only 1Password it does not", async () => {
+    const local = await startServer({ providers: ["local"], elicitation: { answers: [APPROVE] } })
+    output(await local.callTool("run", { command: ["true"] }))
+    const withLocal = local.elicitations[0]?.params.message ?? ""
+    expect(parsePrompt(withLocal).localStoreNotice).toBe(true)
+    expect(withLocal.split("\n")).toContain(LOCAL_STORE_NOTICE)
+    await local.close()
+    const op = await startServer({ elicitation: { answers: [APPROVE] } })
+    output(await op.callTool("run", { command: ["true"] }))
+    const withoutLocal = op.elicitations[0]?.params.message ?? ""
+    expect(parsePrompt(withoutLocal).localStoreNotice).toBe(false)
+    expect(withoutLocal).not.toContain("local store")
+  })
+
+  it("C4: a local secret replaced while the prompt is open fails the run with fixed text, and nothing runs", async () => {
+    let replaced: Awaited<ReturnType<typeof writeLocal>> | undefined
+    const server = await startServer({
+      providers: ["local"],
+      elicitation: {
+        answers: [
+          async () => {
+            replaced = await writeLocal(server, "NPM", { overwrite: true })
+            return { action: "accept", content: { approve: true } }
+          },
+        ],
+      },
+    })
+    ok(await server.callTool("secrets_list"))
+    await writeLocal(server, "NPM")
+    const sentinel = join(server.dir, "ran")
+    const result = await server.callTool("run", { command: touch(sentinel), env: { T: "NPM" } })
+    expect(result.isError).toBe(true)
+    expect(resultText(result)).toBe("Secret NPM changed after you approved. Nothing was run.")
+    expect(replaced).toBeDefined()
+    await settle()
+    expect(ranCount(sentinel)).toBe(0)
+  })
+
+  it("C4 T4: a local secret that expires between the prompt and the read fails with the expired error, and nothing runs", async () => {
+    let expiresAt = 0
+    const server = await startServer({
+      providers: ["local"],
+      elicitation: {
+        answers: [
+          async () => {
+            // Answer only once the entry has expired.
+            await sleep(Math.max(0, expiresAt - Date.now()) + 250)
+            return { action: "accept", content: { approve: true } }
+          },
+        ],
+      },
+    })
+    ok(await server.callTool("secrets_list"))
+    // Lives the minimum 60 seconds, of which all but 3 are already over.
+    const entry = await writeLocal(server, "NPM", {
+      ttlSeconds: 60,
+      createdAt: Date.now() - 57_000,
+    })
+    expiresAt = entry.expiresAt
+    const sentinel = join(server.dir, "ran")
+    const result = await server.callTool("run", { command: touch(sentinel), env: { T: "NPM" } })
+    expect(resultText(result)).toBe(
+      "Secret NPM has expired; ask the user to store it again. Nothing was run.",
+    )
+    const shown = parsePrompt(server.elicitations[0]?.params.message ?? "")
+    expect(shown.bindings[0]?.timeLeft).toBe("less than 1 min")
+    await settle()
+    expect(ranCount(sentinel)).toBe(0)
+  })
+
+  it("P5: a secret held by both stores (ignoring ASCII case) is refused before any prompt, naming the secret only", async () => {
+    const npm = canaryItem("NPM")
+    const server = await startServer({
+      providers: ["local", "onepassword"],
+      seed: seedOf(npm.item),
+    })
+    ok(await server.callTool("secrets_list"))
+    const local = await writeLocal(server, "npm")
+    const listed = ok(await server.callTool("secrets_list")).structuredContent as {
+      secrets: ReadonlyArray<{ name: string; provider: string; ambiguous?: true }>
+    }
+    expect(listed.secrets.map((s) => [s.name, s.provider, s.ambiguous])).toEqual([
+      ["NPM", "onepassword", true],
+      ["npm", "local", true],
+    ])
+    for (const bound of ["NPM", "npm"]) {
+      const result = await server.callTool("run", { command: ["true"], env: { T: bound } })
+      expect(result.isError).toBe(true)
+      expect(resultText(result)).toBe(
+        `Secret ${bound} is ambiguous: local store and 1Password each hold a secret of that name (letter case ignored), so neither is used; ask the user to remove one of them. Nothing was run.`,
+      )
+    }
+    expect(server.elicitations).toEqual([])
+    for (const rec of server.opLog()) {
+      expect(isMetadataOnlyOpCall(rec.argv), rec.argv.join(" ")).toBe(true)
+    }
+    const wrote = server.transcript.stdout() + server.transcript.stderr()
+    for (const v of [...Object.values(npm.values), ...Object.values(local.values)]) {
+      expect(wrote).not.toContain(v)
+    }
+  })
 })

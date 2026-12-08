@@ -48,8 +48,9 @@ const confirmLink = (deps: SubmitDeps, link: PendingLink) =>
   })
 
 /**
- * `{ token, fields }` or `{ token, cancel: true }`. Takes the raw arguments;
- * reads only what it needs and never echoes anything.
+ * `{ token, fields, storage }` or `{ token, cancel: true }`. Takes the raw
+ * arguments; reads only what it needs and never echoes anything. `storage`
+ * goes to the session as sent (I11).
  */
 export const handleSubmit = (deps: SubmitDeps, input: unknown) =>
   Effect.gen(function* () {
@@ -60,7 +61,10 @@ export const handleSubmit = (deps: SubmitDeps, input: unknown) =>
       const result = yield* sessions.cancel(args.token)
       return submitResult(result._tag === "cancelled" ? { status: "cancelled" } : { error: "gone" })
     }
-    const result = yield* sessions.submit(args.token, args.submitted)
+    const result = yield* sessions.submit(args.token, {
+      fields: args.submitted,
+      storage: args.storage,
+    })
     if (result._tag === "confirming") return submitResult(yield* confirmLink(deps, result.link))
     return submitResult(submitBody(result))
   })

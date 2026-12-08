@@ -41,6 +41,8 @@ export interface SessionSpec {
   readonly fields: ReadonlyArray<{ readonly name: string; readonly sensitive?: boolean }>
   readonly reason?: string
   readonly overwrite?: boolean
+  /** I6: the store holding the secret an overwrite replaces. */
+  readonly provider?: string
   readonly ttlMs?: number
   /** L1: the client can show the link approval (the session offers linking if the sink does). */
   readonly link?: boolean
@@ -57,17 +59,48 @@ export interface CreatedSession {
   readonly pageKey: string
   /** The simulated user's "Secret" choice per field (from the spec). */
   readonly choices: Readonly<Record<string, boolean>>
+  /** I11: the session's storage offer, as the page receives it. */
+  readonly storage: OfferedStorage
+}
+
+/** I11: a session's storage offer as the server sends it to the page. */
+export interface OfferedStorage {
+  readonly providers: ReadonlyArray<{
+    readonly id: string
+    readonly label: string
+    readonly location?: string
+    readonly expiry?: { readonly defaultSeconds: number }
+    readonly links: boolean
+  }>
+  readonly defaultProvider: string
+}
+
+/** Send no `storage` key at all (`submitBody`'s fourth argument). */
+export const NO_STORAGE: unique symbol = Symbol("no storage")
+
+/**
+ * I11: what the real form sends when the user keeps the preselection: the
+ * default store, with its default lifetime when it expires.
+ */
+export const defaultChoice = (offer: OfferedStorage): Record<string, unknown> => {
+  const store = offer.providers.find((p) => p.id === offer.defaultProvider)
+  return store?.expiry === undefined
+    ? { provider: offer.defaultProvider }
+    : { provider: offer.defaultProvider, ttlSeconds: store.expiry.defaultSeconds }
 }
 
 /**
  * A submit body. A string value becomes `{ value, sensitive: <user's choice> }`;
  * anything else is sent as given (to test malformed entries, or a link as
- * `{ reference }`).
+ * `{ reference }`). `storage` defaults to what the form sends when the user
+ * keeps the preselected store and lifetime (I11); pass a value to send that
+ * instead, or `NO_STORAGE` to leave the key out.
  */
 export const submitBody = (
-  s: Pick<CreatedSession, "choices">,
+  s: Pick<CreatedSession, "choices" | "storage">,
   fields: Record<string, unknown>,
   withChallenge: string = challenge(),
+  storage: unknown = defaultChoice(s.storage),
 ): string =>
   JSON.stringify({
     challenge: withChallenge,
@@ -77,6 +110,7 @@ export const submitBody = (
         typeof value === "string" ? { value, sensitive: s.choices[name] ?? true } : value,
       ]),
     ),
+    ...(storage === NO_STORAGE ? {} : { storage }),
   })
 
 /**
@@ -111,6 +145,9 @@ export interface IntakeTarget {
     mode?: SinkMode
     existing?: ReadonlyArray<string>
     linking?: boolean
+    /** I11: the enabled stores and the preselected one. */
+    stores?: ReadonlyArray<string>
+    defaultProvider?: string
   }): Promise<void>
   stored(): Promise<{ stored: ReadonlyArray<StoredDigest>; calls: number }>
   /** Everything written to stderr so far. */
@@ -180,6 +217,7 @@ export const startTarget = async (
         path: url.pathname,
         pageKey: reply.pageKey as string,
         choices: Object.fromEntries(spec.fields.map((f) => [f.name, f.sensitive ?? true])),
+        storage: reply.storage as OfferedStorage,
       }
     },
     outcome: async (session) => (await call("outcome", { session })).outcome as string,

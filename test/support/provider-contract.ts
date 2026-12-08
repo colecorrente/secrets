@@ -18,9 +18,18 @@
  * Links (L1-L4): a target that declares `links` is also set up with link
  * targets (`setup(seed, { linkTargets })`) and runs the link tests on its own
  * reference syntax. Without `linkTargets`, `references` must be undefined.
+ *
+ * Storage (P4, T4): `info` must name a shipped provider id with its fixed
+ * label and a usable expiry policy, if any. A provider whose entries expire
+ * runs the same suite: every `put` the suite makes without a lifetime gets
+ * the policy's default, and listings must carry `expiresAt` and `revision`.
+ * Its expiry section (T4, C4, T8) then also checks, under `TestClock`, the
+ * chosen lifetime, a new lifetime and revision on overwrite, expiry
+ * (`SecretExpired`, then gone), `sweep` and `remove`.
  */
 import { describe, expect, it } from "@effect/vitest"
-import { Effect, type Layer, Redacted, Result } from "effect"
+import { Clock, Effect, type Layer, Redacted, Result } from "effect"
+import { TestClock } from "effect/testing"
 import type { FieldName, SecretName } from "../../src/domain/names.ts"
 import {
   parseFieldName,
@@ -29,6 +38,12 @@ import {
   type SecretRef,
 } from "../../src/domain/names.ts"
 import { REFERENCE_PREFIX_PATTERN } from "../../src/domain/reference.ts"
+import {
+  isExpiryPolicy,
+  isProviderId,
+  PROVIDER_LABELS,
+  REVISION_PATTERN,
+} from "../../src/domain/storage.ts"
 import {
   type PutField,
   type PutLink,
@@ -160,13 +175,15 @@ export const providerContract = (target: ContractTarget): void => {
     body: (
       provider: SecretProvider["Service"],
       probe: Probe | undefined,
+      /** The provider without the suite's completion (`asPrompted`). */
+      raw: SecretProvider["Service"],
     ) => Effect.Effect<A, unknown, never>,
     options?: ContractSetupOptions,
   ) => {
     const instance = target.setup(seed, options)
     return Effect.gen(function* () {
-      const provider = yield* SecretProvider
-      yield* body(provider, instance.probe)
+      const raw = yield* SecretProvider
+      yield* body(asPrompted(raw), instance.probe, raw)
       if (instance.probe !== undefined) {
         for (const call of instance.probe.calls()) {
           assertNoLeaks("provider CLI argv (S6)", call.argv.join("\u0000"))
@@ -203,6 +220,43 @@ export const providerContract = (target: ContractTarget): void => {
       if (probe !== undefined) expect(probe.calls().length).toBe(before)
     })
 
+  /**
+   * For a provider whose entries expire, the suite's calls are completed the
+   * way the server completes them: a `put` without a lifetime gets the
+   * default one (T4), and a `resolve` without a revision gets the one listing
+   * reports now, as a prompt would have shown it (C4). So every test runs
+   * unchanged; the lifetime and revision tests use the provider as it is.
+   */
+  const asPrompted = (provider: SecretProvider["Service"]): SecretProvider["Service"] => {
+    const expiry = provider.info.expiry
+    if (expiry === undefined) return provider
+    return {
+      ...provider,
+      put: (name, fields, options) =>
+        provider.put(
+          name,
+          fields,
+          options.ttlSeconds === undefined
+            ? { ...options, ttlSeconds: expiry.defaultSeconds }
+            : options,
+        ),
+      // Hostile input goes through untouched: it must fail before any backend call.
+      resolve: (r, shown) =>
+        shown.revision !== undefined ||
+        Result.isFailure(parseSecretName(r.name)) ||
+        Result.isFailure(parseFieldName(r.field))
+          ? provider.resolve(r, shown)
+          : Effect.flatMap(
+              Effect.orElseSucceed(provider.list, () => []),
+              (list) =>
+                provider.resolve(r, {
+                  ...shown,
+                  revision: list.find((m) => m.name === r.name)?.revision ?? null,
+                }),
+            ),
+    }
+  }
+
   const mine = <A extends { readonly name: string }>(list: ReadonlyArray<A>) =>
     list.filter((m) => m.name.startsWith(prefix))
 
@@ -227,11 +281,23 @@ export const providerContract = (target: ContractTarget): void => {
               ["username", false],
             ],
           ])
+          const expires = provider.info.expiry !== undefined
+          const now = yield* Clock.currentTimeMillis
           for (const m of list) {
             expect(Object.keys(m).sort()).toEqual(
-              m.updatedAt === undefined ? ["fields", "name"] : ["fields", "name", "updatedAt"],
+              [
+                "fields",
+                "name",
+                ...(m.updatedAt === undefined ? [] : ["updatedAt"]),
+                // T4, C4: only a store that expires lists an expiry and a revision.
+                ...(expires ? ["expiresAt", "revision"] : []),
+              ].sort(),
             )
             for (const f of m.fields) expect(Object.keys(f).sort()).toEqual(["name", "sensitive"])
+            if (expires) {
+              expect(Date.parse(m.expiresAt ?? "")).toBeGreaterThan(now)
+              expect(m.revision).toMatch(REVISION_PATTERN)
+            }
           }
           assertNoLeaks("list result", show(list))
         }),
@@ -798,6 +864,209 @@ export const providerContract = (target: ContractTarget): void => {
         options,
       )
     })
+
+    test("P4: info names a shipped store with its fixed label, and only what it supports", () =>
+      withProvider([], (provider) =>
+        Effect.sync(() => {
+          const info = provider.info
+          expect(Object.keys(info).sort()).toEqual([
+            "expiry",
+            "id",
+            "label",
+            "location",
+            "removable",
+          ])
+          expect(isProviderId(info.id)).toBe(true)
+          expect(info.label).toBe(PROVIDER_LABELS[info.id])
+          expect(info.location === undefined || typeof info.location === "string").toBe(true)
+          expect(info.expiry === undefined || isExpiryPolicy(info.expiry)).toBe(true)
+          expect(info.removable).toBe(provider.remove !== undefined)
+          // T4: only a store whose entries expire has anything to sweep.
+          expect(provider.sweep !== undefined).toBe(info.expiry !== undefined)
+        }),
+      ))
+
+    test("T4: put refuses a missing, unexpected or out-of-range lifetime before any backend call", () =>
+      withProvider(seedFixture().seed, (_, probe, provider) =>
+        Effect.gen(function* () {
+          const expiry = provider.info.expiry
+          const fields = [put("value", true, makeCanary())]
+          const refused = (ttlSeconds: unknown) =>
+            Effect.gen(function* () {
+              const attempt = provider.put(n("NEW_TTL"), fields, {
+                overwrite: false,
+                ttlSeconds: ttlSeconds as number,
+              })
+              yield* rejectedBeforeBackend(probe, attempt)
+              const error = (yield* Effect.flip(attempt)) as { readonly kind?: unknown }
+              expect(error.kind).toBe("storage")
+            })
+          if (expiry === undefined) {
+            for (const ttl of [60, 3600, 0, -1]) yield* refused(ttl)
+          } else {
+            const bad = [
+              undefined,
+              expiry.minSeconds - 1,
+              expiry.maxSeconds + 1,
+              expiry.minSeconds + 0.5,
+              Number.NaN,
+              Number.POSITIVE_INFINITY,
+              String(expiry.defaultSeconds),
+            ]
+            for (const ttl of bad) yield* refused(ttl)
+          }
+          expect(mine(yield* provider.list).map((m) => m.name)).not.toContain(n("NEW_TTL"))
+        }),
+      ))
+
+    test("C4: resolve reads only the revision the prompt showed", () => {
+      const { seed, token } = seedFixture()
+      return withProvider(seed, (provider, probe, raw) =>
+        Effect.gen(function* () {
+          const other = "0123456789abcdef0123456789abcdef"
+          const listed = mine(yield* provider.list).find((m) => m.name === n("GITHUB_TOKEN"))
+          const current = listed?.revision ?? null
+          if (provider.info.expiry === undefined) expect(current).toBe(null)
+          else expect(current).toMatch(REVISION_PATTERN)
+          const ok = yield* provider.resolve(ref("GITHUB_TOKEN"), { link: null, revision: current })
+          expect(Redacted.value(ok.value)).toBe(token)
+          const changed = yield* Effect.flip(
+            provider.resolve(ref("GITHUB_TOKEN"), { link: null, revision: other }),
+          )
+          expect(changed._tag).toBe("SecretChanged")
+          if (provider.info.expiry !== undefined) {
+            const missing = yield* Effect.flip(raw.resolve(ref("GITHUB_TOKEN"), NO_LINK))
+            expect(missing._tag).toBe("SecretChanged")
+          }
+          for (const bad of ["", "ABCDEF0123456789ABCDEF0123456789", "0".repeat(31), 7]) {
+            yield* rejectedBeforeBackend(
+              probe,
+              provider.resolve(ref("GITHUB_TOKEN"), { link: null, revision: bad as string }),
+            )
+          }
+        }),
+      )
+    })
+
+    // --- Expiry (T4, C4, T8): only for a provider whose entries expire. -------
+    // Time is the Effect Clock, so these run under `TestClock`. Each test is a
+    // no-op for a provider without `info.expiry`.
+
+    const expiring = (
+      body: (
+        provider: SecretProvider["Service"],
+        expiry: NonNullable<SecretProvider["Service"]["info"]["expiry"]>,
+      ) => Effect.Effect<void, unknown>,
+    ) =>
+      withProvider([], (_, __, raw) =>
+        raw.info.expiry === undefined ? Effect.void : body(raw, raw.info.expiry),
+      )
+    const listed = (provider: SecretProvider["Service"], name: SecretName) =>
+      Effect.map(provider.list, (list) => list.find((m) => m.name === name))
+
+    test("T4 C4: put sets the chosen lifetime; an overwrite sets a new lifetime and a new revision", () =>
+      expiring((provider, expiry) =>
+        Effect.gen(function* () {
+          const name = n("TTL_KEY")
+          const start = yield* Clock.currentTimeMillis
+          yield* provider.put(name, [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.minSeconds,
+          })
+          const first = yield* listed(provider, name)
+          expect(Date.parse(first?.expiresAt ?? "")).toBe(start + expiry.minSeconds * 1000)
+          expect(first?.revision).toMatch(REVISION_PATTERN)
+          yield* TestClock.adjust("30 seconds")
+          const replacement = makeCanary("ttl-replacement")
+          yield* provider.put(name, [put("value", true, replacement)], {
+            overwrite: true,
+            ttlSeconds: expiry.maxSeconds,
+          })
+          const second = yield* listed(provider, name)
+          expect(Date.parse(second?.expiresAt ?? "")).toBe(
+            start + 30_000 + expiry.maxSeconds * 1000,
+          )
+          expect(second?.revision).toMatch(REVISION_PATTERN)
+          expect(second?.revision).not.toBe(first?.revision)
+          // C4: the revision the old prompt showed no longer resolves.
+          const stale = yield* Effect.flip(
+            provider.resolve(ref("TTL_KEY"), { link: null, revision: first?.revision ?? null }),
+          )
+          expect(stale._tag).toBe("SecretChanged")
+          const fresh = yield* provider.resolve(ref("TTL_KEY"), {
+            link: null,
+            revision: second?.revision ?? null,
+          })
+          expect(Redacted.value(fresh.value)).toBe(replacement)
+        }),
+      ))
+
+    test("T4: an expired secret fails resolve with SecretExpired, is not listed, does not exist, and is deleted", () =>
+      expiring((provider, expiry) =>
+        Effect.gen(function* () {
+          const name = n("SHORT_LIVED")
+          const canary = makeCanary("expiring")
+          yield* provider.put(name, [put("value", true, canary)], {
+            overwrite: false,
+            ttlSeconds: expiry.minSeconds,
+          })
+          const revision = (yield* listed(provider, name))?.revision ?? null
+          yield* TestClock.adjust(`${expiry.minSeconds - 1} seconds`)
+          expect(yield* provider.exists(name)).toBe(true)
+          yield* TestClock.adjust("1 second")
+          const expired = yield* Effect.flip(
+            provider.resolve(ref("SHORT_LIVED"), { link: null, revision }),
+          )
+          expect(expired._tag).toBe("SecretExpired")
+          assertNoLeaks("expired error", `${show(expired)}\n${expired.message}`)
+          expect(yield* listed(provider, name)).toBeUndefined()
+          expect(yield* provider.exists(name)).toBe(false)
+          // Gone, not hidden: the name is free again without an overwrite.
+          yield* provider.put(name, [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.defaultSeconds,
+          })
+          expect(yield* provider.exists(name)).toBe(true)
+        }),
+      ))
+
+    test("T4: sweep removes expired entries and keeps live ones", () =>
+      expiring((provider, expiry) =>
+        Effect.gen(function* () {
+          yield* provider.put(n("SWEPT"), [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.minSeconds,
+          })
+          yield* provider.put(n("KEPT"), [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.maxSeconds,
+          })
+          yield* TestClock.adjust(`${expiry.minSeconds} seconds`)
+          expect(provider.sweep).toBeDefined()
+          if (provider.sweep !== undefined) yield* provider.sweep
+          expect(mine(yield* provider.list).map((m) => m.name)).toEqual([n("KEPT")])
+          const gone = yield* Effect.flip(provider.resolve(ref("SWEPT"), NO_LINK))
+          expect(gone._tag).toBe("SecretNotFound")
+        }),
+      ))
+
+    test("T8: remove deletes a secret, and a missing one is SecretNotFound", () =>
+      expiring((provider, expiry) =>
+        Effect.gen(function* () {
+          const remove = provider.remove
+          expect(remove).toBeDefined()
+          if (remove === undefined) return
+          const name = n("REMOVED")
+          yield* provider.put(name, [put("value", true, makeCanary())], {
+            overwrite: false,
+            ttlSeconds: expiry.defaultSeconds,
+          })
+          yield* remove(name)
+          expect(yield* provider.exists(name)).toBe(false)
+          expect((yield* Effect.flip(remove(name)))._tag).toBe("SecretNotFound")
+          expect((yield* Effect.flip(remove("../x" as SecretName)))._tag).toBe("InvalidInput")
+        }),
+      ))
 
     test("X3: childEnvDenylist is a list of names or prefix patterns", () =>
       withProvider([], (provider) =>

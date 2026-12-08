@@ -30,14 +30,16 @@
  * for the store). Waiting for it is bounded (`USER_LOCK_WAIT_SECONDS`); then
  * the call fails with fixed text that says another server is busy.
  *
- * A decorator over the two services, not CLI code: it needs nothing but
- * `SecretProvider`, `Runner` and the two OS primitives, which the CLI passes
- * in (`cli/layers.ts`), so this module imports nothing from `process/`.
+ * A decorator over providers and the runner, not CLI code: it needs nothing
+ * but `SecretProviderService`, `Runner` and the two OS primitives, which the
+ * CLI passes in (`cli/layers.ts`), so this module imports nothing from
+ * `process/`. One guard instance (`makeGuards`) decorates every enabled
+ * provider and the runner, so all of them share the one lock.
  */
 import { Context, Duration, Effect, Layer, Option, Semaphore } from "effect"
 import { ProviderUnavailable } from "../domain/errors.ts"
 import { USER_LOCK_WAIT_SECONDS } from "../domain/limits.ts"
-import { SecretProvider } from "../provider/SecretProvider.ts"
+import { SecretProvider, type SecretProviderService } from "../provider/SecretProvider.ts"
 import { SpawnFailed } from "../runner/errors.ts"
 import { Runner } from "../runner/Runner.ts"
 
@@ -172,45 +174,82 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
 
 const textFor = (kind: Refusal) => (kind === "busy" ? BUSY_TEXT : STUCK_TEXT)
 
+/** One guard instance (`makeGuard`): one semaphore, one hold on the per-user lock. */
+export type Guard = Effect.Success<ReturnType<typeof makeGuard>>
+
 /**
- * `SecretProvider` and `Runner` whose operations go through the guard. Needs
- * both. The shipped options (the per-user lock opened at startup and the
- * Linux descendant sweep) are passed by `cli/layers.ts`.
+ * A provider whose every backend call goes through `guard`: `list`,
+ * `exists`, `resolve`, `put`, and `remove` and `sweep` when the provider has
+ * them (X6: a delete or sweep never overlaps another call or a run). `info`,
+ * `references` and `childEnvDenylist` pass through as they are: no provider
+ * call. A refusal is `ProviderGuardRefused` (a `ProviderUnavailable`), so
+ * the provider's error union is unchanged.
+ */
+export const guardProvider = (
+  guard: Guard,
+  provider: SecretProviderService,
+): SecretProviderService => {
+  const g = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    guard(effect, (kind) => new ProviderGuardRefused({ reason: "failed", detail: textFor(kind) }))
+  const remove = provider.remove
+  const sweep = provider.sweep
+  return {
+    ...provider,
+    list: g(provider.list),
+    exists: (name) => g(provider.exists(name)),
+    resolve: (ref, expect) => g(provider.resolve(ref, expect)),
+    put: (name, fields, putOptions) => g(provider.put(name, fields, putOptions)),
+    remove: remove === undefined ? undefined : (name) => g(remove(name)),
+    sweep: sweep === undefined ? undefined : g(sweep),
+  }
+}
+
+/** A runner whose `run` goes through `guard`; a refusal is `RunGuardRefused` (a `SpawnFailed`). */
+export const guardRunner = (guard: Guard, runner: Runner["Service"]): Runner["Service"] =>
+  Runner.of({
+    run: (request, injections, runOptions) =>
+      guard(
+        runner.run(request, injections, runOptions),
+        (kind) => new RunGuardRefused(textFor(kind)),
+      ),
+  })
+
+/** What `makeGuards` returns: decorators that all share one guard instance. */
+export interface Guards {
+  readonly provider: (provider: SecretProviderService) => SecretProviderService
+  readonly runner: (runner: Runner["Service"]) => Runner["Service"]
+}
+
+/**
+ * One guard instance (X6: one semaphore, one `flock`, one descendant sweep)
+ * and the decorators over it. Every provider passed to `provider` and every
+ * runner passed to `runner` serialise on the same lock, so no call of one
+ * store overlaps a call of another store or a run.
+ */
+export const makeGuards = Effect.fnUntraced(function* (options: GuardOptions) {
+  const guard = yield* makeGuard(options)
+  const guards: Guards = {
+    provider: (provider) => guardProvider(guard, provider),
+    runner: (runner) => guardRunner(guard, runner),
+  }
+  return guards
+})
+
+/**
+ * `SecretProvider` and `Runner` whose operations go through one guard
+ * (`makeGuards`). Needs both. The shipped wiring (`cli/layers.ts`) uses
+ * `makeGuards` directly, under the secret registry.
  */
 export const layer = (
   options: GuardOptions,
 ): Layer.Layer<SecretProvider | Runner, never, SecretProvider | Runner> =>
   Layer.effectContext(
     Effect.gen(function* () {
-      const guard = yield* makeGuard(options)
+      const guards = yield* makeGuards(options)
       const provider = yield* SecretProvider
       const runner = yield* Runner
-      const p = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        guard(
-          effect,
-          (kind) => new ProviderGuardRefused({ reason: "failed", detail: textFor(kind) }),
-        )
-      return Context.make(
-        SecretProvider,
-        SecretProvider.of({
-          // `references` and `childEnvDenylist` pass through as they are: no provider call.
-          ...provider,
-          list: p(provider.list),
-          exists: (name) => p(provider.exists(name)),
-          resolve: (ref, expect) => p(provider.resolve(ref, expect)),
-          put: (name, fields, putOptions) => p(provider.put(name, fields, putOptions)),
-        }),
-      ).pipe(
-        Context.add(
-          Runner,
-          Runner.of({
-            run: (request, injections, runOptions) =>
-              guard(
-                runner.run(request, injections, runOptions),
-                (kind) => new RunGuardRefused(textFor(kind)),
-              ),
-          }),
-        ),
+      return Context.make(SecretProvider, SecretProvider.of(guards.provider(provider))).pipe(
+        Context.add(Runner, guards.runner(runner)),
       )
     }),
   )

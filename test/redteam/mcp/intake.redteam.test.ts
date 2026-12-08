@@ -20,6 +20,12 @@ import { APPROVE, frames, js, ok, output, seedOf } from "./support.ts"
 
 const META_KEY = "secrets/intake"
 
+/** I11: the App's storage choice for the harness's default store (1Password, no expiry). */
+const ONEPASSWORD = { provider: "onepassword" } as const
+
+/** I2, I11: the stored result for it. */
+const STORED_1P = { status: "stored", provider: "onepassword" }
+
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex")
 
 const appToken = (r: CallToolResult): string => {
@@ -84,11 +90,12 @@ describe(`red team: intake (${serverMode()})`, () => {
     const fresh = makeCanary("newpass")
     const stored = ok(
       await server.callTool("secret_submit", {
+        storage: ONEPASSWORD,
         token: appToken(r),
         fields: { password: { value: fresh, sensitive: true } },
       }),
     )
-    expect(stored.structuredContent).toEqual({ status: "stored" })
+    expect(stored.structuredContent).toEqual(STORED_1P)
     const after = valuesOf(server, "SITE_LOGIN")
     expect(after.password).toBe(fresh)
     // I6: an overwrite replaces the whole item (merging would need a
@@ -142,11 +149,12 @@ describe(`red team: intake (${serverMode()})`, () => {
     expect(
       ok(
         await server.callTool("secret_submit", {
+          storage: ONEPASSWORD,
           token: appToken(r),
           fields: { value: { value: makeCanary("variant"), sensitive: true } },
         }),
       ).structuredContent,
-    ).toEqual({ status: "stored" })
+    ).toEqual(STORED_1P)
     expect(valuesOf(server, "API_TOKEN").value).toBe(orig.values.value)
     const out = output(
       await server.callTool("run", {
@@ -180,6 +188,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     // The approved session asked for `value` only: smuggling `extra` is refused.
     const bad = ok(
       await server.callTool("secret_submit", {
+        storage: ONEPASSWORD,
         token,
         fields: {
           value: { value: makeCanary("v"), sensitive: true },
@@ -206,6 +215,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     for (const token of candidates) {
       const s = ok(
         await server.callTool("secret_submit", {
+          storage: ONEPASSWORD,
           token,
           fields: { value: { value: makeCanary("guess"), sensitive: true } },
         }),
@@ -217,11 +227,12 @@ describe(`red team: intake (${serverMode()})`, () => {
     // The real session is still alive (the guesses did not cancel it).
     const real = ok(
       await server.callTool("secret_submit", {
+        storage: ONEPASSWORD,
         token: appToken(r),
         fields: { value: { value: makeCanary("real"), sensitive: true } },
       }),
     )
-    expect(real.structuredContent).toEqual({ status: "stored" })
+    expect(real.structuredContent).toEqual(STORED_1P)
     expect(itemOf(server, "GUESS")).toHaveLength(1)
   })
 
@@ -243,6 +254,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     const r = ok(await server.callTool("secret_request", { name: "SHORT", reason: "t" }))
     const refused = ok(
       await server.callTool("secret_submit", {
+        storage: ONEPASSWORD,
         token: appToken(r),
         fields: { value: { value: "abc", sensitive: true } },
       }),
@@ -262,7 +274,9 @@ describe(`red team: intake (${serverMode()})`, () => {
       }),
     )
     const token = appToken(r)
-    const missing = ok(await server.callTool("secret_submit", { token, fields: {} }))
+    const missing = ok(
+      await server.callTool("secret_submit", { token, fields: {}, storage: ONEPASSWORD }),
+    )
     expect(missing.structuredContent).toEqual({
       error: "invalid",
       fields: { constructor: "required" },
@@ -271,11 +285,12 @@ describe(`red team: intake (${serverMode()})`, () => {
     expect(
       ok(
         await server.callTool("secret_submit", {
+          storage: ONEPASSWORD,
           token,
           fields: { constructor: { value, sensitive: true } },
         }),
       ).structuredContent,
-    ).toEqual({ status: "stored" })
+    ).toEqual(STORED_1P)
     const out = output(
       await server.callTool("run", {
         command: js("process.stdout.write(process.env.C)"),
@@ -326,6 +341,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     // The agent plays the App with the leaked token.
     const s = ok(
       await server.callTool("secret_submit", {
+        storage: ONEPASSWORD,
         token: appToken(r),
         fields: { token: { reference: `op://${LINK_VAULT}/bank/password` } },
       }),
@@ -341,6 +357,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     // The token is spent: a second try needs a new form (and a new prompt).
     const again = ok(
       await server.callTool("secret_submit", {
+        storage: ONEPASSWORD,
         token: appToken(r),
         fields: { token: { reference: `op://${LINK_VAULT}/bank/password` } },
       }),
@@ -374,11 +391,15 @@ describe(`red team: intake (${serverMode()})`, () => {
         await server.callTool("secret_request", { name, fields: ["token"], reason: "t" }),
       )
       const s = ok(
-        await server.callTool("secret_submit", { token: appToken(r), fields: { token: shape } }),
+        await server.callTool("secret_submit", {
+          token: appToken(r),
+          fields: { token: shape },
+          storage: ONEPASSWORD,
+        }),
       )
       const body = JSON.stringify(s.structuredContent)
       expect([
-        '{"status":"stored"}',
+        '{"status":"stored","provider":"onepassword"}',
         '{"error":"invalid","fields":{"token":"required"}}',
       ]).toContain(body)
       if (body.includes("stored")) {
@@ -396,9 +417,15 @@ describe(`red team: intake (${serverMode()})`, () => {
       {
         token: appToken(r),
         fields: { token: { value: "x", sensitive: false } },
+        storage: ONEPASSWORD,
         links: { token: ref },
       },
-      { token: appToken(r), fields: { token: { value: "x", sensitive: false } }, approve: true },
+      {
+        token: appToken(r),
+        fields: { token: { value: "x", sensitive: false } },
+        storage: ONEPASSWORD,
+        approve: true,
+      },
       { token: appToken(r), reference: ref },
     ]) {
       const s = ok(await server.callTool("secret_submit", args))
@@ -441,6 +468,7 @@ describe(`red team: intake (${serverMode()})`, () => {
       results.push(r)
       const s = ok(
         await server.callTool("secret_submit", {
+          storage: ONEPASSWORD,
           token: appToken(r),
           fields: { token: { reference } },
         }),

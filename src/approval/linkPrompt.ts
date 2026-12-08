@@ -12,8 +12,10 @@
  * shown here and in the run prompt only, never in a tool result or a log.
  *
  * The prompt says who could have submitted it (whoever holds the form's
- * link), what is stored where, and what approving means for every later
- * run: each approved command receives the linked item's current value.
+ * link), what is stored where (the store the user chose, by its fixed label,
+ * and 1Password's vault quoted like an argument), and what approving means
+ * for every later run: each approved command receives the linked item's
+ * current value.
  */
 import type { LinkReference } from "../domain/reference.ts"
 import type { ApprovalKind } from "./Approval.ts"
@@ -31,8 +33,12 @@ export const LINK_PROMPT_TITLE = "Link a secret to an existing item?"
 export interface LinkPromptInput {
   /** Validated (P2). */
   readonly name: string
-  /** The configured vault: where the secret, and so the link, is stored. Quoted. */
-  readonly vault: string
+  /**
+   * Where the secret, and so the link, is stored: the store's fixed label
+   * (`PROVIDER_LABELS`) and its location (1Password's vault, from
+   * configuration; quoted).
+   */
+  readonly store: { readonly label: string; readonly location?: string | undefined }
   /** The provider syntax's fixed label, e.g. "1Password secret reference". */
   readonly label: string
   /** Each linked field (validated name) and its parsed reference (L3). */
@@ -65,8 +71,8 @@ export const renderLinkPrompt = (input: LinkPromptInput): string =>
     LINK_PROMPT_TITLE,
     "",
     `The form for the secret ${input.name} was submitted with ` +
-      `${plural(input.links.length, "field", "fields")} linked to existing items in your ` +
-      "password manager instead of typed values. Whoever had the form's link could submit it: " +
+      `${plural(input.links.length, "field", "fields")} linked to existing items in ` +
+      `${input.store.label} instead of typed values. Whoever had the form's link could submit it: ` +
       "if you did not choose these links yourself, decline. Nothing is stored unless you approve.",
     "",
     quotingLegend(input.label),
@@ -74,8 +80,12 @@ export const renderLinkPrompt = (input: LinkPromptInput): string =>
     ...fenced([
       "SECRET",
       item(input.name),
-      "VAULT (where the secret and its links are stored)",
-      item(quoteForPrompt(input.vault)),
+      "STORE (where the secret and its links are stored)",
+      item(
+        input.store.location === undefined
+          ? input.store.label
+          : `${input.store.label} ${quoteForPrompt(input.store.location)}`,
+      ),
       `LINKED FIELDS (${input.links.length}; field -> the item it reads)`,
       ...input.links.map((l) => item(`${l.field} -> ${quoteForPrompt(l.reference)}`)),
       `FIELDS STORED AS TYPED (${input.values.length})`,

@@ -18,6 +18,7 @@ import {
   type Runtime,
   type SessionSpec,
   startTarget,
+  NO_STORAGE,
   submitBody,
   verifyProof,
 } from "../../test/support/intake/harness.ts"
@@ -576,6 +577,7 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
           { name: "username", sensitive: false, sha256: sha256("me") },
           { name: "password", sensitive: true, sha256: sha256(pw) },
         ],
+        storage: { provider: "onepassword" },
       })
     })
 
@@ -994,6 +996,103 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       }
       // Still open: the real page can submit, which then waits for the approval.
       expect((await post(s, linkFields())).status).toBe(202)
+    })
+  })
+
+  describe("I11: the user's choice of store, over HTTP", () => {
+    const withChoice = (s: CreatedSession, storage: unknown, ch = challenge()) =>
+      postRaw(s, submitBody(s, { value: makeCanary() }, ch, storage))
+
+    /** Both stores, local preselected; restored to the default (1Password only) afterwards. */
+    const bothStores = async () => {
+      await t.sink({ stores: ["local", "onepassword"], defaultProvider: "local", linking: true })
+    }
+    afterEach(async () => {
+      await t.sink({ stores: ["onepassword"], linking: false })
+    })
+
+    it("I11: the page gets the session's offer; the chosen store and lifetime are stored; the reply stays {status, proof}", async () => {
+      await bothStores()
+      const s = await create({ ...ONE, link: true })
+      expect(s.storage).toEqual({
+        providers: [
+          {
+            id: "local",
+            label: "local store",
+            expiry: { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_800 },
+            links: false,
+          },
+          { id: "onepassword", label: "1Password", location: "Agents", links: true },
+        ],
+        defaultProvider: "local",
+      })
+      const ch = challenge()
+      const r = await withChoice(s, { provider: "local", ttlSeconds: 3600 }, ch)
+      expect(r.status).toBe(200)
+      expect(Object.keys(r.json() as object)).toEqual(["status", "proof"])
+      expect(proven(s, r, "submit", ch)).toEqual({ status: "stored" })
+      expect((await t.stored()).stored.at(-1)?.storage).toEqual({
+        provider: "local",
+        ttlSeconds: 3600,
+      })
+    })
+
+    it("I11, I1: a refused or missing choice is a proven invalid with no field named, stores nothing, and keeps the form open", async () => {
+      await bothStores()
+      const s = await create()
+      const before = (await t.stored()).calls
+      const c = makeCanary("choice")
+      for (const storage of [
+        NO_STORAGE,
+        null,
+        {},
+        { provider: "local" },
+        { provider: "local", ttlSeconds: 59 },
+        { provider: "local", ttlSeconds: 604_801 },
+        { provider: "local", ttlSeconds: 1.5 },
+        { provider: "onepassword", ttlSeconds: 3600 },
+        { provider: "local", ttlSeconds: 3600, extra: c },
+        { provider: c },
+      ]) {
+        const ch = challenge()
+        const r = await withChoice(s, storage, ch)
+        expect(r.status, JSON.stringify(storage)).toBe(400)
+        expect(proven(s, r, "submit", ch)).toEqual({ error: "invalid", fields: {} })
+        expect(r.raw.includes(c)).toBe(false)
+      }
+      expect((await t.stored()).calls).toBe(before)
+      // Still open: the right choice stores.
+      expect((await withChoice(s, { provider: "onepassword" })).status).toBe(200)
+    })
+
+    it("I6: a session pinned to the store holding the secret refuses the other store", async () => {
+      await bothStores()
+      const name = `PINNED_${++counter}`
+      await t.sink({ existing: [name] })
+      const s = await create({ ...ONE, name, overwrite: true, provider: "onepassword" }, true)
+      expect(s.storage.providers.map((p) => p.id)).toEqual(["onepassword"])
+      expect((await withChoice(s, { provider: "local", ttlSeconds: 3600 })).status).toBe(400)
+      expect((await withChoice(s, { provider: "onepassword" })).status).toBe(200)
+      expect((await t.stored()).stored.at(-1)).toMatchObject({
+        name,
+        overwrite: true,
+        storage: { provider: "onepassword" },
+      })
+    })
+
+    it("L1: a link with the local store selected is link_not_allowed; with 1Password it waits for the approval", async () => {
+      await bothStores()
+      const s = await create({ name: "LINKED", fields: [{ name: "token" }], link: true })
+      const link = { token: { reference: `op://${TEST_LINK_VAULT}/${refCanary()}/token` } }
+      const local = await postRaw(
+        s,
+        submitBody(s, link, challenge(), { provider: "local", ttlSeconds: 3600 }),
+      )
+      expect(local.status).toBe(400)
+      expect(local.json()).toMatchObject({ fields: { token: "link_not_allowed" } })
+      const op = await postRaw(s, submitBody(s, link, challenge(), { provider: "onepassword" }))
+      expect(op.status).toBe(202)
+      expect(await t.settle(s.session, false)).toBe("declined")
     })
   })
 

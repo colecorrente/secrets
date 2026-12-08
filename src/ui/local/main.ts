@@ -12,11 +12,12 @@
  */
 import { Effect } from "effect"
 import { mountIntake, showStatic } from "../browser/mount.ts"
-import { toWireFields } from "../browser/wire.ts"
+import { toWireFields, toWireStorage } from "../browser/wire.ts"
 import type { SubmitFields } from "../form/model.ts"
 import { APP_ELEMENT_ID, SESSION_ELEMENT_ID } from "../ids.ts"
 import { type CancelSecretFn, hostLayer } from "../IntakeForm.ts"
 import { canVerify, importPageKey } from "../proof.ts"
+import type { SubmitStorage } from "../session.ts"
 import { decodeSession } from "../session.ts"
 import { cancelWithProof, type Post, submitWithProof } from "./protocol.ts"
 
@@ -79,8 +80,15 @@ const main = async () => {
     return
   }
   // The values are unwrapped only once the server has proved itself.
-  const submit = (fields: SubmitFields) =>
-    Effect.promise(() => submitWithProof(key, post, () => toWireFields(fields)))
+  const submit = (fields: SubmitFields, storage?: SubmitStorage) =>
+    Effect.promise(() =>
+      submitWithProof(
+        key,
+        post,
+        () => toWireFields(fields),
+        storage === undefined ? undefined : toWireStorage(storage),
+      ),
+    )
   const cancel: CancelSecretFn = () =>
     Effect.promise(() => cancelWithProof(key, post)).pipe(Effect.asVoid)
   void mountIntake({

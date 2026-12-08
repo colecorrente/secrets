@@ -25,6 +25,7 @@
 import { Option, Schema } from "effect"
 import { MAX_FIELDS, MAX_REMOVED_FIELDS } from "../domain/limits.ts"
 import { FIELD_NAME_PATTERN, SECRET_NAME_PATTERN } from "../domain/patterns.ts"
+import { isExpiryPolicy, PROVIDER_IDS } from "../domain/storage.ts"
 
 /** P2 syntax only; the server brands field names itself. */
 const FormFieldName = Schema.String.check(Schema.isPattern(FIELD_NAME_PATTERN))
@@ -41,6 +42,63 @@ export const LinkOffer = Schema.Struct({
   example: Schema.String.check(Schema.isMaxLength(128)),
 })
 export type LinkOffer = typeof LinkOffer.Type
+
+/**
+ * I11: one store the form may offer (the server's `StorageOfferEntry`).
+ *
+ * - `label` is not shown: the form names each store by its id in fixed text
+ *   (`form/text.ts`).
+ * - `location` (1Password: the vault) is shown like agent text (I9).
+ * - `expiry` must be a usable policy within T4's bounds, or the whole session
+ *   is refused (the form would otherwise offer a lifetime the server
+ *   refuses).
+ * - `links`: whether the store takes links; the form offers the link choice
+ *   (L2) only while such a store is selected, and only with a `link` offer.
+ */
+export const StorageOfferEntry = Schema.Struct({
+  id: Schema.Literals(PROVIDER_IDS),
+  label: Schema.String.check(Schema.isMaxLength(32)),
+  location: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
+  expiry: Schema.optional(
+    Schema.Struct({
+      defaultSeconds: Schema.Int,
+      minSeconds: Schema.Int,
+      maxSeconds: Schema.Int,
+    }).check(Schema.makeFilter(isExpiryPolicy)),
+  ),
+  links: Schema.Boolean,
+})
+export type StorageOfferEntry = typeof StorageOfferEntry.Type
+
+/**
+ * I11: the stores the form offers (1 or 2, distinct ids) and the one
+ * preselected, which must be one of them.
+ */
+export const StorageOffer = Schema.Struct({
+  providers: Schema.Array(StorageOfferEntry).check(
+    Schema.makeFilter(
+      (providers) =>
+        providers.length >= 1 &&
+        providers.length <= PROVIDER_IDS.length &&
+        uniqueNames(providers.map((p) => p.id)),
+    ),
+  ),
+  defaultProvider: Schema.Literals(PROVIDER_IDS),
+}).check(Schema.makeFilter((offer) => offer.providers.some((p) => p.id === offer.defaultProvider)))
+export type StorageOffer = typeof StorageOffer.Type
+
+/**
+ * I11: the storage choice a submit carries (localhost body and
+ * `secret_submit` arguments): exactly `{ provider }` for a store that does
+ * not expire, exactly `{ provider, ttlSeconds }` for one that does. The form
+ * sends only an offered store and one of the lifetimes it lists
+ * (`form/storage.ts`); the server checks both again.
+ */
+export const SubmitStorage = Schema.Struct({
+  provider: Schema.Literals(PROVIDER_IDS),
+  ttlSeconds: Schema.optional(Schema.Int),
+})
+export type SubmitStorage = typeof SubmitStorage.Type
 
 /** What the form shows and asks for. The contract with `src/intake`. */
 export const IntakeFormProps = Schema.Struct({
@@ -64,6 +122,8 @@ export const IntakeFormProps = Schema.Struct({
   ),
   /** L2: absent means linking is not offered, and nothing about it is shown. */
   link: Schema.optional(LinkOffer),
+  /** I11: absent means no choice is offered (not yet sent by the server). */
+  storage: Schema.optional(StorageOffer),
 })
 export type IntakeFormProps = typeof IntakeFormProps.Type
 
@@ -93,7 +153,9 @@ export type FieldProblems = typeof FieldProblems.Type
 /**
  * The result of one submit, as the form understands it.
  *
- * - `Stored`: the values are in the password manager.
+ * - `Stored`: the values are in the store. `provider` and `storedUntil`
+ *   (epoch milliseconds) only when the server's result says so (MCP App);
+ *   the localhost reply proves the outcome only, so it carries neither.
  * - `Rejected`: validation failed server-side; nothing was stored.
  * - `Gone`: the session is unknown, used or expired (the server does not say
  *   which, I5). Nothing from this page was stored.
@@ -112,7 +174,10 @@ export type FieldProblems = typeof FieldProblems.Type
  *   stored. MCP App only.
  */
 export const SubmitOutcome = Schema.TaggedUnion({
-  Stored: {},
+  Stored: {
+    provider: Schema.optionalKey(Schema.Literals(PROVIDER_IDS)),
+    storedUntil: Schema.optionalKey(Schema.Finite),
+  },
   Rejected: { fields: FieldProblems },
   Gone: {},
   Exists: {},
@@ -133,7 +198,22 @@ export type SubmitStatus = (typeof SUBMIT_STATUSES)[number]
 export const SUBMIT_ERRORS = ["invalid", "gone", "exists", "unavailable"] as const
 export type SubmitError = (typeof SUBMIT_ERRORS)[number]
 
-const StatusBody = Schema.Struct({ status: Schema.Literals(SUBMIT_STATUSES) })
+const StatusBody = Schema.Struct({
+  status: Schema.Literals(SUBMIT_STATUSES),
+  /** I2, `stored` only: where it was stored and, for a store that expires, until when. */
+  provider: Schema.optionalKey(Schema.Literals(PROVIDER_IDS)),
+  storedUntil: Schema.optionalKey(Schema.String),
+})
+
+/** A UTC ISO-8601 time as `Date.toISOString` writes it. */
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/
+
+/** `storedUntil` as epoch milliseconds; `undefined` for anything malformed (then not shown). */
+const parseStoredUntil = (text: string | undefined): number | undefined => {
+  if (text === undefined || !ISO_UTC.test(text)) return undefined
+  const ms = Date.parse(text)
+  return Number.isFinite(ms) ? ms : undefined
+}
 const ErrorBody = Schema.Struct({
   error: Schema.Literals(SUBMIT_ERRORS),
   fields: Schema.optionalKey(FieldProblems),
@@ -151,8 +231,13 @@ export const outcomeFromBody = (body: unknown): SubmitOutcome => {
   const value = decoded.value
   if ("status" in value) {
     switch (value.status) {
-      case "stored":
-        return SubmitOutcome.cases.Stored.make({})
+      case "stored": {
+        const until = parseStoredUntil(value.storedUntil)
+        return SubmitOutcome.cases.Stored.make({
+          ...(value.provider === undefined ? {} : { provider: value.provider }),
+          ...(until === undefined ? {} : { storedUntil: until }),
+        })
+      }
       case "confirming":
         return SubmitOutcome.cases.Confirming.make({})
       case "declined":

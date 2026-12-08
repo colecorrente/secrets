@@ -5,9 +5,17 @@
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
+import type { FieldName, SecretName } from "../../domain/names.ts"
 import { parseRequestArgs } from "./args.ts"
 import { channelFor } from "./capabilities.ts"
 import { requestTool, submitTool } from "./descriptors.ts"
+import {
+  linkOutcomeBody,
+  messages,
+  outcomeResult,
+  submitBody,
+  urlElicitationMessage,
+} from "./messages.ts"
 
 const APPS = {
   extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
@@ -74,6 +82,17 @@ describe("parseRequestArgs", () => {
     }
   })
 
+  it("I11: secret_request takes no store or lifetime, and says the user chooses where it is kept", () => {
+    expect(Object.keys(requestTool.inputSchema.properties ?? {})).not.toContain("provider")
+    expect(requestTool.inputSchema.additionalProperties).toBe(false)
+    expect(requestTool.description).toContain("where the secret is kept")
+    expect(requestTool.description).toContain("You cannot choose the store or the lifetime")
+    expect(requestTool.description).not.toMatch(/password manager/)
+    const storage = (submitTool.inputSchema.properties as Record<string, { required?: unknown }>)
+      .storage
+    expect(storage?.required).toEqual(["provider"])
+  })
+
   it("I5: secret_submit is app-only and secret_request renders the App", () => {
     expect(submitTool._meta).toEqual({
       ui: { resourceUri: "ui://secrets/intake", visibility: ["app"] },
@@ -81,5 +100,52 @@ describe("parseRequestArgs", () => {
     expect(requestTool._meta).toEqual({
       ui: { resourceUri: "ui://secrets/intake", visibility: ["model", "app"] },
     })
+  })
+})
+
+describe("stored results (I2, I11)", () => {
+  const args = { name: "NPM" as SecretName, fields: ["value" as FieldName], reason: "" }
+  const until = Date.UTC(2026, 11, 8, 14, 5, 0)
+
+  it("I2: stored names the store and, for one that expires, storedUntil as a UTC ISO string", () => {
+    const local = { _tag: "stored", provider: "local", storedUntil: until } as const
+    const op = { _tag: "stored", provider: "onepassword", storedUntil: undefined } as const
+    expect(submitBody(local)).toEqual({
+      status: "stored",
+      provider: "local",
+      storedUntil: "2026-12-08T14:05:00.000Z",
+    })
+    expect(submitBody(op)).toEqual({ status: "stored", provider: "onepassword" })
+    expect(linkOutcomeBody(op)).toEqual({ status: "stored", provider: "onepassword" })
+    const r = outcomeResult(args, local)
+    expect(r.structuredContent).toEqual({
+      status: "stored",
+      name: "NPM",
+      fields: ["value"],
+      provider: "local",
+      storedUntil: "2026-12-08T14:05:00.000Z",
+    })
+    const text = (r.content[0] as { text: string }).text
+    expect(text).toContain("in the local store on their computer, until 2026-12-08T14:05:00.000Z")
+    expect((outcomeResult(args, op).content[0] as { text: string }).text).toContain(
+      "The user stored the secret NPM (fields: value) in 1Password.",
+    )
+  })
+
+  it("I11: the texts name the store, never a password manager", () => {
+    const texts = [
+      messages.appPending(args, until),
+      messages.noChannel(args, [{ id: "local" }, { id: "onepassword", location: "Agents" }]),
+      messages.overwriteUnsupported(args, "local"),
+      messages.overwriteUnsupported(args, "onepassword"),
+      messages.noForm(),
+      messages.linkFailed(args),
+      urlElicitationMessage("NPM"),
+    ]
+    for (const t of texts) expect(t).not.toMatch(/password manager/)
+    expect(texts[1]).toContain("`secrets add NPM`")
+    expect(texts[1]).toContain('in the vault "Agents"')
+    expect(texts[2]).toContain("`secrets add NPM`")
+    expect(texts[3]).toContain("edit the item NPM in 1Password")
   })
 })

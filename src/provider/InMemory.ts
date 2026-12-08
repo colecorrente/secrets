@@ -10,13 +10,21 @@
  * "an item in an allowed vault"). Without `linkTargets` linking is off
  * (`references` is undefined). `mem://blocked-<key>` parses but is never
  * allowed, so the contract can exercise `link_not_allowed`.
+ *
+ * Storage: by default it stands in for 1Password (`id` "onepassword", no
+ * expiry). With `expiry` it behaves like the local store for tests (T4,
+ * C4): `id` defaults to "local", `put` requires `ttlSeconds`, listing
+ * carries `expiresAt` and `revision` and hides expired entries, `resolve`
+ * checks the revision and fails an expired entry with `SecretExpired`, and
+ * `remove` and `sweep` exist. Time is the Effect `Clock` (`TestClock` works).
  */
-import { DateTime, Effect, Layer, Redacted, Ref, Result } from "effect"
+import { Clock, DateTime, Effect, Layer, Redacted, Ref, Result } from "effect"
 import {
   FieldNotFound,
   LinkFailed,
   SecretAlreadyExists,
   SecretChanged,
+  SecretExpired,
   SecretNotFound,
 } from "../domain/errors.ts"
 import { MAX_REFERENCE_LENGTH } from "../domain/limits.ts"
@@ -27,14 +35,18 @@ import {
   type ReferenceSyntax,
   trimAsciiWhitespace,
 } from "../domain/reference.ts"
+import { type ExpiryPolicy, PROVIDER_LABELS, type ProviderId } from "../domain/storage.ts"
 import {
   checkExpectation,
   checkName,
   checkPutContent,
   checkRef,
+  checkTtlSeconds,
+  type ProviderInfo,
   type PutField,
   type PutOptions,
   type ResolveExpectation,
+  revisionMatches,
   SecretProvider,
 } from "./SecretProvider.ts"
 
@@ -49,11 +61,19 @@ export interface SeedSecret {
   /** Fields stored as links: field name to a `mem://<key>` reference. */
   readonly links?: Readonly<Record<string, string>>
   readonly updatedAt?: string
+  /** With `expiry`: when it expires, in epoch ms (default: now plus the default lifetime). */
+  readonly expiresAt?: number
+  /** With `expiry`: its revision (default: a random one). */
+  readonly revision?: string
 }
 
 export interface InMemoryOptions {
   /** Items links may read, by key (`mem://<key>`). Absent: linking is off. */
   readonly linkTargets?: Readonly<Record<string, SeedField>>
+  /** The id it reports (default "local" with `expiry`, else "onepassword"). Never its own id (P4). */
+  readonly id?: ProviderId
+  /** Behave like the local store: every entry expires within this policy. */
+  readonly expiry?: ExpiryPolicy
 }
 
 type StoredField =
@@ -67,7 +87,17 @@ type StoredField =
 interface Stored {
   readonly fields: ReadonlyMap<FieldName, StoredField>
   readonly updatedAt: string
+  /** Epoch ms; only with `expiry`. */
+  readonly expiresAt: number | undefined
+  /** Only with `expiry`. */
+  readonly revision: string | undefined
 }
+
+/** C4: a fresh 128-bit revision, lowercase hex. */
+const newRevision = (): string =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("")
 
 const redact = (name: string, field: string, value: string) =>
   Redacted.make(value, { label: `${name}.${field}` })
@@ -100,6 +130,16 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
   Effect.gen(function* () {
     const targets = config.linkTargets
     const references = targets === undefined ? undefined : memReferenceSyntax
+    const expiry = config.expiry
+    const id: ProviderId = config.id ?? (expiry === undefined ? "onepassword" : "local")
+    const info: ProviderInfo = {
+      id,
+      label: PROVIDER_LABELS[id],
+      location: undefined,
+      expiry,
+      removable: expiry !== undefined,
+    }
+    const startMs = yield* Clock.currentTimeMillis
     const initial = new Map<SecretName, Stored>()
     for (const s of seed) {
       const fields = new Map<FieldName, StoredField>(
@@ -111,9 +151,31 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
       for (const [f, reference] of Object.entries(s.links ?? {})) {
         fields.set(f as FieldName, { kind: "link", reference: reference as LinkReference })
       }
-      initial.set(s.name, { fields, updatedAt: s.updatedAt ?? new Date(0).toISOString() })
+      initial.set(s.name, {
+        fields,
+        updatedAt: s.updatedAt ?? new Date(0).toISOString(),
+        expiresAt:
+          expiry === undefined
+            ? undefined
+            : (s.expiresAt ?? startMs + expiry.defaultSeconds * 1000),
+        revision: expiry === undefined ? undefined : (s.revision ?? newRevision()),
+      })
     }
     const store = yield* Ref.make<ReadonlyMap<SecretName, Stored>>(initial)
+
+    /** T4: whether an entry has expired at `nowMs`. Entries without expiry never do. */
+    const isExpired = (s: Stored, nowMs: number) =>
+      s.expiresAt !== undefined && s.expiresAt <= nowMs
+
+    /** The entries alive now; expired ones are dropped on sight (T4). */
+    const live = Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis
+      return yield* Ref.modify(store, (m) => {
+        if (![...m.values()].some((s) => isExpired(s, nowMs))) return [m, m] as const
+        const next = new Map([...m].filter(([, s]) => !isExpired(s, nowMs)))
+        return [next, next] as const
+      })
+    })
 
     /** A stored link as listing sees it: re-parsed, so a bad one is `invalid` (L3). */
     const linkOf = (reference: string) => {
@@ -124,7 +186,7 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
         : { invalid: true as const }
     }
 
-    const list = Ref.get(store).pipe(
+    const list = live.pipe(
       Effect.map((m) =>
         [...m.entries()]
           .map(
@@ -139,6 +201,10 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
                   )
                   .sort(byName),
                 updatedAt: s.updatedAt,
+                ...(s.expiresAt === undefined
+                  ? {}
+                  : { expiresAt: new Date(s.expiresAt).toISOString() }),
+                ...(s.revision === undefined ? {} : { revision: s.revision }),
               }),
           )
           .sort(byName),
@@ -146,7 +212,7 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
     )
 
     const exists = (name: SecretName) =>
-      checkName(name).pipe(Effect.flatMap((n) => Effect.map(Ref.get(store), (m) => m.has(n))))
+      checkName(name).pipe(Effect.flatMap((n) => Effect.map(live, (m) => m.has(n))))
 
     /** The target a link names, or why it cannot be followed. */
     const targetOf = (secret: SecretName, field: FieldName, reference: string) => {
@@ -177,6 +243,15 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
       const expect = yield* checkExpectation(inputExpect)
       const secret = (yield* Ref.get(store)).get(ref.name)
       if (secret === undefined) return yield* new SecretNotFound({ secret: ref.name })
+      // T4: an expired entry is deleted and reported as expired; nothing is read.
+      if (isExpired(secret, yield* Clock.currentTimeMillis)) {
+        yield* live
+        return yield* new SecretExpired({ secret: ref.name })
+      }
+      // C4: the entry must be the revision the prompt showed.
+      if (!revisionMatches(expect.revision, secret.revision)) {
+        return yield* new SecretChanged({ secret: ref.name })
+      }
       const field = secret.fields.get(ref.field)
       const actual = field?.kind === "link" ? field.reference : null
       // An unreadable or disallowed link fails with its reason (L3, L4).
@@ -201,11 +276,13 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
     ) {
       const name = yield* checkName(input)
       const { fields, links } = yield* checkPutContent(inputFields, options.links ?? [], references)
-      if ((yield* Ref.get(store)).has(name) && options.overwrite !== true) {
+      const ttlSeconds = yield* checkTtlSeconds(expiry, options.ttlSeconds)
+      if ((yield* live).has(name) && options.overwrite !== true) {
         return yield* new SecretAlreadyExists({ secret: name })
       }
       for (const l of links) yield* targetOf(name, l.name, l.reference)
       const now = yield* nowIso
+      const nowMs = yield* Clock.currentTimeMillis
       const stored: Stored = {
         fields: new Map<FieldName, StoredField>([
           ...fields.map((f): [FieldName, StoredField] => [
@@ -222,9 +299,15 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
           ]),
         ]),
         updatedAt: now,
+        // T4: an overwrite sets a new lifetime and a new revision.
+        expiresAt: ttlSeconds === undefined ? undefined : nowMs + ttlSeconds * 1000,
+        revision: expiry === undefined ? undefined : newRevision(),
       }
       const written = yield* Ref.modify(store, (m) => {
-        if (m.has(name) && options.overwrite !== true) return [false, m] as const
+        const existing = m.get(name)
+        if (existing !== undefined && !isExpired(existing, nowMs) && options.overwrite !== true) {
+          return [false, m] as const
+        }
         const next = new Map(m)
         next.set(name, stored)
         return [true, next] as const
@@ -232,7 +315,34 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
       if (!written) return yield* new SecretAlreadyExists({ secret: name })
     })
 
-    return SecretProvider.of({ list, exists, resolve, put, references, childEnvDenylist: [] })
+    const remove =
+      expiry === undefined
+        ? undefined
+        : Effect.fn("InMemory.remove")(function* (input: SecretName) {
+            const name = yield* checkName(input)
+            yield* live // an expired entry is already gone (T4)
+            const removed = yield* Ref.modify(store, (m) => {
+              if (!m.has(name)) return [false, m] as const
+              const next = new Map(m)
+              next.delete(name)
+              return [true, next] as const
+            })
+            if (!removed) return yield* new SecretNotFound({ secret: name })
+          })
+
+    const sweep = expiry === undefined ? undefined : Effect.asVoid(live)
+
+    return SecretProvider.of({
+      info,
+      list,
+      exists,
+      resolve,
+      put,
+      remove,
+      sweep,
+      references,
+      childEnvDenylist: [],
+    })
   })
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso)

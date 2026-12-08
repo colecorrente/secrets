@@ -11,6 +11,12 @@
  * named by the provider's own reference syntax (`references`). Listing
  * reports links from metadata; `resolve` follows one for exactly one hop and
  * only when it is what the approval prompt showed (C4).
+ *
+ * Storage (T4, C4): `info` says which provider this is and whether its
+ * entries expire. A provider with an expiry policy requires `ttlSeconds` on
+ * every `put`, lists `expiresAt` and `revision`, hides expired entries, and
+ * checks the revision the prompt showed at `resolve`. Every other provider
+ * refuses `ttlSeconds` and has no revisions.
  */
 import { Context, Effect, Redacted, Result } from "effect"
 import type { EnvNamePattern } from "../domain/env.ts"
@@ -28,6 +34,25 @@ import {
   type LinkReference,
   type ReferenceSyntax,
 } from "../domain/reference.ts"
+import {
+  type ExpiryPolicy,
+  isWithinExpiry,
+  type ProviderId,
+  REVISION_PATTERN,
+} from "../domain/storage.ts"
+
+/** What a provider is, for the registry, prompts and the form. No call is made to learn it. */
+export interface ProviderInfo {
+  readonly id: ProviderId
+  /** C3: `PROVIDER_LABELS[id]`. */
+  readonly label: string
+  /** Where it keeps secrets, as prompts name it: 1Password's vault; `undefined` for the local store. */
+  readonly location: string | undefined
+  /** T4: present iff every entry expires; then `put` requires `ttlSeconds` within it. */
+  readonly expiry: ExpiryPolicy | undefined
+  /** Whether `remove` exists. */
+  readonly removable: boolean
+}
 
 /** One field handed to `put`. */
 export interface PutField {
@@ -48,15 +73,28 @@ export interface PutOptions {
   readonly overwrite: boolean
   /** L1: fields stored as links. Only after the user's link approval. */
   readonly links?: ReadonlyArray<PutLink>
+  /**
+   * T4, I11: the entry's life in whole seconds, chosen by the user. Required,
+   * within `info.expiry`, iff `info.expiry` is set; otherwise it must be
+   * absent. Anything else is `InvalidInput` (`storage`) before any backend call.
+   */
+  readonly ttlSeconds?: number | undefined
 }
 
 /**
  * C4: what the approval prompt showed for the field being resolved: the
- * reference it links to, or `null` for a field that is not a link. Any
- * difference fails with `SecretChanged` before a value is read.
+ * reference it links to, or `null` for a field that is not a link, and the
+ * entry's revision. Any difference fails with `SecretChanged` before a value
+ * is read.
  */
 export interface ResolveExpectation {
   readonly link: LinkReference | null
+  /**
+   * C4: the revision the prompt showed. A provider that reports revisions
+   * (one with `info.expiry`) requires it to equal the current one; any other
+   * provider requires it to be absent or `null`. Otherwise `SecretChanged`.
+   */
+  readonly revision?: string | null | undefined
 }
 
 /** What `resolve` returns. */
@@ -67,13 +105,18 @@ export interface ResolvedField {
 }
 
 export interface SecretProviderService {
+  /** Which provider this is and what it supports. Constant; no backend call. */
+  readonly info: ProviderInfo
+
   /**
    * Metadata only: names, fields (name + sensitivity, when known), timestamps.
    * Sorted by name. S8: makes no provider call that returns a value.
+   * T4: with `info.expiry`, every entry carries `expiresAt` and `revision`
+   * (an `unusable` one carries neither), and expired entries are not listed.
    */
   readonly list: Effect.Effect<ReadonlyArray<SecretMetadata>, ProviderError>
 
-  /** Whether a secret exists. S8: metadata-only. */
+  /** Whether a secret exists. S8: metadata-only. T4: an expired secret does not exist. */
   readonly exists: (name: SecretName) => Effect.Effect<boolean, ProviderError>
 
   /**
@@ -87,7 +130,8 @@ export interface SecretProviderService {
    * what the prompt showed (C4).
    *
    * Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`,
-   * `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`.
+   * `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`,
+   * and for a provider with expiry `SecretExpired` and `SecretUnusable`.
    */
   readonly resolve: (
     ref: SecretRef,
@@ -102,8 +146,12 @@ export interface SecretProviderService {
    * `options.links` stores links (L1); each target is checked with
    * metadata-only calls before anything is written (S8).
    *
+   * `options.ttlSeconds` (T4): see `PutOptions`. An overwrite sets a new
+   * expiry and a new revision.
+   *
    * Errors: `InvalidInput` (bad name, no fields, duplicate field names, an
-   * empty value, a reference that does not parse or is not allowed),
+   * empty value, a reference that does not parse or is not allowed, a
+   * missing, present or out-of-range `ttlSeconds`),
    * `SecretAlreadyExists`, `SecretAmbiguous`, `ProviderUnavailable`,
    * `LinkFailed`. Does not enforce S5's minimum length: that is intake's and
    * `run`'s job.
@@ -113,6 +161,20 @@ export interface SecretProviderService {
     fields: ReadonlyArray<PutField>,
     options: PutOptions,
   ) => Effect.Effect<void, ProviderError>
+
+  /**
+   * Delete a secret (`secrets remove`), or `undefined` when this provider
+   * does not delete (1Password: deleting stays in 1Password). Present iff
+   * `info.removable`. Errors: `InvalidInput`, `SecretNotFound`,
+   * `ProviderUnavailable`.
+   */
+  readonly remove: ((name: SecretName) => Effect.Effect<void, ProviderError>) | undefined
+
+  /**
+   * T4: delete expired entries (and, for the local store, temporary files a
+   * crash left), or `undefined` when nothing expires. Never reads a value.
+   */
+  readonly sweep: Effect.Effect<void, ProviderError> | undefined
 
   /**
    * Environment variables that belong to the provider itself (names or
@@ -151,16 +213,56 @@ export const checkRef = (ref: unknown): Effect.Effect<SecretRef, InvalidInput> =
     return new SecretRef({ name, field })
   })
 
-/** C4: re-validate what the prompt showed (a brand can be forged with a cast). */
+/**
+ * C4: re-validate what the prompt showed (a brand can be forged with a cast):
+ * the link state, and a revision that is absent, `null` or 32 lowercase hex.
+ * The result always has `revision`, `null` when absent.
+ */
 export const checkExpectation = (
   expect: unknown,
-): Effect.Effect<ResolveExpectation, InvalidInput> => {
+): Effect.Effect<
+  { readonly link: LinkReference | null; readonly revision: string | null },
+  InvalidInput
+> => {
   if (typeof expect === "object" && expect !== null) {
-    const link = (expect as { readonly link?: unknown }).link
-    if (link === null) return Effect.succeed({ link: null })
-    if (isLinkReferenceText(link)) return Effect.succeed({ link })
+    const e = expect as { readonly link?: unknown; readonly revision?: unknown }
+    const revision = e.revision ?? null
+    const revisionOk =
+      revision === null || (typeof revision === "string" && REVISION_PATTERN.test(revision))
+    if (revisionOk && e.link === null) return Effect.succeed({ link: null, revision })
+    if (revisionOk && isLinkReferenceText(e.link)) return Effect.succeed({ link: e.link, revision })
   }
   return Effect.fail(new InvalidInput({ kind: "reference", reason: "not a valid expectation" }))
+}
+
+/**
+ * C4: whether the revision the prompt showed (from `checkExpectation`) is the
+ * entry's current one. `current` is `undefined` for a provider without
+ * revisions, which then requires that none was shown.
+ */
+export const revisionMatches = (expected: string | null, current: string | undefined): boolean =>
+  current === undefined ? expected === null : expected === current
+
+/**
+ * T4, I11: `ttlSeconds` against the provider's expiry policy: required and a
+ * whole number of seconds within it when the provider expires entries,
+ * absent otherwise. Errors never quote the input.
+ */
+export const checkTtlSeconds = (
+  expiry: ExpiryPolicy | undefined,
+  ttlSeconds: unknown,
+): Effect.Effect<number | undefined, InvalidInput> => {
+  if (expiry === undefined) {
+    return ttlSeconds === undefined
+      ? Effect.succeed(undefined)
+      : Effect.fail(new InvalidInput({ kind: "storage", reason: "this store does not expire" }))
+  }
+  if (ttlSeconds === undefined) {
+    return Effect.fail(new InvalidInput({ kind: "storage", reason: "a lifetime is required" }))
+  }
+  return isWithinExpiry(expiry, ttlSeconds)
+    ? Effect.succeed(ttlSeconds)
+    : Effect.fail(new InvalidInput({ kind: "storage", reason: "the lifetime is out of range" }))
 }
 
 const badFields = (reason: string) => new InvalidInput({ kind: "fields", reason })

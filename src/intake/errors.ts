@@ -53,6 +53,13 @@ export class InvalidIntakeRequest extends Schema.TaggedError<InvalidIntakeReques
       "reason-too-long",
       "reason-not-text",
       "ttl-out-of-range",
+      /**
+       * I6, I11: the stores cannot be offered: the sink lists none or an
+       * unusable one, a pinned store is not enabled, a store is pinned
+       * without an overwrite, or an overwrite does not say which of two
+       * stores holds the secret.
+       */
+      "storage",
     ]),
   },
 ) {

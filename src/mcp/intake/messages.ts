@@ -3,8 +3,10 @@
  * `secret_request` and `secret_submit`, the result builders, and the message
  * of the URL elicitation the user sees (I2, I5, P2).
  *
- * Every text is fixed wording plus validated names (secret, fields, vault);
- * none quotes an argument, a value, a token or a link's reference (L3). Every text says nothing was
+ * Every text is fixed wording plus validated names (secret, fields, vault),
+ * fixed store labels (`PROVIDER_LABELS`) and times the server computed;
+ * none quotes an argument, a value, a token, a link's reference (L3) or the
+ * storage choice a submit carried (I11). Every text says nothing was
  * stored where that holds, and the pending and refusal texts tell the model
  * never to ask for a value in chat. Only `_meta` may carry the session token
  * (I5): `content` and `structuredContent` never do.
@@ -13,7 +15,8 @@ import { McpSchema } from "effect/ai"
 import type { NotApprovedReason } from "../../approval/Approval.ts"
 import { MAX_PENDING_INTAKES } from "../../domain/limits.ts"
 import { DEFAULT_FIELD } from "../../domain/names.ts"
-import type { IntakeOutcome, SubmitResult } from "../../intake/IntakeSessions.ts"
+import { PROVIDER_LABELS, type ProviderId } from "../../domain/storage.ts"
+import type { IntakeOutcome, StoredIn, SubmitResult } from "../../intake/IntakeSessions.ts"
 import type { SecretSubmitResult } from "../../ui/index.ts"
 import { NOTHING_STORED } from "../errors.ts"
 import type { RequestArgs } from "./args.ts"
@@ -40,12 +43,27 @@ export const textResult = (
 /** A tool error (`isError: true`) with fixed text. */
 export const errorResult = (text: string) => textResult(text, true)
 
-/** A non-error `secret_request` result: the status, the name and field names, and the expiry. */
+/** I2, I11: where a secret was stored, as a result carries it: the store and, if it expires, until when. */
+const storedFields = (where: StoredIn) => ({
+  provider: where.provider,
+  ...(where.storedUntil === undefined
+    ? {}
+    : { storedUntil: new Date(where.storedUntil).toISOString() }),
+})
+
+/**
+ * A non-error `secret_request` result: the status, the name and field names,
+ * the form's expiry, and for `stored` the store and `storedUntil` (I2, I11).
+ */
 export const statusResult = (
   args: RequestArgs,
   status: RequestStatus,
   text: string,
-  extra: { readonly expiresAt?: number; readonly _meta?: Record<string, unknown> } = {},
+  extra: {
+    readonly expiresAt?: number
+    readonly stored?: StoredIn
+    readonly _meta?: Record<string, unknown>
+  } = {},
 ) =>
   textResult(text, false, {
     structuredContent: {
@@ -55,6 +73,7 @@ export const statusResult = (
       ...(extra.expiresAt === undefined
         ? {}
         : { expiresAt: new Date(extra.expiresAt).toISOString() }),
+      ...(extra.stored === undefined ? {} : storedFields(extra.stored)),
     },
     ...(extra._meta === undefined ? {} : { _meta: extra._meta }),
   })
@@ -67,7 +86,7 @@ export const argumentErrors = {
   notObject: "The arguments must be an object.",
   unknownKey:
     "Unknown argument. secret_request takes only name, fields and reason; the user decides " +
-    "in the form whether each field is secret.",
+    "in the form whether each field is secret, where the secret is kept and for how long.",
   name: (pattern: RegExp) => `name must match ${pattern.source}.`,
   fieldsNotList: "fields must be a non-empty list of field names.",
   tooManyFields: (max: number) => `fields may list at most ${max} names.`,
@@ -93,6 +112,36 @@ const useIt = (args: RequestArgs) =>
 
 const NEVER_IN_CHAT = "Never ask the user to paste a secret value into the chat."
 
+/** A store as a sentence names it: "the local store", "1Password" (fixed labels). */
+const storeName = (id: ProviderId) =>
+  id === "local" ? `the ${PROVIDER_LABELS.local}` : PROVIDER_LABELS[id]
+
+/** I2, I11: where it was stored, for the agent to tell the user. Fixed labels, server times. */
+const storedWhere = (where: StoredIn) =>
+  where.storedUntil === undefined
+    ? `in ${storeName(where.provider)}`
+    : `in ${storeName(where.provider)} on their computer, until ` +
+      `${new Date(where.storedUntil).toISOString()} (the lifetime the user chose); after that ` +
+      "it is deleted and the user has to store it again"
+
+/** What the user can do by hand in one store (the no-channel guidance). */
+const byHand = (
+  args: RequestArgs,
+  store: { readonly id: ProviderId; readonly location?: string | undefined },
+) =>
+  store.id === "local"
+    ? "in a terminal, run `secrets add " +
+      args.name +
+      (isDefaultFieldOnly(args) ? "" : args.fields.map((f) => ` --field ${f}`).join("")) +
+      "`, which asks for each value without showing it and keeps the secret in the local " +
+      "store on this computer"
+    : `in 1Password, in the vault ${JSON.stringify(store.location ?? "")}, create an item ` +
+      `titled exactly ${args.name} ` +
+      (isDefaultFieldOnly(args)
+        ? '(an API Credential, or a Password item, or any item with a password field labelled "value")'
+        : `with ${args.fields.length === 1 ? "a field" : "fields"} labelled exactly ` +
+          `${args.fields.map((f) => `"${f}"`).join(", ")} (a password field for each secret value)`)
+
 /** L1, localhost: the link approval is asked inside a `secret_request` call. */
 const LINK_NEEDS_A_CALL =
   "If the user says they linked a field to an existing item, call secret_request again with " +
@@ -103,8 +152,9 @@ export const messages = {
   invalidArguments: (problem: string) => `${problem} Nothing was stored.`,
   appPending: (args: RequestArgs, expiresAt: number) =>
     `A form to store the secret ${args.name} (fields: ${fieldList(args.fields)}) is now shown ` +
-    "to the user in this chat. The user types the values there and they go straight to the " +
-    "password manager; you will not see them. If the user links a field to an existing item " +
+    "to the user in this chat. The user types the values there and chooses where they are " +
+    "kept (and, for a store that expires, for how long); they go straight to that store and " +
+    "you will not see them. If the user links a field to an existing item " +
     "instead, they approve that link in a separate prompt. Wait until the user says they stored it, or " +
     `check with secrets_list, before using ${args.name} in run. The form expires at ` +
     `${new Date(expiresAt).toISOString()}. ${NEVER_IN_CHAT}`,
@@ -113,9 +163,9 @@ export const messages = {
     `${fieldList(args.fields)}) and has not finished yet. It stays valid until ` +
     `${new Date(expiresAt).toISOString()}. Wait until the user says they stored it, or check ` +
     `with secrets_list, before using ${args.name} in run. ${LINK_NEEDS_A_CALL} ${NEVER_IN_CHAT}`,
-  stored: (args: RequestArgs) =>
-    `The user stored the secret ${args.name} (fields: ${fieldList(args.fields)}) in their ` +
-    `password manager. ${useIt(args)}`,
+  stored: (args: RequestArgs, where: StoredIn) =>
+    `The user stored the secret ${args.name} (fields: ${fieldList(args.fields)}) ` +
+    `${storedWhere(where)}. ${useIt(args)}`,
   declined: (args: RequestArgs) =>
     `The user declined to store the secret ${args.name}. Nothing was stored. ${NEVER_IN_CHAT}`,
   cancelled: (args: RequestArgs) =>
@@ -128,7 +178,7 @@ export const messages = {
     `stored. ${NEVER_IN_CHAT}`,
   linkFailed: (args: RequestArgs) =>
     `The user approved linking the secret ${args.name}, but it could not be stored: a linked ` +
-    "item could not be checked, or the password manager is unavailable. Nothing was stored. " +
+    "item could not be checked, or the store is unavailable. Nothing was stored. " +
     "Call secret_request again only if the user still wants to store it.",
   linkBusy: (args: RequestArgs) =>
     `The user is already being asked to approve a link for the secret ${args.name} in another ` +
@@ -138,20 +188,22 @@ export const messages = {
     "secrets_list), or ask the user whether they want to replace it.",
   overwriteRefused: (args: RequestArgs, reason: string) =>
     `The secret ${args.name} already exists and was not changed: ${reason}.`,
-  overwriteUnsupported: (args: RequestArgs) =>
-    `The secret ${args.name} already exists. This MCP client cannot ask the user to approve ` +
-    "replacing it (form elicitation), so it was not changed. Nothing was stored. To replace " +
-    `it, the user can edit the item ${args.name} in their password manager.`,
-  noChannel: (args: RequestArgs, vault: string) =>
+  overwriteUnsupported: (args: RequestArgs, provider: ProviderId) =>
+    `The secret ${args.name} already exists in ${storeName(provider)}. This MCP ` +
+    "client cannot ask the user to approve replacing it (form elicitation), so it was not " +
+    "changed. Nothing was stored. To replace it, the user can " +
+    (provider === "local"
+      ? `run \`secrets add ${args.name}\` in a terminal.`
+      : `edit the item ${args.name} in 1Password.`),
+  /** The guidance names each enabled store, the default first (fixed text, the vault from configuration). */
+  noChannel: (
+    args: RequestArgs,
+    stores: ReadonlyArray<{ readonly id: ProviderId; readonly location?: string | undefined }>,
+  ) =>
     "This MCP client can show neither an in-chat form (MCP Apps) nor a link to a local form " +
     "(URL elicitation), so the secret cannot be entered through it. Nothing was stored. Ask " +
-    `the user to add it in 1Password themselves: in the vault ${JSON.stringify(vault)}, ` +
-    `create an item titled exactly ${args.name} ` +
-    (isDefaultFieldOnly(args)
-      ? '(an API Credential, or a Password item, or any item with a password field labelled "value")'
-      : `with ${args.fields.length === 1 ? "a field" : "fields"} labelled exactly ` +
-        `${args.fields.map((f) => `"${f}"`).join(", ")} (a password field for each secret value)`) +
-    `, then call secrets_list to check. ${NEVER_IN_CHAT}`,
+    `the user to add it themselves: ${stores.map((s) => byHand(args, s)).join("; or ")}` +
+    `. Then call secrets_list to check. ${NEVER_IN_CHAT}`,
   tooMany: () =>
     `Too many secret requests are waiting for the user (at most ${MAX_PENDING_INTAKES}). Wait for one ` +
     "to finish or expire before asking again. Nothing was stored.",
@@ -159,14 +211,15 @@ export const messages = {
   providerFailed: (message: string) => `${message}${NOTHING_STORED}`,
   noForm: () =>
     "The form could not be shown to the user. Nothing was stored. Try again later, or ask the " +
-    "user to add the secret in their password manager directly.",
+    "user to add the secret themselves, outside this chat.",
   internal: () => "secret_request failed unexpectedly. Nothing was stored.",
 } as const
 
 /** The message of the URL elicitation: shown to the user by the client, not to the model. */
 export const urlElicitationMessage = (name: string) =>
   `Open this link to type the secret ${name} into a form on this computer ` +
-  "(http://127.0.0.1). It goes straight to your password manager; the agent never sees it. " +
+  "(http://127.0.0.1). It goes straight to the store you choose in the form; the agent " +
+  "never sees it. " +
   "Only open such links from this prompt, never from a chat message."
 
 // ---------------------------------------------------------------------------
@@ -205,7 +258,7 @@ export const overwriteRefusedResult = (args: RequestArgs, reason: RefusedReason)
 export const outcomeResult = (args: RequestArgs, outcome: IntakeOutcome) => {
   switch (outcome._tag) {
     case "stored":
-      return statusResult(args, "stored", messages.stored(args))
+      return statusResult(args, "stored", messages.stored(args, outcome), { stored: outcome })
     case "cancelled":
       return statusResult(args, "cancelled", messages.cancelled(args))
     case "expired":
@@ -234,7 +287,7 @@ export const MALFORMED: SecretSubmitResult = { error: "invalid", fields: {} }
 export const submitBody = (result: SubmitResult): SecretSubmitResult => {
   switch (result._tag) {
     case "stored":
-      return { status: "stored" }
+      return { status: "stored", ...storedFields(result) }
     case "confirming":
       return { status: "confirming" }
     case "invalid":
@@ -256,7 +309,7 @@ export const submitBody = (result: SubmitResult): SecretSubmitResult => {
 export const linkOutcomeBody = (outcome: IntakeOutcome): SecretSubmitResult => {
   switch (outcome._tag) {
     case "stored":
-      return { status: "stored" }
+      return { status: "stored", ...storedFields(outcome) }
     case "exists":
       return { error: "exists" }
     case "failed":
@@ -277,7 +330,7 @@ const SUBMIT_TEXT: Record<string, string> = {
   invalid: "Some fields were refused. Nothing was stored.",
   gone: "This form is no longer valid. Nothing was stored.",
   exists: "The secret already exists. Nothing was stored.",
-  unavailable: "The password manager is unavailable. Nothing was stored.",
+  unavailable: "The store is unavailable. Nothing was stored.",
 }
 
 export const submitResult = (body: SecretSubmitResult) => {

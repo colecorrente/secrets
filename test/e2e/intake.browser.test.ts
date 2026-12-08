@@ -9,9 +9,18 @@
  * the page's own (I9); CSP violations and console output fail the test.
  */
 import { randomBytes } from "node:crypto"
+import { existsSync, readdirSync } from "node:fs"
+import { join } from "node:path"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
 import { serverMode, startServer, waitFor } from "../support/e2e/harness.ts"
+import {
+  entryPath,
+  holdersOf,
+  listSecrets,
+  storeThroughApp,
+  storeThroughLocalPage,
+} from "../support/e2e/local-store.ts"
 import { APPROVE, itemOf, linkTag, NODE, ok } from "../support/e2e/run-helpers.ts"
 import { scanForLeaks } from "../support/leak-scanner.ts"
 import { closeBrowser, frameSurfaces, openPage } from "../support/ui/browser.ts"
@@ -173,4 +182,94 @@ describe(`secret intake in a real browser (${serverMode()})`, { timeout: 60_000 
       expect(server.transcript.bytes("stderr").includes(item)).toBe(false)
     })
   }
+
+  // -------------------------------------------------------------------------
+  // I11: where and for how long, chosen in the real form
+  // -------------------------------------------------------------------------
+
+  const BOTH = ["local", "onepassword"] as const
+
+  it("I11 I9 I10: both stores, URL mode: the real page preselects the local store and 24 hours; the user picks 1Password, which hides the lifetime; the item is in the vault and the local store is untouched", async () => {
+    let url = ""
+    const server = await startServer({
+      providers: [...BOTH],
+      elicitation: {
+        modes: ["form", "url"],
+        answers: [
+          (params) => {
+            url = (params as { url: string }).url
+            return { action: "accept" }
+          },
+        ],
+      },
+    })
+    const value = makeCanary("pickedop")
+    const pending = server.callTool("secret_request", { name: "PICKED_OP", reason: "t" })
+    expect(await waitFor(() => url !== "", 10_000)).toBe(true)
+    const run = await storeThroughLocalPage(url, value, { store: "1Password" }, async (page) => {
+      expect(
+        await page.getByRole("radio", { name: "Local store, on this computer" }).isChecked(),
+      ).toBe(true)
+      expect(await page.getByRole("radio", { name: "24 hours", exact: true }).isChecked()).toBe(
+        true,
+      )
+      await page.getByRole("radio", { name: "1Password", exact: true }).check()
+      expect(await page.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
+      expect(await page.locator(".store-note").textContent()).toBe(
+        "Kept in 1Password, in the vault \u201CAgents\u201D, until you delete it.",
+      )
+    })
+    expect(run.outcome).toContain("is now in 1Password")
+    expect(scanForLeaks(run.seen)).toEqual([])
+    const result = ok(await pending)
+    expect(result.structuredContent).toMatchObject({ status: "stored", provider: "onepassword" })
+    expect((result.structuredContent as { storedUntil?: unknown }).storedUntil).toBeUndefined()
+    expect(itemOf(server, "PICKED_OP")).toBeDefined()
+    // The value is only in the fake op's files (its vault, and the stdin it logged).
+    const fakeOpDir = join(server.fakeOp.binDir, "..")
+    const holders = holdersOf(value, [server.dir])
+    expect(holders.length).toBeGreaterThan(0)
+    expect(holders.filter((f) => !f.startsWith(`${fakeOpDir}/`))).toEqual([])
+    expect(existsSync(server.storeDir) ? readdirSync(server.storeDir) : []).toEqual([])
+    expect((await listSecrets(server)).map((s) => [s.name, s.provider])).toEqual([
+      ["PICKED_OP", "onepassword"],
+    ])
+  })
+
+  it("I11 I9 I2: both stores, MCP App in a real host forwarding to the real server: the user keeps the local store and picks 1 hour; the entry expires in an hour, nothing reaches 1Password, and the value is only in the entry file", async () => {
+    const server = await startServer({ apps: true, providers: [...BOTH] })
+    const value = makeCanary("pickedlocal")
+    const args = { name: "PICKED_LOCAL", reason: "t" }
+    const requested = ok(await server.callTool("secret_request", args))
+    const run = await storeThroughApp(
+      server,
+      args,
+      requested,
+      value,
+      { lifetime: "1 hour" },
+      async (frame) => {
+        expect(
+          await frame.getByRole("radio", { name: "Local store, on this computer" }).isChecked(),
+        ).toBe(true)
+        expect(await frame.getByRole("radio", { name: "1Password", exact: true }).isChecked()).toBe(
+          false,
+        )
+        expect(await frame.locator(".store-note").textContent()).toContain(
+          "For a credential that would do real harm if leaked, choose 1Password.",
+        )
+      },
+    )
+    expect(run.outcome).toContain("is now in the local store on this computer, until")
+    expect(scanForLeaks(run.seen)).toEqual([])
+    const stored = run.calls.at(-1)?.structuredContent as {
+      provider?: string
+      storedUntil?: string
+    }
+    expect(stored.provider).toBe("local")
+    const left = Date.parse(stored.storedUntil ?? "") - Date.now()
+    expect(left).toBeGreaterThan(3500 * 1000)
+    expect(left).toBeLessThanOrEqual(3600 * 1000)
+    expect(server.opLog().filter((r) => r.argv[1] === "create" || r.argv[1] === "edit")).toEqual([])
+    expect(holdersOf(value, [server.dir])).toEqual([entryPath(server.storeDir, "PICKED_LOCAL")])
+  })
 })

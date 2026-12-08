@@ -11,16 +11,35 @@
  * check here is only a prefix match and a light reference check; the server
  * parses references strictly (L3). Values are unwrapped here only to be
  * compared, never to be shown or kept.
+ *
+ * I9: a paste whose text has a line break anywhere but at its end is
+ * refused (`hasInnerLineBreak`; the browser would drop the line breaks
+ * without a word). The field keeps its value and shows `multiline` until it
+ * is edited again; until then the form does not submit.
  */
 import { Redacted } from "effect"
 import { MAX_REFERENCE_LENGTH, MIN_SENSITIVE_LENGTH } from "../../domain/limits.ts"
 import { codePointLength, hasUnsafeText } from "../../domain/unicode.ts"
 import type { FieldProblem, LinkOffer } from "../session.ts"
 import { EMPTY_VALUE, type IntakeFormModel, isSecret } from "./model.ts"
-import { LINK_TEXT } from "./text.ts"
+import { LINK_TEXT, MORE_THAN_ONE_LINE_TEXT } from "./text.ts"
 
-/** A problem only the form finds: a field whose link choice is still open (L2). */
-export type ClientProblem = FieldProblem | "undecided"
+/**
+ * A problem only the form finds: a field whose link choice is still open
+ * (L2), or one whose last paste was refused for having more than one line.
+ */
+export type ClientProblem = FieldProblem | "undecided" | "multiline"
+
+const TRAILING_LINE_BREAKS = /[\r\n]+$/
+const LINE_BREAK = /[\r\n]/
+
+/**
+ * I9: whether pasted text has a line break (CR or LF) before its end, once
+ * trailing line breaks (a copied line's own) are set aside. Looks at the
+ * text only to answer; keeps nothing.
+ */
+export const hasInnerLineBreak = (text: string): boolean =>
+  LINE_BREAK.test(text.replace(TRAILING_LINE_BREAKS, ""))
 
 /** The client-side check for one stored value: `undefined` when it passes. */
 export const checkField = (
@@ -99,6 +118,7 @@ export const checkEntry = (
   model: IntakeFormModel,
   field: string,
 ): ClientProblem | undefined => {
+  if (model.multiline.includes(field)) return "multiline"
   const value = model.values[field] ?? EMPTY_VALUE
   const mode = fieldMode(link, model, field)
   switch (mode) {
@@ -132,6 +152,8 @@ export const problemText = (problem: ClientProblem): string => {
       return LINK_TEXT.linkNotAllowed
     case "undecided":
       return LINK_TEXT.undecided
+    case "multiline":
+      return MORE_THAN_ONE_LINE_TEXT
   }
 }
 
@@ -144,6 +166,8 @@ export const shownProblem = (
   model: IntakeFormModel,
   field: string,
 ): ClientProblem | undefined => {
+  // Shown at once: the user just pasted, and nothing visible changed.
+  if (model.multiline.includes(field)) return "multiline"
   const rejected = model.rejected[field]
   if (rejected !== undefined) return rejected
   if (!model.attempted && !model.touched.includes(field)) return undefined

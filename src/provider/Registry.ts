@@ -1,0 +1,262 @@
+/**
+ * The secret registry: the one service the server uses to reach secrets,
+ * over every enabled provider (`SecretProviderService`).
+ *
+ * - Every listed secret says which provider holds it (`provider`).
+ * - P5: a name held by two providers, compared ignoring ASCII case, is listed
+ *   in both with `ambiguous: true`, and `find` reports it as ambiguous.
+ * - C4: `resolve` goes to the provider frozen into the approved request and
+ *   never consults another one.
+ * - `put` refuses a name another provider holds (any case) and never moves a
+ *   secret.
+ *
+ * The rules that span providers live here and nowhere else; with one
+ * provider they cannot apply, so the registry then behaves exactly like that
+ * provider (`layerFromProvider`).
+ */
+import { Context, Effect, Layer } from "effect"
+import type { EnvNamePattern } from "../domain/env.ts"
+import { InvalidInput, type ProviderError, SecretAlreadyExists } from "../domain/errors.ts"
+import { byName, type SecretMetadata } from "../domain/metadata.ts"
+import type { SecretName, SecretRef } from "../domain/names.ts"
+import type { ReferenceSyntax } from "../domain/reference.ts"
+import { isProviderId, type ProviderId } from "../domain/storage.ts"
+import {
+  checkName,
+  type ProviderInfo,
+  type PutField,
+  type PutOptions,
+  type ResolvedField,
+  type ResolveExpectation,
+  SecretProvider,
+  type SecretProviderService,
+} from "./SecretProvider.ts"
+
+/** A listed secret and the provider that holds it. */
+export interface ListedSecret extends SecretMetadata {
+  readonly provider: ProviderId
+  /** P5: another provider holds the same name, ignoring ASCII case. Every run binding it is refused. */
+  readonly ambiguous: boolean
+}
+
+/** What `find` learned about a name across every provider (metadata only, S8). */
+export type Found =
+  | { readonly _tag: "none" }
+  | { readonly _tag: "one"; readonly secret: ListedSecret }
+  | { readonly _tag: "ambiguous"; readonly providers: ReadonlyArray<ProviderId> }
+
+export interface SecretRegistryService {
+  /** The enabled providers, in `SECRETS_PROVIDERS` order. */
+  readonly providers: ReadonlyArray<ProviderInfo>
+  /** Where the form preselects a new secret (`SECRETS_DEFAULT_PROVIDER`). */
+  readonly defaultProvider: ProviderId
+  /** L3: the reference syntax of one provider, or `undefined` (linking off, or not enabled). */
+  readonly referencesFor: (id: ProviderId) => ReferenceSyntax | undefined
+  /** S8: every provider's listing, sorted by name; P5 ambiguity marked ignoring ASCII case. */
+  readonly list: Effect.Effect<ReadonlyArray<ListedSecret>, ProviderError>
+  /** S8: metadata only, every provider. */
+  readonly find: (name: SecretName) => Effect.Effect<Found, ProviderError>
+  /** C2, C4: reads from `expect.provider` only, and only after approval. */
+  readonly resolve: (
+    ref: SecretRef,
+    expect: ResolveExpectation & { readonly provider: ProviderId },
+  ) => Effect.Effect<ResolvedField, ProviderError>
+  /** I6, P5: `SecretAlreadyExists` if another provider has the name (any case). */
+  readonly put: (
+    provider: ProviderId,
+    name: SecretName,
+    fields: ReadonlyArray<PutField>,
+    options: PutOptions,
+  ) => Effect.Effect<void, ProviderError>
+  /** Only on a provider whose `info.removable`; otherwise `InvalidInput` (`storage`). */
+  readonly remove: (provider: ProviderId, name: SecretName) => Effect.Effect<void, ProviderError>
+  /** T4: each provider's sweep; a failure is logged with fixed text and never fails the caller. */
+  readonly sweep: Effect.Effect<void>
+  /** X3: every provider's list plus the reserved names given to `make` (always `OP_*` when built by cli). */
+  readonly childEnvDenylist: ReadonlyArray<EnvNamePattern>
+}
+
+export class SecretRegistry extends Context.Service<SecretRegistry, SecretRegistryService>()(
+  "secrets/provider/SecretRegistry",
+) {}
+
+export interface RegistryOptions {
+  readonly defaultProvider: ProviderId
+  /** X3: names stripped from every child whatever is enabled (cli passes `OP_RESERVED_ENV`). */
+  readonly reservedEnv: ReadonlyArray<EnvNamePattern>
+}
+
+const badStorage = (reason: string) => new InvalidInput({ kind: "storage", reason })
+
+const notEnabled = () => badStorage("that store is not enabled")
+
+/** The union of denylists, first occurrence kept, in order. */
+const unionOf = (lists: ReadonlyArray<ReadonlyArray<EnvNamePattern>>) => [...new Set(lists.flat())]
+
+/**
+ * P5: the key names are compared by across providers. ASCII only, like X4's
+ * environment-name rule: `toLowerCase` would also fold non-ASCII letters
+ * (U+212A KELVIN SIGN to "k"), and names are ASCII anyway.
+ */
+const foldAscii = (name: string): string =>
+  name.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32))
+
+/** Listings in provider order, then by name; ties keep provider order. */
+const byNameThenOrder = (order: ReadonlyArray<ProviderId>) => (a: ListedSecret, b: ListedSecret) =>
+  byName(a, b) || order.indexOf(a.provider) - order.indexOf(b.provider)
+
+/**
+ * The registry over the enabled providers (already checked by `make`).
+ *
+ * - `list` asks every provider; one that cannot be listed fails the whole
+ *   listing (fail closed: without it, nothing can say a name is not held
+ *   twice). A name another provider also holds, ignoring ASCII case, is
+ *   returned from both, each marked `ambiguous` (P5): never hidden, never
+ *   merged. Two entries of one provider are that provider's business
+ *   (1Password refuses duplicates at `resolve`).
+ * - `find` is `list` narrowed to one name: `ambiguous` when two providers
+ *   hold it ignoring case, otherwise the exact name or `none`.
+ * - `resolve`, `put` and `remove` go to the named provider only (C4); one that
+ *   is not enabled is `InvalidInput` (`storage`), and no provider is called.
+ * - `put` first lists every other provider and refuses (`SecretAlreadyExists`)
+ *   a name one of them holds, ignoring case, whatever `overwrite` says: a
+ *   secret is never moved or shadowed. If another provider cannot be listed,
+ *   its error is returned and nothing is written (fail closed). Each call
+ *   takes the lock on its own, so another server can create the clash between
+ *   the check and the write; the listing then marks it ambiguous, which
+ *   refuses every run (documented in docs/security.md, P5).
+ */
+const build = (
+  providers: ReadonlyArray<SecretProviderService>,
+  options: RegistryOptions,
+): SecretRegistryService => {
+  const order = providers.map((p) => p.info.id)
+  const byId = new Map(providers.map((p) => [p.info.id, p] as const))
+  const route = <A>(
+    id: ProviderId,
+    use: (p: SecretProviderService) => Effect.Effect<A, ProviderError>,
+  ): Effect.Effect<A, ProviderError> => {
+    const p = byId.get(id)
+    return p === undefined ? Effect.fail(notEnabled()) : use(p)
+  }
+
+  const listOf = (p: SecretProviderService) =>
+    Effect.map(p.list, (all) =>
+      all.map((m): ListedSecret => ({ ...m, provider: p.info.id, ambiguous: false })),
+    )
+
+  const list: Effect.Effect<ReadonlyArray<ListedSecret>, ProviderError> = Effect.map(
+    Effect.forEach(providers, listOf),
+    (perProvider) => {
+      const holders = new Map<string, Set<ProviderId>>()
+      for (const entry of perProvider.flat()) {
+        const key = foldAscii(entry.name)
+        const set = holders.get(key) ?? new Set<ProviderId>()
+        set.add(entry.provider)
+        holders.set(key, set)
+      }
+      return perProvider
+        .flat()
+        .map((entry) =>
+          (holders.get(foldAscii(entry.name))?.size ?? 0) > 1
+            ? { ...entry, ambiguous: true }
+            : entry,
+        )
+        .sort(byNameThenOrder(order))
+    },
+  )
+
+  /** P5: whether a provider other than `id` holds `name`, ignoring ASCII case. */
+  const heldElsewhere = (id: ProviderId, name: SecretName) =>
+    Effect.map(
+      Effect.forEach(
+        providers.filter((p) => p.info.id !== id),
+        (p) => p.list,
+      ),
+      (lists) => lists.flat().some((m) => foldAscii(m.name) === foldAscii(name)),
+    )
+
+  return {
+    providers: providers.map((p) => p.info),
+    defaultProvider: options.defaultProvider,
+    referencesFor: (id) => byId.get(id)?.references,
+    list,
+    find: (input) =>
+      Effect.gen(function* () {
+        const name = yield* checkName(input)
+        const key = foldAscii(name)
+        const matches = (yield* list).filter((m) => foldAscii(m.name) === key)
+        const holders = [...new Set(matches.map((m) => m.provider))]
+        if (holders.length > 1) return { _tag: "ambiguous" as const, providers: holders }
+        const secret = matches.find((m) => m.name === name)
+        return secret === undefined ? { _tag: "none" as const } : { _tag: "one" as const, secret }
+      }),
+    resolve: (ref, expect) =>
+      route(expect.provider, (p) =>
+        p.resolve(ref, { link: expect.link, revision: expect.revision }),
+      ),
+    put: (id, input, fields, putOptions) =>
+      route(id, (p) =>
+        Effect.gen(function* () {
+          const name = yield* checkName(input)
+          if (yield* heldElsewhere(id, name)) {
+            return yield* new SecretAlreadyExists({ secret: name })
+          }
+          return yield* p.put(name, fields, putOptions)
+        }),
+      ),
+    remove: (id, name) =>
+      route(id, (p) =>
+        p.remove === undefined
+          ? Effect.fail(badStorage("that store does not remove secrets"))
+          : p.remove(name),
+      ),
+    sweep: Effect.forEach(
+      providers,
+      (p) =>
+        p.sweep === undefined
+          ? Effect.void
+          : p.sweep.pipe(
+              Effect.catch(() =>
+                Effect.logWarning("sweeping expired secrets failed", { store: p.info.id }),
+              ),
+            ),
+      { discard: true },
+    ),
+    childEnvDenylist: unionOf([...providers.map((p) => p.childEnvDenylist), options.reservedEnv]),
+  }
+}
+
+/**
+ * Build the registry over the enabled providers, in `SECRETS_PROVIDERS`
+ * order. Fails with `InvalidInput` (`storage`) when the list is empty, an id
+ * is not a shipped one (P4) or repeats, or `defaultProvider` is not enabled.
+ */
+export const make = (
+  providers: ReadonlyArray<SecretProviderService>,
+  options: RegistryOptions,
+): Effect.Effect<SecretRegistryService, InvalidInput> => {
+  const ids = providers.map((p) => p.info.id)
+  if (ids.length === 0) return Effect.fail(badStorage("no store is enabled"))
+  if (!ids.every(isProviderId)) return Effect.fail(badStorage("unknown store"))
+  if (new Set(ids).size !== ids.length) return Effect.fail(badStorage("a store is listed twice"))
+  if (!ids.includes(options.defaultProvider)) {
+    return Effect.fail(badStorage("the default store is not enabled"))
+  }
+  return Effect.succeed(build(providers, options))
+}
+
+/**
+ * The registry over the one `SecretProvider` in context, adding no reserved
+ * names: its behaviour is exactly the provider's (tests, and consumers
+ * moving to the registry).
+ */
+export const layerFromProvider: Layer.Layer<SecretRegistry, never, SecretProvider> = Layer.effect(
+  SecretRegistry,
+  Effect.gen(function* () {
+    const provider = yield* SecretProvider
+    return SecretRegistry.of(
+      build([provider], { defaultProvider: provider.info.id, reservedEnv: [] }),
+    )
+  }),
+)

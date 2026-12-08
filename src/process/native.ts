@@ -28,6 +28,9 @@ const linuxSymbols = (T: Ffi["FFIType"]) =>
     flock: { args: [T.i32, T.i32], returns: T.i32 },
     waitpid: { args: [T.i32, T.ptr, T.i32], returns: T.i32 },
     getpwuid: { args: [T.u32], returns: T.ptr },
+    tcgetattr: { args: [T.i32, T.ptr], returns: T.i32 },
+    tcsetattr: { args: [T.i32, T.i32, T.ptr], returns: T.i32 },
+    tcflush: { args: [T.i32, T.i32], returns: T.i32 },
     __errno_location: { args: [], returns: T.ptr },
   }) as const
 
@@ -39,6 +42,9 @@ const darwinSymbols = (T: Ffi["FFIType"]) =>
     flock: { args: [T.i32, T.i32], returns: T.i32 },
     waitpid: { args: [T.i32, T.ptr, T.i32], returns: T.i32 },
     getpwuid: { args: [T.u32], returns: T.ptr },
+    tcgetattr: { args: [T.i32, T.ptr], returns: T.i32 },
+    tcsetattr: { args: [T.i32, T.i32, T.ptr], returns: T.i32 },
+    tcflush: { args: [T.i32, T.i32], returns: T.i32 },
     __error: { args: [], returns: T.ptr },
     // Variadic in C; bound only for calls that pass no variadic argument
     // (F_GETFD, FIOCLEX), which is correct on every ABI.
@@ -117,6 +123,19 @@ export const WNOHANG = 1
 export const EINTR = 4
 /** EWOULDBLOCK/EAGAIN: 11 on Linux, 35 on macOS. */
 export const EWOULDBLOCK = process.platform === "darwin" ? 35 : 11
+// Terminals (termios.h): `TCSANOW`, `TCSAFLUSH` the same on both; `TCIFLUSH` and `ISIG` differ.
+export const TCSANOW = 0
+/** Apply after output drains, discarding unread input (2 on Linux and macOS). */
+export const TCSAFLUSH = 2
+export const TCIFLUSH = process.platform === "darwin" ? 1 : 0
+export const ISIG = process.platform === "darwin" ? 0x80 : 0x1
+/**
+ * `c_lflag` in `struct termios`: the fourth `tcflag_t`, a 32-bit field at
+ * offset 12 on Linux (glibc and musl), a 64-bit `unsigned long` at offset 24
+ * on macOS. The whole struct is 60 bytes on Linux and 72 on macOS.
+ */
+export const TERMIOS_LFLAG_OFFSET = process.platform === "darwin" ? 24 : 12
+export const TERMIOS_SIZE = 128
 // macOS (sys/ptrace.h, sys/fcntl.h, sys/filio.h, sys/sysctl.h).
 export const PT_DENY_ATTACH = 31
 export const DARWIN_O_CLOEXEC = 0x1000000

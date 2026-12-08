@@ -22,6 +22,14 @@
  *   to another tab or app (`visibilitychange`) keeps them: the user may be
  *   copying a value from their password manager.
  *
+ * Values of more than one line (I9): a field is a single-line `<input>`,
+ * which would drop a pasted value's line breaks without a word. A paste
+ * whose text has a line break before its end is cancelled in the view (the
+ * field keeps its value) and only the field's name reaches `update`
+ * (`PastedMoreThanOneLine`): the field shows the problem and the form does
+ * not submit until the field is edited again. Only a paste is checked:
+ * text dropped into a field is not.
+ *
  * Sensitivity (S5): the agent names the fields, the user decides which are
  * secret. Every field starts secret (masked, at least 8 characters); the
  * user can untick "Secret" for a value such as a username, which makes it a
@@ -33,6 +41,14 @@
  * text so it no longer starts with the prefix drops the choice. A field is
  * sent as `{ reference }` only in link mode, never inferred from the text.
  * A reference is a typed value for I9: `Redacted`, cleared like the others.
+ *
+ * Where and for how long (I11), only when the props carry a `storage` offer
+ * (`form/storage.ts`): the offer's default store and each default lifetime
+ * start selected; the user may pick another offered store and, for a store
+ * that expires, another listed lifetime; anything else is ignored. The submit
+ * carries the choice. Linking follows the selected store: picking a store
+ * that takes no links drops every link choice. The choice is not a typed
+ * value and is kept on `HidPage`.
  */
 import { Effect, Layer, Schema, Stream } from "effect"
 import { Command, Component, Subscription } from "effect/ui"
@@ -53,18 +69,35 @@ import {
   SubmitField,
   type SubmitFields,
 } from "./form/model.ts"
+import {
+  canChooseLifetime,
+  canChooseStore,
+  initialStorage,
+  linkOfferFor,
+  submitStorage,
+} from "./form/storage.ts"
 import { intakeFormView } from "./form/view.ts"
-import { type FieldProblems, type IntakeFormProps, SubmitOutcome } from "./session.ts"
+import {
+  type FieldProblems,
+  type IntakeFormProps,
+  SubmitOutcome,
+  SubmitStorage,
+} from "./session.ts"
 
 // ---------------------------------------------------------------------------
 // Commands and the host's Layer
 
 /**
- * Sends the values to wherever this host stores them. The args are
- * `Redacted` so the log and a Story see `<redacted>`.
+ * Sends the values to wherever this host stores them. The values are
+ * `Redacted` so the log and a Story see `<redacted>`. `storage` (I11) is the
+ * user's store and lifetime choice, present exactly when the session offers
+ * one.
  */
 export class SubmitSecret extends Command.Service<SubmitSecret>()("secrets/SubmitSecret", {
-  args: { fields: Schema.Record(Schema.String, SubmitField) },
+  args: {
+    fields: Schema.Record(Schema.String, SubmitField),
+    storage: Schema.optionalKey(SubmitStorage),
+  },
   success: IntakeFormMessage,
 }) {}
 
@@ -74,7 +107,10 @@ export class CancelSecret extends Command.Service<CancelSecret>()("secrets/Cance
   success: IntakeFormMessage,
 }) {}
 
-export type SubmitSecretFn = (fields: SubmitFields) => Effect.Effect<SubmitOutcome>
+export type SubmitSecretFn = (
+  fields: SubmitFields,
+  storage?: SubmitStorage,
+) => Effect.Effect<SubmitOutcome>
 export type CancelSecretFn = () => Effect.Effect<void>
 
 const unconfirmed = SubmitOutcome.cases.Unconfirmed.make({})
@@ -90,11 +126,18 @@ export const hostLayer = (host: {
 }): Layer.Layer<SubmitSecret | CancelSecret> =>
   Layer.mergeAll(
     SubmitSecret.toLayer(
-      Effect.succeed(({ fields }: { readonly fields: SubmitFields }) =>
-        host.submit(fields).pipe(
-          Effect.catchCause(() => Effect.succeed(unconfirmed)),
-          Effect.map((outcome) => IntakeFormMessage.Submitted({ outcome })),
-        ),
+      Effect.succeed(
+        ({
+          fields,
+          storage,
+        }: {
+          readonly fields: SubmitFields
+          readonly storage?: SubmitStorage
+        }) =>
+          host.submit(fields, storage).pipe(
+            Effect.catchCause(() => Effect.succeed(unconfirmed)),
+            Effect.map((outcome) => IntakeFormMessage.Submitted({ outcome })),
+          ),
       ),
     ),
     CancelSecret.toLayer(
@@ -128,6 +171,9 @@ const withoutRejection = (rejected: FieldProblems, field: string): FieldProblems
 const without = <A>(record: Readonly<Record<string, A>>, field: string): Record<string, A> =>
   Object.fromEntries(Object.entries(record).filter(([name]) => name !== field))
 
+/** L2: problems that only a link can cause, dropped when the store changes. */
+const LINK_PROBLEMS: ReadonlyArray<string> = ["invalid_reference", "link_not_allowed"]
+
 const focusOutcome = HtmlCommand.focus(OutcomeHeading, () => Component.noop)
 const focusNotice = HtmlCommand.focus(NoticeText, () => Component.noop)
 
@@ -143,9 +189,12 @@ export const IntakeForm = IntakeFormDef.make({
     touched: [],
     attempted: false,
     rejected: {},
+    multiline: [],
     phase: "editing" as const,
     notice: null,
     uncertain: false,
+    ...initialStorage($.props),
+    storedUntil: null,
   }),
   update: {
     ChangedField: ($, { field, value }) =>
@@ -155,11 +204,18 @@ export const IntakeForm = IntakeFormDef.make({
             ...$.model,
             values: { ...$.model.values, [field]: value },
             // L2: text that no longer starts with the prefix drops the choice.
-            mode: matchesLinkPrefix($.props.link, value)
+            mode: matchesLinkPrefix(linkOfferFor($.props, $.model), value)
               ? $.model.mode
               : without($.model.mode, field),
             rejected: withoutRejection($.model.rejected, field),
+            multiline: $.model.multiline.filter((name) => name !== field),
           },
+    PastedMoreThanOneLine: ($, { field }) =>
+      $.model.phase !== "editing" ||
+      !Object.hasOwn($.model.values, field) ||
+      $.model.multiline.includes(field)
+        ? $.model
+        : { ...$.model, multiline: [...$.model.multiline, field] },
     LeftField: ($, { field }) =>
       $.model.touched.includes(field) || !Object.hasOwn($.model.values, field)
         ? $.model
@@ -185,7 +241,7 @@ export const IntakeForm = IntakeFormDef.make({
     ChoseMode: ($, { field, mode }) =>
       $.model.phase !== "editing" ||
       !Object.hasOwn($.model.values, field) ||
-      !matchesLinkPrefix($.props.link, $.model.values[field] ?? EMPTY_VALUE)
+      !matchesLinkPrefix(linkOfferFor($.props, $.model), $.model.values[field] ?? EMPTY_VALUE)
         ? $.model
         : {
             ...$.model,
@@ -193,10 +249,30 @@ export const IntakeForm = IntakeFormDef.make({
             revealed: $.model.revealed.filter((name) => name !== field),
             rejected: withoutRejection($.model.rejected, field),
           },
+    ChoseStore: ($, { provider }) => {
+      if ($.model.phase !== "editing" || !canChooseStore($.props, provider)) return $.model
+      const next = { ...$.model, provider }
+      // L2: a store without links takes every link choice (and its rejections) away.
+      return linkOfferFor($.props, next) !== undefined
+        ? next
+        : {
+            ...next,
+            mode: {},
+            rejected: Object.fromEntries(
+              Object.entries(next.rejected).filter(([, p]) => !LINK_PROBLEMS.includes(p)),
+            ),
+          }
+    },
+    ChoseLifetime: ($, { seconds }) =>
+      $.model.phase !== "editing" ||
+      $.model.provider === null ||
+      !canChooseLifetime($.props, $.model, seconds)
+        ? $.model
+        : { ...$.model, lifetimes: { ...$.model.lifetimes, [$.model.provider]: seconds } },
     SubmittedForm: ($) => {
       if ($.model.phase !== "editing") return $.model
       const attempted = { ...$.model, attempted: true, notice: null }
-      const link = $.props.link
+      const link = linkOfferFor($.props, $.model)
       const invalid = $.props.fields.some(
         (field) =>
           attempted.rejected[field] !== undefined ||
@@ -211,15 +287,24 @@ export const IntakeForm = IntakeFormDef.make({
           : { value, sensitive: isSecret(attempted, field) }
       }
       const fields = Object.fromEntries($.props.fields.map((field) => [field, entry(field)]))
+      const storage = submitStorage($.props, $.model)
       return $.set({ ...attempted, phase: "submitting", revealed: [] }).run(
-        SubmitSecret.make({ fields }),
+        SubmitSecret.make(storage === undefined ? { fields } : { fields, storage }),
       )
     },
     Submitted: ($, { outcome }) => {
       if ($.model.phase !== "submitting") return $.model
       switch (outcome._tag) {
-        case "Stored":
-          return $.set(final($.model, "stored")).emit(IntakeFormEvents.Stored()).run(focusOutcome)
+        case "Stored": {
+          // I2: an expiry the server reports, only for the store the user chose.
+          const until =
+            outcome.provider === undefined || outcome.provider === $.model.provider
+              ? (outcome.storedUntil ?? null)
+              : null
+          return $.set({ ...final($.model, "stored"), storedUntil: until })
+            .emit(IntakeFormEvents.Stored())
+            .run(focusOutcome)
+        }
         case "Gone":
           return $.set(final($.model, "gone")).run(focusOutcome)
         case "Exists":
@@ -271,7 +356,7 @@ export const IntakeForm = IntakeFormDef.make({
     HidPage: ($) =>
       $.model.phase === "editing" || $.model.phase === "submitting"
         ? // L2: the choices go with the text they were made for.
-          { ...$.model, values: blankValues($.props), mode: {}, revealed: [] }
+          { ...$.model, values: blankValues($.props), mode: {}, revealed: [], multiline: [] }
         : $.model,
   },
   subscriptions: ($) => [

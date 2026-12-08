@@ -18,7 +18,7 @@ const MARK = " \u25B8 "
 
 const input = (over: Partial<LinkPromptInput> = {}): LinkPromptInput => ({
   name: "NPM",
-  vault: "Agents",
+  store: { label: "1Password", location: "Agents" },
   label: "1Password secret reference",
   links: [{ field: "token", reference: "op://Shared/npm/token" as LinkReference }],
   values: ["username"],
@@ -36,7 +36,7 @@ const fence = (text: string): ReadonlyArray<string> => {
 }
 
 describe("renderLinkPrompt (L1)", () => {
-  it("L1: names the secret, the vault, each linked field with its exact reference quoted, and the typed fields", () => {
+  it("L1: names the secret, the store with its vault, each linked field with its exact reference quoted, and the typed fields", () => {
     const text = renderLinkPrompt(
       input({
         links: [
@@ -50,8 +50,8 @@ describe("renderLinkPrompt (L1)", () => {
     expect(fence(text)).toEqual([
       "SECRET",
       `${MARK}NPM`,
-      "VAULT (where the secret and its links are stored)",
-      `${MARK}"Agents"`,
+      "STORE (where the secret and its links are stored)",
+      `${MARK}1Password "Agents"`,
       "LINKED FIELDS (2; field -> the item it reads)",
       `${MARK}token -> "op://Shared/npm/token"`,
       `${MARK}otp_seed -> "op://Shared/npm/2fa/seed"`,
@@ -68,6 +68,21 @@ describe("renderLinkPrompt (L1)", () => {
     expect(text).toContain("1Password secret reference")
     expect(text).toContain('tick "approve" and accept')
     expect(text).toContain("if you did not choose these links yourself, decline")
+    expect(text).toContain("linked to existing items in 1Password instead of typed values")
+    expect(text).not.toMatch(/password manager/)
+  })
+
+  it("L1: the store's vault is quoted like an argument; a store without one shows its label only", () => {
+    const hostile = renderLinkPrompt(
+      input({ store: { label: "1Password", location: 'Ag"ents\n```' } }),
+    )
+    expect(fence(hostile)).toContain(`${MARK}1Password "Ag\\"ents\\n\\u{60}\\u{60}\\u{60}"`)
+    expect(hostile.split("```")).toHaveLength(3)
+    const bare = renderLinkPrompt(input({ store: { label: "1Password" } }))
+    expect(fence(bare).slice(2, 4)).toEqual([
+      "STORE (where the secret and its links are stored)",
+      `${MARK}1Password`,
+    ])
   })
 
   it("L1, I6: an overwrite says so and lists the fields it is known to remove", () => {

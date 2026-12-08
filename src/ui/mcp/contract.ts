@@ -25,7 +25,9 @@ export const INTAKE_APP_MIME_TYPE = "text/html;profile=mcp-app"
  *
  * - submit: `{ token, fields: { <field>: { value: string, sensitive: boolean } | { reference: string } } }`
  *   (`sensitive` is the user's choice; `{ reference }` only for a field the
- *   user chose to link, L2; see `browser/wire.ts`). The result is
+ *   user chose to link, L2; see `browser/wire.ts`), plus
+ *   `storage: { provider, ttlSeconds? }` (`SubmitStorage`, I11) exactly when
+ *   the session carries a `storage` offer. The result is
  *   `SecretSubmitResult` (`src/ui/index.ts`);
  * - cancel: `{ token, cancel: true }`.
  */

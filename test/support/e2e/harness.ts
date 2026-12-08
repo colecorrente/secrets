@@ -8,6 +8,11 @@
  *   state file (seeded from `seed`) and an invocation log.
  * - The servers of one test share a private per-user lock directory
  *   (`XDG_RUNTIME_DIR`), never the developer's real one; `env` overrides it.
+ *   The local store lives inside it (`storeDir`), so it is isolated too.
+ * - Stores: `providers` (default `["onepassword"]` with the vault `Agents`,
+ *   as before the local store existed); pass `["local"]` to test the local
+ *   store, whose directory is then `storeDir`, or `"unset"` for the true
+ *   default (no store setting at all).
  * - Every byte the server writes to stdout and stderr is recorded.
  * - After every test (see ./setup.ts), each server started in that test is
  *   closed and its transcript checked: no canary in any S2 form on stdout or
@@ -129,10 +134,20 @@ export interface ReceivedElicitation {
 // Starting servers
 // ---------------------------------------------------------------------------
 
+/** A store the server can enable (`SECRETS_PROVIDERS`). */
+export type E2EProvider = "local" | "onepassword"
+
 export interface StartOptions {
+  /**
+   * SECRETS_PROVIDERS, joined with commas. Default `["onepassword"]`, so a
+   * test written before the local store keeps running against 1Password.
+   * `"unset"`: neither SECRETS_PROVIDERS nor SECRETS_VAULT is set, which is
+   * what a user who configures nothing gets (the local store alone).
+   */
+  readonly providers?: ReadonlyArray<E2EProvider> | "unset"
   /** Fake-op state. Default: an empty `Agents` vault. */
   readonly seed?: SeedState
-  /** SECRETS_VAULT. Default `Agents`. */
+  /** SECRETS_VAULT. Default `Agents` when `onepassword` is enabled, else unset. */
   readonly vault?: string
   /** SECRETS_LINK_VAULTS, joined with commas (L4). Default unset: linking off. */
   readonly linkVaults?: ReadonlyArray<string>
@@ -162,6 +177,16 @@ export interface E2EServer {
   readonly transcript: Transcript
   readonly fakeOp: FakeOp
   readonly dir: string
+  /**
+   * Where the server keeps its local store: `secrets/store` inside the
+   * test's per-user lock directory (`XDG_RUNTIME_DIR`, a runtime directory
+   * to `userLock`). Exists only once the store has created it. Assumes the
+   * lock anchors there: an `env` whose `XDG_RUNTIME_DIR` is not a private
+   * directory moves the lock, and the store, to `/run/user/<uid>` (the
+   * developer's real one) or the home directory from the user database
+   * (not `HOME`), so never pass one.
+   */
+  readonly storeDir: string
   readonly elicitations: ReadonlyArray<ReceivedElicitation>
   /** The fake `op` invocation log. */
   readonly opLog: () => ReadonlyArray<LogRecord>
@@ -204,12 +229,49 @@ let testRuntimeDir: string | undefined
 
 const runtimeDirFor = (serverDir: string): string => {
   if (testRuntimeDir === undefined || !existsSync(testRuntimeDir)) {
-    const dir = join(serverDir, "runtime")
-    mkdirSync(dir, { mode: 0o700 })
-    chmodSync(dir, 0o700) // whatever the umask
-    testRuntimeDir = dir
+    testRuntimeDir = privateRuntimeDir(serverDir)
   }
   return testRuntimeDir
+}
+
+/**
+ * A fresh private (0700, whatever the umask) `runtime` directory inside
+ * `parent`, for `XDG_RUNTIME_DIR`. Every process a test starts from the
+ * `secrets` binary or source gets one: without it the per-user lock, and
+ * with the local store enabled the store itself, land in the developer's
+ * real `/run/user/<uid>` (`src/process/userLock.ts`).
+ */
+export const privateRuntimeDir = (parent: string): string => {
+  const dir = join(parent, "runtime")
+  mkdirSync(dir, { mode: 0o700 })
+  chmodSync(dir, 0o700)
+  return dir
+}
+
+/**
+ * Source mode only: Bun's runtime transpiler cache off. Without it every
+ * `bun src/bin.ts` writes about 7 MB under `$HOME/.bun/install/cache`, in
+ * each test's private home (or in `/tmp/.bun` for a test whose HOME is the
+ * temp directory). An empty value is what a client config may set; the
+ * server accepts it (X8) and it changes nothing else.
+ */
+export const noTranspilerCacheEnv = (): Readonly<Record<string, string>> =>
+  serverMode() === "source" ? { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "" } : {}
+
+/** Directories made by `isolatedProcessEnv`, removed by `finishServers` after the test. */
+const scratchRuntimes: Array<string> = []
+
+/**
+ * For a test that spawns `secrets` itself instead of through `startServer`:
+ * `XDG_RUNTIME_DIR` naming a fresh private runtime directory (so the lock and
+ * the store are never the developer's real ones), and no transpiler cache
+ * (`noTranspilerCacheEnv`). The directory is removed after the test (by
+ * `finishServers`, which the e2e setup runs), whether it passed or not.
+ */
+export const isolatedProcessEnv = (): Readonly<Record<string, string>> => {
+  const parent = mkdtempSync(join(process.env.SECRETS_E2E_TMPDIR || tmpdir(), "secrets-e2e-rt-"))
+  scratchRuntimes.push(parent)
+  return { XDG_RUNTIME_DIR: privateRuntimeDir(parent), ...noTranspilerCacheEnv() }
 }
 
 export const startServer = async (options: StartOptions = {}): Promise<E2EServer> => {
@@ -226,6 +288,10 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     ...(options.logLevel === undefined ? [] : ["--log-level", options.logLevel]),
   ]
   if (command === undefined) throw new Error("e2e: empty command")
+  const providers = options.providers ?? ["onepassword"]
+  const stores: ReadonlyArray<E2EProvider> = providers === "unset" ? [] : providers
+  const testRuntime = runtimeDirFor(dir)
+  const runtimeDir = options.env?.XDG_RUNTIME_DIR ?? testRuntime
   const transport = new RecordingStdioTransport({
     command,
     args,
@@ -236,12 +302,18 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
       HOME: home,
       TMPDIR: dir,
       LANG: "C.UTF-8",
-      SECRETS_VAULT: options.vault ?? "Agents",
+      ...(providers === "unset" ? {} : { SECRETS_PROVIDERS: providers.join(",") }),
+      ...(options.vault !== undefined
+        ? { SECRETS_VAULT: options.vault }
+        : stores.includes("onepassword")
+          ? { SECRETS_VAULT: "Agents" }
+          : {}),
       ...(options.linkVaults === undefined
         ? {}
         : { SECRETS_LINK_VAULTS: options.linkVaults.join(",") }),
       // Overridden by `options.env` (tests of the lock itself pass their own).
-      XDG_RUNTIME_DIR: runtimeDirFor(dir),
+      XDG_RUNTIME_DIR: runtimeDir,
+      ...noTranspilerCacheEnv(),
       ...fakeOp.env,
       ...options.env,
     },
@@ -297,6 +369,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     transcript: transport.transcript,
     fakeOp,
     dir,
+    storeDir: join(runtimeDir, "secrets", "store"),
     elicitations: received,
     opLog: () => fakeOp.log(),
     callTool: async (name, toolArgs = {}, requestOptions) =>
@@ -344,6 +417,7 @@ export const finishServers = async (): Promise<ReadonlyArray<string>> => {
   const problems: Array<string> = []
   const servers = active.splice(0, active.length)
   testRuntimeDir = undefined
+  for (const dir of scratchRuntimes.splice(0)) rmSync(dir, { recursive: true, force: true })
   for (const entry of servers) {
     const { server } = entry
     try {

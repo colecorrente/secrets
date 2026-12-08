@@ -19,6 +19,8 @@ Bun is spawned as a separate Bun process from the tests
 - [The e2e harness](#the-e2e-harness)
 - [The fake `op`](#the-fake-op)
 - [The provider contract](#the-provider-contract)
+- [The local store's tests](#the-local-stores-tests)
+- [The command-line tests](#the-command-line-tests)
 - [The live run against a real `op`](#the-live-run-against-a-real-op)
 - [The intake black-box harness](#the-intake-black-box-harness)
 - [Browser tests](#browser-tests)
@@ -62,13 +64,13 @@ on a small (2-core) Linux machine; expect less on a faster one.
 
 | Project | Files | What it proves | Time |
 |---|---|---|---|
-| `unit` | `src/**/*.test.ts` except the integration kinds; `test/support/**/*.test.ts` | Each module's rules in-process: masking (property-tested against the leak scanner), validation, prompts, approval decisions, sessions under `TestClock`, the 1Password provider on the fake `op`, the provider contract, the dependency rule (`src/layering.test.ts`), the leak scanner itself. | ~1 min |
-| `integration` | `src/**/*.browser.test.ts`, `*.blackbox.test.ts`, `*.bun.test.ts`, `*.live.test.ts` | Real headless Chromium on the intake page and the MCP App; black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock and the subreaper sweep under Bun; the UI asset freshness check; the live-provider wiring (fake `op`, or a real one when opted in). | ~1.5 min |
+| `unit` | `src/**/*.test.ts` except the integration kinds; `test/support/**/*.test.ts` | Each module's rules in-process: masking (property-tested against the leak scanner), validation, prompts, approval decisions, sessions under `TestClock`, the 1Password provider on the fake `op`, the local store and its file format (with injected file failures), the registry, the store settings, the command-line commands on a fake terminal, the provider contract, the dependency rule (`src/layering.test.ts`), the leak scanner itself. | ~1 min |
+| `integration` | `src/**/*.browser.test.ts`, `*.blackbox.test.ts`, `*.bun.test.ts`, `*.live.test.ts` | Real headless Chromium on the intake page and the MCP App; black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock, the subreaper sweep and the local store's file checks under Bun; the UI asset freshness check; the live-provider wiring (fake `op`, or a real one when opted in). | ~1.5 min |
 | `e2e` | `test/e2e/**/*.test.ts` | The real `secrets mcp` over stdio, driven by the official MCP SDK client, with every byte it writes checked after every test. | ~3.5 min |
-| `redteam-core` | `test/redteam/core/` | Attacks on masking, the runner, the provider (with a hostile `op`) and domain validation. | ~10 s |
+| `redteam-core` | `test/redteam/core/` | Attacks on masking, the runner, the provider (with a hostile `op`), domain validation, and the local store in-process (`localstore.redteam.test.ts`, with its own entry encoder and fault-injecting file seam in `support-localstore.ts`). | ~10 s |
 | `redteam-intake` | `test/redteam/intake/` | Attacks on the localhost server, the page in a real browser, the UI build checks, the CLI's stdout and the supply-chain configuration. | ~40 s |
-| `redteam-mcp` | `test/redteam/mcp/` | The hostile agent's view through the real server: the result channel, the prompt, elicitation abuse, intake, robustness. | ~1 min |
-| `redteam-process` | `test/redteam/process/` | Process hardening, the lock, the stdout guard, shutdown, configuration, the install script and the release binaries. Runs one file at a time, after every other project. | ~1.5 min |
+| `redteam-mcp` | `test/redteam/mcp/` | The hostile agent's view through the real server: the result channel, the prompt, elicitation abuse, intake, robustness, the store choice and two stores (`storage.redteam.test.ts`). | ~1 min |
+| `redteam-process` | `test/redteam/process/` | Process hardening, the lock, the stdout guard, shutdown, configuration, the install script and the release binaries; the local store from the process side: an approved command reading it, the store commands on a pseudo-terminal, the store settings (`localstore.redteam.test.ts`). Runs one file at a time, after every other project. | ~1.5 min |
 | `release` | `test/release/` | `scripts/install.sh` run for real against a local release server, the pinned Bun runtimes, Mach-O signature handling, the workflows. | ~5 s |
 
 `e2e`, `redteam-mcp` and `redteam-process` load `test/support/e2e/setup.ts`
@@ -80,11 +82,13 @@ The e2e files by area:
 
 | File | Area |
 |---|---|
-| `mcp.test.ts` | Handshake, tool list, `secrets_list`, malformed JSON-RPC (S1, S7, S8, P1, P4). |
+| `mcp.test.ts` | Handshake, tool list, `secrets_list`, malformed JSON-RPC, the store settings and the migration refusal (S1, S7, S8, P1, P4, P6). |
 | `run-approval.test.ts` | Consent: every non-accept outcome, no value before approval, every run asks (C1, C2, C5). |
 | `run-prompt.test.ts` | The prompt parsed back and compared with what the child got (C3). |
 | `run-execution.test.ts` | Masking, cap, unmaskable values, no shell, minimal environment, timeout and cancellation (S2, S5, S9, X1, X3, X5, X7). |
-| `intake.test.ts`, `intake.browser.test.ts` | `secret_request` / `secret_submit` in App and URL mode, overwrite, races; the real page in Chromium (I1-I10). |
+| `intake.test.ts`, `intake.browser.test.ts` | `secret_request` / `secret_submit` in App and URL mode, the store and lifetime choice, overwrite, races; the real page in Chromium (I1-I11). |
+| `local-store.test.ts` | The local store against the real server: the default configuration, both stores, the commands and a running server sharing one store, entries planted, expired or damaged on disk, the canary scan; every refusal to start as one line of fixed text (S1, S6, P5, P6, I11, T1-T9). |
+| `cli.test.ts` | `secrets add`, `list` and `remove` as a user runs them, on pipes and on a pseudo-terminal: the hidden prompt, type-ahead, pasted values of more than one line, input left on the terminal at exit, `list` with 1Password alone, the sweep, the lock (T9, T3, T4, X6, X8, P4). |
 | `process-hardening.test.ts`, `process-probe-control.test.ts` | Hardening against a probe of every route, and the probe's negative control (X6, X3, X8). |
 | `process-lock-and-sweep.test.ts` | The per-user lock across servers and the descendant sweep (X6, X5). |
 | `process-shutdown.test.ts` | Stdin close and every terminating signal while a command runs (X5). |
@@ -157,8 +161,10 @@ byte of stdout and stderr before any parsing.
 
 | Option | Meaning |
 |---|---|
+| `providers` | `SECRETS_PROVIDERS`, as a list: default `["onepassword"]`, so the tests written before the local store keep running against 1Password. `["local"]` tests the local store, `["local", "onepassword"]` both; `"unset"` sets neither `SECRETS_PROVIDERS` nor `SECRETS_VAULT`, what a user who configures nothing gets. |
 | `seed` | Fake `op` state; default an empty `Agents` vault. |
-| `vault` | `SECRETS_VAULT`; default `Agents`. |
+| `vault` | `SECRETS_VAULT`; default `Agents` when `onepassword` is enabled, else unset. |
+| `linkVaults` | `SECRETS_LINK_VAULTS`, as a list; default unset (linking off). |
 | `env` | Extra environment for the server, applied last. For example `SECRETS_APPROVAL_TIMEOUT_SECONDS: "1"`, `SECRETS_INTAKE_TTL_SECONDS`, `SECRETS_INTAKE_WAIT_SECONDS: "0"` (URL mode returns `pending` at once), `SECRETS_PASS_ENV` (an invalid one makes `startServer` reject: the server exits 78). |
 | `failMode` | A fake `op` failure mode for every command. |
 | `elicitation` | `{ supported?, modes?, applyDefaults?, answers?, allowUnused? }`: whether the client declares elicitation (default yes), which modes (default `["form"]`; add `"url"` for URL mode), whether `form.applyDefaults` is declared, the scripted user, and whether leftover answers are allowed. |
@@ -183,7 +189,8 @@ timeout })` (aborting the signal makes the SDK send `notifications/cancelled`),
 example `fakeOp.setFailMode("crash", "item get")` to fail only resolves),
 `transcript`, `transport.writeRaw(text)` (raw bytes to the server's stdin),
 `elicitationCompletes()` (ids of `notifications/elicitation/complete`),
-`dir` and `close()`. Also exported: `canaryItem(title, fields)`,
+`dir`, `storeDir` (the local store's directory, inside the test's
+`XDG_RUNTIME_DIR`; it exists once the store has created it) and `close()`. Also exported: `canaryItem(title, fields)`,
 `resultText(result)`, `isProcessAlive(pid)` (a zombie counts as dead),
 `waitFor(predicate, ms)`, `serverMode()`, `secretsCommand()`.
 
@@ -204,16 +211,28 @@ fails on
 A failing test keeps its temp directory (transcript and fake `op` files) and
 names it in the failure.
 
-**The per-user lock.** The servers of one test share a private 0700
-`XDG_RUNTIME_DIR` inside the first server's temp directory, never the
-developer's `/run/user/<uid>`, so tests do not wait on each other or on a real
-`secrets mcp`. Tests of the lock pass their own `XDG_RUNTIME_DIR` in `env`.
+**The per-user lock and the local store.** The servers of one test share a
+private 0700 `XDG_RUNTIME_DIR` inside the first server's temp directory,
+never the developer's `/run/user/<uid>`, so tests do not wait on each other
+or on a real `secrets mcp`. The local store lives inside it
+(`<XDG_RUNTIME_DIR>/secrets/store`), so it is the test's own too. Tests of
+the lock pass their own `XDG_RUNTIME_DIR` in `env`; it must be a private
+directory, or the server moves its lock and store to the real
+`/run/user/<uid>` or the home directory from the user database. **No test
+may touch the developer's real runtime directory or store:** every test that
+starts the server, a `secrets` command or `LocalStore` gives it a private
+directory of its own.
 
 **Shared helpers.** `test/support/e2e/run-helpers.ts` (also re-exported by
 `test/redteam/mcp/support.ts`): `APPROVE`, `DECLINE`; `NODE`, `js(code)` (a
 Node one-liner argv), `touch(path)` and `ranCount(path)` (a sentinel proving
 whether a command ran); `seedOf(...items)`, `credentials()` (canary `OP_*`
 credentials for the server's environment), `itemOf(server, title)`;
+`writeLocal(server, name, { fields?, ttlSeconds?, createdAt?, overwrite? })`
+(writes an entry into the server's local store through the real
+`LocalStore.put`, never a hand-made file, with a fresh canary per field;
+`createdAt` backdates it, so an entry that expires soon can be written
+without waiting out the 60-second minimum);
 `ok(result)`, `output(result)` (the typed `run` result); `frames(server)`,
 `elicitationIds(server)`; `isLinux`, `hasPython`; `sleep(ms)` for pacing and
 `settle(ms)` to give something that must not happen the chance to.
@@ -290,7 +309,11 @@ are filtered to it.
 
 It runs against:
 
-- the in-memory provider (`src/provider/InMemory.test.ts`, no probe);
+- the in-memory provider (`src/provider/InMemory.test.ts`, no probe), once
+  as it is and once with the local store's expiry policy, so the expiry
+  section runs on a second implementation;
+- the local store, in a fresh private temp directory per test
+  (`src/provider/local/LocalStore.contract.test.ts`);
 - 1Password on the fake `op` (`src/provider/onepassword/OnePassword.test.ts`),
   seeded with exactly the items `put` would create, plus same-named decoys in
   another vault (P1). The same file covers what is specific to `op`: argv
@@ -298,8 +321,87 @@ It runs against:
   operation and on the value-returning or writing call alone;
 - 1Password through the live wiring (`OnePassword.live.test.ts`, below).
 
+The suite also checks each provider's `info` (a shipped id, its fixed
+label, an expiry policy only if it has a `sweep`, `removable` exactly when it
+has `remove`; P4) and, for a provider whose entries expire, an expiry section
+under `TestClock` (T4, C4, T8): the chosen lifetime, a new lifetime and
+revision on overwrite, expiry (`SecretExpired`, then gone), `sweep` and
+`remove`. For such a provider every `put` the rest of the suite makes gets
+the policy's default lifetime, and listings must carry `expiresAt` and
+`revision`.
+
 A new provider gets a test file that calls `providerContract` with a fake of
 its backend that records calls.
+
+## The local store's tests
+
+- `src/provider/local/format.test.ts`: the entry file format, byte for byte
+  (T4-T7, S8): round trips (fast-check), every bound checked before
+  allocation, hostile bytes never throw and never quote.
+- `src/provider/local/LocalStore.test.ts`: the store over a private temp
+  directory, under `TestClock`. Its seam is `LocalStore.makeWithIo(config,
+  io)`: a `StoreIo` that wraps `LocalStore.nodeIo` records every open, read,
+  write, `fsync`, rename and unlink, and injects failures (a full disk on
+  write, a failed rename or `fsync`, another inode on `fstat`). Use it to
+  prove T3 (a failed write leaves the old entry and no temporary file), S8
+  (the bytes read by `list`), T2 (the open flags) and the zeroing of buffers.
+  Planted files (symbolic links, loose modes, wrong owners, damaged headers)
+  are written by the test itself.
+- `src/provider/local/LocalStore.bun.test.ts`: the same store under Bun,
+  the shipped runtime, in a spawned `bun -e` script: a FIFO, a hard link and
+  a symlinked or loose directory.
+- `src/cli/layers.test.ts`: where the store directory is (T1, X6) and the
+  sweep's schedule (T4).
+- `test/redteam/core/localstore.redteam.test.ts`: the reviewer's attacks
+  in-process, through `test/redteam/core/support-localstore.ts`: an
+  independent entry encoder (not `format.ts`), a recording `StoreIo` with
+  injectable faults, and helpers to run the store at a chosen time.
+
+To plant an entry the way the server writes one, use `encodeEntry` and
+`fileNameFor` from `format.ts`, or `writeLocal` in e2e tests. Never point a
+store at a directory you did not create in the test.
+
+## The command-line tests
+
+`src/cli/commands/add.test.ts` and `text.test.ts` run the commands' logic
+with a scripted `Terminal` and a fake `CommandIo` (whose `discardTypeAhead`
+records when type-ahead would be discarded, and whose `holdQuietTerminal`
+does nothing). In the scripted terminal, the keys of one batch arrive
+together, like a paste, and `LineBreakWindow` is set to zero, so a batch
+with text after an Enter is a value of more than one line; the window
+itself is tested with real time (`it.live`). `src/process/terminal.ts`
+itself, the raw mode and discard on a real terminal, is shown only by the
+pseudo-terminal tests below. `src/cli/serverEnd.test.ts` runs `reportEnd`
+(how `secrets mcp` ends) in-process. `test/e2e/cli.test.ts`
+runs the real `secrets add`, `list` and `remove` (source, or `SECRETS_BIN`)
+through `test/support/e2e/cli.ts`:
+
+- `makeCliHome()`: a private directory with its own 0700 `XDG_RUNTIME_DIR`
+  and `HOME`, and `env()` for a clean environment;
+- `runCli(args, env)` and `runCliAsync`: on pipes (the refusals: no
+  terminal, a value as an argument, bad settings);
+- `runPty(args, env, steps)`: on a real pseudo-terminal, through
+  `test/support/e2e/pty-driver.py` (Python's `pty`): it runs the steps the
+  test scripts (`expect` a regular expression on the terminal output, or
+  with `stream: "stderr"` on stderr, each stream matched after its own
+  previous match; `send`; `signal`; `probe` to record echo and canonical
+  input at that moment; `untilNoEcho` to wait until the command has turned
+  echo off; `sleep`; `touch` to create a file another process of the test
+  waits for, such as a lock holder), records every byte written to the
+  terminal and to stderr, and reports whether echo and canonical input were
+  restored after exit. With the `pending` option it then reads the input
+  still queued on the terminal, unread by the command: what the user's shell
+  would read next (`PtyRun.pending`);
+- `leaksIn(where, ...chunks)`, `listStore(dir)`, `readStored(dir, name,
+  field)`: scan output for canaries, and read what the command stored
+  through the real `LocalStore`.
+
+The pseudo-terminal tests need Linux and `python3` (`ptyOk`), so on macOS
+`secrets add`'s terminal handling (the macOS termios constants in
+`src/process/native.ts`) is not run by any test, CI included.
+
+`test/redteam/process/localstore.redteam.test.ts` uses the same helpers
+(`makeCliHome`, `runCli`, `runPty`) for its attacks on the commands.
 
 ## The live run against a real `op`
 
@@ -362,6 +464,15 @@ expect no touches and only their own requests, and fail on any CSP violation
 and any console output, except Chrome's own "Failed to load resource" line for
 a status the test scripted. Chrome retries a POST once when a reused
 connection closes before any answer, so script a dropped reply twice.
+
+To paste as a user does, grant the page's origin `clipboard-read` and
+`clipboard-write` (`page.context().grantPermissions`), write the text with
+`navigator.clipboard.writeText` from the top page, focus the field and press
+`ControlOrMeta+V`: a trusted paste, which the browser really inserts unless
+the page cancels it (a synthetic `paste` event never inserts anything). In
+the MCP App the clipboard is written from the host page and the keys go to
+the App's frame. Component tests send a paste with `HtmlScene`'s
+`fire(locator, "paste", { text, files: [] })`.
 
 Setup, once per machine:
 
@@ -434,7 +545,6 @@ Conventions:
   runs one file at a time, after every other project.
 - New attacks go in the file for the area and invariant they target.
   Repeat an independent review before a release.
-
 ## Platform notes
 
 - **Finding Bun.** Tests that launch Bun (the source server, the Bun runner
@@ -448,9 +558,12 @@ Conventions:
   in `test/support/os-env.ts` (macOS: `__CF_USER_TEXT_ENCODING`; Linux: none).
   A check that runs a shell must allow the shell's own (`PWD`, `SHLVL`, `_`).
 - **What skips where.** Linux only: the descendant sweep and subreaper tests,
-  the `/proc` probes of hardening and stdout, and the red-team checks that
-  read `/proc` (macOS has no `/proc` and no subreaper). The probe tests also
-  need `python3`. The P6 red-team test runs only against a compiled binary.
+  the `/proc` probes of hardening and stdout, the red-team checks that
+  read `/proc` (macOS has no `/proc` and no subreaper), and the
+  pseudo-terminal tests of the commands. The probe and pseudo-terminal tests
+  also need `python3`. The local store's file tests need Linux or macOS
+  (`isUnix`). The P6 red-team test of the files the binary ignores
+  (`startup.redteam.test.ts`) runs only against a compiled binary.
   Tests of the darwin release binaries skip unless `bun run build:release`
   made them. Install tests skip a shell or fetcher the host lacks. The live
   `op` run skips unless `SECRETS_LIVE_OP=1`.

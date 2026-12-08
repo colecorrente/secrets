@@ -46,6 +46,15 @@ export interface McpHostConfig {
    * user (the link approval, L1). `window.__heldCalls()` counts them.
    */
   readonly holdToolCalls?: boolean
+  /**
+   * Answer each `tools/call` from the App through
+   * `window.__bridgeToolCall(params)` instead of the queue: a function the
+   * test exposes on the page (`page.exposeBinding`) that forwards the call
+   * to a real `secrets mcp` and returns its result, as a real host would.
+   */
+  readonly bridgeToolCalls?: boolean
+  /** The App document to serve; default the built `intakeAppHtml`. Pass the real server's resource. */
+  readonly appHtml?: string
 }
 
 export interface McpTestHost {
@@ -54,7 +63,10 @@ export interface McpTestHost {
   readonly close: () => Promise<void>
 }
 
-const hostPage = (appUrl: string, attackerUrl: string, config: McpHostConfig) => `<!doctype html>
+const hostPage = (appUrl: string, attackerUrl: string, full: McpHostConfig) => {
+  // The App document is served separately, never inlined into the host page.
+  const config = { ...full, appHtml: undefined }
+  return `<!doctype html>
 <html><head><meta charset="utf-8"><title>test host</title></head>
 <body>
 <script>
@@ -105,6 +117,10 @@ window.addEventListener("message", async (event) => {
       if (config.toolResult) send({ method: "ui/notifications/tool-result", params: config.toolResult });
       break;
     case "tools/call": {
+      if (config.bridgeToolCalls) {
+        send({ id: message.id, result: await window.__bridgeToolCall(message.params) });
+        break;
+      }
       const answer = { id: message.id, result: results.shift() ?? { content: [{ type: "text", text: "ok" }], structuredContent: { status: "stored" } } };
       if (config.holdToolCalls) held.push(answer); else send(answer);
       break;
@@ -117,6 +133,7 @@ window.addEventListener("message", async (event) => {
 });
 </script>
 </body></html>`
+}
 
 const attackerPage = `<!doctype html>
 <html><head><meta charset="utf-8"><title>attacker</title></head><body>
@@ -144,7 +161,7 @@ export const startMcpHost = async (config: McpHostConfig): Promise<McpTestHost> 
         "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy": DEFAULT_APP_CSP,
       })
-      response.end(intakeAppHtml)
+      response.end(config.appHtml ?? intakeAppHtml)
     } else if (local === ports.host && request.url === "/host") {
       response.writeHead(200, { ...noStore, "Content-Type": "text/html; charset=utf-8" })
       response.end(

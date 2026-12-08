@@ -80,10 +80,23 @@ describe.each(["bun", "node"] as const)(
         page: Page
         recorded: Recorded
       }) => Promise<void>,
-      options: { readonly link?: boolean } = {},
+      options: {
+        readonly link?: boolean
+        /** I11: the enabled stores and the preselected one (default: 1Password alone). */
+        readonly stores?: ReadonlyArray<"local" | "onepassword">
+        readonly defaultProvider?: "local" | "onepassword"
+      } = {},
     ) => {
       const t = await startTarget(runtime, { page: "real" })
       if (options.link === true) await t.sink({ linking: true })
+      if (options.stores !== undefined) {
+        await t.sink({
+          stores: options.stores,
+          ...(options.defaultProvider === undefined
+            ? {}
+            : { defaultProvider: options.defaultProvider }),
+        })
+      }
       const s = await t.create({
         ...LOGIN,
         name: `${LOGIN.name}_${++counter}`,
@@ -234,6 +247,59 @@ describe.each(["bun", "node"] as const)(
           await thief.close()
         }
       })
+    })
+
+    const storeRadio = (page: Page, name: "Local store, on this computer" | "1Password") =>
+      page.getByRole("radio", { name, exact: true })
+    const lifetimeRadio = (page: Page, name: string) =>
+      page.getByRole("radio", { name, exact: true })
+
+    it("I11/I2: both stores: the real server's offer preselects the local store and 24 hours; the user picks 7 days and the server stores exactly that choice", async () => {
+      await withSession(
+        async ({ t, s, page }) => {
+          expect(s.storage.defaultProvider).toBe("local")
+          expect(await storeRadio(page, "Local store, on this computer").isChecked()).toBe(true)
+          expect(await lifetimeRadio(page, "24 hours").isChecked()).toBe(true)
+          await lifetimeRadio(page, "7 days").check()
+          await page.getByRole("checkbox", { name: "Secret (username)" }).click()
+          await field(page, "username").fill("me")
+          const pass = makeCanary()
+          await field(page, "password").fill(pass)
+          await store(page).click()
+          await page.getByRole("heading", { name: "Stored" }).waitFor()
+          await page
+            .getByText("is now in the local store on this computer, for up to 7 days")
+            .waitFor()
+          expect(await t.outcome(s.session)).toBe("stored")
+          const stored = (await t.stored()).stored.at(-1)
+          expect(stored?.storage).toStrictEqual({ provider: "local", ttlSeconds: 604_800 })
+          expect(stored?.fields.map((f) => f.sha256)).toEqual([sha256("me"), sha256(pass)])
+          expect(scanForLeaks(JSON.stringify(await frameSurfaces(page)))).toEqual([])
+        },
+        { stores: ["local", "onepassword"], defaultProvider: "local" },
+      )
+    })
+
+    it("I11: both stores with 1Password preselected: no lifetime is offered or sent; switching to the local store offers it with its default", async () => {
+      await withSession(
+        async ({ t, s, page }) => {
+          expect(await storeRadio(page, "1Password").isChecked()).toBe(true)
+          expect(await page.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
+          await storeRadio(page, "Local store, on this computer").check()
+          expect(await lifetimeRadio(page, "24 hours").isChecked()).toBe(true)
+          await storeRadio(page, "1Password").check()
+          await page.getByRole("checkbox", { name: "Secret (username)" }).click()
+          await field(page, "username").fill("me")
+          await field(page, "password").fill(makeCanary())
+          await store(page).click()
+          await page.getByRole("heading", { name: "Stored" }).waitFor()
+          expect(await t.outcome(s.session)).toBe("stored")
+          expect((await t.stored()).stored.at(-1)?.storage).toStrictEqual({
+            provider: "onepassword",
+          })
+        },
+        { stores: ["local", "onepassword"], defaultProvider: "onepassword" },
+      )
     })
   },
 )

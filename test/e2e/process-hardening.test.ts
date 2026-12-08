@@ -14,10 +14,10 @@
  * even if an assertion below were wrong.
  */
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
-import { describe, expect, it } from "vitest"
+import { dirname, join } from "node:path"
+import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
 import {
   canaryItem,
@@ -25,6 +25,7 @@ import {
   secretsCommand,
   serverMode,
   startServer,
+  isolatedProcessEnv,
 } from "../support/e2e/harness.ts"
 import { APPROVE, credentials, hasPython, isLinux, js, output } from "../support/e2e/run-helpers.ts"
 
@@ -133,6 +134,7 @@ describe(`process hardening (${serverMode()})`, () => {
 describe(`startup refusal of Bun runtime variables (${serverMode()})`, () => {
   const EMPTY_JS = join(mkdtempSync(join(tmpdir(), "secrets-e2e-empty-")), "empty.js")
   writeFileSync(EMPTY_JS, "")
+  afterAll(() => rmSync(dirname(EMPTY_JS), { recursive: true, force: true }))
 
   const runCli = (env: Record<string, string>) => {
     const [cmd, ...rest] = secretsCommand()
@@ -141,7 +143,7 @@ describe(`startup refusal of Bun runtime variables (${serverMode()})`, () => {
       input: "",
       timeout: 20_000,
       cwd: tmpdir(),
-      env: { PATH: process.env.PATH ?? "", HOME: tmpdir(), ...env },
+      env: { PATH: process.env.PATH ?? "", HOME: tmpdir(), ...isolatedProcessEnv(), ...env },
     })
   }
 

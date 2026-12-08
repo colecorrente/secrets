@@ -1,3 +1,4 @@
+import type { ProviderId } from "../domain/storage.ts"
 /**
  * The intake UI's server-side surface: the only module server code
  * (`src/mcp`, the intake server, tests) imports from `src/ui`. Runs on the
@@ -91,7 +92,11 @@ export const secretRequestResultMeta = (
  * The single source of truth for what the App understands
  * (`outcomeFromBody` in `session.ts` decodes exactly these):
  *
- * - `stored`: stored (for a submit with a link: after the user approved it);
+ * - `stored`: stored (for a submit with a link: after the user approved it).
+ *   It may carry `provider` (the store) and, for a store that expires,
+ *   `storedUntil` (UTC ISO-8601 as `Date.toISOString` writes it); the form
+ *   shows the time only when `provider` is absent or is the store the user
+ *   chose, and ignores a malformed time (I2, I11);
  * - `cancelled`: the answer to `{ token, cancel: true }`;
  * - `declined`: a submit with a link whose approval was declined, cancelled,
  *   not answered or refused; nothing stored (L1);
@@ -106,7 +111,11 @@ export const secretRequestResultMeta = (
  *   `unavailable`.
  */
 export type SecretSubmitResult =
-  | { readonly status: SubmitStatus | "cancelled" }
+  | {
+      readonly status: SubmitStatus | "cancelled"
+      readonly provider?: ProviderId
+      readonly storedUntil?: string
+    }
   | {
       readonly error: SubmitError
       readonly fields?: Readonly<Record<string, FieldProblem>>

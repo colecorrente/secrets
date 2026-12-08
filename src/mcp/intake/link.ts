@@ -8,6 +8,11 @@
  * the session ending first (expiry, cancel, shutdown; the open prompt is
  * then withdrawn) settle it `declined` or leave the session's own outcome.
  *
+ * The prompt names the store the user chose for the secret (L1, I11): its
+ * fixed label and, for 1Password, the configured vault. A store the registry
+ * does not list, or one without a reference syntax, is never asked about:
+ * the session is settled `declined` (intake refuses such a link first).
+ *
  * Logs carry the session's outcome and the approval's fixed reason only:
  * never a reference (L3) or anything the client sent.
  */
@@ -15,14 +20,14 @@ import { Effect } from "effect"
 import { McpSchema } from "effect/ai"
 import type { Approval, ApprovalDecision } from "../../approval/Approval.ts"
 import { LINK_APPROVAL, renderLinkPrompt } from "../../approval/linkPrompt.ts"
+import { PROVIDER_LABELS } from "../../domain/storage.ts"
 import type { IntakeOutcome, LinkApproval } from "../../intake/IntakeSessions.ts"
+import type { SecretRegistry } from "../../provider/Registry.ts"
 
 export interface LinkDeps {
   readonly approval: Approval["Service"]
-  /** The configured vault: where the secret and its links are stored. */
-  readonly vault: string
-  /** The provider syntax's label, for the prompt's legend. */
-  readonly label: string
+  /** The enabled stores (their vault) and each one's reference syntax (the prompt's legend). */
+  readonly secrets: Pick<SecretRegistry["Service"], "providers" | "referencesFor">
 }
 
 type Client = McpSchema.McpServerClient["Service"]
@@ -41,10 +46,20 @@ export const askLinkApproval = (
 ): Effect.Effect<IntakeOutcome> =>
   Effect.gen(function* () {
     const p = link.proposal
+    const id = p.storage.provider
+    const info = deps.secrets.providers.find((s) => s.id === id)
+    const syntax = deps.secrets.referencesFor(id)
+    if (info === undefined || syntax === undefined) {
+      yield* Effect.logWarning("intake: a link for a store without links was not asked")
+      return yield* link.settle(false)
+    }
     const prompt = renderLinkPrompt({
       name: p.name,
-      vault: deps.vault,
-      label: deps.label,
+      store: {
+        label: PROVIDER_LABELS[id],
+        ...(info.location === undefined ? {} : { location: info.location }),
+      },
+      label: syntax.label,
       links: p.links.map((l) => ({ field: l.name, reference: l.reference })),
       values: p.values,
       overwrite: p.overwrite,

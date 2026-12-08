@@ -22,8 +22,10 @@
  *   lifecycle" in docs/design.md): everything it reaches imports no package but
  *   `node:` and `bun:` builtins, so no Effect code runs before hardening.
  * - The browser bundles (`ui/local/main.ts`, `ui/mcp/main.ts`) take from
- *   `domain/` only `guards`, `limits`, `patterns` and `unicode`, so server
- *   policy tables do not ship to the page.
+ *   `domain/` only `guards`, `limits`, `patterns`, `storage` and `unicode`,
+ *   so server policy tables do not ship to the page. `storage` is there for
+ *   the form's store and lifetime choice (I11): provider ids, their labels
+ *   and the expiry policy shape.
  *
  * Imports are read with a regular expression over the source (static,
  * side-effect, re-export, dynamic `import()` and `require()`), which is
@@ -68,6 +70,7 @@ const BROWSER_DOMAIN = [
   "domain/guards.ts",
   "domain/limits.ts",
   "domain/patterns.ts",
+  "domain/storage.ts",
   "domain/unicode.ts",
 ]
 
@@ -162,7 +165,7 @@ describe("module layering", () => {
     }
   })
 
-  it("the browser bundles take only guards, limits, patterns and unicode from domain/", () => {
+  it("the browser bundles take only guards, limits, patterns, storage and unicode from domain/", () => {
     for (const entry of BROWSER_ENTRIES) {
       const domain = [...closure(entry)].filter((f) => moduleOf(f) === "domain")
       for (const file of domain) expect(BROWSER_DOMAIN, `${entry} loads ${file}`).toContain(file)

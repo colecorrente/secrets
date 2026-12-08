@@ -44,6 +44,15 @@
  *   an expired, a used and a confirming token take the same path (a
  *   hash-indexed miss) and get the same answer (I5).
  *
+ * I11: where a secret is kept, and for how long, is the user's choice. A
+ * session fixes its storage offer at creation from the sink's enabled
+ * stores (`sessionStorageFor`): every store for a new secret, only the store
+ * that holds it for an overwrite (I6). Every submit must carry a choice the
+ * offer allows (`checkStorage`); anything else is `invalid` with no field
+ * named, stores nothing and keeps the session (I1). A link is parsed with
+ * the selected store's syntax only (L1, L3). The outcome `stored` records the
+ * store and, for one that expires, until when.
+ *
  * `sessionRequest.ts` checks what `create` is given; `validate.ts` checks
  * what a submit carries. This file is the session state machine: the
  * public types, the entry index, and the operations on it.
@@ -64,27 +73,48 @@ import {
 } from "effect"
 import { MAX_PENDING_INTAKES } from "../domain/limits.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
-import { REFERENCE_PREFIX_PATTERN, type ReferenceSyntax } from "../domain/reference.ts"
+import type { ReferenceSyntax } from "../domain/reference.ts"
+import type { ProviderId } from "../domain/storage.ts"
 import { type InvalidIntakeRequest, TooManyPendingIntakes } from "./errors.ts"
-import { type LinkOffer, SecretSink, type SinkField, type SinkLink } from "./ports.ts"
+import {
+  type LinkOffer,
+  SecretSink,
+  type SinkField,
+  type SinkLink,
+  type StorageChoice,
+  type StorageOffer,
+} from "./ports.ts"
 import {
   checkRequest,
   type IntakeRequest,
   type LinkProposal,
   resolveTtl,
+  sessionStorageFor,
 } from "./sessionRequest.ts"
 import { digestsEqual, digestToken, makePageKey, makeToken } from "./token.ts"
-import { type FieldProblem, type Submitted, validateSubmission } from "./validate.ts"
+import { checkStorage, type FieldProblem, type Submitted, validateSubmission } from "./validate.ts"
 
-export type { LinkOffer } from "./ports.ts"
+export type { LinkOffer, StorageChoice, StorageOffer, StorageOfferEntry } from "./ports.ts"
 export type { IntakeRequest, LinkProposal } from "./sessionRequest.ts"
+export { offerForForm } from "./sessionRequest.ts"
 
 // ---------------------------------------------------------------------------
 // Public types
 // ---------------------------------------------------------------------------
 
+/**
+ * I2, I11: where a submit was stored: the store the user chose and, for a
+ * store that expires, the time it is kept until (epoch milliseconds, read
+ * from the clock just before the store, so the store's own expiry is never
+ * earlier).
+ */
+export interface StoredIn {
+  readonly provider: ProviderId
+  readonly storedUntil: number | undefined
+}
+
 export type IntakeOutcome =
-  | { readonly _tag: "stored" }
+  | ({ readonly _tag: "stored" } & StoredIn)
   | { readonly _tag: "expired" }
   | { readonly _tag: "cancelled" }
   /** The secret exists and overwriting was not approved (I6). */
@@ -105,10 +135,13 @@ export interface SessionView {
   /** I6: fields the overwrite is known to remove (empty unless `overwrite`). */
   readonly removedFields: ReadonlyArray<FieldName>
   /**
-   * L1, L2: the link offer, set only when the sink has a reference syntax and
-   * the requesting client can show the link approval.
+   * L1, L2: the link offer, set exactly when some offered store has
+   * `links: true` (it has a reference syntax and the requesting client can
+   * show the link approval).
    */
   readonly link: LinkOffer | undefined
+  /** I11: the stores the form offers, fixed at creation (every session has one). */
+  readonly storage: StorageOffer
 }
 
 /** What the localhost handler needs for an open session: the view and the page key. */
@@ -168,7 +201,7 @@ export interface IntakeSession extends SessionView {
 }
 
 export type SubmitResult =
-  | { readonly _tag: "stored" }
+  | ({ readonly _tag: "stored" } & StoredIn)
   /** Unknown, expired, used or confirming token: deliberately one case (I5). */
   | { readonly _tag: "gone" }
   | { readonly _tag: "invalid"; readonly fields: Readonly<Record<string, FieldProblem>> }
@@ -176,6 +209,15 @@ export type SubmitResult =
   | { readonly _tag: "unavailable" }
   /** L1: a valid submit with a link; the token is spent, nothing is stored yet. */
   | { readonly _tag: "confirming"; readonly link: PendingLink }
+
+/**
+ * One submit: the field values (already `Redacted`) and the storage choice
+ * as sent (`unknown`: intake checks it against the session's offer, I11).
+ */
+export interface Submission {
+  readonly fields: Submitted
+  readonly storage: unknown
+}
 
 export type CancelResult = { readonly _tag: "cancelled" } | { readonly _tag: "gone" }
 
@@ -194,9 +236,12 @@ export interface IntakeSessionsService {
   readonly view: (token: string) => Effect.Effect<Option.Option<PageView>>
   /**
    * Validate and store, or (for a submit with a link) move to `confirming`.
-   * `submitted` values and references must already be `Redacted`.
+   * `submission.fields` values and references must already be `Redacted`.
+   * `submission.storage` is the user's choice as sent; it must be one the
+   * session's offer allows (I11), or the submit is `invalid` and stores
+   * nothing.
    */
-  readonly submit: (token: string, submitted: Submitted) => Effect.Effect<SubmitResult>
+  readonly submit: (token: string, submission: Submission) => Effect.Effect<SubmitResult>
   /** The user cancelled from the page: end the session with `cancelled`. */
   readonly cancel: (token: string) => Effect.Effect<CancelResult>
   /**
@@ -222,6 +267,7 @@ export class IntakeSessions extends Context.Service<IntakeSessions, IntakeSessio
 interface Held {
   readonly fields: ReadonlyArray<SinkField>
   readonly links: ReadonlyArray<SinkLink>
+  readonly storage: StorageChoice
 }
 
 interface Entry {
@@ -229,8 +275,8 @@ interface Entry {
   readonly key: string
   readonly digest: Buffer
   readonly view: SessionView
-  /** L3: the sink's syntax when the session offers linking, else `undefined`. */
-  readonly syntax: ReferenceSyntax | undefined
+  /** L3: the syntax of each offered store with `links: true`; no entry for any other. */
+  readonly syntaxes: ReadonlyMap<ProviderId, ReferenceSyntax>
   readonly pageKey: Redacted.Redacted<Uint8Array>
   readonly lock: Semaphore.Semaphore
   readonly outcome: Deferred.Deferred<IntakeOutcome>
@@ -244,24 +290,6 @@ interface Entry {
   /** L1: whether `claimLink` (a `secret_request` call) may claim it: the localhost path only. */
   readonly claimableByRequest: boolean
   timer: Fiber.Fiber<void> | undefined
-}
-
-const LINK_LABEL_MAX = 64
-const LINK_EXAMPLE_MAX = 128
-
-/**
- * The offer the form gets (label, prefix, example), if the syntax fits what
- * the form accepts. A syntax that does not fit offers nothing (fail closed).
- */
-const offerFor = (syntax: ReferenceSyntax | undefined): LinkOffer | undefined => {
-  if (syntax === undefined) return undefined
-  const { label, prefix, example } = syntax
-  if (typeof label !== "string" || label.length === 0 || label.length > LINK_LABEL_MAX) {
-    return undefined
-  }
-  if (typeof prefix !== "string" || !REFERENCE_PREFIX_PATTERN.test(prefix)) return undefined
-  if (typeof example !== "string" || example.length > LINK_EXAMPLE_MAX) return undefined
-  return { label, prefix, example }
 }
 
 export const make = Effect.gen(function* () {
@@ -354,10 +382,12 @@ export const make = Effect.gen(function* () {
             yield* end(entry, { _tag: "declined" })
             return yield* Deferred.await(entry.outcome)
           }
+          const stored = yield* storedIn(held.storage)
           const tag = yield* sink
             .store(entry.view.name, held.fields, {
               overwrite: entry.view.overwrite,
               links: held.links,
+              storage: held.storage,
             })
             .pipe(
               Effect.as("stored" as const),
@@ -369,7 +399,7 @@ export const make = Effect.gen(function* () {
           if (tag === "failed") {
             yield* Effect.logWarning(`intake: session ${entry.id} link store failed`)
           }
-          yield* end(entry, { _tag: tag })
+          yield* end(entry, tag === "stored" ? { _tag: tag, ...stored } : { _tag: tag })
           return yield* Deferred.await(entry.outcome)
         }),
       )
@@ -396,6 +426,7 @@ export const make = Effect.gen(function* () {
     values: held.fields.map((f) => f.name),
     overwrite: entry.view.overwrite,
     removedFields: entry.view.removedFields,
+    storage: held.storage,
   })
 
   /** Move an open session to `confirming` (with its lock held): the token is spent (I1, I5). */
@@ -418,6 +449,13 @@ export const make = Effect.gen(function* () {
       return pending
     })
 
+  /** I11: where a store with this choice keeps the secret, read just before storing. */
+  const storedIn = (choice: StorageChoice) =>
+    Effect.map(Clock.currentTimeMillis, (now): StoredIn => ({
+      provider: choice.provider,
+      storedUntil: choice.ttlSeconds === undefined ? undefined : now + choice.ttlSeconds * 1000,
+    }))
+
   // --- Operations ------------------------------------------------------------
 
   const create = (request: IntakeRequest) =>
@@ -427,6 +465,9 @@ export const make = Effect.gen(function* () {
       const resolved = resolveTtl(request)
       if (Result.isFailure(resolved)) return yield* resolved.failure
       const ttl = resolved.success
+      // I11, I6, L1: the offer is the sink's, fixed now; the agent has no say.
+      const storage = sessionStorageFor(request, sink)
+      if (Result.isFailure(storage)) return yield* storage.failure
       if (pendingCount() >= MAX_PENDING_INTAKES) {
         yield* Effect.logWarning("intake: refused a request (too many pending)")
         return yield* new TooManyPendingIntakes({ limit: MAX_PENDING_INTAKES })
@@ -434,7 +475,6 @@ export const make = Effect.gen(function* () {
       const token = yield* makeToken
       const digest = digestToken(token)
       const now = yield* Clock.currentTimeMillis
-      const offer = request.linkApproval === true ? offerFor(sink.references) : undefined
       const entry: Entry = {
         id: nextId++,
         key: digest.toString("hex"),
@@ -446,9 +486,10 @@ export const make = Effect.gen(function* () {
           expiresAt: now + Duration.toMillis(ttl),
           overwrite: request.overwrite === true,
           removedFields: request.overwrite === true ? [...(request.removedFields ?? [])] : [],
-          link: offer,
+          link: storage.success.link,
+          storage: storage.success.offer,
         },
-        syntax: offer === undefined ? undefined : sink.references,
+        syntaxes: storage.success.syntaxes,
         pageKey: yield* makePageKey,
         lock: yield* Semaphore.make(1),
         outcome: yield* Deferred.make<IntakeOutcome>(),
@@ -495,7 +536,7 @@ export const make = Effect.gen(function* () {
 
   const gone: SubmitResult = { _tag: "gone" }
 
-  const submit = (token: string, submitted: Submitted) =>
+  const submit = (token: string, submission: Submission) =>
     Effect.gen(function* () {
       const found = yield* lookup(token)
       if (found === undefined) return gone
@@ -510,26 +551,43 @@ export const make = Effect.gen(function* () {
             yield* end(entry, { _tag: "expired" })
             return gone
           }
-          const validation = validateSubmission(entry.view.fields, submitted, entry.syntax)
+          // I11: the user's choice, checked against the offer. Without a valid
+          // one, fields are still checked (against the default store's syntax)
+          // so the user sees their own mistakes; either way nothing is stored.
+          const choice = checkStorage(entry.view.storage, submission.storage)
+          const syntax = entry.syntaxes.get(choice?.provider ?? entry.view.storage.defaultProvider)
+          const validation = validateSubmission(entry.view.fields, submission.fields, syntax)
           if (validation._tag === "invalid") {
             return { _tag: "invalid", fields: validation.fields } satisfies SubmitResult
+          }
+          if (choice === undefined) {
+            yield* Effect.logDebug(`intake: session ${entry.id} refused a storage choice`)
+            return { _tag: "invalid", fields: {} } satisfies SubmitResult
           }
           if (validation.links.length > 0) {
             const link = yield* startConfirming(entry, {
               fields: validation.fields,
               links: validation.links,
+              storage: choice,
             })
             return { _tag: "confirming", link } satisfies SubmitResult
           }
+          const stored = yield* storedIn(choice)
           const result = yield* sink
-            .store(entry.view.name, validation.fields, { overwrite: entry.view.overwrite })
+            .store(entry.view.name, validation.fields, {
+              overwrite: entry.view.overwrite,
+              storage: choice,
+            })
             .pipe(
               Effect.as("stored" as const),
               Effect.catchTag("AlreadyExists", () => Effect.succeed("exists" as const)),
               // SinkUnavailable or a defect: never log the cause, it is the sink's.
               Effect.catchCause(() => Effect.succeed("unavailable" as const)),
             )
-          if (result === "stored") yield* end(entry, { _tag: "stored" })
+          if (result === "stored") {
+            yield* end(entry, { _tag: "stored", ...stored })
+            return { _tag: "stored", ...stored } satisfies SubmitResult
+          }
           if (result === "exists") yield* end(entry, { _tag: "exists" })
           if (result === "unavailable") {
             yield* Effect.logWarning(`intake: session ${entry.id} store failed (unavailable)`)

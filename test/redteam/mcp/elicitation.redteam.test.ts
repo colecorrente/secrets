@@ -333,6 +333,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     await server.callTool("secret_submit", {
       token: tokenOf(r),
       fields: { token: { reference: REF } },
+      storage: { provider: "onepassword" },
     })
     expect(seen).toHaveLength(3)
     const [run, overwrite, link] = seen as [(typeof seen)[0], (typeof seen)[0], (typeof seen)[0]]
@@ -366,6 +367,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
       const s = await server.callTool("secret_submit", {
         token: tokenOf(r),
         fields: { token: { reference: REF } },
+        storage: { provider: "onepassword" },
       })
       expect(s.structuredContent, what).toEqual({ status: "declined" })
     }
@@ -397,6 +399,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
       const submitted = server.callTool("secret_submit", {
         token: tokenOf(r),
         fields: { token: { reference: REF } },
+        storage: { provider: "onepassword" },
       })
       expect(await waitFor(() => pending.size === 1)).toBe(true)
       const ran = server.callTool("run", { command: touch(sentinel) })
@@ -406,7 +409,9 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
       pending.get("Run this command with your secrets?")?.(!approveLink)
       pending.get("Link a secret to an existing item?")?.(approveLink)
       const [s, run] = await Promise.all([submitted, ran])
-      expect(s.structuredContent, order).toEqual({ status: approveLink ? "stored" : "declined" })
+      expect(s.structuredContent, order).toEqual(
+        approveLink ? { status: "stored", provider: "onepassword" } : { status: "declined" },
+      )
       expect(run.isError ?? false, order).toBe(approveLink)
       expect(ranCount(sentinel), order).toBe(approveLink ? 0 : 1)
       expect(linked(server).length, order).toBe(approveLink ? 1 : 0)
@@ -442,6 +447,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     const s = await server.callTool("secret_submit", {
       token: tokenOf(r),
       fields: { token: { reference: REF } },
+      storage: { provider: "onepassword" },
     })
     expect(s.structuredContent).toEqual({ status: "declined" })
     expect(linked(server)).toEqual([])

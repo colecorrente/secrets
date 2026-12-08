@@ -110,3 +110,32 @@ export const MAX_REFERENCE_LENGTH = 200
 
 /** L4: the most vaults `SECRETS_LINK_VAULTS` may list. */
 export const MAX_LINK_VAULTS = 16
+
+// --- The local store (T4, T6) -------------------------------------------------
+
+/** T4: how long a local entry lives when nothing is configured or chosen, in seconds (24 hours). */
+export const LOCAL_TTL_DEFAULT_SECONDS = 86_400
+
+/** T4: the shortest life of a local entry, in seconds. */
+export const LOCAL_TTL_MIN_SECONDS = 60
+
+/** T4: the longest life of a local entry, in seconds (7 days). */
+export const LOCAL_TTL_MAX_SECONDS = 604_800
+
+/** I11: the lifetimes the form offers (1 hour, 24 hours, 7 days), plus the configured default. */
+export const LOCAL_TTL_PRESETS_SECONDS: ReadonlyArray<number> = [3600, 86_400, 604_800]
+
+/** T6: the most entries the local store holds. */
+export const LOCAL_MAX_ENTRIES = 256
+
+/** T6: the largest local entry file, in bytes (1 MiB). */
+export const LOCAL_MAX_ENTRY_BYTES = 1024 * 1024
+
+/** T6: the largest header of a local entry file, in bytes (16 KiB). */
+export const LOCAL_MAX_HEADER_BYTES = 16 * 1024
+
+/** T4: how far a local entry's clock may disagree with ours before it counts as expired or unusable, in seconds (5 minutes). */
+export const LOCAL_CLOCK_SKEW_SECONDS = 300
+
+/** T4: how often expired local entries are swept, in seconds (10 minutes). */
+export const LOCAL_SWEEP_INTERVAL_SECONDS = 600

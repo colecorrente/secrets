@@ -19,12 +19,28 @@
  *   own input (I9). The offer's label and example go through `text.ts`.
  * - Submit is the button's `click` and Enter in a field, never only the
  *   form's `submit` event (see `formView`).
+ * - I9: a paste with a line break before its end is cancelled, so the field
+ *   keeps its value, and only the field's name is sent on
+ *   (`PastedMoreThanOneLine`); the clipboard text is looked at here and
+ *   nowhere else. Any other paste is the browser's own.
+ * - I11, only with a `storage` offer: a store picker (a radio group with a
+ *   legend) when two stores are offered, a lifetime picker for a store that
+ *   expires, and always one fixed sentence saying what the selected store
+ *   means (`storeNote`), visible without any interaction. The offer's
+ *   location goes through `text.ts`. Where the texts say "password manager",
+ *   the local store gets its own wording.
  */
 import { Redacted } from "effect"
 import { Html } from "effect/ui/html"
 import { MIN_SENSITIVE_LENGTH } from "../../domain/limits.ts"
 import type { IntakeFormProps } from "../session.ts"
-import { type FieldMode, fieldMode, problemText, shownProblem } from "./checks.ts"
+import {
+  type FieldMode,
+  fieldMode,
+  hasInnerLineBreak,
+  problemText,
+  shownProblem,
+} from "./checks.ts"
 import {
   EMPTY_VALUE,
   type FinalPhase,
@@ -37,14 +53,25 @@ import {
   OutcomeHeading,
 } from "./model.ts"
 import {
+  type StorageState,
+  lifetimeChoices,
+  linkOfferFor,
+  selectedLifetime,
+  selectedStore,
+} from "./storage.ts"
+import {
   displayName,
   displayText,
   ELLIPSIS,
+  formatDateTime,
   formatExpiry,
+  formatLifetime,
   LINK_TEXT,
   MAX_LINK_EXAMPLE_DISPLAY,
   MAX_LINK_LABEL_DISPLAY,
+  MAX_LOCATION_DISPLAY,
   MAX_REASON_DISPLAY,
+  STORE_TEXT,
 } from "./text.ts"
 
 const FieldInput = Html.ref("IntakeForm.field", "input")
@@ -54,18 +81,30 @@ const secretName = IntakeFormDef.fragment((h, name: string) =>
   h.bdi.class("secret-name").children(name),
 )
 
+/** I11: whether the session offers a store choice and the local store is selected. */
+const localSelected = (props: IntakeFormProps, model: StorageState): boolean =>
+  props.storage !== undefined && model.provider === "local"
+
+/** The offer's location (a vault name), as shown; empty when there is none. */
+const shownLocation = (location: string | undefined): string =>
+  displayText(location ?? "", MAX_LOCATION_DISPLAY).text
+
 const header = IntakeFormDef.fragment((h, name: string) =>
   h.header
     .class("intake-header")
     .children(
       h.p.class("eyebrow").children("secrets \u00B7 new secret"),
-      h.h1
-        .attr("id", h.id("title"))
-        .children("Store ", secretName(h, name), " in your password manager"),
+      h.props.storage === undefined
+        ? h.h1
+            .attr("id", h.id("title"))
+            .children("Store ", secretName(h, name), " in your password manager")
+        : h.h1.attr("id", h.id("title")).children(STORE_TEXT.titleStart, secretName(h, name)),
       h.p
         .class("lede")
         .children(
-          "What you type here goes straight to your password manager. The AI agent is never given it.",
+          h.props.storage === undefined
+            ? "What you type here goes straight to your password manager. The AI agent is never given it."
+            : STORE_TEXT.lede,
         ),
     ),
 )
@@ -90,9 +129,13 @@ const reasonSection = IntakeFormDef.fragment((h) => {
     )
 })
 
-/** I6: what an overwrite replaces, and that the item's history keeps the old version. */
-const overwriteCallout = IntakeFormDef.fragment((h, name: string) => {
+/**
+ * I6: what an overwrite replaces, and whether the old version is kept (1Password:
+ * in the item's history; the local store: not at all).
+ */
+const overwriteCallout = IntakeFormDef.fragment((h, model: IntakeFormModel, name: string) => {
   const removed = h.props.removedFields ?? []
+  const local = localSelected(h.props, model)
   return h.div
     .class("callout callout-warning")
     .attr("id", h.id("overwrite"))
@@ -100,8 +143,10 @@ const overwriteCallout = IntakeFormDef.fragment((h, name: string) => {
       h.strong("This replaces an existing secret. "),
       "A secret named ",
       secretName(h, name),
-      " already exists in your password manager. Saving replaces the whole item: " +
-        "afterwards it holds only the fields in this form. ",
+      local
+        ? `${STORE_TEXT.overwriteLocalIntro}afterwards it holds only the fields in this form. `
+        : " already exists in your password manager. Saving replaces the whole item: " +
+            "afterwards it holds only the fields in this form. ",
       removed.length === 0
         ? "Every other field on the item is removed (none are known from its metadata, " +
             "which can be incomplete). "
@@ -116,7 +161,9 @@ const overwriteCallout = IntakeFormDef.fragment((h, name: string) => {
             ", and any other field on the item that this form does not ask for (that " +
               "list comes from the item's metadata and can be incomplete). ",
           ]),
-      "1Password keeps the previous version in the item's history.",
+      local
+        ? STORE_TEXT.overwriteLocalHistory
+        : "1Password keeps the previous version in the item's history.",
     )
 })
 
@@ -189,12 +236,13 @@ const fieldView = IntakeFormDef.fragment(
   (h, model: IntakeFormModel, fieldName: string, submitting: boolean) => {
     const id = h.id(`field-${fieldName}`)
     const shownName = displayName(fieldName)
-    const mode = fieldMode(h.props.link, model, fieldName)
+    const link = linkOfferFor(h.props, model)
+    const mode = fieldMode(link, model, fieldName)
     const linked = mode === "link"
     // A linked field is always sensitive server-side (S5); the form has
     // nothing to mask, since a reference is not a value.
     const secret = !linked && isSecret(model, fieldName)
-    const problem = shownProblem(h.props.link, model, fieldName)
+    const problem = shownProblem(link, model, fieldName)
     const revealed = secret && model.revealed.includes(fieldName)
     const errorId = problem !== undefined ? h.id(`error-${fieldName}`) : null
     const value = model.values[fieldName] ?? EMPTY_VALUE
@@ -242,6 +290,15 @@ const fieldView = IntakeFormDef.fragment(
               IntakeFormMessage.ChangedField({ field: fieldName, value: Redacted.make(typed) }),
             )
             .on("blur", IntakeFormMessage.LeftField({ field: fieldName }))
+            // I9: a value of more than one line is refused, not stored altered.
+            .on(
+              "paste",
+              ({ text }) =>
+                hasInnerLineBreak(text)
+                  ? IntakeFormMessage.PastedMoreThanOneLine({ field: fieldName })
+                  : undefined,
+              { preventDefault: true },
+            )
             // Enter submits. Not through the form's `submit` event: see
             // `formView`.
             .on(
@@ -281,41 +338,154 @@ const fieldView = IntakeFormDef.fragment(
   },
 )
 
-/** A retryable problem, shown above the actions while still editing. */
-const noticeView = IntakeFormDef.fragment((h, notice: Notice, name: string) => {
-  const p = h.p
-    .ref(NoticeText)
-    .class("callout callout-error")
-    .attrs({ role: "alert", tabindex: "-1" })
-  switch (notice) {
-    case "unavailable":
-      return p.children(
-        "Your password manager couldn't take the secret right now (it may be locked). Nothing was stored. Unlock it and try again.",
-      )
-    case "unconfirmed":
-      return p.children(
-        "Your values were sent, but secrets didn't confirm whether they were stored. Check your password manager for ",
-        secretName(h, name),
-        " before trying again. Trying again is safe: if it was stored, this page will say the request is no longer valid.",
-      )
-    case "rejected":
-      return p.children(
-        "Some values weren't accepted. Nothing was stored. Fix the fields marked below.",
+/**
+ * I11: what the selected store means, in one fixed sentence. Shown whenever
+ * the session offers storage, so the local store's limits are visible
+ * without any interaction.
+ */
+const storeNote = IntakeFormDef.fragment((h, model: IntakeFormModel) => {
+  const store = selectedStore(h.props, model)
+  if (store === undefined) return null
+  const p = h.p.class("store-note").attr("id", h.id("store-note"))
+  if (store.id === "local") {
+    const seconds = selectedLifetime(h.props, model) ?? 0
+    const alsoOnePassword = (h.props.storage?.providers ?? []).some((s) => s.id === "onepassword")
+    return p
+      .class("store-note store-note-local")
+      .children(
+        STORE_TEXT.localStart,
+        h.strong(formatLifetime(seconds)),
+        STORE_TEXT.localEnd,
+        alsoOnePassword ? STORE_TEXT.localPreferOnePassword : null,
       )
   }
+  const vault = shownLocation(store.location)
+  return vault === ""
+    ? p.children(STORE_TEXT.onePassword)
+    : p.children(
+        STORE_TEXT.onePasswordInVaultStart,
+        h.bdi.class("store-location").children(vault),
+        STORE_TEXT.onePasswordInVaultEnd,
+      )
 })
 
+/** I11: one radio of a picker; `group` is the shared `name`, so arrows move within it. */
+const choiceOption = IntakeFormDef.fragment(
+  (
+    h,
+    group: string,
+    value: string,
+    text: string,
+    checked: boolean,
+    submitting: boolean,
+    message: IntakeFormMessage,
+  ) =>
+    h.label
+      .class("choice-option")
+      .key(value)
+      .children(
+        h.input
+          .attrs({ type: "radio", name: group, value })
+          .checked(checked)
+          .disabled(submitting)
+          .on("change", ({ checked: now }) => (now ? message : undefined)),
+        ` ${text}`,
+      ),
+)
+
+/**
+ * I11: the store picker (only for two stores), the lifetime picker (only for
+ * a store that expires) and the selected store's sentence.
+ */
+const storageSection = IntakeFormDef.fragment((h, model: IntakeFormModel, submitting: boolean) => {
+  const offer = h.props.storage
+  if (offer === undefined) return null
+  const store = selectedStore(h.props, model)
+  const lifetime = selectedLifetime(h.props, model)
+  const noteId = h.id("store-note")
+  return h.div.class("storage").children(
+    offer.providers.length < 2
+      ? null
+      : h.fieldset
+          .class("choice store-choice")
+          .attr("aria-describedby", noteId)
+          .children(
+            h.legend.children(STORE_TEXT.storeLegend),
+            ...offer.providers.map((p) =>
+              choiceOption(
+                h,
+                h.id("store"),
+                p.id,
+                STORE_TEXT.option[p.id],
+                p.id === model.provider,
+                submitting,
+                IntakeFormMessage.ChoseStore({ provider: p.id }),
+              ),
+            ),
+          ),
+    store?.expiry === undefined
+      ? null
+      : h.fieldset
+          .class("choice lifetime-choice")
+          .attr("aria-describedby", noteId)
+          .children(
+            h.legend.children(STORE_TEXT.lifetimeLegend),
+            ...lifetimeChoices(store.expiry).map((seconds) =>
+              choiceOption(
+                h,
+                h.id(`lifetime-${store.id}`),
+                String(seconds),
+                formatLifetime(seconds),
+                seconds === lifetime,
+                submitting,
+                IntakeFormMessage.ChoseLifetime({ seconds }),
+              ),
+            ),
+          ),
+    storeNote(h, model),
+  )
+})
+
+/** A retryable problem, shown above the actions while still editing. */
+const noticeView = IntakeFormDef.fragment(
+  (h, model: IntakeFormModel, notice: Notice, name: string) => {
+    const p = h.p
+      .ref(NoticeText)
+      .class("callout callout-error")
+      .attrs({ role: "alert", tabindex: "-1" })
+    const local = localSelected(h.props, model)
+    switch (notice) {
+      case "unavailable":
+        return p.children(
+          local
+            ? STORE_TEXT.localUnavailable
+            : "Your password manager couldn't take the secret right now (it may be locked). Nothing was stored. Unlock it and try again.",
+        )
+      case "unconfirmed":
+        if (local) return p.children(STORE_TEXT.localUnconfirmed)
+        return p.children(
+          "Your values were sent, but secrets didn't confirm whether they were stored. Check your password manager for ",
+          secretName(h, name),
+          " before trying again. Trying again is safe: if it was stored, this page will say the request is no longer valid.",
+        )
+      case "rejected":
+        return p.children(
+          "Some values weren't accepted. Nothing was stored. Fix the fields marked below.",
+        )
+    }
+  },
+)
+
 /** Whether the submit carries a link (L1: the user then has a prompt to answer). */
-const carriesLink = (
-  link: IntakeFormProps["link"],
-  model: IntakeFormModel,
-  fields: ReadonlyArray<string>,
-) => fields.some((field) => fieldMode(link, model, field) === "link")
+const carriesLink = (props: IntakeFormProps, model: IntakeFormModel) => {
+  const link = linkOfferFor(props, model)
+  return props.fields.some((field) => fieldMode(link, model, field) === "link")
+}
 
 const formView = IntakeFormDef.fragment((h, model: IntakeFormModel, name: string) => {
   const props = h.props
   const submitting = model.phase === "submitting"
-  const linking = submitting && carriesLink(props.link, model, props.fields)
+  const linking = submitting && carriesLink(props, model)
   return (
     h.form
       .class("intake-form")
@@ -331,7 +501,8 @@ const formView = IntakeFormDef.fragment((h, model: IntakeFormModel, name: string
       .on("submit", IntakeFormMessage.SubmittedForm())
       .children(
         ...props.fields.map((field) => fieldView(h, model, field, submitting)),
-        model.notice === null ? null : noticeView(h, model.notice, name),
+        storageSection(h, model, submitting),
+        model.notice === null ? null : noticeView(h, model, model.notice, name),
         linking
           ? h.p
               .class("callout callout-info")
@@ -375,13 +546,63 @@ const formView = IntakeFormDef.fragment((h, model: IntakeFormModel, name: string
 })
 
 /** Shown instead of "Nothing was stored" when an earlier attempt may have stored. */
-const uncertainNote = IntakeFormDef.fragment((h, name: string) =>
-  h.p.children(
-    "An earlier attempt from this page may have reached secrets: check your password manager for ",
-    secretName(h, name),
-    " before asking again.",
-  ),
+const uncertainNote = IntakeFormDef.fragment((h, model: IntakeFormModel, name: string) =>
+  localSelected(h.props, model)
+    ? h.p.children(
+        STORE_TEXT.localUncertainStart,
+        secretName(h, name),
+        STORE_TEXT.localUncertainEnd,
+      )
+    : h.p.children(
+        "An earlier attempt from this page may have reached secrets: check your password manager for ",
+        secretName(h, name),
+        " before asking again.",
+      ),
 )
+
+/**
+ * I2/I11: where the secret was stored, from the user's own choice; for a store
+ * that expires, the server's `storedUntil` when its result carries one,
+ * otherwise the chosen lifetime ("for up to"). Fixed text plus a formatted
+ * time; nothing typed.
+ */
+const storedText = IntakeFormDef.fragment((h, model: IntakeFormModel, name: string) => {
+  const n = secretName(h, name)
+  const store = selectedStore(h.props, model)
+  if (store === undefined) {
+    return h.p.children(
+      n,
+      " is now in your password manager. The agent can use it without ever being given it.",
+    )
+  }
+  if (store.id === "local") {
+    const until = model.storedUntil === null ? undefined : formatDateTime(model.storedUntil)
+    const lifetime = selectedLifetime(h.props, model)
+    return h.p.children(
+      n,
+      STORE_TEXT.storedLocalStart,
+      until !== undefined
+        ? [STORE_TEXT.storedUntil, h.strong(until)]
+        : lifetime !== undefined
+          ? [STORE_TEXT.storedForUpTo, h.strong(formatLifetime(lifetime))]
+          : null,
+      STORE_TEXT.storedEnd,
+    )
+  }
+  const vault = shownLocation(store.location)
+  return h.p.children(
+    n,
+    STORE_TEXT.storedOnePasswordStart,
+    vault === ""
+      ? null
+      : [
+          STORE_TEXT.storedInVaultStart,
+          h.bdi.class("store-location").children(vault),
+          STORE_TEXT.storedInVaultEnd,
+        ],
+    STORE_TEXT.storedEnd,
+  )
+})
 
 /** The result that replaces the form. No value is in the Model by then. */
 const outcomeView = IntakeFormDef.fragment(
@@ -410,10 +631,7 @@ const outcomeView = IntakeFormDef.fragment(
       case "stored":
         return section.children(
           heading("Stored"),
-          h.p.children(
-            n,
-            " is now in your password manager. The agent can use it without ever being given it.",
-          ),
+          storedText(h, model, name),
           plain.length === 0
             ? null
             : h.p.children(
@@ -431,31 +649,35 @@ const outcomeView = IntakeFormDef.fragment(
               ? " has expired or was already used."
               : " has expired or was already used. Nothing from this page was stored. Ask the agent to make a new request.",
           ),
-          uncertain ? uncertainNote(h, name) : null,
+          uncertain ? uncertainNote(h, model, name) : null,
           close,
         )
       case "exists":
         return section.children(
           heading("A secret with this name already exists"),
-          h.p.children(
-            "Nothing was changed: ",
-            n,
-            " is already in your password manager, and this request didn't ask to replace it.",
-          ),
+          h.props.storage === undefined
+            ? h.p.children(
+                "Nothing was changed: ",
+                n,
+                " is already in your password manager, and this request didn't ask to replace it.",
+              )
+            : h.p.children(STORE_TEXT.existsStart, n, STORE_TEXT.existsEnd),
           close,
         )
       case "expired":
         return section.children(
           heading("This request has expired"),
           uncertain
-            ? uncertainNote(h, name)
+            ? uncertainNote(h, model, name)
             : h.p.children("Nothing was stored for ", n, ". Ask the agent to make a new request."),
           close,
         )
       case "cancelled":
         return section.children(
           heading("Cancelled"),
-          uncertain ? uncertainNote(h, name) : h.p.children("Nothing was stored for ", n, "."),
+          uncertain
+            ? uncertainNote(h, model, name)
+            : h.p.children("Nothing was stored for ", n, "."),
           close,
         )
       case "confirming":
@@ -484,7 +706,7 @@ const outcomeView = IntakeFormDef.fragment(
             n,
             ", ask it for a new link.",
           ),
-          uncertain ? uncertainNote(h, name) : null,
+          uncertain ? uncertainNote(h, model, name) : null,
           close,
         )
     }
@@ -506,11 +728,11 @@ export const intakeFormView = IntakeFormDef.view((h, model) => {
   }
 
   const submitting = model.phase === "submitting"
-  const linking = submitting && carriesLink(h.props.link, model, h.props.fields)
+  const linking = submitting && carriesLink(h.props, model)
   return main.children(
     header(h, name),
     reasonSection(h),
-    h.props.overwrite ? overwriteCallout(h, name) : null,
+    h.props.overwrite ? overwriteCallout(h, model, name) : null,
     formView(h, model, name),
     h.p
       .class("visually-hidden")

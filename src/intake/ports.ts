@@ -6,7 +6,33 @@
 import { Context, type Effect, type Redacted } from "effect"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import type { LinkReference, ReferenceSyntax } from "../domain/reference.ts"
+import type { ExpiryPolicy, ProviderId } from "../domain/storage.ts"
 import type { SinkError } from "./errors.ts"
+
+/** I11: one store the form may offer, as the server describes it (never the agent). */
+export interface StorageOfferEntry {
+  readonly id: ProviderId
+  /** `PROVIDER_LABELS[id]`. */
+  readonly label: string
+  /** 1Password's vault; `undefined` for the local store. */
+  readonly location: string | undefined
+  /** T4: present iff the store expires entries; the form then offers a lifetime within it. */
+  readonly expiry: ExpiryPolicy | undefined
+  /** L1: whether this store has a reference syntax (links can be offered for it). */
+  readonly links: boolean
+}
+
+/** I11: the stores a session offers (1 or 2, distinct ids) and the one preselected. */
+export interface StorageOffer {
+  readonly providers: ReadonlyArray<StorageOfferEntry>
+  readonly defaultProvider: ProviderId
+}
+
+/** I11: what the user chose in the form: a store the session offered and, if it expires, a lifetime. */
+export interface StorageChoice {
+  readonly provider: ProviderId
+  readonly ttlSeconds: number | undefined
+}
 
 /** One submitted field, already validated against the session (S5). */
 export interface SinkField {
@@ -29,13 +55,32 @@ export interface SinkStoreOptions {
   readonly overwrite: boolean
   /** L1: fields stored as links (only after the link approval). */
   readonly links?: ReadonlyArray<SinkLink> | undefined
+  /**
+   * I11: where and for how long, as the user chose in the form and intake
+   * checked against the session's offer: a store the sink lists, and a
+   * lifetime within its expiry policy exactly when it has one.
+   */
+  readonly storage: StorageChoice
+}
+
+/** I11: one store the sink can put to, as the server (never the agent) describes it. */
+export interface SinkStore {
+  readonly id: ProviderId
+  /** `PROVIDER_LABELS[id]`. */
+  readonly label: string
+  /** 1Password's vault; `undefined` for the local store. */
+  readonly location: string | undefined
+  /** T4: present iff the store expires entries. */
+  readonly expiry: ExpiryPolicy | undefined
 }
 
 export interface SecretSinkService {
   /**
-   * Store a secret. With `overwrite: false` it must fail with `AlreadyExists`
-   * rather than replace an existing secret (I6). Values go straight to the
-   * password manager and are never logged or put in an error (I2, S6).
+   * Store a secret in `options.storage.provider`, with its lifetime when
+   * that store expires (I11). With `overwrite: false` it must fail with
+   * `AlreadyExists` rather than replace an existing secret, and it never
+   * moves or shadows a secret another store holds (I6, P5). Values go
+   * straight to the store and are never logged or put in an error (I2, S6).
    * A link whose target cannot be checked fails with `LinkTargetFailed`.
    * Any other failure should be `SinkUnavailable`; intake also treats a
    * defect as `SinkUnavailable` and does not log it.
@@ -46,11 +91,16 @@ export interface SecretSinkService {
     options: SinkStoreOptions,
   ) => Effect.Effect<void, SinkError>
   /**
-   * The password manager's reference syntax for links, or `undefined` when
-   * linking is off. Intake parses every submitted reference with it (L3)
-   * and offers linking only when it is set (L1).
+   * One store's reference syntax for links, or `undefined` when linking is
+   * off for it (or it is not enabled). Intake parses every submitted
+   * reference with the selected store's syntax (L3) and offers linking for
+   * a store only when it is set (L1).
    */
-  readonly references: ReferenceSyntax | undefined
+  readonly referencesFor: (id: ProviderId) => ReferenceSyntax | undefined
+  /** I11: the enabled stores, in `SECRETS_PROVIDERS` order (1 or 2, distinct). */
+  readonly providers: ReadonlyArray<SinkStore>
+  /** I11: the store the form preselects for a new secret (`SECRETS_DEFAULT_PROVIDER`). */
+  readonly defaultProvider: ProviderId
 }
 
 export class SecretSink extends Context.Service<SecretSink, SecretSinkService>()(
@@ -78,6 +128,8 @@ export interface IntakePageInput {
   readonly removedFields?: ReadonlyArray<FieldName> | undefined
   /** L1, L2: set only when the session offers linking; the form offers the choice only then. */
   readonly link?: LinkOffer | undefined
+  /** I11: the stores the form offers (every session has one). */
+  readonly storage: StorageOffer
 }
 
 /**

@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { FieldName, SecretName } from "./names.ts"
 import { LinkReference } from "./reference.ts"
+import { REVISION_PATTERN } from "./storage.ts"
 
 /**
  * What a linked field reads (L1-L4), as listing found it: the reference, or
@@ -28,7 +29,8 @@ export class FieldMetadata extends Schema.Class<FieldMetadata>("secrets/domain/F
 
 /**
  * What may be said about a secret without reading it (S7, S8): its name, its
- * fields (when known; may be empty) and when it last changed. Never a value,
+ * fields (when known; may be empty), when it last changed and, for a store
+ * whose entries expire, when it expires and its revision. Never a value,
  * never a length.
  */
 export class SecretMetadata extends Schema.Class<SecretMetadata>("secrets/domain/SecretMetadata")({
@@ -37,6 +39,12 @@ export class SecretMetadata extends Schema.Class<SecretMetadata>("secrets/domain
   fields: Schema.Array(FieldMetadata),
   /** ISO-8601 timestamp of the last change, when the provider reports one. */
   updatedAt: Schema.optional(Schema.String),
+  /** T4: ISO-8601 time the secret expires. Providers with expiry only; never for an expired one. */
+  expiresAt: Schema.optional(Schema.String),
+  /** C4: opaque revision of the stored entry (32 lowercase hex). Local store only. */
+  revision: Schema.optional(Schema.String.check(Schema.isPattern(REVISION_PATTERN))),
+  /** T2/T7: listed so the user can see and remove it; no fields; refuses every run. */
+  unusable: Schema.optional(Schema.Literal(true)),
 }) {}
 
 /**

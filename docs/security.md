@@ -15,7 +15,7 @@ tests is in [testing.md](testing.md).
 - [What this does not protect](#what-this-does-not-protect)
 - [Invariants](#invariants): [Secrecy](#secrecy), [Consent](#consent),
   [Execution](#execution), [Scope and input](#scope-and-input),
-  [Intake](#intake), [Links](#links)
+  [Intake](#intake), [Links](#links), [Local store](#local-store)
 - [How the tests enforce this](#how-the-tests-enforce-this)
 - [Known gaps in the proof](#known-gaps-in-the-proof)
 
@@ -24,12 +24,12 @@ tests is in [testing.md](testing.md).
 | Actor | Trusted? | Notes |
 |---|---|---|
 | The user | Yes | Approves every use and types every secret. |
-| The password manager (provider) | Yes | Stores the values; reached through its CLI. |
+| The store (provider) | Yes | Stores the values: 1Password, reached through its CLI, or the local store, owner-only files in a private per-user directory (T1). |
 | The `secrets` process | Yes | The only place plaintext exists outside the provider. |
 | The MCP client / chat host | Partly | Renders prompts honestly, but its transcripts and logs are not a safe place for secret values. |
 | The model / agent | **No** | Assume it is prompt-injected. Everything it sends through this tool is hostile input. |
-| A command the user approved | Partly | Receives the secrets it was approved for. May misuse them (see below). The server is hardened against it reading anything more (X6). |
-| Other local processes of the same user | Out of scope | They can already read the user's files. See [What this does not protect](#what-this-does-not-protect). |
+| A command the user approved | Partly | Receives the secrets it was approved for. May misuse them (see below). The server is hardened against it reading the server's memory and the provider's credentials (X6). It can read every secret in the local store, including when it was approved with none (C3). |
+| Other local processes of the same user | Out of scope | They can already read the user's files, the local store included. See [What this does not protect](#what-this-does-not-protect). |
 | Web pages open in the user's browser | **No** | May try to reach the local intake page (CSRF, DNS rebinding). |
 
 ## What we protect against
@@ -37,12 +37,14 @@ tests is in [testing.md](testing.md).
 1. Secret values reaching the model's context, the client transcript, or logs.
 2. A command running, or a secret being resolved, without the user approving
    that exact command.
-3. The agent reaching, *through this tool*, secrets outside the configured
-   vault, other than items the user linked into a vault their configuration
-   allows (L1, L4), or the provider's own credentials.
+3. The agent reaching, *through this tool*, secrets outside the enabled
+   stores (the configured vault and the local store), other than items the
+   user linked into a vault their configuration allows (L1, L4), or the
+   provider's own credentials.
 4. A hostile web page or the agent submitting, replaying or reading a secret
    through the intake page.
-5. Secret values on disk, in process arguments, or in error messages.
+5. Secret values in process arguments, in error messages, or on disk
+   anywhere but the local store's private directory (T1-T8).
 
 ## What this does not protect
 
@@ -51,8 +53,9 @@ State each of these plainly in user documentation.
 - **An agent with its own unsandboxed shell.** `secrets` controls what the
   agent can do *through this tool*. An agent that can also run arbitrary
   commands as the same OS user (a coding agent's shell tool, for instance) can
-  go around it: read the MCP client's configuration, where a service-account
-  token usually sits; read the environment of a running approved command; and,
+  go around it: read every secret in the local store; read the MCP client's
+  configuration, where a service-account token usually sits; read the
+  environment of a running approved command; and,
   with 1Password's desktop-app integration, probably reuse the user's CLI
   authorization from the same terminal session for up to ten minutes (inferred
   from 1Password's documentation, not tested). In that setup `secrets` still
@@ -65,6 +68,85 @@ State each of these plainly in user documentation.
   Approving `node build.js` approves whatever `build.js` contains, and the
   agent may have written it. The prompt shows the exact command so the user
   can refuse; it shows `command[0]` as given, not the path it resolves to.
+- **The local store is protected by file permissions only.** Every program
+  running as you can read it: an agent's own shell, and every command you
+  approve, including commands that bind no secret. Approving one command with
+  one local secret, or with none, can expose them all; every run prompt says
+  so while the local store is enabled (C3). With the 1Password desktop-app
+  integration that is not the case. With a service-account token in your
+  client's configuration it already was. Credentials that would do real harm
+  if leaked belong in 1Password.
+- **Programs running as you can change the store.** They can replace values,
+  plant entries that agree with themselves, delete entries, or lengthen a
+  lifetime up to the maximum (7 days from the `createdAt` they write). The
+  checks (T2, T4, T7) catch inconsistent and out-of-range files, not careful
+  forgeries. A forger can also use JSON quirks such as duplicate keys; that
+  is not defended either. Filling the store directory with files makes the
+  store unavailable (T6): denial of service, nothing more.
+- **Expired and deleted values can survive.** "Kept for 24 hours" means
+  usable for up to 24 hours, not erased after them. An expired entry stays in
+  its file until the next sweep or until it is next looked at, and a
+  temporary file left by a crash in the middle of a write holds values until
+  the next sweep (T3). A sweep runs when a server starts, every 10 minutes
+  while one runs, and once at the start of every `secrets add`, `list` and
+  `remove`; with none of these running, nothing is swept. Deleting unlinks the file and
+  overwrites nothing (T8): on macOS, and on Linux without a runtime
+  directory, the bytes can survive in file-system snapshots, backups (Time
+  Machine) and SSD remnants. On Linux with a runtime directory the store is
+  normally in memory, which can still be swapped out.
+- **Where the store lives is not chosen by you, but its disk may be shared.**
+  The store is inside the per-user lock directory (T1), never in a path from
+  configuration. If that directory is on a network file system (a home
+  directory on NFS) or in a folder a sync or backup tool copies, the store is
+  copied too.
+- **The clock.** Whoever can set the system clock back (root, or the time
+  service) can make an expired entry usable again until it is deleted, as
+  long as the clock stays no more than 5 minutes before the entry's creation
+  (T4).
+- **Two servers saving one name at once.** Saving a name checks the other
+  store first (P5); two servers saving the same name into different stores
+  at the same moment can both succeed. The name is then listed as ambiguous
+  in both and every run binding it is refused: closed, but someone has to
+  remove one copy.
+- **The form's token holder can choose the store and the lifetime** for the
+  value they submit, within what the form offers and T4's bounds (I11).
+- **The command line's terminal check is not a barrier** (T9). A shell can
+  fake a terminal (`script`) or write the store's files directly. It keeps
+  values out of arguments, the environment, pipes and shell history, nothing
+  more.
+- **Typing before the command is ready.** `secrets add` turns the terminal's
+  echo off as soon as start-up knows the command is `add` (T9), not at once:
+  what is typed in the first moments after the process starts (about 90 ms
+  measured for the compiled binary on one Linux machine, longer from source)
+  is echoed by the terminal and may stay in its scrollback. It is discarded
+  before the first prompt, never used as an answer. `secrets remove` does
+  not turn echo off early or discard anything before its question: a `y`
+  typed ahead answers its confirmation (what is left unread when it exits is
+  discarded).
+- **Multi-line values cannot be stored yet, and the command line notices
+  one by timing.** A value such as a PEM private key can be stored neither
+  from the terminal nor through the form. At `secrets add`'s hidden prompt a
+  pasted line break arrives as Enter, the same key as a typed one. On every
+  Enter the prompt waits 250 ms; if anything other than more line breaks
+  arrived after the Enter, the value is refused (exit 1, nothing stored, no
+  later line answers a later prompt, T9). A line that reaches the terminal
+  more than 250 ms after the line break before it (a paste split up by a slow
+  connection) is not seen: the lines that came in time are taken as the
+  value, and the late one is read by the next prompt or, after the last
+  prompt, discarded unread. Keys typed within 250 ms after Enter are refused
+  like a second line. Input still queued when the command exits is
+  discarded, but what reaches the terminal after the process has exited (the
+  end of a slow paste) is the shell's. The form refuses a paste whose text
+  has a line break before its end and keeps the field's value (I9). Text
+  dragged into a field, or filled in by an autofill extension or another
+  program, is not checked: the browser drops its line breaks (or turns them
+  into spaces) and the server accepts the result (only NUL and unpaired
+  surrogates are refused, S9).
+- **A v0.1.0 user of the 1Password desktop app is not recognised** (P6).
+  With the default vault and no `OP_*` or `SECRETS_*` variable set, such a
+  user cannot be told apart from a new one: the server starts on the local
+  store instead of refusing, and their 1Password secrets are missing from
+  every listing until they set `SECRETS_PROVIDERS`.
 - **The working directory is shown as requested.** The prompt shows the path
   the agent asked for, not where it resolves. A symbolic link, or a directory
   whose path contains one, is shown under its own name, and the command runs
@@ -106,9 +188,11 @@ State each of these plainly in user documentation.
 - **Nudging.** The agent chooses field names and the reason text and can use
   them to persuade the user, for example to untick "Secret". The form defaults
   every field to secret and warns, but cannot stop a user who unticks. The
-  agent can also ask the user to link a high-value item. A token holder can
-  submit first, and a user who approves without reading the reference links
-  what the token holder chose.
+  agent can also ask the user to link a high-value item, or use the reason
+  text to steer the user toward the local store or the longest lifetime; no
+  tool argument can choose either (I11). A token holder can submit first, and
+  a user who approves without reading the reference links what the token
+  holder chose.
 - **What a link points to can change.** A link names an item by vault, title
   and field. Whoever can edit that vault decides what approved commands
   receive: they can change the value, or rename another item into its place.
@@ -173,14 +257,29 @@ No secret value appears in any byte the server emits.
 - In `secrets mcp`, file descriptor 1 is reserved for the MCP transport; every
   other writer is redirected to stderr at the descriptor level.
 - Uncaught errors are reported as fixed text.
+- When `secrets mcp` refuses to start or ends on a failure, stderr gets
+  exactly one line `secrets: <fixed text>` (a wrong command line instead
+  prints the usage and one fixed line per problem, T9), never the runtime's report (a
+  stack trace, a source path) and never an error's own message unless that
+  message is fixed text (`reportEnd` in `src/cli/serverEnd.ts`). A refused
+  setting, a store directory that is missing or not private (T1) and every
+  other unsafe environment exit 78; a defect prints
+  `secrets: internal error; shutting down` and exits 70. The store commands
+  end the same way (`secrets: <fixed text>`; a defect prints
+  `secrets: internal error; nothing was changed` and exits 70).
 
 **Proof:** e2e, redteam-mcp and redteam-process: the canary scan of every byte
 of stdout and stderr after every test (`test/support/e2e/setup.ts`), plus
 `test/e2e/mcp.test.ts`, `test/e2e/process-stdout-and-flags.test.ts`,
+`test/e2e/local-store.test.ts` (each refusal to start, of `secrets mcp` and
+of the store commands, is one line without a stack trace or source path),
+`test/e2e/cli.test.ts`, `test/redteam/mcp/storage.redteam.test.ts`,
 `test/redteam/process/startup.redteam.test.ts`,
 `test/redteam/mcp/robustness.redteam.test.ts`; the scan's own negative
 controls in `test/e2e/harness-negative.test.ts`; unit
-(`test/support/leak-scanner.test.ts`); redteam-intake
+(`test/support/leak-scanner.test.ts`; `src/cli/serverEnd.test.ts`: "S1: a
+defect whose message holds a value prints only `secrets: internal error;
+shutting down` and exits 70, marked as already reported"); redteam-intake
 (`test/redteam/intake/cli-build.redteam.test.ts`).
 
 #### S2 — Command output is masked
@@ -251,7 +350,8 @@ mask safely is never used.
 **Proof:** unit (`src/masking/Masker.test.ts`, `src/runner/Runner.test.ts`,
 `src/provider/onepassword/OnePassword.test.ts`, the provider contract
 `test/support/provider-contract.ts`, `src/intake/validate.test.ts`, `src/ui/IntakeForm.test.ts`,
-`src/mcp/intake/intake.test.ts`); integration, in a real browser
+`src/mcp/intake/intake.test.ts`, and `secrets add`'s prompt,
+`src/cli/commands/add.test.ts`); integration, in a real browser
 (`src/ui/local.browser.test.ts`, `src/ui/real-server.browser.test.ts`) and
 over HTTP (`src/intake/localhost.blackbox.test.ts`); e2e
 (`test/e2e/run-execution.test.ts`, `test/e2e/intake.test.ts`,
@@ -259,38 +359,59 @@ over HTTP (`src/intake/localhost.blackbox.test.ts`); e2e
 (`test/redteam/core/provider.redteam.test.ts`); redteam-mcp
 (`test/redteam/mcp/channel.redteam.test.ts`).
 
-#### S6 — Values live only as `Redacted`, never on disk, in argv or in errors
+#### S6 — Values live only as `Redacted`; never in argv or errors; on disk only in the local store's entry files
 
 Secret values live in-process only as `Redacted`.
 
-- They are never written to disk, never placed in any subprocess's argv, and
-  never interpolated into an error.
+- They are never placed in any subprocess's argv and never interpolated into
+  an error.
+- **This changed with the local store:** values are written to disk, but
+  only into the local store's entry files (and their temporary files while a
+  write is in progress), owner-only files in its private directory (T1-T3).
+  The server writes them nowhere else: not to a log, a cache, a temporary
+  directory or a file of 1Password's. With only 1Password enabled, the server
+  writes no value to disk.
 - Provider CLI stderr is classified into a fixed category and dropped, never
   surfaced; provider output is capped while streaming; and output that may
-  echo a value (after a store) is discarded unread.
+  echo a value (after a store) is discarded unread. The local store's
+  decoding failures are fixed text and never quote the file (T5).
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts`,
 `src/provider/onepassword/OpCli.test.ts`, and the provider contract
 `test/support/provider-contract.ts`, whose fake `op` records every argv);
 e2e (`test/e2e/mcp.test.ts`, `test/e2e/run-approval.test.ts`,
 `test/e2e/intake.test.ts`, and the scan of every `op` argv after every test);
-redteam-core (`test/redteam/core/provider.redteam.test.ts`,
-`test/redteam/core/runner.redteam.test.ts`).
+unit for the local store (`src/provider/local/LocalStore.test.ts`,
+`src/provider/local/format.test.ts`); integration on Bun
+(`src/provider/local/LocalStore.bun.test.ts`); e2e for the local store
+(`test/e2e/local-store.test.ts`); redteam-core
+(`test/redteam/core/provider.redteam.test.ts`,
+`test/redteam/core/runner.redteam.test.ts`,
+`test/redteam/core/localstore.redteam.test.ts`).
 
 #### S7 — No tool returns a value
 
 No tool returns a secret value. There is no reveal tool. Listing returns names,
-field names, per-field sensitivity hints, whether a field is a link, and
-timestamps only. It never returns what a link points to.
+field names, per-field sensitivity hints, whether a field is a link,
+timestamps, the store each secret is in and, for a store that expires, when
+it expires, and nothing else. It never returns what a link points to.
 
 - `secrets_list` marks a linked field `linked: true`, and a link whose stored
   reference cannot be read back or is not allowed (L3, L4) also
   `invalidLink: true`: the agent learns that a run binding it is refused, not
   why or where it points.
+- A name held by two stores is marked `ambiguous: true` (P5), and a local
+  entry that fails its checks `unusable: true` with no fields (T2, T7); the
+  agent learns that a run binding it is refused, not why. An expired local
+  secret is not listed at all (T4). 1Password secrets list no expiry.
 
-**Proof:** e2e (`test/e2e/mcp.test.ts`, `test/e2e/intake.test.ts`); unit
-(`src/mcp/tools.test.ts`, the provider contract,
-`test/support/provider-contract.ts`).
+**Proof:** e2e (`test/e2e/mcp.test.ts`, `test/e2e/intake.test.ts`,
+`test/e2e/local-store.test.ts`, and `secrets list` in
+`test/e2e/cli.test.ts`); unit (`src/mcp/tools.test.ts`,
+`src/cli/commands/text.test.ts`, the provider contract,
+`test/support/provider-contract.ts`); redteam-mcp
+(`test/redteam/mcp/storage.redteam.test.ts`); redteam-process
+(`test/redteam/process/localstore.redteam.test.ts`).
 
 #### S8 — Only metadata before approval
 
@@ -302,11 +423,20 @@ leak.
 - What a link points to is read from item metadata (1Password: tags), and
   storing a link checks its target with metadata-only calls. No
   value-returning call is made when a link is created.
+- In the local store, `list` and `exists` read only an entry's fixed prefix
+  and its header (at most 16 KiB), never a byte of its values section. The
+  header holds no value and no value's length.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts` and the
-provider contract, both on the fake `op`'s call log); e2e
-(`test/e2e/mcp.test.ts`, `test/e2e/run-approval.test.ts`); redteam-core
-(`test/redteam/core/provider.redteam.test.ts`); redteam-mcp
+provider contract, both on the fake `op`'s call log;
+`src/provider/local/LocalStore.test.ts`, where an entry whose values section
+is garbage still lists, and a probe of the bytes read;
+`src/provider/local/format.test.ts`, the header decoded alone); e2e
+(`test/e2e/mcp.test.ts`, `test/e2e/run-approval.test.ts`, and `secrets list`
+with 1Password alone in `test/e2e/cli.test.ts`); redteam-core
+(`test/redteam/core/provider.redteam.test.ts`,
+`test/redteam/core/localstore.redteam.test.ts`, with every byte the store
+reads recorded); redteam-mcp
 (`test/redteam/mcp/elicitation.redteam.test.ts`).
 
 #### S9 — No NUL or unpaired surrogate in a value
@@ -319,7 +449,8 @@ A value containing U+0000 or an unpaired surrogate is refused at intake and at
   for.
 
 **Proof:** unit (`src/domain/unicode.test.ts`, `src/intake/validate.test.ts`,
-`src/runner/Runner.test.ts`, `src/ui/IntakeForm.test.ts`); e2e
+`src/runner/Runner.test.ts`, `src/ui/IntakeForm.test.ts`,
+`src/cli/commands/add.test.ts`); e2e
 (`test/e2e/run-execution.test.ts`); redteam-intake over HTTP
 (`test/redteam/intake/http.redteam.test.ts`); redteam-core
 (`test/redteam/core/runner.redteam.test.ts`).
@@ -347,10 +478,19 @@ secret (see S8). After approval, only the secrets named in that request are
 resolved. For a linked secret, exactly one field of the one item it links to
 is read.
 
+- In the local store, `resolve` reads one entry file, only after approval,
+  and only for a secret named in the approved request. Fields not bound are
+  dropped before `resolve` returns.
+- This is about what the server reads. An approved command can read the
+  local store's files itself (C3, and
+  [What this does not protect](#what-this-does-not-protect)).
+
 **Proof:** e2e, with a snapshot of the fake `op`'s call log at the moment of
 the prompt (`test/e2e/run-approval.test.ts`); unit (`src/mcp/run.test.ts`,
-`src/provider/onepassword/OnePassword.test.ts`, the provider contract
-`test/support/provider-contract.ts`).
+`src/provider/onepassword/OnePassword.test.ts`,
+`src/provider/local/LocalStore.test.ts`, the provider contract
+`test/support/provider-contract.ts`); redteam-core
+(`test/redteam/core/localstore.redteam.test.ts`).
 
 #### C3 — The prompt shows exactly what runs
 
@@ -367,21 +507,35 @@ command gets (X7). It contains no secret value.
 - Every argument longer than 100 characters as shown is listed with its length
   before the command.
 - A request too large to show in full is refused, never truncated.
+- Each secret line names the store the secret is read from: 1Password with
+  its vault, or the local store with its expiry in UTC and the time left when
+  the prompt was rendered, for example
+  `NPM_TOKEN <- NPM from local store, expires 2026-12-08 14:05 UTC (in 23 h 59 min)`.
 - For a secret that is a link, the line also shows the reference it reads,
   quoted like an argument, for example
-  `NPM_TOKEN <- NPM linked to "op://Personal/npm/token"`. Fixed text before the fence says that linked
-  secrets are read from other items. The secrets are listed before the
-  prompt is rendered, so the prompt shows each link as the listing found it;
-  a bound field whose stored link is invalid (L3) refuses the run before
-  anyone is asked.
+  `NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"`.
+  Fixed text before the fence says that linked secrets are read from other
+  items. The secrets are listed before the prompt is rendered, so the prompt
+  shows each link as the listing found it; a bound field whose stored link is
+  invalid (L3) refuses the run before anyone is asked.
+- While the local store is enabled, every run prompt, including one that
+  binds no secret, carries fixed text before the fence saying that the
+  command, like any program run as you, can read every secret in the local
+  store, not only the ones listed.
 
 **Proof:** unit, including a quoting round-trip property
-(`src/approval/prompt.test.ts`, `src/approval/request.test.ts`); e2e, where
+(`src/approval/prompt.test.ts`, `src/approval/request.test.ts`,
+`src/mcp/run.test.ts`); e2e, where
 the prompt is parsed back independently (`test/support/e2e/prompt.ts`) and
-compared with the argv the child received (`test/e2e/run-prompt.test.ts`);
+compared with the argv the child received (`test/e2e/run-prompt.test.ts`),
+and the store, expiry and local-store sentence in the prompt
+(`test/e2e/local-store.test.ts`);
 redteam-mcp (`test/redteam/mcp/prompt.redteam.test.ts`,
-`test/redteam/mcp/elicitation.redteam.test.ts`, and the independent
-reviewer's `test/redteam/mcp/links.redteam.test.ts`).
+`test/redteam/mcp/elicitation.redteam.test.ts`,
+`test/redteam/mcp/storage.redteam.test.ts`, and the independent
+reviewer's `test/redteam/mcp/links.redteam.test.ts`); redteam-process, where
+an approved command reads the store and the prompt is checked for the
+sentence (`test/redteam/process/localstore.redteam.test.ts`).
 
 #### C4 — What is approved is what runs
 
@@ -390,14 +544,28 @@ The request is frozen before the prompt and the same object is executed.
 - Whether each bound field is a link, and its reference, are frozen with the
   request. If either differs when it is resolved, the run fails and nothing
   runs.
+- The store of each bound secret, and the revision of a local entry, are
+  frozen with the request. `resolve` reads only from that store and never
+  consults the other one, so a secret of the same name saved in the other
+  store after the prompt cannot take its place. A different revision (the
+  entry was overwritten while the prompt was open) fails with
+  `SecretChanged`, an entry that expired before it is resolved with
+  `SecretExpired`, and nothing runs. A secret already expired when the
+  request is frozen refuses the run before anyone is asked.
 
-**Proof:** unit (`src/approval/request.test.ts`, `src/mcp/run.test.ts`,
-`src/guard/Exclusive.test.ts`,
-the provider contract `test/support/provider-contract.ts`); e2e, with the
+**Proof:** unit (`src/approval/request.test.ts`, `src/mcp/run.test.ts`, with
+`TestClock` for expiry, `src/provider/Registry.test.ts`,
+`src/provider/local/LocalStore.test.ts`, `src/guard/Exclusive.test.ts`,
+the provider contract `test/support/provider-contract.ts`); integration on
+Bun (`src/provider/local/LocalStore.bun.test.ts`); e2e, with the
 link changed in the fake `op` while the prompt is open
-(`test/e2e/run-approval.test.ts`); redteam-mcp
+(`test/e2e/run-approval.test.ts`), and with a local entry overwritten or
+expiring while the prompt is open (`test/e2e/run-prompt.test.ts`,
+`test/e2e/local-store.test.ts`); redteam-core
+(`test/redteam/core/localstore.redteam.test.ts`); redteam-mcp
 (`test/redteam/mcp/prompt.redteam.test.ts`,
-`test/redteam/mcp/elicitation.redteam.test.ts`).
+`test/redteam/mcp/elicitation.redteam.test.ts`,
+`test/redteam/mcp/storage.redteam.test.ts`).
 
 #### C5 — Every run prompts
 
@@ -440,14 +608,20 @@ read one from the server (X6).
   start). The list lives in `src/provider/onepassword/env.ts`.
 - A provider may declare further names or `PREFIX_*` patterns of its own; they
   are treated the same way.
+- This holds whether or not 1Password is enabled: the `OP_` prefix stays
+  reserved with only the local store, so a stray 1Password token in the
+  client's environment never reaches a child.
 
 **Proof:** unit (`src/provider/onepassword/env.test.ts`,
+`src/provider/Registry.test.ts`,
 `src/provider/onepassword/OnePassword.test.ts`, `src/domain/env.test.ts`,
 `src/domain/passEnv.test.ts`, `src/cli/config.test.ts`,
 `src/approval/request.test.ts`, `src/runner/Runner.test.ts`); e2e
 (`test/e2e/run-execution.test.ts`, `test/e2e/process-hardening.test.ts`,
-`test/e2e/process-lock-and-sweep.test.ts`); redteam-process
-(`test/redteam/process/process.redteam.test.ts`).
+`test/e2e/process-lock-and-sweep.test.ts`); redteam-mcp, with only the local
+store enabled (`test/redteam/mcp/storage.redteam.test.ts`); redteam-process
+(`test/redteam/process/process.redteam.test.ts`,
+`test/redteam/process/localstore.redteam.test.ts`).
 
 #### X4 — Environment variable names are checked
 
@@ -530,6 +704,11 @@ attach a debugger.
   there is one), released by the kernel when the holder dies.
 - Waiting for the lock is bounded (60 s); then the request fails with fixed
   text.
+- The lock also orders every local-store write, delete and sweep, and the
+  `secrets add`, `list` and `remove` commands. The store is inside the lock's
+  directory (T1), so servers that share a store share the lock. Servers that
+  chose different lock directories also use different stores (see
+  [Known gaps](#known-gaps-in-the-proof)).
 - `op` runs with `OP_CACHE=false`.
 - The server refuses to start when 1Password credentials are present and the
   scrub failed, and on Linux when it could not make itself non-dumpable or a
@@ -537,12 +716,18 @@ attach a debugger.
 
 **Proof:** e2e on source and binary, with a probe that tries each route
 (`test/e2e/process-hardening.test.ts`) and its negative control
-(`test/e2e/process-probe-control.test.ts`), and two-server tests
-(`test/e2e/process-lock-and-sweep.test.ts`); unit
-(`src/process/harden.test.ts`, `src/guard/Exclusive.test.ts`,
+(`test/e2e/process-probe-control.test.ts`), two-server tests
+(`test/e2e/process-lock-and-sweep.test.ts`), a store while a run executes
+(`test/e2e/intake.test.ts`), the commands waiting for the lock
+(`test/e2e/cli.test.ts`), and `secrets add` and a running server sharing
+one store (`test/e2e/local-store.test.ts`); unit (`src/process/harden.test.ts`;
+`src/guard/Exclusive.test.ts`, which also covers the local store's
+`remove`, `sweep` and writes and two stores sharing one lock;
+`src/cli/layers.test.ts`, the store inside the lock directory;
 `src/layering.test.ts`); integration on Bun (`src/process/userLock.bun.test.ts`,
 `src/process/reaper.bun.test.ts`); redteam-process
-(`test/redteam/process/process.redteam.test.ts`).
+(`test/redteam/process/process.redteam.test.ts`; the store following the
+lock directory, `test/redteam/process/localstore.redteam.test.ts`).
 
 #### X7 — Approved commands get a minimal environment
 
@@ -587,25 +772,35 @@ non-empty value: `BUN_OPTIONS`, `BUN_INSPECT*`, `BUN_JSC_*`,
   one.
 
 **Proof:** unit (`src/process/runtimeEnv.test.ts`); e2e on source and binary
-(`test/e2e/process-hardening.test.ts`); redteam-process
+(`test/e2e/process-hardening.test.ts`; the store commands,
+`test/e2e/cli.test.ts`); redteam-process
 (`test/redteam/process/process.redteam.test.ts`).
 
 ### Scope and input
 
-#### P1 — The configured vault, plus vaults the user allows for links
+#### P1 — Scope per store: the configured vault, allowed link vaults, the store directory
 
-Every provider call names one vault chosen by the server: the configured
-vault, or the vault a link points to (L4). A link's vault is touched only to
-check a link the user has just approved (metadata only) and to resolve an
-approved run (C2). The agent cannot name a vault, and no link reaches a vault
-missing from `SECRETS_LINK_VAULTS`.
+The agent cannot choose where a provider call goes.
+
+- 1Password: every provider call names one vault chosen by the server: the
+  configured vault, or the vault a link points to (L4). A link's vault is
+  touched only to check a link the user has just approved (metadata only)
+  and to resolve an approved run (C2). The agent cannot name a vault, and no
+  link reaches a vault missing from `SECRETS_LINK_VAULTS`.
+- Local store: every file operation is inside the one store directory the
+  server chose (T1). The only agent-derived part of a path is a validated
+  secret name (P2), hex-encoded (T5).
 
 **Proof:** unit, on the fake `op`'s call log
 (`src/provider/onepassword/OnePassword.test.ts`); e2e, on the fake `op`'s
 call log at the prompt and after the run (`test/e2e/mcp.test.ts`,
 `test/e2e/run-approval.test.ts`); redteam-core
 (`test/redteam/core/provider.redteam.test.ts`, and for links the independent
-reviewer's `test/redteam/core/links.redteam.test.ts`).
+reviewer's `test/redteam/core/links.redteam.test.ts`); for the local store,
+unit (`src/provider/local/LocalStore.test.ts`, through its T1 and T5 tests:
+no test there is titled P1) and redteam-core
+(`test/redteam/core/localstore.redteam.test.ts`, forged names and file names
+that decode to path parts).
 
 #### P2 — Names are validated before the provider
 
@@ -615,9 +810,11 @@ provider.
 
 **Proof:** unit and property (`src/domain/names.test.ts`,
 `src/mcp/intake/args.test.ts`, `src/approval/request.test.ts`, and the
-provider contract `test/support/provider-contract.ts`); e2e
+provider contract `test/support/provider-contract.ts`; on the command line,
+`src/cli/commands/add.test.ts`); e2e
 (`test/e2e/intake.test.ts`); redteam-core
-(`test/redteam/core/domain.redteam.test.ts`).
+(`test/redteam/core/domain.redteam.test.ts`,
+`test/redteam/core/localstore.redteam.test.ts`).
 
 #### P3 — Agent strings are never provider CLI flags
 
@@ -635,11 +832,20 @@ reviewer's `test/redteam/core/links.redteam.test.ts`).
 #### P4 — No in-memory provider in a shipped binary
 
 The in-memory provider cannot be selected in a shipped binary.
+`SECRETS_PROVIDERS` accepts only `local` and `onepassword`; anything else
+refuses to start (fixed text, exit 78).
 
-**Proof:** e2e (`test/e2e/shipped-artifact.test.ts`, `test/e2e/mcp.test.ts`);
-redteam-process (`test/redteam/process/startup.redteam.test.ts`).
+**Proof:** e2e (`test/e2e/shipped-artifact.test.ts`, `test/e2e/mcp.test.ts`,
+`test/e2e/cli.test.ts`, `test/e2e/local-store.test.ts`); unit
+(`src/cli/config.test.ts`, `src/domain/providerSettings.test.ts`,
+`src/domain/storage.test.ts`, `src/provider/Registry.test.ts`); redteam-core,
+a store that is not enabled refused by the registry
+(`test/redteam/core/localstore.redteam.test.ts`); redteam-mcp, no `op` with
+only the local store (`test/redteam/mcp/storage.redteam.test.ts`);
+redteam-process (`test/redteam/process/startup.redteam.test.ts`,
+`test/redteam/process/localstore.redteam.test.ts`).
 
-#### P5 — Duplicates fail closed
+#### P5 — Duplicates fail closed, across stores too
 
 Two stored items with the same name fail closed: resolving or storing reports
 the ambiguity and never picks one.
@@ -648,10 +854,25 @@ the ambiguity and never picks one.
   that field is resolved.
 - Two items matching a link's target, or two fields matching its field, fail
   the same way.
+- A name held by two stores (compared ignoring ASCII case) is listed in both
+  with `ambiguous: true`, and every run binding it is refused before the
+  prompt.
+- Saving a name that another store holds (ignoring ASCII case) is refused
+  (`exists`), never moved. If the other store cannot be checked, the save
+  fails closed.
+- Within the local store, names are unique ignoring ASCII case.
+- Within 1Password, names are matched exactly, as before.
 
-**Proof:** unit (`src/provider/onepassword/OnePassword.test.ts`); redteam-core
-with a hostile `op` (`test/redteam/core/provider.redteam.test.ts`, and for
-links the independent reviewer's `test/redteam/core/links.redteam.test.ts`).
+**Proof:** unit (`src/provider/onepassword/OnePassword.test.ts`,
+`src/provider/Registry.test.ts`, `src/mcp/run.test.ts`,
+`src/provider/local/LocalStore.test.ts`, `src/cli/commands/add.test.ts`);
+integration on Bun (`src/provider/local/LocalStore.bun.test.ts`); e2e
+(`test/e2e/run-prompt.test.ts`, `test/e2e/cli.test.ts`,
+`test/e2e/local-store.test.ts`); redteam-core with a hostile `op`
+(`test/redteam/core/provider.redteam.test.ts`, and for links the independent
+reviewer's `test/redteam/core/links.redteam.test.ts`), and case twins in and
+across stores (`test/redteam/core/localstore.redteam.test.ts`); redteam-mcp
+(`test/redteam/mcp/storage.redteam.test.ts`).
 
 #### P6 — Configuration only from the environment and arguments
 
@@ -663,8 +884,43 @@ The binary takes configuration only from its environment and arguments.
   switch the vault or run code inside the server before hardening.
 - This holds for the compiled binary. The source entrypoint
   (`bun src/bin.ts`) reads these files by design.
+- The stores are server configuration, never the agent's:
+  `SECRETS_PROVIDERS` (default `local`; a comma list of `local` and
+  `onepassword`, non-empty, without repeats), `SECRETS_DEFAULT_PROVIDER`
+  (default `local` when enabled, else the only store; must be enabled) and
+  `SECRETS_LOCAL_TTL_SECONDS` (the lifetime the form selects by default;
+  default 24 hours, clamped to 60 seconds to 7 days). An invalid value
+  refuses to start (fixed text, exit 78).
+- A numeric setting (`SECRETS_LOCAL_TTL_SECONDS`,
+  `SECRETS_APPROVAL_TIMEOUT_SECONDS`, `SECRETS_INTAKE_TTL_SECONDS`,
+  `SECRETS_INTAKE_WAIT_SECONDS`) that is not a whole number refuses to start
+  with fixed text that never quotes it (`a SECRETS_ variable in the
+  environment has a value of the wrong type`, exit 78). A whole number out
+  of range is clamped.
+- `SECRETS_VAULT` or `SECRETS_LINK_VAULTS` set while 1Password is not
+  enabled refuses to start, so links never silently stop working.
+- When `SECRETS_PROVIDERS` is unset (or empty) and `SECRETS_VAULT`,
+  `SECRETS_LINK_VAULTS` or any `OP_*` variable is set to a non-empty value
+  (the prefix X3 reserves, not only the credentials: `OP_ACCOUNT` counts),
+  the server refuses to start rather than switch an existing user to the
+  local store unasked, with exit 78 and the fixed text `secrets now keeps
+  secrets in a local store by default, and this environment is set up for
+  1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or
+  local,onepassword`. The store commands share these settings and refuse the
+  same way. A user of the desktop-app integration who set none of these
+  cannot be told apart and gets the local store
+  ([What this does not protect](#what-this-does-not-protect)).
+- Every refusal to start for a setting is one line of fixed text on stderr
+  (S1).
+- The store location is not configurable (T1).
 
-**Proof:** only against compiled binaries: the release smoke test
+**Proof:** for the variables, unit (`src/cli/config.test.ts`,
+`src/domain/providerSettings.test.ts`); e2e, the refusals of the real
+server and of the store commands (`test/e2e/mcp.test.ts`,
+`test/e2e/local-store.test.ts`, `test/e2e/cli.test.ts`); redteam-process,
+every 1Password credential, `OP_ACCOUNT`, invalid store choices and
+lifetimes (`test/redteam/process/localstore.redteam.test.ts`). For the files,
+only against compiled binaries: the release smoke test
 (`scripts/release-smoke.sh`, run on every built binary by the release
 workflow; checks `.env` and `bunfig.toml`), and a red-team test that runs only
 in binary mode (`test/redteam/process/startup.redteam.test.ts`, under
@@ -696,8 +952,9 @@ integration over HTTP (`src/intake/localhost.blackbox.test.ts`); e2e
 #### I2 — A submitted value goes straight to the provider
 
 A submitted value is never echoed in an HTTP response, a tool result or a log.
-The tool result returns the name and field names only; it never contains a
-reference.
+The tool result returns the name, the field names, the store it was saved in
+and, for a store that expires, the time it is kept until (`storedUntil`)
+only; it never contains a reference.
 
 **Proof:** e2e canary scan (`test/e2e/intake.test.ts`,
 `test/e2e/intake.browser.test.ts`); unit (`src/ui/IntakeForm.test.ts`,
@@ -762,21 +1019,30 @@ Intake never overwrites an existing secret without an explicit user approval
 that says so.
 
 - The approval is the yes/no form (default false) naming the secret, the
-  vault, the fields the form asks for, and the item's other fields as far as
-  its metadata shows them.
+  store it is in (1Password with its vault; the local store with the current
+  expiry), the fields the form asks for, and the item's other fields as far
+  as its metadata shows them.
 - It says the overwrite replaces the whole item, so every field not asked for
   is removed, including fields the metadata does not show; the form says the
   same before anything is submitted.
+- The session then offers only that store (I11): an overwrite never moves a
+  secret to the other store.
 - Every other answer, and a client that cannot show the approval, leaves the
   secret untouched.
-- An approved overwrite edits the item in place, so the provider's history
-  keeps the old version.
+- In 1Password, an approved overwrite edits the item in place, so the
+  provider's history keeps the old version.
+- In the local store, an approved overwrite replaces the entry file
+  atomically (T3) and keeps no history; the approval says so instead of
+  1Password's history sentence. The overwrite sets a new lifetime (T4).
 
 **Proof:** unit (`src/approval/prompt.test.ts`,
 `src/intake/IntakeSessions.test.ts`, `src/ui/IntakeForm.test.ts`,
-`src/provider/onepassword/OnePassword.test.ts`); e2e
-(`test/e2e/intake.test.ts`); redteam-mcp
-(`test/redteam/mcp/intake.redteam.test.ts`).
+`src/provider/onepassword/OnePassword.test.ts`; `secrets add`'s own
+confirmation, `src/cli/commands/add.test.ts`); e2e
+(`test/e2e/intake.test.ts`, `test/e2e/local-store.test.ts`,
+`test/e2e/cli.test.ts`); redteam-mcp
+(`test/redteam/mcp/intake.redteam.test.ts`,
+`test/redteam/mcp/storage.redteam.test.ts`).
 
 #### I7 — The localhost port is never released early
 
@@ -819,10 +1085,32 @@ The intake documents make no third-party requests and run under a strict CSP.
 - The in-chat form acts only on messages from its parent window.
 - Agent-supplied text (the reason, the name, field names) is rendered as inert
   text with control and bidi characters neutralized.
+- A value is one line. A paste whose text has a line break (CR or LF) before
+  its end (trailing ones are a copied line's own) is cancelled: the field
+  keeps its value and shows fixed text ("This value has more than one line,
+  so it was not pasted. ..."), tied to the field like every field problem
+  (`aria-invalid`, `aria-describedby`), and the form does not submit until
+  the field is edited. The pasted text is looked at by the paste handler and
+  nowhere else: no message, Model, log or request carries it. Without this,
+  the single-line `<input>` would drop the line breaks and the value would be
+  stored altered. Only a paste is checked (see "What this does not
+  protect").
 
 **Proof:** real-browser tests whose runtime guards fail on any use of storage,
 cookies, history state, `window.name`, eval, or any request but the page's own:
-integration (`src/ui/local.browser.test.ts`), e2e
+integration (`src/ui/local.browser.test.ts`; for multi-line pastes, a real
+Ctrl+V in Chromium: "I9: a real paste of more than one line is refused: the
+field keeps its value and says why, and submitting never sends the pasted
+text; a single line with a trailing line break pastes as usual", and in the
+MCP App `src/ui/mcp.browser.test.ts`: "I9: in the App too, a real paste of
+more than one line is refused and its text is never sent"), unit
+(`src/ui/IntakeForm.test.ts`: "I9: a line break before the end of pasted
+text counts; trailing ones (a copied line's own) do not", "I9: a refused
+paste marks the field without changing its value and blocks submit until the
+field is edited", "I9: pasting text of more than one line is cancelled: the
+input keeps its value, the field shows the fixed problem (aria-invalid,
+described by it), and the text is nowhere", "I9: a single-line paste, with
+or without a trailing line break, is the browser's own"), e2e
 (`test/e2e/intake.browser.test.ts`), redteam-intake
 (`test/redteam/intake/ui.browser.redteam.test.ts`); the UI build's checks
 (`test/redteam/intake/cli-build.redteam.test.ts`).
@@ -849,17 +1137,43 @@ echoing listener taking the freed port (`src/ui/real-server.browser.test.ts`,
 (`src/intake/localhost.blackbox.test.ts`); e2e
 (`test/e2e/intake.browser.test.ts`).
 
+#### I11 — Where and for how long is the user's choice
+
+No tool argument sets or suggests the store or the lifetime.
+
+- The form offers the enabled stores (only the existing one for an
+  overwrite, I6) with the configured default selected, and a lifetime only
+  for a store that expires: presets (1 hour, 24 hours, 7 days) and the
+  configured default, with the default selected; no free-form duration.
+- The submit carries the choice. The server accepts only a store the session
+  offered and a whole-second lifetime within its bounds (T4); anything else
+  is a malformed submit that stores nothing and keeps the session (I1).
+- `secret_request` refuses a `provider` or `ttl` argument like any unknown
+  argument.
+
+**Proof:** unit (`src/mcp/intake/args.test.ts`, `src/intake/validate.test.ts`,
+`src/intake/IntakeSessions.test.ts`, `src/mcp/intake/intake.test.ts`,
+`src/ui/IntakeForm.test.ts`, `src/ui/session.test.ts`, `src/ui/page.test.ts`,
+`src/ui/browser/wire.test.ts`); integration in a real browser
+(`src/ui/local.browser.test.ts`, `src/ui/mcp.browser.test.ts`) and over HTTP
+(`src/intake/localhost.blackbox.test.ts`); e2e (`test/e2e/intake.test.ts`,
+`test/e2e/local-store.test.ts`); redteam-core, lifetimes refused before
+anything is written (`test/redteam/core/localstore.redteam.test.ts`);
+redteam-mcp (`test/redteam/mcp/storage.redteam.test.ts`).
+
 ### Links
 
 A secret's field can be a link: it reads a field of an existing item in
 another vault (1Password: `op://vault/item/field`) each time an approved
-command needs it.
+command needs it. Only secrets stored in 1Password can carry links; the local
+store has none.
 
 #### L1 — Only the user links, and only after an approval that says so
 
 A field becomes a link only when the user chooses "link" for it in the intake
 form and then accepts a form-mode approval. The approval names the secret,
-the vault the link is stored in, each linked field with its exact reference,
+the store the link is stored in (1Password with its vault), each linked field
+with its exact reference,
 the fields stored as typed values, and whether it replaces an existing
 secret. It says that every command the user approves with that secret
 receives the linked item's current value.
@@ -875,6 +1189,9 @@ receives the linked item's current value.
   expiring or being cancelled first, and a client without form elicitation
   all store nothing. The form does not offer linking to a client that cannot
   show the approval.
+- A link is offered and accepted only for a store with a reference syntax
+  (1Password). A submit that marks a field as a link for the local store is
+  refused (`link_not_allowed`) and stores nothing.
 
 **Proof:** e2e, with a snapshot of the fake `op`'s call log at the link
 prompt (`test/e2e/intake.test.ts`, `test/e2e/intake.browser.test.ts`); unit,
@@ -980,6 +1297,281 @@ start-up refusal (`test/e2e/mcp.test.ts`, `test/e2e/run-approval.test.ts`,
 feature author's, and the independent reviewer's
 `test/redteam/core/links.redteam.test.ts`).
 
+### Local store
+
+The built-in store, the default: one owner-only file per secret in a private
+per-user directory, every entry expiring (default 24 hours, at most 7 days).
+It is protected by file permissions only: every program running as the user
+can read it (C3, [What this does not protect](#what-this-does-not-protect)).
+The user, never the agent, chooses it and the lifetime (I11).
+
+#### T1 — A private directory, checked every time
+
+The store is `store` inside the per-user lock directory (X6), never a path
+of its own (`localStoreDir` in `src/cli/layers.ts`). When the lock anchors
+in a runtime directory it is `<runtime dir>/secrets/store`: the runtime
+directory is `$XDG_RUNTIME_DIR` when that is a private directory (on any
+platform), else, on Linux, `/run/user/<uid>` (normally memory-backed,
+cleared at logout and reboot). Otherwise it is `~/.local/state/secrets/store`
+(Linux) or `~/Library/Application Support/secrets/store` (macOS), under the
+home directory from the user database. `XDG_RUNTIME_DIR` is not a setting of
+the store, but the store follows it through the lock directory: processes
+started with different values use different stores
+([Known gaps](#known-gaps-in-the-proof)).
+
+- Before every operation it must be a real directory, not a symbolic link,
+  owned by the user, with no group or other permissions, opened
+  `O_DIRECTORY|O_NOFOLLOW` and re-checked with `fstat` (same device and
+  inode, owner, mode).
+- Otherwise the local store is unavailable with fixed text, and nothing is
+  read or written. It is never repaired: a loose directory may already have
+  been read.
+- A missing directory (or its missing parent) is created 0700, but only
+  inside a directory that passes the same check.
+- The directory is also checked when the store is opened: `secrets mcp`
+  then refuses to start (one line of fixed text, exit 78, S1); a store
+  command prints the same line and exits 1.
+
+**Proof:** unit (`src/provider/local/LocalStore.test.ts`; where the directory
+is, `src/cli/layers.test.ts`); integration on Bun
+(`src/provider/local/LocalStore.bun.test.ts`); e2e, the server and
+`secrets list` on a directory that is not private, and a directory replaced
+by a symbolic link while the server runs (`test/e2e/local-store.test.ts`);
+redteam-core (`test/redteam/core/localstore.redteam.test.ts`).
+
+#### T2 — Entry files are checked before they are read
+
+An entry is opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` and must be a regular
+file owned by the user, mode 0600, link count 1, at most 1 MiB.
+
+- Anything else (a symbolic link, a FIFO, a device, a hard link, loose
+  permissions) makes it unusable: listed `unusable: true`, refused at `run`,
+  replaced only by an approved overwrite, deleted only by `secrets remove`.
+- It is never chmodded or otherwise repaired.
+
+**Proof:** unit (`src/provider/local/LocalStore.test.ts`); integration on Bun,
+with a FIFO and a hard link (`src/provider/local/LocalStore.bun.test.ts`);
+e2e, hostile entries seen by the real server
+(`test/e2e/local-store.test.ts`); redteam-core
+(`test/redteam/core/localstore.redteam.test.ts`); redteam-mcp, planted
+entries seen through the agent's tools
+(`test/redteam/mcp/storage.redteam.test.ts`).
+
+#### T3 — Writes are atomic
+
+A write creates a new 0600 file `O_CREAT|O_EXCL|O_NOFOLLOW`, writes and
+`fsync`s it, renames it into place and `fsync`s the directory, under the
+per-user lock (X6).
+
+- A reader sees the old entry or the new one, never part of one.
+- A write that fails before the rename (a full disk, say) leaves the old
+  entry untouched, removes its temporary file and fails with fixed text
+  saying nothing was changed.
+- A write whose rename succeeded but whose directory `fsync` failed has
+  replaced the entry. It fails (`store-failed`) with fixed text that says
+  so, never that nothing was changed: `the local store wrote the change but
+  could not confirm that it is saved to disk; a crash now could undo it`.
+- A temporary file left by a crash is removed by the next sweep (T4: when a
+  server starts, every 10 minutes while it runs, and at the start of every
+  store command).
+
+**Proof:** unit, with injected failures
+(`src/provider/local/LocalStore.test.ts`); integration on Bun
+(`src/provider/local/LocalStore.bun.test.ts`); e2e, the sweep at a server's
+start (`test/e2e/local-store.test.ts`) and in `secrets list`
+(`test/e2e/cli.test.ts`); redteam-core
+(`test/redteam/core/localstore.redteam.test.ts`).
+
+#### T4 — Every entry expires
+
+Every entry has `createdAt` and `expiresAt`, with a lifetime from 60 seconds
+to 7 days (default 24 hours). There is no entry that does not expire.
+
+- An entry whose lifetime is outside those bounds, or created more than 5
+  minutes in the future by the clock, is unusable (T2's handling).
+- An entry whose `expiresAt` has passed is treated as absent: not listed, not
+  found, refused at `run` (`SecretExpired`), and deleted when seen.
+- A sweep deletes expired entries (and T3's leftover temporary files): when
+  a server starts, every 10 minutes while it runs, and once at the start of
+  every `secrets add`, `list` and `remove`, under the per-user lock like
+  every store call. A failed sweep is logged with fixed text and never fails
+  the command.
+- Overwriting sets a new lifetime, which the user chooses again. There is no
+  renewal without typing the value again.
+
+**Proof:** unit (`src/provider/local/format.test.ts`;
+`src/provider/local/LocalStore.test.ts`, `src/provider/Registry.test.ts`
+and `src/mcp/run.test.ts`, with `TestClock`; the bounds and the default,
+`src/domain/limits.test.ts`, `src/domain/storage.test.ts`,
+`src/cli/config.test.ts`; the sweep's schedule, `src/cli/layers.test.ts`;
+`--ttl`, `src/cli/commands/add.test.ts`; the expiry section of the provider
+contract `test/support/provider-contract.ts`); integration on Bun
+(`src/provider/local/LocalStore.bun.test.ts`); e2e, with an entry expiring
+while the prompt is open (`test/e2e/run-prompt.test.ts`,
+`test/e2e/local-store.test.ts`), `--ttl` and the sweep in `secrets list`
+(`test/e2e/cli.test.ts`), and a planted expired entry swept at start
+(`test/e2e/local-store.test.ts`); redteam-core, out-of-range lifetimes and
+a clock set back (`test/redteam/core/localstore.redteam.test.ts`);
+redteam-mcp (`test/redteam/mcp/storage.redteam.test.ts`).
+
+#### T5 — No value in names, logs or errors
+
+File names are the lowercase hex of the secret's name plus `.secret`, or
+`.tmp-` plus 32 random hex characters; so `NPM` and `npm` are different files
+even on a case-insensitive file system. Only a file with exactly that name is
+the entry: where the file system ignores letter case (macOS), a file named in
+upper-case hex is found by no call (it is not listed, and `exists`, `resolve`
+and `remove` say the secret is absent without opening it).
+
+- Logs carry counts and fixed text.
+- Decoding failures are a fixed `corrupt`, never a quoted input.
+
+**Proof:** unit (`src/provider/local/format.test.ts`,
+`src/provider/local/LocalStore.test.ts`: "T5: where the file system ignores
+letter case, a file named in upper-case hex is not the entry: not listed,
+absent to exists, resolve and remove, and left in place", which imitates such
+a file system on Linux; CI on macOS runs the store on a real one);
+integration on Bun
+(`src/provider/local/LocalStore.bun.test.ts`); e2e, the canary scan
+(`test/e2e/local-store.test.ts`, whose tests are titled by the invariants
+they exercise, not T5); redteam-core
+(`test/redteam/core/localstore.redteam.test.ts`); redteam-mcp
+(`test/redteam/mcp/storage.redteam.test.ts`).
+
+#### T6 — Bounded
+
+At most 256 entries, a header of at most 16 KiB, an entry of at most 1 MiB,
+all checked before anything is allocated. A store directory holding more
+than 512 files named like entries makes the store unavailable; other files
+are ignored.
+
+**Proof:** unit (`src/provider/local/format.test.ts`,
+`src/provider/local/LocalStore.test.ts`); e2e, an oversized entry
+(`test/e2e/local-store.test.ts`); redteam-core
+(`test/redteam/core/localstore.redteam.test.ts`).
+
+#### T7 — An entry must agree with itself
+
+The header's name must equal the name in its file name, the body's revision
+the header's, and the body's fields the header's fields, each object with
+exactly its keys; otherwise the entry is unusable. A file holding another
+secret's content under this secret's name is therefore never used.
+
+**Proof:** unit (`src/provider/local/format.test.ts`,
+`src/provider/local/LocalStore.test.ts`, and `src/mcp/run.test.ts` for the
+refusal at `run`); e2e, another secret's entry under a name
+(`test/e2e/local-store.test.ts`); redteam-core
+(`test/redteam/core/localstore.redteam.test.ts`); redteam-mcp
+(`test/redteam/mcp/storage.redteam.test.ts`).
+
+#### T8 — Deletion is `unlink`
+
+Removing or expiring an entry unlinks its file and `fsync`s the directory.
+Nothing is overwritten first: on journaling and copy-on-write file systems
+and SSDs that would not erase the old bytes, and the documentation says so
+([What this does not protect](#what-this-does-not-protect)).
+
+- A removal whose unlink failed says nothing was changed. One whose unlink
+  succeeded but whose directory `fsync` failed fails (`store-failed`) with
+  fixed text that says so: `the local store removed the secret but could
+  not confirm that the removal is saved to disk; a crash now could bring it
+  back`.
+- Removing a symbolic-link entry removes the link, never what it points to.
+
+**Proof:** unit (`src/provider/local/LocalStore.test.ts`); redteam-core
+(`test/redteam/core/localstore.redteam.test.ts`); redteam-process, through
+`secrets remove` (`test/redteam/process/localstore.redteam.test.ts`).
+
+#### T9 — The command line never takes or prints a value except through a hidden prompt
+
+`secrets add` reads values only from a hidden terminal prompt and refuses
+when stdin or stdout is not a terminal. No command takes a value from an
+argument or the environment, and none prints one.
+
+- `secrets list` prints names, stores, fields (secret or not) and expiries,
+  for whichever stores are enabled (1Password alone too), as printable ASCII
+  only. `secrets add` and `secrets remove` need the local store enabled.
+- Overwriting with `secrets add` needs a confirmation whose default is No,
+  and is refused when another store has the name (P5).
+- `secrets remove` works on the local store only and needs a confirmation
+  whose default is No.
+- The commands run the same hardening as the server and take the per-user
+  lock (X6).
+- A wrong invocation of any command (the root and its flags, `secrets mcp`,
+  a store command) is described by kind with fixed text, never by quoting
+  the argument: a value typed as an argument is never printed back. A store
+  command then exits 64; the root and `secrets mcp` exit 1.
+- The hidden prompt takes only plain text. Backspace and Ctrl-U edit, and
+  Enter (CR or LF) submits. Anything else (a control character, a key that
+  carries no text such as an arrow key or a piece of an escape sequence, any
+  other Ctrl key, any Meta key) marks the value invalid: Enter then shows
+  fixed text and the user types it again. What is stored is exactly what was
+  typed, or nothing; no character is silently dropped. What it writes to the
+  terminal does not depend on the value, not even on its length.
+- A value is one line. A pasted line break arrives as Enter, so on every
+  Enter the prompt first waits 250 ms and takes off its queue whatever came
+  after the Enter. More line breaks only (a pasted CR LF, a trailing empty
+  line) are dropped. Anything else means the value had more than one line:
+  `secrets add` stores nothing, changes nothing (an existing entry stays as
+  it was), asks nothing more, and exits 1 with
+  `secrets: the value had more than one line; secrets add takes single-line
+  values only, so nothing was stored`. This holds whatever the first line
+  was (also one the prompt would refuse), so no later line of a paste
+  becomes a value or an answer. The check is about timing; its limits are
+  under "What this does not protect".
+- `secrets add` puts the terminal in raw mode (no echo; Ctrl-C, Ctrl-\ and
+  Ctrl-Z still signal) as soon as start-up knows the command is `add`, and
+  discards all input typed ahead just before its first prompt, so nothing
+  typed earlier answers a prompt (`src/process/terminal.ts`). Between
+  prompts nothing else is discarded. After its last prompt the terminal
+  stays in raw mode with its input read and dropped (no echo; Ctrl-C a
+  signal again) until the command ends.
+- When `secrets add` or `secrets remove` exits, in any way that runs exit
+  handlers (done, refused, cancelled, a signal `startup.ts` handles, a
+  crash), input still queued on the terminal is discarded (`tcflush`), so
+  the shell never reads the rest of a paste as a command. Not on SIGKILL,
+  and not input that reaches the terminal after the process has exited.
+- The terminal check keeps values out of arguments, pipes and shell history;
+  it is not a barrier against a program that fakes a terminal.
+
+**Proof:** unit (`src/cli/commands/add.test.ts`,
+`src/cli/commands/text.test.ts`); e2e, on pipes and on a pseudo-terminal
+(`test/e2e/cli.test.ts`, and the commands against a running server,
+`test/e2e/local-store.test.ts`); redteam-process, on a pseudo-terminal: the
+echo of refused arguments, type-ahead, control characters, signals in the
+middle of a value, escapes in `secrets list`
+(`test/redteam/process/localstore.redteam.test.ts`).
+
+Values of more than one line and input left on the terminal: e2e on a
+pseudo-terminal whose input still queued after the command exits is read
+back (`test/e2e/cli.test.ts`: "T9: a pasted value of three lines (CR) is
+refused (1) with fixed text; nothing is stored, and no line reaches the
+terminal, stderr or the shell", and the same for (LF) and (CR LF); "T9: a paste whose
+later lines arrive a moment after the first line break is refused just the
+same"; "T9: with --field a --field b, the second line never becomes field b
+or answers its question; nothing is stored"; "I6 T9: replacing an existing
+secret with a pasted value of more than one line is refused; the old entry
+is untouched"; "T9: a single-line value pasted with one trailing line break
+(CR) is stored as it is", and the same for (LF) and (CR LF); "T9: input left unread when add or remove ends
+(declined, cancelled) is discarded, never left for the shell"; "T9 X6: what
+is typed while add waits for the lock after its last prompt is not echoed,
+answers nothing and never reaches the shell; the value is stored"; "T9 X6:
+Ctrl-C while add waits for the lock after its last prompt is a signal:
+nothing is stored and the terminal echoes again"; "T9 X6: a line typed while
+remove waits for the lock after its confirmation, which nothing reads, is
+discarded at exit, never left for the shell"); unit
+(`src/cli/commands/add.test.ts`: "T9: what follows a line break counts by
+kind: line breaks are nothing, a quit key alone is quit, anything else is
+more", "T9: a pasted value of three lines (CR, LF or CR LF) ends the prompt
+without a value; what it writes is what it writes for a value", "T9: a first
+line the prompt would refuse (too short, a control character) does not let
+the second line through", "T9: one value followed by line breaks only (a
+trailing CR LF, an empty line) is the value; Enter then Ctrl-C quits", "T9: a
+line arriving within the window after a line break is seen, one arriving
+after it is not (the documented timing limit)", "T9: a pasted value of more
+than one line is refused (1) with fixed text; nothing is stored, no later
+field is asked for, and an existing entry is untouched").
+
 ## How the tests enforce this
 
 [testing.md](testing.md) has the details; the principles are:
@@ -997,14 +1589,22 @@ feature author's, and the independent reviewer's
   not only the source entrypoint. Modules whose platform code differs between
   Node (tests) and Bun (the binary) run their behavioural suites on both.
 - **Provider contract.** One shared test suite runs against every provider:
-  in-memory, 1Password via a fake `op`, and 1Password via the real `op`
-  (opt-in, needs an account).
+  in-memory, the local store, 1Password via a fake `op`, and 1Password via
+  the real `op` (opt-in, needs an account).
 - **Adversarial tests.** `test/redteam/` holds attacks on each area, organised
   by invariant and titled by what holds when the test passes. Each file's
   header records who wrote it: an independent reviewer attacking the code,
   except where the header names parts the code's author wrote or changed
   (the link section of `provider.redteam.test.ts`; two re-expressed tests in
-  the `links.redteam.test.ts` files). They run as part of `bun run verify`, the
+  the `links.redteam.test.ts` files). In the three local-store files
+  (`core/localstore.redteam.test.ts`, `mcp/storage.redteam.test.ts`,
+  `process/localstore.redteam.test.ts`, with
+  `core/support-localstore.ts`, the reviewer's own entry encoder), the
+  tests that first recorded defects (in the `core` and `process` files) were
+  turned into plain tests by the code's author together with the fixes, and
+  the author rewrote the assertions of two of them (T3's directory `fsync`,
+  T9's type-ahead window); those two files' headers say so. They run as part of
+  `bun run verify`, the
   process and MCP suites also against the compiled binary. Repeat an
   independent review before a release.
 
@@ -1036,7 +1636,60 @@ feature author's, and the independent reviewer's
 - The per-user lock is tamper-proof only on a runtime directory in a
   root-owned parent (`/run/user/<uid>`). The fallback directory (macOS, or no
   runtime directory) can be renamed by a same-user process. Any same-user
-  process can hold the lock and deny service.
+  process can hold the lock and deny service. The local store sits inside
+  that directory (T1), so it shares these limits.
+- The lock directory is `$XDG_RUNTIME_DIR` when that is a private directory,
+  and only then `/run/user/<uid>`. Two servers started with different
+  `XDG_RUNTIME_DIR` values (or one with it unset and one with it set
+  elsewhere) lock different directories, so X6's ordering does not hold
+  between them, and they keep their local stores in different directories:
+  a secret saved through one is not listed by the other. The same holds for
+  a terminal and an MCP client: `secrets add` in a terminal whose
+  `XDG_RUNTIME_DIR` differs from the client's uses another store and
+  another lock. The terminal also needs the same `SECRETS_PROVIDERS` as the
+  client's configuration (the commands read their settings from the
+  terminal's environment). This is not fixed.
+- Ctrl-C while a store command waits for the per-user lock takes effect
+  only when the wait ends: once the lock is acquired, or when the command
+  gives up after 60 seconds. Taking the lock is the acquire step of an
+  `acquireRelease` in `src/guard/Exclusive.ts`, which Effect runs
+  uninterruptibly. In the tested case (`secrets add` waiting before its
+  first prompt, `test/e2e/cli.test.ts`) the command then ends without
+  showing a prompt or storing anything.
+- A `secret_request` for a name that differs from an existing one only in
+  letter case is treated as a new request: the registry's lookup
+  (`find`) matches the exact name unless two stores hold it. The form is
+  shown, and the store refuses the submit (`SecretAlreadyExists`, P5), so
+  the user typed the value for nothing.
+- The local store checks its directory (T1), then opens each entry by its
+  path, not relative to the checked directory descriptor: `node:fs` has no
+  `openat`. A same-user process that swaps the directory between the check
+  and the open (a rename, then a symbolic link or another directory in its
+  place) can make one operation read or write a file elsewhere. The entry's
+  own checks (T2: owner, mode 0600, one link, `O_NOFOLLOW` on the last
+  component) still apply, and the directory is checked again after reading,
+  which catches a swap that is still in place, not one undone in between.
+  Same-user processes are out of scope anyway (they can read the store
+  directly).
+- Values are zeroed only where they are bytes. The local store zeroes the
+  buffers it reads and writes (S6), but the strings decoded from them, the
+  `Redacted` values, and every string a value passes through in JavaScript
+  (the form, `secrets add`'s prompt, the runner's environment) cannot be
+  zeroed and stay in memory until collected.
+- `secrets mcp`'s report of a defect (`secrets: internal error; shutting
+  down`, exit 70, S1) is tested in-process (`src/cli/serverEnd.test.ts`),
+  not through a real server: no input is known that makes the real server
+  hit a defect.
+- macOS code paths run only in CI, and some not even there. The
+  pseudo-terminal tests of the commands are Linux only, so `secrets add`'s
+  terminal handling on macOS (the termios constants and struct offsets in
+  `src/process/native.ts`, used by `src/process/terminal.ts`) is not run by
+  any test: it is unverified.
+- The local store has run only against the test suite: by hand nowhere, on
+  Linux in the test suite, and on macOS only in CI. Its file checks
+  (`O_NOFOLLOW`, `O_NONBLOCK`, owner, mode, link count) on macOS, and whether
+  a write survives a power loss there (macOS's `fsync` does not flush the
+  drive's cache), are unverified by hand.
 - Bun runtime downloads are pinned by SHA-256 taken from Bun's release
   checksums file; its GPG signature was not checked.
 - Links have not been used against a real `op`: that a link tag of up to

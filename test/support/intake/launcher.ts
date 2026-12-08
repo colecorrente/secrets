@@ -13,8 +13,10 @@
  * submitted value: stored values are reported as SHA-256 digests.
  *
  * Ops:
- * - create { name, fields: [name], reason, overwrite?, ttlMs?, link? }
- *     -> { session, url, token, pageKey }   (starts the server; I7). `pageKey`
+ * - create { name, fields: [name], reason, overwrite?, provider?, ttlMs?, link? }
+ *     -> { session, url, token, pageKey, storage }   (starts the server; I7).
+ *     `provider` pins an overwrite to the store holding the secret (I6);
+ *     `storage` is the session's offer (I11), so tests can send a choice. `pageKey`
  *     (base64url) is what the real page would embed; tests use it to verify
  *     proofs (I10). Test-only: the shipped code never returns it.
  *     `link: true` says the client can show the link approval (L1); the
@@ -26,13 +28,14 @@
  * - cancel { session } -> {}
  * - status -> { running, port?, until? }
  * - pending -> { count }
- * - sink { mode?, existing?, linking? } -> {}
+ * - sink { mode?, existing?, linking?, stores?, defaultProvider? } -> {}
  * - stored -> { stored: StoredDigest[], calls }
  * - exit -> closes the runtime, then the process exits 0
  */
 import { createInterface } from "node:readline"
 import { Effect, Exit, Layer, Logger, ManagedRuntime, Option, Redacted, References } from "effect"
 import type { FieldName, SecretName } from "../../../src/domain/names.ts"
+import type { ProviderId } from "../../../src/domain/storage.ts"
 import type { IntakeListener } from "../../../src/intake/IntakeListener.ts"
 import * as IntakeServer from "../../../src/intake/IntakeServer.ts"
 import * as IntakeSessions from "../../../src/intake/IntakeSessions.ts"
@@ -96,6 +99,7 @@ const handle = (cmd: Command) =>
           fields: cmd.fields as ReadonlyArray<FieldName>,
           reason: cmd.reason as string,
           overwrite: cmd.overwrite === true,
+          provider: typeof cmd.provider === "string" ? (cmd.provider as ProviderId) : undefined,
           ttl: typeof cmd.ttlMs === "number" ? cmd.ttlMs : undefined,
           linkApproval: cmd.link === true,
         })
@@ -106,6 +110,7 @@ const handle = (cmd: Command) =>
           session: session.id,
           url: Redacted.value(url),
           token: Redacted.value(session.token),
+          storage: session.storage,
           pageKey: Option.match(view, {
             onNone: () => "",
             onSome: (v) => Buffer.from(Redacted.value(v.pageKey)).toString("base64url"),
@@ -142,6 +147,14 @@ const handle = (cmd: Command) =>
         if (typeof cmd.mode === "string") sink.setMode(cmd.mode as SinkMode)
         if (Array.isArray(cmd.existing)) sink.seedExisting(cmd.existing as Array<string>)
         if (typeof cmd.linking === "boolean") sink.setLinking(cmd.linking)
+        if (Array.isArray(cmd.stores)) {
+          sink.setStores(
+            cmd.stores as Array<ProviderId>,
+            typeof cmd.defaultProvider === "string"
+              ? (cmd.defaultProvider as ProviderId)
+              : undefined,
+          )
+        }
         return {}
       case "stored":
         return { stored: sink.storedDigests(), calls: sink.calls() }

@@ -39,8 +39,9 @@ const REQUEST_KEYS = new Set(["name", "fields", "reason"])
 
 /**
  * Parses `secret_request`'s arguments: `name`, `fields` (default
- * `["value"]`) and `reason`. Anything else, including a sensitivity, is
- * refused: the user decides that in the form (S5).
+ * `["value"]`) and `reason`. Anything else, including a sensitivity (S5) or
+ * a store or lifetime (`provider`, `storage`, `ttl`, `ttlSeconds`, I11), is
+ * refused: the user decides those in the form.
  */
 export const parseRequestArgs = (input: unknown): Result.Result<RequestArgs, string> => {
   if (!isPlainObject(input)) return Result.fail(argumentErrors.notObject)
@@ -77,11 +78,21 @@ export const parseRequestArgs = (input: unknown): Result.Result<RequestArgs, str
 
 export type SubmitArgs =
   | { readonly _tag: "cancel"; readonly token: string }
-  | { readonly _tag: "submit"; readonly token: string; readonly submitted: Submitted }
+  | {
+      readonly _tag: "submit"
+      readonly token: string
+      readonly submitted: Submitted
+      /** I11: the storage choice as sent, unparsed: the session checks it against its offer. */
+      readonly storage: unknown
+    }
 
 /**
  * Parses `secret_submit`'s arguments: exactly `{ token, cancel: true }` or
- * `{ token, fields }`, with `fields` as `parseSubmittedFields` takes it.
+ * `{ token, fields, storage }`, with `fields` as `parseSubmittedFields`
+ * takes it and `storage` passed on as sent, like `fields` never
+ * Schema-decoded (I11: the session checks it against its offer, so a
+ * missing or refused choice is `invalid` and keeps the session). `{ token,
+ * fields }` parses too, with `storage` undefined, for the same reason.
  * `undefined` for anything else (one fixed answer for every malformed shape,
  * I5). Reads only what it needs; values come out `Redacted`.
  */
@@ -91,8 +102,13 @@ export const parseSubmitArgs = (input: unknown): SubmitArgs | undefined => {
   if (hasExactKeys(input, ["token", "cancel"]) && input.cancel === true) {
     return { _tag: "cancel", token }
   }
-  if (!hasExactKeys(input, ["token", "fields"])) return undefined
+  if (
+    !hasExactKeys(input, ["token", "fields", "storage"]) &&
+    !hasExactKeys(input, ["token", "fields"])
+  ) {
+    return undefined
+  }
   const submitted = parseSubmittedFields(input.fields)
   if (submitted === undefined) return undefined
-  return { _tag: "submit", token, submitted }
+  return { _tag: "submit", token, submitted, storage: input.storage }
 }

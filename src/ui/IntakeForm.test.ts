@@ -13,14 +13,21 @@ import { HtmlLocator, HtmlPlay, HtmlScene } from "effect/ui/html/testing"
 import { Locator, Story, TestHost } from "effect/ui/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
-import { checkField, checkReference, fieldMode, matchesLinkPrefix } from "./form/checks.ts"
+import {
+  checkField,
+  checkReference,
+  fieldMode,
+  hasInnerLineBreak,
+  matchesLinkPrefix,
+} from "./form/checks.ts"
 import {
   IntakeFormEvents,
   IntakeFormMessage,
   type SubmitEntry,
   type SubmitFields,
 } from "./form/model.ts"
-import { displayText } from "./form/text.ts"
+import { submitStorage } from "./form/storage.ts"
+import { displayText, formatDateTime, MORE_THAN_ONE_LINE_TEXT } from "./form/text.ts"
 import { CancelSecret, hostLayer, IntakeForm, SubmitSecret } from "./IntakeForm.ts"
 import { type IntakeFormProps, SubmitOutcome } from "./session.ts"
 
@@ -566,6 +573,95 @@ describe("IntakeForm message log (Play on TestHost)", () => {
   )
 })
 
+describe("IntakeForm values of more than one line", () => {
+  const field = (name: string) => HtmlLocator.label(name, { exact: true })
+  const pasted = () => [makeCanary(), makeCanary(), makeCanary()]
+
+  it("I9: a line break before the end of pasted text counts; trailing ones (a copied line's own) do not", () => {
+    for (const text of [
+      "a\nb",
+      "a\rb",
+      "a\r\nb\r\n",
+      "\nabc",
+      "a\n\nb",
+      "-----BEGIN\nx\n-----END\n",
+    ]) {
+      assert.isTrue(hasInnerLineBreak(text), JSON.stringify(text))
+    }
+    for (const text of ["", "abc", "abc\n", "abc\r\n", "abc\n\n", "\n", "a b\tc", "a\u2028b"]) {
+      assert.isFalse(hasInnerLineBreak(text), JSON.stringify(text))
+    }
+  })
+
+  it.effect(
+    "I9: a refused paste marks the field without changing its value and blocks submit until the field is edited",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, login)
+        s.send(untick("username"))
+          .send(changed("username", "builder"))
+          .send(changed("password", "long enough value"))
+          .send(IntakeFormMessage.PastedMoreThanOneLine({ field: "password" }))
+          .send(IntakeFormMessage.PastedMoreThanOneLine({ field: "ghost" }))
+        assert.deepStrictEqual(s.model.multiline, ["password"])
+        assert.deepStrictEqual(values(s.model), {
+          username: "builder",
+          password: "long enough value",
+        })
+        s.send(IntakeFormMessage.SubmittedForm()).expectNone()
+        assert.strictEqual(s.model.phase, "editing")
+        s.send(changed("password", "another long value"))
+        assert.deepStrictEqual(s.model.multiline, [])
+        s.send(IntakeFormMessage.SubmittedForm()).expectExact(SubmitSecret)
+        const args = s.pending[0]!.command.args as { fields: SubmitFields }
+        assert.strictEqual(
+          Redacted.value(asValue(args.fields.password).value),
+          "another long value",
+        )
+        s.resolve(SubmitSecret, outcome(cases.Stored.make({})))
+          .emitted(IntakeFormEvents.Stored())
+          .resolve(HtmlCommand.Focus, focused)
+      }),
+  )
+
+  it.effect(
+    "I9: pasting text of more than one line is cancelled: the input keeps its value, the field shows the fixed problem (aria-invalid, described by it), and the text is nowhere",
+    () =>
+      Effect.gen(function* () {
+        const lines = pasted()
+        const s = yield* HtmlScene.make(IntakeForm, token)
+        s.type(field("value"), "long enough value")
+        for (const eol of ["\n", "\r\n", "\r"]) {
+          s.fire(field("value"), "paste", { text: `${lines.join(eol)}${eol}`, files: [] })
+          assert.isTrue(s.defaultPrevented)
+        }
+        const input = s.get(field("value"))
+        assert.strictEqual(input.props?.value, "long enough value")
+        assert.strictEqual(input.attrs?.["aria-invalid"], "true")
+        const error = s.get(Locator.className("error"))
+        assert.strictEqual(Locator.textOf(error), MORE_THAN_ONE_LINE_TEXT)
+        assert.include((input.attrs?.["aria-describedby"] ?? "").split(" "), error.attrs?.id)
+        assert.deepStrictEqual(scanForLeaks(inspect(s.root, { depth: 30 })), [])
+        // The button does not send the old value while the problem shows.
+        s.click(HtmlLocator.role("button", { name: "Store secret" })).expectNone()
+      }),
+  )
+
+  it.effect(
+    "I9: a single-line paste, with or without a trailing line break, is the browser's own",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(IntakeForm, token)
+        for (const text of [makeCanary(), `${makeCanary()}\n`, `${makeCanary()}\r\n`]) {
+          s.fire(field("value"), "paste", { text, files: [] })
+            .expectIgnored()
+            .expectDefaultPrevented(false)
+        }
+        s.expect(Locator.className("error")).toBeAbsent()
+      }),
+  )
+})
+
 describe("IntakeForm links (Story)", () => {
   /** Ends a Story whose submit is still pending (the tests above look only at what was sent). */
   const settle = (s: Story.Steps<typeof IntakeForm>) =>
@@ -899,6 +995,478 @@ describe("IntakeForm links (Scene)", () => {
       assert.include(Locator.textOf(legend), "<b>x</b>\uFFFDevil")
       assert.include(Locator.textOf(s.get(Locator.tag("code"))), '<img src=x onerror="1">')
       for (const tag of ["b", "img"]) s.expect(Locator.tag(tag)).toHaveCount(0)
+    }),
+  )
+})
+
+// ---------------------------------------------------------------------------
+// Where and for how long (I11)
+
+const DAY = 86_400
+
+/** The local store as the server offers it (24 hours by default, 60 s to 7 days). */
+const LOCAL = {
+  id: "local",
+  label: "local store",
+  expiry: { defaultSeconds: DAY, minSeconds: 60, maxSeconds: 7 * DAY },
+  links: false,
+} as const
+
+/** 1Password as the server offers it: a vault, no expiry, links. */
+const ONEPASSWORD = {
+  id: "onepassword",
+  label: "1Password",
+  location: "Agents",
+  links: true,
+} as const
+
+const both: IntakeFormProps = {
+  ...token,
+  link: LINK,
+  storage: { providers: [LOCAL, ONEPASSWORD], defaultProvider: "local" },
+}
+const localOnly: IntakeFormProps = {
+  ...token,
+  storage: { providers: [LOCAL], defaultProvider: "local" },
+}
+const onePasswordOnly: IntakeFormProps = {
+  ...token,
+  link: LINK,
+  storage: { providers: [ONEPASSWORD], defaultProvider: "onepassword" },
+}
+
+const choseStore = (provider: "local" | "onepassword") => IntakeFormMessage.ChoseStore({ provider })
+const choseLifetime = (seconds: number) => IntakeFormMessage.ChoseLifetime({ seconds })
+
+/** The args of the first pending SubmitSecret. */
+const submitArgs = (s: { readonly pending: ReadonlyArray<{ readonly command: unknown }> }) =>
+  (s.pending[0]!.command as { readonly args: Record<string, unknown> }).args
+
+describe("IntakeForm storage (Story)", () => {
+  const settle = (s: Story.Steps<typeof IntakeForm>) =>
+    s.resolve(SubmitSecret, outcome(cases.Gone.make({}))).resolve(HtmlCommand.Focus, focused)
+
+  it.effect("I11: the offer's default store and default lifetime start selected and are sent", () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(IntakeForm, both)
+      assert.strictEqual(s.model.provider, "local")
+      assert.deepStrictEqual(s.model.lifetimes, { local: DAY })
+      s.send(changed("value", makeCanary()))
+        .send(IntakeFormMessage.SubmittedForm())
+        .expectExact(SubmitSecret)
+      assert.deepStrictEqual(submitArgs(s).storage, { provider: "local", ttlSeconds: DAY })
+      settle(s)
+      const one = yield* Story.make(IntakeForm, {
+        ...both,
+        storage: { ...both.storage!, defaultProvider: "onepassword" },
+      })
+      assert.strictEqual(one.model.provider, "onepassword")
+    }),
+  )
+
+  it.effect(
+    "I11: the submit carries exactly the selection, a lifetime only for a store that expires",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, both)
+        s.send(choseLifetime(3600))
+          .send(choseStore("onepassword"))
+          .send(changed("value", makeCanary()))
+          .send(IntakeFormMessage.SubmittedForm())
+          .expectExact(SubmitSecret)
+        assert.deepStrictEqual(submitArgs(s).storage, { provider: "onepassword" })
+        assert.notProperty(submitArgs(s).storage, "ttlSeconds")
+        settle(s)
+        const back = yield* Story.make(IntakeForm, both)
+        back
+          .send(choseLifetime(7 * DAY))
+          .send(choseStore("onepassword"))
+          .send(choseStore("local"))
+          .send(changed("value", makeCanary()))
+          .send(IntakeFormMessage.SubmittedForm())
+          .expectExact(SubmitSecret)
+        assert.deepStrictEqual(submitArgs(back).storage, { provider: "local", ttlSeconds: 7 * DAY })
+        settle(back)
+      }),
+  )
+
+  it.effect("I11: a store or lifetime outside the offer cannot be selected", () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(IntakeForm, localOnly)
+      s.send(choseStore("onepassword"))
+      for (const seconds of [0, 59, 60, 1800, 12_345, 7 * DAY + 1, -3600, 2 * DAY]) {
+        s.send(choseLifetime(seconds))
+      }
+      assert.strictEqual(s.model.provider, "local")
+      assert.deepStrictEqual(s.model.lifetimes, { local: DAY })
+      // A store without expiry takes no lifetime.
+      const op = yield* Story.make(IntakeForm, onePasswordOnly)
+      op.send(choseLifetime(3600)).send(choseStore("local"))
+      assert.strictEqual(op.model.provider, "onepassword")
+      assert.deepStrictEqual(op.model.lifetimes, {})
+      // Nothing changes once submitting.
+      s.send(changed("value", makeCanary()))
+        .send(IntakeFormMessage.SubmittedForm())
+        .expectExact(SubmitSecret)
+        .keepPending(SubmitSecret)
+        .send(choseLifetime(3600))
+        .send(choseStore("local"))
+      assert.deepStrictEqual(s.model.lifetimes, { local: DAY })
+      assert.deepStrictEqual(submitArgs(s).storage, { provider: "local", ttlSeconds: DAY })
+      settle(s)
+    }),
+  )
+
+  it.effect(
+    "I11: a configured default outside the presets is listed and selected; presets keep to the policy",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, {
+          ...token,
+          storage: {
+            providers: [
+              { ...LOCAL, expiry: { defaultSeconds: 3 * 3600, minSeconds: 60, maxSeconds: DAY } },
+            ],
+            defaultProvider: "local",
+          },
+        })
+        assert.deepStrictEqual(s.model.lifetimes, { local: 3 * 3600 })
+        s.send(choseLifetime(7 * DAY))
+        assert.deepStrictEqual(s.model.lifetimes, { local: 3 * 3600 })
+        s.send(choseLifetime(3600))
+        assert.deepStrictEqual(s.model.lifetimes, { local: 3600 })
+      }),
+  )
+
+  it.effect(
+    "I11: without a storage offer there is no choice and the submit carries no storage",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, token)
+        assert.isNull(s.model.provider)
+        s.send(choseStore("local")).send(choseLifetime(3600))
+        assert.isNull(s.model.provider)
+        assert.deepStrictEqual(s.model.lifetimes, {})
+        s.send(changed("value", makeCanary()))
+          .send(IntakeFormMessage.SubmittedForm())
+          .expectExact(SubmitSecret)
+        assert.deepStrictEqual(Object.keys(submitArgs(s)), ["fields"])
+        settle(s)
+      }),
+  )
+
+  it.effect(
+    "L2: linking follows the selected store: a store without links drops every choice",
+    () =>
+      Effect.gen(function* () {
+        const ref = reference()
+        const s = yield* Story.make(IntakeForm, both)
+        // The local store takes no links: the prefixed text is simply a value.
+        s.send(changed("value", ref)).send(chose("value", "link"))
+        assert.deepStrictEqual(s.model.mode, {})
+        s.send(choseStore("onepassword"))
+        assert.strictEqual(fieldMode(LINK, s.model, "value"), "undecided")
+        s.send(IntakeFormMessage.SubmittedForm()).expectNone()
+        s.send(chose("value", "link"))
+        assert.deepStrictEqual(s.model.mode, { value: "link" })
+        s.send(choseStore("local"))
+        assert.deepStrictEqual(s.model.mode, {})
+        s.send(IntakeFormMessage.SubmittedForm()).expectExact(SubmitSecret)
+        const args = submitArgs(s) as { fields: SubmitFields; storage: unknown }
+        assert.deepStrictEqual(Object.keys(args.fields.value!).sort(), ["sensitive", "value"])
+        assert.deepStrictEqual(args.storage, { provider: "local", ttlSeconds: DAY })
+        settle(s)
+        // Back on 1Password the choice is open again, not remembered.
+        const again = yield* Story.make(IntakeForm, both)
+        again
+          .send(choseStore("onepassword"))
+          .send(changed("value", ref))
+          .send(chose("value", "link"))
+          .send(choseStore("local"))
+          .send(choseStore("onepassword"))
+        assert.strictEqual(fieldMode(LINK, again.model, "value"), "undecided")
+      }),
+  )
+
+  it.effect(
+    "L2: a link rejection goes with the store change; a 1Password-only offer links as before",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, both)
+        s.send(choseStore("onepassword"))
+          .send(changed("value", reference()))
+          .send(chose("value", "link"))
+          .send(IntakeFormMessage.SubmittedForm())
+          .expectExact(SubmitSecret)
+          .resolve(
+            SubmitSecret,
+            outcome(cases.Rejected.make({ fields: { value: "link_not_allowed" } })),
+          )
+          .resolve(HtmlCommand.Focus, focused)
+        assert.deepStrictEqual(s.model.rejected, { value: "link_not_allowed" })
+        s.send(choseStore("local"))
+        assert.deepStrictEqual(s.model.rejected, {})
+        const op = yield* Story.make(IntakeForm, onePasswordOnly)
+        op.send(changed("value", reference()))
+        assert.strictEqual(fieldMode(LINK, op.model, "value"), "undecided")
+      }),
+  )
+
+  it.effect(
+    "I9: the choice holds no typed value, and every final outcome still clears the values",
+    () =>
+      Effect.gen(function* () {
+        for (const made of [
+          cases.Stored.make({}),
+          cases.Gone.make({}),
+          cases.Exists.make({}),
+          cases.NotRunning.make({}),
+          cases.Confirming.make({}),
+          cases.Declined.make({}),
+          cases.Failed.make({}),
+        ]) {
+          const canary = makeCanary()
+          const s = yield* Story.make(IntakeForm, both)
+          s.send(choseLifetime(3600)).send(changed("value", canary))
+          for (const rendering of [
+            JSON.stringify({ provider: s.model.provider, lifetimes: s.model.lifetimes }),
+            JSON.stringify(submitStorageOf(s)),
+          ]) {
+            assert.deepStrictEqual(scanForLeaks(rendering), [])
+          }
+          s.send(IntakeFormMessage.SubmittedForm()).expectExact(SubmitSecret)
+          assert.deepStrictEqual(scanForLeaks(JSON.stringify(submitArgs(s).storage)), [])
+          s.resolve(SubmitSecret, outcome(made))
+          if (made._tag === "Stored") s.emitted(IntakeFormEvents.Stored())
+          if (made._tag === "Confirming") s.emitted(IntakeFormEvents.Confirming())
+          s.resolve(HtmlCommand.Focus, focused)
+          assert.deepStrictEqual(values(s.model), { value: "" })
+        }
+      }),
+  )
+
+  it.effect("I2: a stored result keeps the server's expiry only for the store the user chose", () =>
+    Effect.gen(function* () {
+      const until = Date.UTC(2026, 11, 8, 14, 5)
+      const run = (made: SubmitOutcome) =>
+        Effect.gen(function* () {
+          const s = yield* Story.make(IntakeForm, both)
+          s.send(changed("value", makeCanary()))
+            .send(IntakeFormMessage.SubmittedForm())
+            .resolve(SubmitSecret, outcome(made))
+            .emitted(IntakeFormEvents.Stored())
+            .resolve(HtmlCommand.Focus, focused)
+          return s.model.storedUntil
+        })
+      assert.strictEqual(yield* run(cases.Stored.make({ storedUntil: until })), until)
+      assert.strictEqual(
+        yield* run(cases.Stored.make({ provider: "local", storedUntil: until })),
+        until,
+      )
+      assert.isNull(yield* run(cases.Stored.make({ provider: "onepassword", storedUntil: until })))
+      assert.isNull(yield* run(cases.Stored.make({})))
+    }),
+  )
+})
+
+/** What the form would submit now (the pure helper the update uses). */
+const submitStorageOf = (s: { readonly model: IntakeFormModelLike }) => submitStorage(both, s.model)
+
+type IntakeFormModelLike = Parameters<typeof submitStorage>[1]
+
+describe("IntakeForm storage (Scene)", () => {
+  const field = (name: string) => HtmlLocator.label(name, { exact: true })
+  const radio = (name: string) => HtmlLocator.role("radio", { name })
+  const note = (s: { readonly get: (l: Locator.Locator) => Locator.Node }) =>
+    Locator.textOf(s.get(Locator.className("store-note")))
+
+  it.effect(
+    "I11: two stores: a store picker and a lifetime picker, each a radio group with a legend",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(IntakeForm, both)
+        const legends = s.all(Locator.tag("legend")).map((l) => Locator.textOf(l))
+        assert.deepStrictEqual(legends, ["Where to keep it", "How long to keep it"])
+        s.expect(radio("Local store, on this computer"))
+          .toBeChecked(true)
+          .expect(radio("1Password"))
+          .toBeChecked(false)
+          .expect(radio("1 hour"))
+          .toBeChecked(false)
+          .expect(radio("24 hours"))
+          .toBeChecked(true)
+          .expect(radio("7 days"))
+          .toBeChecked(false)
+          .expect(HtmlLocator.role("radio"))
+          .toHaveCount(5)
+        const radios = s.all(HtmlLocator.role("radio"))
+        assert.strictEqual(radios[0]!.attrs?.name, radios[1]!.attrs?.name)
+        assert.strictEqual(radios[2]!.attrs?.name, radios[4]!.attrs?.name)
+        assert.notStrictEqual(radios[0]!.attrs?.name, radios[2]!.attrs?.name)
+        // I11: what the local store means is on screen without any interaction.
+        assert.strictEqual(
+          note(s),
+          "Kept on this computer for up to 24 hours. Any program running as you can read it, including every command you approve and an AI agent with its own shell. For a credential that would do real harm if leaked, choose 1Password.",
+        )
+        s.click(radio("7 days"))
+        assert.include(note(s), "for up to 7 days.")
+        s.click(radio("1Password"))
+          .expect(HtmlLocator.role("radio"))
+          .toHaveCount(2)
+          .expect(Locator.tag("fieldset"))
+          .toHaveCount(1)
+        assert.strictEqual(
+          note(s),
+          "Kept in 1Password, in the vault \u201CAgents\u201D, until you delete it.",
+        )
+        s.click(radio("Local store, on this computer")).expect(radio("7 days")).toBeChecked(true)
+        s.type(field("value"), "long enough value")
+          .click(HtmlLocator.role("button", { name: "Store secret" }))
+          .expectExact(SubmitSecret)
+        assert.deepStrictEqual(submitArgs(s).storage, { provider: "local", ttlSeconds: 7 * DAY })
+        s.resolve(SubmitSecret, outcome(cases.Stored.make({})))
+          .emitted(IntakeFormEvents.Stored())
+          .resolve(HtmlCommand.Focus, focused)
+          .expect(
+            Locator.text("is now in the local store on this computer, for up to 7 days", {
+              exact: false,
+            }),
+          )
+          .toExist()
+      }),
+  )
+
+  it.effect(
+    "I11: one store: no store picker; the lifetime picker only for a store that expires",
+    () =>
+      Effect.gen(function* () {
+        const local = yield* HtmlScene.make(IntakeForm, localOnly)
+        local
+          .expect(Locator.tag("fieldset"))
+          .toHaveCount(1)
+          .expect(HtmlLocator.role("radio"))
+          .toHaveCount(3)
+          .expect(radio("1Password"))
+          .toHaveCount(0)
+        assert.strictEqual(Locator.textOf(local.get(Locator.tag("legend"))), "How long to keep it")
+        assert.include(note(local), "Kept on this computer for up to 24 hours.")
+        assert.notInclude(note(local), "1Password")
+        const op = yield* HtmlScene.make(IntakeForm, onePasswordOnly)
+        op.expect(Locator.tag("fieldset"))
+          .toHaveCount(0)
+          .expect(HtmlLocator.role("radio"))
+          .toHaveCount(0)
+        assert.strictEqual(
+          note(op),
+          "Kept in 1Password, in the vault \u201CAgents\u201D, until you delete it.",
+        )
+        const noVault = yield* HtmlScene.make(IntakeForm, {
+          ...token,
+          storage: {
+            providers: [{ id: "onepassword", label: "1Password", links: false }],
+            defaultProvider: "onepassword",
+          },
+        })
+        assert.strictEqual(note(noVault), "Kept in 1Password until you delete it.")
+      }),
+  )
+
+  it.effect("I11: without a storage offer the form shows nothing about stores", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(IntakeForm, token)
+      s.expect(Locator.tag("fieldset"))
+        .toHaveCount(0)
+        .expect(Locator.className("store-note"))
+        .toHaveCount(0)
+        .expect(HtmlLocator.role("heading", { name: /in your password manager/ }))
+        .toExist()
+    }),
+  )
+
+  it.effect("L2: the link choice appears only while a store with links is selected", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(IntakeForm, both)
+      s.type(field("value"), reference())
+        .expect(radio("Link to the existing item (value)"))
+        .toHaveCount(0)
+        .click(radio("1Password"))
+        .expect(radio("Link to the existing item (value)"))
+        .toBeChecked(false)
+        .click(radio("Link to the existing item (value)"))
+        .click(radio("Local store, on this computer"))
+        .expect(radio("Link to the existing item (value)"))
+        .toHaveCount(0)
+        .expect(HtmlLocator.role("checkbox", { name: "Secret (value)" }))
+        .toBeChecked(true)
+    }),
+  )
+
+  it.effect("I9: the location is shown as inert text; no typed value leaves its input", () =>
+    Effect.gen(function* () {
+      const canary = makeCanary()
+      const s = yield* HtmlScene.make(IntakeForm, {
+        ...token,
+        storage: {
+          providers: [LOCAL, { ...ONEPASSWORD, location: "<b>x</b>\u202Eevil" }],
+          defaultProvider: "onepassword",
+        },
+      })
+      s.type(field("value"), canary)
+      assert.include(note(s), "<b>x</b>\uFFFDevil")
+      s.expect(Locator.tag("b")).toHaveCount(0)
+      s.click(radio("Local store, on this computer")).click(radio("1 hour"))
+      const main = s.get(Locator.tag("main"))
+      const withoutInputValues = JSON.stringify(main, (key, value) =>
+        key === "value" && typeof value === "string" ? "" : value,
+      )
+      assert.deepStrictEqual(scanForLeaks(withoutInputValues), [])
+      // Control: the walk does see the input's value.
+      assert.include(JSON.stringify(main), canary)
+    }),
+  )
+
+  it.effect("I6: an overwrite in the local store says it keeps no copy of the old version", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(IntakeForm, { ...localOnly, overwrite: true })
+      const callout = Locator.textOf(s.get(Locator.className("callout-warning")))
+      assert.include(callout, "already exists in the local store")
+      assert.include(callout, "The local store keeps no copy of the previous version.")
+      assert.notInclude(callout, "1Password")
+      const op = yield* HtmlScene.make(IntakeForm, { ...onePasswordOnly, overwrite: true })
+      assert.include(
+        Locator.textOf(op.get(Locator.className("callout-warning"))),
+        "1Password keeps the previous version in the item's history.",
+      )
+    }),
+  )
+
+  it.effect("I2: the stored state shows the server's expiry as a formatted time", () =>
+    Effect.gen(function* () {
+      const until = Date.UTC(2026, 11, 8, 14, 5)
+      const s = yield* HtmlScene.make(IntakeForm, localOnly)
+      s.type(field("value"), "long enough value")
+        .click(HtmlLocator.role("button", { name: "Store secret" }))
+        .resolve(
+          SubmitSecret,
+          outcome(cases.Stored.make({ provider: "local", storedUntil: until })),
+        )
+        .emitted(IntakeFormEvents.Stored())
+        .resolve(HtmlCommand.Focus, focused)
+      const text = Locator.textOf(s.get(Locator.className("outcome")))
+      assert.include(
+        text,
+        `is now in the local store on this computer, until ${formatDateTime(until)}.`,
+      )
+      const op = yield* HtmlScene.make(IntakeForm, onePasswordOnly)
+      op.type(field("value"), "long enough value")
+        .click(HtmlLocator.role("button", { name: "Store secret" }))
+        .resolve(SubmitSecret, outcome(cases.Stored.make({})))
+        .emitted(IntakeFormEvents.Stored())
+        .resolve(HtmlCommand.Focus, focused)
+      assert.include(
+        Locator.textOf(op.get(Locator.className("outcome"))),
+        "is now in 1Password, in the vault \u201CAgents\u201D. The agent can use it",
+      )
     }),
   )
 })

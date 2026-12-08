@@ -8,7 +8,8 @@
  *    is a 200 `{status:"ready",proof}` whose proof verifies, nothing is sent:
  *    a 404 `{error:"gone"}` is `Gone`; anything else (a network error, a
  *    different server, a missing or wrong proof) is `NotRunning`.
- * 2. `POST <page> {challenge, fields}` with another fresh challenge. A
+ * 2. `POST <page> {challenge, fields}` (`{challenge, fields, storage}` when
+ *    the session offered a store choice, I11) with another fresh challenge. A
  *    network error is `Unconfirmed` (the values may have arrived). A 404
  *    `{error:"gone"}` is `Gone` (the session ended before the store; the
  *    server cannot authenticate it without telling unknown tokens apart,
@@ -17,6 +18,10 @@
  *    `{status:"confirming",proof}` (a submit with a link, waiting for the
  *    user's approval in their MCP client) is proven like a 200 `stored`.
  *
+ * A `stored` reply is exactly `{status, proof}`: the proof covers the
+ * outcome only, so the page says where it stored from the user's own choice,
+ * never from the reply.
+ *
  * Cancel: `POST <page>/cancel {challenge}`. The form treats every result the
  * same (nothing is sent, so nothing can be lost); it waits only so the
  * session ends before the page says so.
@@ -24,7 +29,7 @@
 
 import { Schema } from "effect"
 import { hasExactKeys, isPlainObject } from "../../domain/guards.ts"
-import type { WireFields } from "../browser/wire.ts"
+import type { WireFields, WireStorage } from "../browser/wire.ts"
 import { newChallenge, type ProofPurpose, type ProofResult, verifyProof } from "../proof.ts"
 import { FieldProblems, SubmitOutcome } from "../session.ts"
 
@@ -117,12 +122,14 @@ const cases = SubmitOutcome.cases
 
 /**
  * Runs the submit conversation. `fields` is a thunk so the plain values are
- * built only after the server has proved itself.
+ * built only after the server has proved itself. `storage` (I11) is sent
+ * beside them when given.
  */
 export const submitWithProof = async (
   key: CryptoKey,
   post: Post,
   fields: () => WireFields,
+  storage?: WireStorage,
 ): Promise<SubmitOutcome> => {
   const hello = newChallenge()
   let greeting: Reply
@@ -139,7 +146,12 @@ export const submitWithProof = async (
   const challenge = newChallenge()
   let reply: Reply
   try {
-    reply = await post("", { challenge, fields: fields() })
+    reply = await post(
+      "",
+      storage === undefined
+        ? { challenge, fields: fields() }
+        : { challenge, fields: fields(), storage },
+    )
   } catch {
     return cases.Unconfirmed.make({})
   }

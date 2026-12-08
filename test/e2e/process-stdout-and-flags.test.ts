@@ -7,7 +7,13 @@
  */
 import { spawnSync } from "node:child_process"
 import { describe, expect, it } from "vitest"
-import { canaryItem, secretsCommand, serverMode, startServer } from "../support/e2e/harness.ts"
+import {
+  canaryItem,
+  secretsCommand,
+  serverMode,
+  startServer,
+  isolatedProcessEnv,
+} from "../support/e2e/harness.ts"
 import { APPROVE, credentials, hasPython, isLinux, js, output } from "../support/e2e/run-helpers.ts"
 
 describe(`the approved command's descriptors (${serverMode()})`, () => {
@@ -48,7 +54,7 @@ describe(`CLI flags under secrets mcp (${serverMode()})`, () => {
       encoding: "utf8",
       input: "",
       timeout: 20_000,
-      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" },
+      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...isolatedProcessEnv() },
     })
   }
 

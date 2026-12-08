@@ -27,8 +27,9 @@ import {
   type LinkReference,
   type ReferenceSyntax,
 } from "../domain/reference.ts"
+import { isWithinExpiry } from "../domain/storage.ts"
 import { codePointLength, hasUnsafeText } from "../domain/unicode.ts"
-import type { SinkField, SinkLink } from "./ports.ts"
+import type { SinkField, SinkLink, StorageChoice, StorageOffer } from "./ports.ts"
 import { TOKEN_PATTERN } from "./token.ts"
 
 /**
@@ -141,20 +142,66 @@ export const CHALLENGE_PATTERN = TOKEN_PATTERN
 export interface SubmitBody {
   readonly challenge: string
   readonly fields: Submitted
+  /** I11: the storage choice as sent, unchecked (`checkStorage` does that against the session). */
+  readonly storage: unknown
 }
 
 /**
  * Parses a localhost submit body: exactly
- * `{ "challenge": "<43 base64url>", "fields": { ... } }`.
- * Returns `undefined` for anything else (bad UTF-8, bad JSON, wrong shape).
+ * `{ "challenge": "<43 base64url>", "fields": { ... }, "storage": ... }`.
+ * `storage` is passed on as sent: the session checks it against its offer
+ * (I11), so a missing or wrong one is the session's proven `invalid`, which
+ * keeps the session open (I1). A body without `storage` parses (with
+ * `storage` undefined) for the same reason. Returns `undefined` for anything
+ * else (bad UTF-8, bad JSON, wrong shape).
  */
 export const parseSubmitBody = (body: Uint8Array): SubmitBody | undefined => {
   const parsed = parseJsonBytes(body)
-  if (!isPlainObject(parsed) || !hasExactKeys(parsed, ["challenge", "fields"])) return undefined
+  if (
+    !isPlainObject(parsed) ||
+    !(
+      hasExactKeys(parsed, ["challenge", "fields", "storage"]) ||
+      hasExactKeys(parsed, ["challenge", "fields"])
+    )
+  ) {
+    return undefined
+  }
   const { challenge } = parsed
   if (typeof challenge !== "string" || !CHALLENGE_PATTERN.test(challenge)) return undefined
   const fields = parseSubmittedFields(parsed.fields)
-  return fields === undefined ? undefined : { challenge, fields }
+  return fields === undefined ? undefined : { challenge, fields, storage: parsed.storage }
+}
+
+/**
+ * I11: the user's storage choice, checked against the session's offer, or
+ * `undefined` for anything else. `storage` is hostile input (whoever holds
+ * the token sent it); it is never echoed. Accepted exactly:
+ *
+ * - `{ "provider": P }` where P is an offered store that does not expire;
+ * - `{ "provider": P, "ttlSeconds": N }` where P is an offered store that
+ *   expires and N is a whole number of seconds within that store's offered
+ *   bounds (`minSeconds..maxSeconds`, inside T4's 60 s..7 days). Any value
+ *   in the bounds is accepted: the presets are the form's matter, the
+ *   bounds the server's.
+ *
+ * Anything else, including a missing `storage`, extra keys, a store the
+ * session did not offer, a lifetime for a store that does not expire, or a
+ * missing, fractional, non-numeric or out-of-bounds one, is `undefined`.
+ */
+export const checkStorage = (offer: StorageOffer, storage: unknown): StorageChoice | undefined => {
+  if (!isPlainObject(storage)) return undefined
+  const timed = hasExactKeys(storage, ["provider", "ttlSeconds"])
+  if (!timed && !hasExactKeys(storage, ["provider"])) return undefined
+  const { provider } = storage
+  if (typeof provider !== "string") return undefined
+  const store = offer.providers.find((p) => p.id === provider)
+  if (store === undefined) return undefined
+  if (store.expiry === undefined) {
+    return timed ? undefined : { provider: store.id, ttlSeconds: undefined }
+  }
+  if (!timed) return undefined
+  const { ttlSeconds } = storage
+  return isWithinExpiry(store.expiry, ttlSeconds) ? { provider: store.id, ttlSeconds } : undefined
 }
 
 /**

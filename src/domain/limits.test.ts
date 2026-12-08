@@ -2,9 +2,13 @@ import { describe, expect, it } from "@effect/vitest"
 import * as L from "./limits.ts"
 
 describe("limits", () => {
-  it("every limit is a non-negative safe integer", () => {
+  it("every limit is a non-negative safe integer, or a list of them", () => {
     for (const [name, value] of Object.entries(L)) {
-      expect(Number.isSafeInteger(value) && value >= 0, name).toBe(true)
+      const values: ReadonlyArray<unknown> = Array.isArray(value) ? value : [value]
+      expect(values.length, name).toBeGreaterThan(0)
+      for (const v of values) {
+        expect(Number.isSafeInteger(v) && (v as number) >= 0, name).toBe(true)
+      }
     }
   })
 
@@ -52,5 +56,26 @@ describe("limits", () => {
   it("X5: the agent-facing run limits lie within the runner's sanity ceilings", () => {
     expect(L.RUN_TIMEOUT_MAX_SECONDS).toBeLessThanOrEqual(L.RUNNER_TIMEOUT_CEILING_SECONDS)
     expect(L.RUN_OUTPUT_MAX_BYTES).toBeLessThanOrEqual(L.RUNNER_OUTPUT_CEILING_BYTES)
+  })
+
+  it("T4: a local entry lives 60 s to 7 days, 24 hours by default; every preset lies within", () => {
+    expect(L.LOCAL_TTL_MIN_SECONDS).toBe(60)
+    expect(L.LOCAL_TTL_DEFAULT_SECONDS).toBe(86_400)
+    expect(L.LOCAL_TTL_MAX_SECONDS).toBe(604_800)
+    expect(L.LOCAL_TTL_PRESETS_SECONDS).toEqual([3600, 86_400, 604_800])
+    for (const preset of L.LOCAL_TTL_PRESETS_SECONDS) {
+      expect(preset).toBeGreaterThanOrEqual(L.LOCAL_TTL_MIN_SECONDS)
+      expect(preset).toBeLessThanOrEqual(L.LOCAL_TTL_MAX_SECONDS)
+    }
+    expect(L.LOCAL_TTL_PRESETS_SECONDS).toContain(L.LOCAL_TTL_DEFAULT_SECONDS)
+    expect(L.LOCAL_CLOCK_SKEW_SECONDS).toBe(300)
+    expect(L.LOCAL_SWEEP_INTERVAL_SECONDS).toBe(600)
+  })
+
+  it("T6: the local store's bounds (256 entries, 16 KiB header, 1 MiB entry)", () => {
+    expect(L.LOCAL_MAX_ENTRIES).toBe(256)
+    expect(L.LOCAL_MAX_HEADER_BYTES).toBe(16 * 1024)
+    expect(L.LOCAL_MAX_ENTRY_BYTES).toBe(1024 * 1024)
+    expect(L.LOCAL_MAX_HEADER_BYTES).toBeLessThan(L.LOCAL_MAX_ENTRY_BYTES)
   })
 })
