@@ -88,7 +88,7 @@ The e2e files by area:
 | `run-execution.test.ts` | Masking, cap, unmaskable values, no shell, minimal environment, timeout and cancellation (S2, S5, S9, X1, X3, X5, X7). |
 | `intake.test.ts`, `intake.browser.test.ts` | `secret_request` / `secret_submit` in App and URL mode, the store and lifetime choice, overwrite, races; the real page in Chromium (I1-I11). |
 | `local-store.test.ts` | The local store against the real server: the default configuration, both stores, the commands and a running server sharing one store, entries planted, expired or damaged on disk, the canary scan; every refusal to start as one line of fixed text (S1, S6, P5, P6, I11, T1-T9). |
-| `cli.test.ts` | `secrets add`, `list` and `remove` as a user runs them, on pipes and on a pseudo-terminal: the hidden prompt, type-ahead, pasted values of more than one line, input left on the terminal at exit, `list` with 1Password alone, the sweep, the lock (T9, T3, T4, X6, X8, P4). |
+| `cli.test.ts` | `secrets add`, `list` and `remove` as a user runs them, on pipes and on a pseudo-terminal: the hidden prompt, type-ahead, pasted values of more than one line, `--multiline`, input left on the terminal at exit, `list` with 1Password alone, the sweep, the lock (T9, T3, T4, X6, X8, P4). |
 | `process-hardening.test.ts`, `process-probe-control.test.ts` | Hardening against a probe of every route, and the probe's negative control (X6, X3, X8). |
 | `process-lock-and-sweep.test.ts` | The per-user lock across servers and the descendant sweep (X6, X5). |
 | `process-shutdown.test.ts` | Stdin close and every terminating signal while a command runs (X5). |
@@ -369,7 +369,9 @@ records when type-ahead would be discarded, and whose `holdQuietTerminal`
 does nothing). In the scripted terminal, the keys of one batch arrive
 together, like a paste, and `LineBreakWindow` is set to zero, so a batch
 with text after an Enter is a value of more than one line; the window
-itself is tested with real time (`it.live`). `src/process/terminal.ts`
+itself is tested with real time (`it.live`). Under `--multiline` the
+scripted terminal ends its queue on Ctrl-D, Ctrl-C or Esc, as the platform
+terminal does. `src/process/terminal.ts`
 itself, the raw mode and discard on a real terminal, is shown only by the
 pseudo-terminal tests below. `src/cli/serverEnd.test.ts` runs `reportEnd`
 (how `secrets mcp` ends) in-process. `test/e2e/cli.test.ts`
@@ -472,7 +474,13 @@ To paste as a user does, grant the page's origin `clipboard-read` and
 the page cancels it (a synthetic `paste` event never inserts anything). In
 the MCP App the clipboard is written from the host page and the keys go to
 the App's frame. Component tests send a paste with `HtmlScene`'s
-`fire(locator, "paste", { text, files: [] })`.
+`fire(locator, "paste", { text, files: [] })`. `fillAndStore`
+(`test/support/e2e/local-store.ts`) pastes a value of several lines this
+way and waits for the hidden summary row; `frameSurfaces` reads textarea
+values as well as inputs, so the leak scan sees a revealed multi-line value.
+In `test/e2e/local-store.test.ts`, `linesDigest` is a small Node script a
+child runs to report a value's SHA-256, line count and whether it has a CR,
+never the value.
 
 Setup, once per machine:
 

@@ -123,25 +123,35 @@ State each of these plainly in user documentation.
   not turn echo off early or discard anything before its question: a `y`
   typed ahead answers its confirmation (what is left unread when it exits is
   discarded).
-- **Multi-line values cannot be stored yet, and the command line notices
-  one by timing.** A value such as a PEM private key can be stored neither
-  from the terminal nor through the form. At `secrets add`'s hidden prompt a
-  pasted line break arrives as Enter, the same key as a typed one. On every
-  Enter the prompt waits 250 ms; if anything other than more line breaks
-  arrived after the Enter, the value is refused (exit 1, nothing stored, no
-  later line answers a later prompt, T9). A line that reaches the terminal
-  more than 250 ms after the line break before it (a paste split up by a slow
-  connection) is not seen: the lines that came in time are taken as the
-  value, and the late one is read by the next prompt or, after the last
-  prompt, discarded unread. Keys typed within 250 ms after Enter are refused
-  like a second line. Input still queued when the command exits is
-  discarded, but what reaches the terminal after the process has exited (the
-  end of a slow paste) is the shell's. The form refuses a paste whose text
-  has a line break before its end and keeps the field's value (I9). Text
-  dragged into a field, or filled in by an autofill extension or another
-  program, is not checked: the browser drops its line breaks (or turns them
-  into spaces) and the server accepts the result (only NUL and unpaired
-  surrogates are refused, S9).
+- **Without `--multiline`, the command line notices a pasted line break by
+  timing.** At `secrets add`'s hidden prompt a pasted line break arrives as
+  Enter, the same key as a typed one. On every Enter the prompt waits
+  250 ms; if anything other than more line breaks arrived after the Enter,
+  the value is refused (exit 1, nothing stored, no later line answers a
+  later prompt, T9). A line that reaches the terminal more than 250 ms after
+  the line break before it (a paste split up by a slow connection) is not
+  seen: the lines that came in time are taken as the value, and the late one
+  is read by the next prompt or, after the last prompt, discarded unread.
+  Keys typed within 250 ms after Enter are refused like a second line. Input
+  still queued when the command exits is discarded, but what reaches the
+  terminal after the process has exited (the end of a slow paste) is the
+  shell's. `secrets add --multiline` has no such check: there Enter is a
+  line break and only Ctrl-D ends the value.
+- **Only a paste makes a value of several lines in the form** (I9). Text
+  dragged into a single-line field, or filled in by an autofill extension or
+  another program, is not checked: the browser drops its line breaks (or
+  turns them into spaces) and the server accepts the result (only NUL,
+  unpaired surrogates and CR are refused, S9). A multi-line secret cannot
+  be typed blind in the form: it is pasted, or shown and edited.
+- **A short line of a value of several lines is not masked on its own**
+  (S2). Each line of 16 bytes or more is masked wherever it is printed, and
+  the whole value in its own forms; a line shorter than 16 bytes (the last
+  line of a PEM body, `}` of a JSON file, a short field of one) printed on
+  its own, away from the rest of the value, appears in the output.
+- **Values reach a command only as environment variables** (X2). There is
+  no way to hand one over as a file: a command that needs a key file must
+  write it itself (where any program of the user can read it), or read the
+  key from its environment or stdin (`printf '%s' "$KEY" | ssh-add -`).
 - **A v0.1.0 user of the 1Password desktop app is not recognised** (P6).
   With the default vault and no `OP_*` or `SECRETS_*` variable set, such a
   user cannot be told apart from a new one: the server starts on the local
@@ -302,13 +312,23 @@ Command output is masked before it leaves the process: each match becomes
     for a value that contains up to four literal `%XX` sequences, also every
     print that decodes some of them.
 - Lines of 16+ bytes of a multi-line value, and every 16-byte window at any
-  byte offset of a value of 24+ bytes, are masked too.
+  byte offset of a value of 24+ bytes, are masked too. A value of several
+  lines is therefore masked when printed raw, by `echo`, by an unquoted
+  `echo $VAR` (lines joined by spaces), with CRLF line endings, one line at
+  a time, or JSON-escaped: every line of 16+ bytes. A line shorter than
+  16 bytes printed on its own is not (see "What this does not protect").
 - A masked region that would cut a UTF-8 character is widened to whole
   characters.
 
 **Proof:** unit (`src/masking/Masker.test.ts`;
 `src/masking/Masker.property.test.ts`, with the leak scanner as an independent
-oracle); e2e (`test/e2e/run-execution.test.ts`); redteam-core
+oracle); e2e (`test/e2e/run-execution.test.ts`; for a value of several
+lines, `test/e2e/local-store.test.ts`: "I9 X2 S2 S6: a value of several
+lines pasted into the real localhost form is stored canonical; the child
+gets every line (its digest and line count, from the child); printed raw,
+with echo, unquoted echo, CRLF line endings, one line alone or
+JSON-escaped, every line of 16+ bytes is masked; a shorter line printed on
+its own is not (the documented limit)"); redteam-core
 (`test/redteam/core/masker.redteam.test.ts`); redteam-mcp
 (`test/redteam/mcp/channel.redteam.test.ts`).
 
@@ -447,6 +467,10 @@ A value containing U+0000 or an unpaired surrogate is refused at intake and at
 - A NUL truncates an environment variable and an unpaired surrogate has no
   UTF-8 encoding, so the child would see something the masker is not looking
   for.
+- At intake a value containing a CR is refused too (`invalid_characters`):
+  the form sends a value of several lines with LF line endings only (I9), so
+  other line endings never reach a store, whatever the client. LF is
+  accepted.
 
 **Proof:** unit (`src/domain/unicode.test.ts`, `src/intake/validate.test.ts`,
 `src/runner/Runner.test.ts`, `src/ui/IntakeForm.test.ts`,
@@ -1085,33 +1109,60 @@ The intake documents make no third-party requests and run under a strict CSP.
 - The in-chat form acts only on messages from its parent window.
 - Agent-supplied text (the reason, the name, field names) is rendered as inert
   text with control and bidi characters neutralized.
-- A value is one line. A paste whose text has a line break (CR or LF) before
-  its end (trailing ones are a copied line's own) is cancelled: the field
-  keeps its value and shows fixed text ("This value has more than one line,
-  so it was not pasted. ..."), tied to the field like every field problem
+- A value of several lines (a private key) enters only by a paste: a paste
+  whose text has a line break (CR or LF) before its end (trailing ones are a
+  copied line's own) into a value field is taken by the form, never left to
+  the single-line `<input>`, which would drop the line breaks. The field's
+  value becomes the pasted text's canonical form (every CR LF and lone CR
+  turned into LF, exactly one final LF, nothing else changed:
+  `src/domain/lines.ts`), replacing what was there, and the field becomes a
+  multi-line field. That message is the only one that carries pasted text.
+- While such a field is secret and hidden, the DOM holds no text control
+  and no part of its value (no hidden textarea, attribute, title or ARIA
+  text): only a focusable row "Hidden value, N lines" with Reveal and Clear,
+  which takes a paste too. Revealed, or with Secret unticked, it is a
+  `<textarea>` (no autocomplete, spellcheck or password-manager fill; Enter
+  is a line break, never a submit; a paste there is the browser's own,
+  inserted at the caret). The line count is shown to the user in
+  the form and nowhere else; the paste is announced as "N lines pasted; the
+  value is hidden.". The submit sends the canonical value (a single-line
+  value if it was edited down to one line); the checks (required, too long,
+  too short, characters) run on that form.
+- A field in link mode stays one line: a paste of several lines there is
+  cancelled, the field keeps its value and shows "A reference is one line."
   (`aria-invalid`, `aria-describedby`), and the form does not submit until
-  the field is edited. The pasted text is looked at by the paste handler and
-  nowhere else: no message, Model, log or request carries it. Without this,
-  the single-line `<input>` would drop the line breaks and the value would be
-  stored altered. Only a paste is checked (see "What this does not
-  protect").
+  the field is edited.
 
 **Proof:** real-browser tests whose runtime guards fail on any use of storage,
 cookies, history state, `window.name`, eval, or any request but the page's own:
-integration (`src/ui/local.browser.test.ts`; for multi-line pastes, a real
-Ctrl+V in Chromium: "I9: a real paste of more than one line is refused: the
-field keeps its value and says why, and submitting never sends the pasted
-text; a single line with a trailing line break pastes as usual", and in the
-MCP App `src/ui/mcp.browser.test.ts`: "I9: in the App too, a real paste of
-more than one line is refused and its text is never sent"), unit
-(`src/ui/IntakeForm.test.ts`: "I9: a line break before the end of pasted
-text counts; trailing ones (a copied line's own) do not", "I9: a refused
-paste marks the field without changing its value and blocks submit until the
-field is edited", "I9: pasting text of more than one line is cancelled: the
-input keeps its value, the field shows the fixed problem (aria-invalid,
-described by it), and the text is nowhere", "I9: a single-line paste, with
+integration (`src/ui/local.browser.test.ts`; for values of several lines,
+a real Ctrl+V in Chromium: "I9: a real paste of several lines (Ctrl+V) into
+a secret field leaves no text control and no line in the DOM while hidden,
+only a summary row with the line count; the row takes another paste;
+Reveal shows a textarea where Enter adds a line and a paste is inserted
+at the caret; the submit sends the canonical value; a single line with a trailing line break pastes as
+usual", "I9: Clear returns a multi-line field to an empty, focused
+single-line input; unticking Secret on a hidden one shows the textarea",
+and in the MCP App `src/ui/mcp.browser.test.ts`: "I9: in the App too, a
+real paste of several lines leaves no line in the DOM while hidden, the
+frame reports its new height when the textarea appears and goes, and the
+submit sends the canonical value"), unit (`src/domain/lines.test.ts`;
+`src/intake/validate.test.ts`: "S9: a value with a CR LF line ending (I9:
+the form sends LF only) is refused as invalid_characters";
+`src/ui/IntakeForm.test.ts`: "I9: while a multi-line secret is hidden the
+DOM has no text control and no part of the value: a focusable summary row
+with the line count, Reveal and Clear, the fixed helper text, and the
+announcement", "I9: a paste of several lines makes a multi-line field
+holding the canonical value; it stays one while edited and is submitted
+canonical, as a single-line value if edited down to one line", "I9 L2: in
+link mode a paste of several lines is cancelled: the input keeps its
+reference and shows the fixed problem (aria-invalid, described by it), and
+the text is nowhere", "I9 S5: the checks run on the canonical value and
+show as today: too short, too long, a NUL", "I9: a single-line paste, with
 or without a trailing line break, is the browser's own"), e2e
-(`test/e2e/intake.browser.test.ts`), redteam-intake
+(`test/e2e/intake.browser.test.ts`; `test/e2e/local-store.test.ts`: the
+pasted value of several lines stored through the real localhost page and
+run), redteam-intake
 (`test/redteam/intake/ui.browser.redteam.test.ts`); the UI build's checks
 (`test/redteam/intake/cli-build.redteam.test.ts`).
 
@@ -1508,17 +1559,32 @@ argument or the environment, and none prints one.
   fixed text and the user types it again. What is stored is exactly what was
   typed, or nothing; no character is silently dropped. What it writes to the
   terminal does not depend on the value, not even on its length.
-- A value is one line. A pasted line break arrives as Enter, so on every
-  Enter the prompt first waits 250 ms and takes off its queue whatever came
-  after the Enter. More line breaks only (a pasted CR LF, a trailing empty
-  line) are dropped. Anything else means the value had more than one line:
-  `secrets add` stores nothing, changes nothing (an existing entry stays as
-  it was), asks nothing more, and exits 1 with
-  `secrets: the value had more than one line; secrets add takes single-line
-  values only, so nothing was stored`. This holds whatever the first line
+- Without `--multiline` a value is one line. A pasted line break arrives as
+  Enter, so on every Enter the prompt first waits 250 ms and takes off its
+  queue whatever came after the Enter. More line breaks only (a pasted CR
+  LF, a trailing empty line) are dropped. Anything else means the value had
+  more than one line: `secrets add` stores nothing, changes nothing (an
+  existing entry stays as it was), asks nothing more, and exits 1 with
+  `secrets: the value had more than one line, so nothing was stored; to
+  store a value of several lines use: secrets add NAME --multiline` (`NAME`
+  literally: arguments are never echoed). This holds whatever the first line
   was (also one the prompt would refuse), so no later line of a paste
   becomes a value or an answer. The check is about timing; its limits are
   under "What this does not protect".
+- With `--multiline` every value prompt of the run takes several lines: its
+  line, `? Value for NAME (several lines; typing is not shown; finish with
+  Ctrl-D) > `, is written once, and nothing else until the value ends, so
+  the output does not depend on the value, not even on its number of lines.
+  Enter (CR or LF; a CR LF counts once) adds a line break, a tab is text,
+  Backspace removes the last character (a line break too), Ctrl-U clears,
+  Ctrl-D ends the value, Ctrl-C and Esc cancel (exit 130, nothing stored).
+  Any other control key or escape piece marks the value invalid; Ctrl-D
+  then shows the fixed text and the value starts again. There is no timing
+  check. The value is put in canonical form (`src/domain/lines.ts`: LF line
+  endings, one final LF; a value that turns out single-line is stored as
+  one) before it is checked and stored. The success line is the same as
+  for any value. `--multiline` given twice or with a value is a usage error
+  (64).
 - `secrets add` puts the terminal in raw mode (no echo; Ctrl-C, Ctrl-\ and
   Ctrl-Z still signal) as soon as start-up knows the command is `add`, and
   discards all input typed ahead just before its first prompt, so nothing
@@ -1542,11 +1608,40 @@ echo of refused arguments, type-ahead, control characters, signals in the
 middle of a value, escapes in `secrets list`
 (`test/redteam/process/localstore.redteam.test.ts`).
 
-Values of more than one line and input left on the terminal: e2e on a
-pseudo-terminal whose input still queued after the command exits is read
-back (`test/e2e/cli.test.ts`: "T9: a pasted value of three lines (CR) is
-refused (1) with fixed text; nothing is stored, and no line reaches the
-terminal, stderr or the shell", and the same for (LF) and (CR LF); "T9: a paste whose
+Values of several lines with `--multiline`: e2e on a pseudo-terminal
+(`test/e2e/cli.test.ts`: "T9: a pasted value of several lines (CR), ended
+with Ctrl-D, is stored in canonical form (LF, one final LF); no line
+reaches the terminal, stderr or the shell; echo is off while typing and
+back on after", and the same for (LF) and (CR LF); "T9: what the multi-line
+prompt writes does not depend on the value: a value of 2 lines and one of 8
+lines give the same bytes up to the success line"; "T9: a control key in a
+multi-line value makes Ctrl-D show fixed text and ask again; the value
+typed then is stored, the first one nowhere"; "T9: Ctrl-C at a multi-line
+prompt cancels (130): nothing is stored and no line reaches the terminal or
+the shell", and the same for Esc; "T9: --multiline given twice, or with a
+value, is refused (64) before anything is asked, never quoting the value";
+`test/e2e/local-store.test.ts`: "T9 X2 S7: secrets add --multiline stores a
+pasted value of several lines where the running server runs it: the child
+gets it canonical; secrets list and secrets_list do not say it has several
+lines"); unit (`src/cli/commands/add.test.ts`: "T9: Enter (CR, LF, or a CR
+LF once) adds a line break, Ctrl-D ends the value, and it is stored
+canonical: LF line endings, one final LF", "T9: what the multi-line prompt
+writes does not depend on the value, not even on its number of lines: the
+prompt line once, then one line break", "T9: the value is checked in
+canonical form; a control key or a refused value is reported at Ctrl-D with
+fixed text and the value starts again", "T9: Ctrl-C and Esc cancel the
+multi-line prompt; nothing is returned", "T9: the line-break timing check
+does not apply to a multi-line prompt: Enter never waits", "T9: add
+--multiline stores each field's value in canonical form, asks every field
+with the multi-line prompt, and prints the same success line (never a line
+count)"; `src/domain/lines.test.ts`).
+
+Values of more than one line without `--multiline`, and input left on the
+terminal: e2e on a pseudo-terminal whose input still queued after the
+command exits is read back (`test/e2e/cli.test.ts`: "T9: a pasted value of
+three lines (CR) is refused (1) with fixed text; nothing is stored, and no
+line reaches the terminal, stderr or the shell", and the same for (LF) and
+(CR LF); "T9: a paste whose
 later lines arrive a moment after the first line break is refused just the
 same"; "T9: with --field a --field b, the second line never becomes field b
 or answers its question; nothing is stored"; "I6 T9: replacing an existing
@@ -1570,7 +1665,9 @@ trailing CR LF, an empty line) is the value; Enter then Ctrl-C quits", "T9: a
 line arriving within the window after a line break is seen, one arriving
 after it is not (the documented timing limit)", "T9: a pasted value of more
 than one line is refused (1) with fixed text; nothing is stored, no later
-field is asked for, and an existing entry is untouched").
+field is asked for, and an existing entry is untouched", "T9: the refusal
+of a value of more than one line is fixed text that names --multiline,
+never the user's NAME").
 
 ## How the tests enforce this
 
@@ -1612,6 +1709,15 @@ field is asked for, and an existing entry is untouched").
 
 - Nothing has been run against a real `op` or a real 1Password account. The
   live contract suite (`SECRETS_LIVE_OP=1`) exists for that.
+- Values of several lines in 1Password are proven only against the fake
+  `op` (`src/provider/onepassword/OnePassword.test.ts`: "S6 I9: a canonical
+  value of several lines goes to op only on stdin, in the JSON template
+  with its LF bytes, never in argv; resolve returns it byte for byte", "L4
+  I9: an item made elsewhere, or the target of a link, whose field has CR LF
+  line endings or no final line break is resolved as it is, never
+  rewritten"). That a real `op` keeps the line breaks of a concealed field
+  is unverified. The 1Password app shows a concealed field on one line and
+  may flatten its line breaks when the field is edited there.
 - No real MCP client has been used: how clients render the approval form,
   whether they render Markdown in it, and how hosts treat `_meta` are
   unverified.
