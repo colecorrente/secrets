@@ -554,7 +554,9 @@ describe.runIf(isUnix)("T6: bounds", () => {
     // 600 files that are not entry-named: README, upper-case hex, odd length, too long.
     for (let i = 0; i < 150; i++) {
       writeFileSync(join(dir, `note-${i}`), "")
-      writeFileSync(join(dir, `${(0x4e5000 + i).toString(16).toUpperCase()}.secret`), "")
+      // Not NPM's own name in upper case (4E504D): where the file system
+      // ignores letter case (macOS) that would be NPM's entry itself.
+      writeFileSync(join(dir, `${(0x4e6000 + i).toString(16).toUpperCase()}.secret`), "")
       writeFileSync(join(dir, `${(0x4e500 + i).toString(16)}.secret`), "")
       writeFileSync(join(dir, `${"41".repeat(65)}${i.toString(16).padStart(2, "0")}.secret`), "")
     }

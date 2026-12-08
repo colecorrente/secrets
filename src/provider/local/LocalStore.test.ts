@@ -566,6 +566,39 @@ describe.runIf(isUnix)("local store: entry files (T2, T5, T6, T7)", () => {
 
 describe.runIf(isUnix)("local store: bounds (T6) and names (P5)", () => {
   it.effect(
+    "T5: where the file system ignores letter case, a file named in upper-case hex is not the entry: not listed, absent to exists, resolve and remove, and left in place",
+    () =>
+      Effect.gen(function* () {
+        const parent = freshParent()
+        const dir = join(parent, "store")
+        const lower = join(dir, fileNameFor(secretName("NPM")))
+        const upper = join(dir, fileNameFor(secretName("NPM")).replace("4e504d", "4E504D"))
+        // What macOS does: opening the lower-case name opens the upper-case file.
+        const s = setup({
+          parent,
+          faults: {
+            open: (path, flags) =>
+              path === lower && existsSync(upper) && !existsSync(lower)
+                ? LocalStore.nodeIo.open(upper, flags)
+                : undefined,
+          },
+        })
+        const p = yield* s.make()
+        const planted = plant(dir, "NPM")
+        renameSync(planted.path, upper)
+        expect(yield* p.list).toEqual([])
+        expect(yield* p.exists(secretName("NPM"))).toBe(false)
+        expect(
+          yield* tagOf(p.resolve(ref("NPM"), { revision: planted.header.rev, link: null })),
+        ).toBe("SecretNotFound")
+        expect(yield* tagOf(p.remove!(secretName("NPM")))).toBe("SecretNotFound")
+        expect(existsSync(upper)).toBe(true)
+        // The values section of the file was never read.
+        expect(s.rec.bytesRead(lower)).toBe(0)
+      }),
+  )
+
+  it.effect(
     "T6: the 257th entry is refused with store-full; overwriting an existing one still works",
     () =>
       Effect.gen(function* () {

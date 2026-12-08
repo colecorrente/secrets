@@ -1418,13 +1418,20 @@ redteam-mcp (`test/redteam/mcp/storage.redteam.test.ts`).
 
 File names are the lowercase hex of the secret's name plus `.secret`, or
 `.tmp-` plus 32 random hex characters; so `NPM` and `npm` are different files
-even on a case-insensitive file system.
+even on a case-insensitive file system. Only a file with exactly that name is
+the entry: where the file system ignores letter case (macOS), a file named in
+upper-case hex is found by no call (it is not listed, and `exists`, `resolve`
+and `remove` say the secret is absent without opening it).
 
 - Logs carry counts and fixed text.
 - Decoding failures are a fixed `corrupt`, never a quoted input.
 
 **Proof:** unit (`src/provider/local/format.test.ts`,
-`src/provider/local/LocalStore.test.ts`); integration on Bun
+`src/provider/local/LocalStore.test.ts`: "T5: where the file system ignores
+letter case, a file named in upper-case hex is not the entry: not listed,
+absent to exists, resolve and remove, and left in place", which imitates such
+a file system on Linux; CI on macOS runs the store on a real one);
+integration on Bun
 (`src/provider/local/LocalStore.bun.test.ts`); e2e, the canary scan
 (`test/e2e/local-store.test.ts`, whose tests are titled by the invariants
 they exercise, not T5); redteam-core

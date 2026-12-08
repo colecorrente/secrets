@@ -552,7 +552,12 @@ export const makeWithIo = (
 
     /** One entry's state; a name clash ignoring case makes it unusable (P5). */
     const stateOf = (dirFd: number, name: SecretName, nowMs: number): Inspected => {
-      const { clashing } = scan()
+      const { names, clashing } = scan()
+      // T5: an entry is the file named exactly the lowercase hex of the
+      // secret's name. Where the file system ignores letter case (macOS),
+      // opening that name also opens a file named in another case; such a
+      // file is not listed and is not an entry here either.
+      if (!names.includes(name)) return { kind: "absent" }
       const state = inspect(dirFd, name, nowMs)
       return clashing.has(name) && state.kind === "live" ? { kind: "unusable" } : state
     }
@@ -704,8 +709,12 @@ export const makeWithIo = (
         const name = yield* checkName(input)
         const nowMs = yield* Clock.currentTimeMillis
         return yield* withDir((dirFd) => {
-          scan() // T6: a flooded directory is unavailable for every call
-          const state = inspect(dirFd, name, nowMs)
+          // T6: a flooded directory is unavailable for every call. T5: only a
+          // file with the entry's exact name is the entry (see `stateOf`).
+          const { names } = scan()
+          const state: Inspected = names.includes(name)
+            ? inspect(dirFd, name, nowMs)
+            : { kind: "absent" }
           if (state.kind === "absent" || state.kind === "expired") {
             return refuse(new SecretNotFound({ secret: name }))
           }
