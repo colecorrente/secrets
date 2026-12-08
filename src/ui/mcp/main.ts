@@ -132,11 +132,17 @@ const applyTheme = (hostContext: Readonly<Record<string, unknown>>) => {
   if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme
 }
 
+/**
+ * Tells the host the document's size whenever it changes. The height is the
+ * root element's own box, not `scrollHeight`, which never drops below the
+ * frame's viewport: a frame the host has made taller must be able to shrink
+ * again (I9: a multi-line field's textarea appearing and going).
+ */
 const reportSize = (bridge: Bridge) => {
   let last = ""
   const send = () => {
     const width = Math.ceil(document.documentElement.scrollWidth)
-    const height = Math.ceil(document.documentElement.scrollHeight)
+    const height = Math.ceil(document.documentElement.getBoundingClientRect().height)
     const key = `${width}x${height}`
     if (key === last) return
     last = key

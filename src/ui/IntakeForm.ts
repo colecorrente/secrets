@@ -12,9 +12,11 @@
  * Typed values (I9):
  *
  * - Every value is `Redacted` in the Model, in messages and in the Command's
- *   args. A value is unwrapped in exactly two places: to fill its own
- *   `<input>` (`form/view.ts`) and in the host's submit implementation
- *   (`browser/wire.ts`).
+ *   args. A value is unwrapped to fill its own `<input>` or `<textarea>`
+ *   and to count a multi-line value's lines for the summary row and the
+ *   announcement (`form/view.ts`), to check it and put it in canonical form
+ *   (`form/checks.ts`), and in the host's submit implementation
+ *   (`browser/wire.ts`). Nowhere is it shown while hidden.
  * - After a final outcome (stored, confirming, declined, failed, gone,
  *   exists, expired, cancelled, not running) and on `HidPage` (hosts send it on `pagehide`: the page is
  *   being unloaded or put in the back/forward cache), the values are dropped
@@ -22,13 +24,20 @@
  *   to another tab or app (`visibilitychange`) keeps them: the user may be
  *   copying a value from their password manager.
  *
- * Values of more than one line (I9): a field is a single-line `<input>`,
- * which would drop a pasted value's line breaks without a word. A paste
- * whose text has a line break before its end is cancelled in the view (the
- * field keeps its value) and only the field's name reaches `update`
- * (`PastedMoreThanOneLine`): the field shows the problem and the form does
- * not submit until the field is edited again. Only a paste is checked:
- * text dropped into a field is not.
+ * Values of several lines (I9): a field starts as a single-line `<input>`,
+ * which would drop a pasted value's line breaks without a word. So a paste
+ * whose text has a line break before its end is taken by the view: the
+ * field's value becomes the canonical form of the pasted text (LF line
+ * endings, one final LF, `domain/lines.ts`), replacing what was there, and
+ * the field becomes a multi-line field (`PastedLines`, the only message that
+ * carries pasted text). While secret and hidden it shows only a summary row
+ * ("Hidden value, N lines", Reveal, Clear) and no text control at all;
+ * revealed, or not secret, a `<textarea>`. It stays multi-line while edited
+ * until "Clear" empties it (`ClearedField`) and makes it one line again; the
+ * submit sends the canonical value (a single-line one if it was edited down
+ * to one line). A field in link mode stays one line: a paste of several
+ * lines there is refused (`PastedLinesIntoReference`) until the field is
+ * edited. Only a paste is checked: text dropped into a field is not.
  *
  * Sensitivity (S5): the agent names the fields, the user decides which are
  * secret. Every field starts secret (masked, at least 8 characters); the
@@ -53,9 +62,12 @@
 import { Effect, Layer, Schema, Stream } from "effect"
 import { Command, Component, Subscription } from "effect/ui"
 import { HtmlCommand } from "effect/ui/html"
-import { checkEntry, fieldMode, matchesLinkPrefix } from "./form/checks.ts"
+import { checkEntry, fieldMode, matchesLinkPrefix, submittedValue } from "./form/checks.ts"
 import {
   EMPTY_VALUE,
+  FieldArea,
+  FieldInput,
+  FieldSummary,
   type FinalPhase,
   IntakeFormDef,
   IntakeFormEvents,
@@ -161,6 +173,9 @@ const final = (model: IntakeFormModel, phase: FinalPhase): IntakeFormModel => ({
   ...model,
   values: Object.fromEntries(Object.keys(model.values).map((name) => [name, EMPTY_VALUE])),
   revealed: [],
+  multiline: [],
+  refusedPaste: [],
+  announced: null,
   phase,
   notice: null,
 })
@@ -190,6 +205,8 @@ export const IntakeForm = IntakeFormDef.make({
     attempted: false,
     rejected: {},
     multiline: [],
+    refusedPaste: [],
+    announced: null,
     phase: "editing" as const,
     notice: null,
     uncertain: false,
@@ -208,14 +225,52 @@ export const IntakeForm = IntakeFormDef.make({
               ? $.model.mode
               : without($.model.mode, field),
             rejected: withoutRejection($.model.rejected, field),
-            multiline: $.model.multiline.filter((name) => name !== field),
+            // I9: a multi-line field stays one while edited.
+            refusedPaste: $.model.refusedPaste.filter((name) => name !== field),
+            announced: null,
           },
-    PastedMoreThanOneLine: ($, { field }) =>
+    PastedLines: ($, { field, value }) => {
+      if ($.model.phase !== "editing" || !Object.hasOwn($.model.values, field)) return $.model
+      // I9: a reference is one line (the view never sends this for a field in link mode).
+      if (fieldMode(linkOfferFor($.props, $.model), $.model, field) === "link") return $.model
+      const next: IntakeFormModel = {
+        ...$.model,
+        values: { ...$.model.values, [field]: value },
+        mode: without($.model.mode, field),
+        rejected: withoutRejection($.model.rejected, field),
+        multiline: $.model.multiline.includes(field)
+          ? $.model.multiline
+          : [...$.model.multiline, field],
+        refusedPaste: $.model.refusedPaste.filter((name) => name !== field),
+        // A pasted secret starts hidden: no text control holds it.
+        revealed: $.model.revealed.filter((name) => name !== field),
+        announced: field,
+      }
+      return $.set(next).run(
+        isSecret(next, field)
+          ? HtmlCommand.focus(FieldSummary.at(field), () => Component.noop)
+          : HtmlCommand.focus(FieldArea.at(field), () => Component.noop),
+      )
+    },
+    PastedLinesIntoReference: ($, { field }) =>
       $.model.phase !== "editing" ||
       !Object.hasOwn($.model.values, field) ||
-      $.model.multiline.includes(field)
+      $.model.refusedPaste.includes(field)
         ? $.model
-        : { ...$.model, multiline: [...$.model.multiline, field] },
+        : { ...$.model, refusedPaste: [...$.model.refusedPaste, field] },
+    ClearedField: ($, { field }) =>
+      $.model.phase !== "editing" || !Object.hasOwn($.model.values, field)
+        ? $.model
+        : $.set({
+            ...$.model,
+            values: { ...$.model.values, [field]: EMPTY_VALUE },
+            mode: without($.model.mode, field),
+            rejected: withoutRejection($.model.rejected, field),
+            multiline: $.model.multiline.filter((name) => name !== field),
+            refusedPaste: $.model.refusedPaste.filter((name) => name !== field),
+            revealed: $.model.revealed.filter((name) => name !== field),
+            announced: null,
+          }).run(HtmlCommand.focus(FieldInput.at(field), () => Component.noop)),
     LeftField: ($, { field }) =>
       $.model.touched.includes(field) || !Object.hasOwn($.model.values, field)
         ? $.model
@@ -228,6 +283,7 @@ export const IntakeForm = IntakeFormDef.make({
             revealed: $.model.revealed.includes(field)
               ? $.model.revealed.filter((name) => name !== field)
               : [...$.model.revealed, field],
+            announced: null,
           },
     ToggledSecret: ($, { field }) =>
       $.model.phase !== "editing" || !Object.hasOwn($.model.secret, field)
@@ -237,6 +293,7 @@ export const IntakeForm = IntakeFormDef.make({
             secret: { ...$.model.secret, [field]: !isSecret($.model, field) },
             revealed: $.model.revealed.filter((name) => name !== field),
             rejected: withoutRejection($.model.rejected, field),
+            announced: null,
           },
     ChoseMode: ($, { field, mode }) =>
       $.model.phase !== "editing" ||
@@ -280,15 +337,14 @@ export const IntakeForm = IntakeFormDef.make({
       )
       if (invalid) return attempted
       // L2: `{ reference }` only for a field the user put in link mode.
-      const entry = (field: string): SubmitEntry => {
-        const value = attempted.values[field] ?? EMPTY_VALUE
-        return fieldMode(link, attempted, field) === "link"
-          ? { reference: value }
-          : { value, sensitive: isSecret(attempted, field) }
-      }
+      const entry = (field: string): SubmitEntry =>
+        fieldMode(link, attempted, field) === "link"
+          ? { reference: attempted.values[field] ?? EMPTY_VALUE }
+          : // I9: a multi-line field's value in canonical form.
+            { value: submittedValue(attempted, field), sensitive: isSecret(attempted, field) }
       const fields = Object.fromEntries($.props.fields.map((field) => [field, entry(field)]))
       const storage = submitStorage($.props, $.model)
-      return $.set({ ...attempted, phase: "submitting", revealed: [] }).run(
+      return $.set({ ...attempted, phase: "submitting", revealed: [], announced: null }).run(
         SubmitSecret.make(storage === undefined ? { fields } : { fields, storage }),
       )
     },
@@ -356,7 +412,15 @@ export const IntakeForm = IntakeFormDef.make({
     HidPage: ($) =>
       $.model.phase === "editing" || $.model.phase === "submitting"
         ? // L2: the choices go with the text they were made for.
-          { ...$.model, values: blankValues($.props), mode: {}, revealed: [], multiline: [] }
+          {
+            ...$.model,
+            values: blankValues($.props),
+            mode: {},
+            revealed: [],
+            multiline: [],
+            refusedPaste: [],
+            announced: null,
+          }
         : $.model,
   },
   subscriptions: ($) => [

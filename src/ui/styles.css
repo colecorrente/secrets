@@ -296,6 +296,46 @@ input[aria-invalid="true"] {
   border-color: var(--danger);
 }
 
+/* I9: a multi-line field: a textarea (revealed or not secret), or while hidden a
+   summary row that holds no part of the value. Buttons sit at the top. */
+.input-row-multiline {
+  align-items: flex-start;
+}
+
+textarea.multiline-value,
+.multiline-summary {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-family: var(--mono);
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.6rem 0.75rem;
+}
+
+textarea.multiline-value {
+  resize: vertical;
+  white-space: pre;
+  overflow: auto;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.multiline-summary {
+  color: var(--muted);
+}
+
+textarea[aria-invalid="true"],
+.multiline-summary[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+textarea:disabled {
+  opacity: 0.6;
+}
+
 input:disabled {
   opacity: 0.6;
 }
@@ -422,7 +462,8 @@ button.primary {
   font-weight: 600;
 }
 
-button.reveal {
+button.reveal,
+button.clear {
   flex: none;
   min-width: 4.5rem;
   font-size: 0.9rem;

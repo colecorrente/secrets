@@ -403,24 +403,54 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
     )
   })
 
-  it("I9: in the App too, a real paste of more than one line is refused and its text is never sent", async () => {
+  it("I9: in the App too, a real paste of several lines leaves no line in the DOM while hidden, the frame reports its new height when the textarea appears and goes, and the submit sends the canonical value", async () => {
     const lines = [makeCanary(), makeCanary(), makeCanary()]
     await withHost({ toolInput: {}, toolResult: toolResult(session()) }, async (page, frame) => {
       // The clipboard is written from the host page; the paste is the user's Ctrl+V in the App.
       await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
         origin: new URL(page.url()).origin,
       })
+      const heights = async () =>
+        (await log(page))
+          .filter((m) => m.method === "ui/notifications/size-changed")
+          .map((m) => (m.params as { height: number }).height)
       await page.evaluate((t) => navigator.clipboard.writeText(t), `${lines.join("\r\n")}\r\n`)
       await field(frame, "value").fill("long enough value")
       await field(frame, "value").focus()
       await page.keyboard.press("ControlOrMeta+V")
-      expect(await field(frame, "value").inputValue()).toBe("long enough value")
-      await frame
-        .getByText("This value has more than one line, so it was not pasted.", { exact: false })
-        .waitFor({ timeout: 5000 })
-      await frame.getByRole("button", { name: "Store secret" }).click()
+      await frame.getByText("Hidden value, 3 lines").waitFor({ timeout: 5000 })
+      expect(await frame.locator("textarea").count()).toBe(0)
+      const hidden = JSON.stringify(await frameSurfaces(frame))
+      for (const line of lines) expect(hidden).not.toContain(line)
+      expect(scanForLeaks(hidden)).toEqual([])
+      const before = (await heights()).length
+      const hiddenHeight = (await heights()).at(-1) ?? 0
+
+      await frame.getByRole("button", { name: "Show value" }).click()
+      await frame.locator("textarea").waitFor()
+      await page.waitForFunction(
+        ([n, h]) =>
+          (
+            window as unknown as { __log: Array<{ method?: string; params?: { height?: number } }> }
+          ).__log
+            .filter((m) => m.method === "ui/notifications/size-changed")
+            .slice(n as number)
+            .some((m) => (m.params?.height ?? 0) > (h as number)),
+        [before, hiddenHeight] as const,
+      )
+      const shownHeight = Math.max(...(await heights()).slice(before))
+      await frame.getByRole("button", { name: "Hide value" }).click()
+      await page.waitForFunction(
+        (h) =>
+          ((
+            window as unknown as { __log: Array<{ method?: string; params?: { height?: number } }> }
+          ).__log
+            .filter((m) => m.method === "ui/notifications/size-changed")
+            .at(-1)?.params?.height ?? 0) < (h as number),
+        shownHeight,
+      )
+
       expect((await log(page)).filter((m) => m.method === "tools/call")).toEqual([])
-      await field(frame, "value").fill("another long value")
       await frame.getByRole("button", { name: "Store secret" }).click()
       await frame.getByRole("heading", { name: "Stored" }).waitFor()
       const call = (await log(page)).find((m) => m.method === "tools/call")!
@@ -428,10 +458,13 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         name: "secret_submit",
         arguments: {
           token: TOKEN,
-          fields: { value: { value: "another long value", sensitive: true } },
+          fields: { value: { value: `${lines.join("\n")}\n`, sensitive: true } },
         },
       })
-      expect(scanForLeaks(JSON.stringify(await log(page)))).toEqual([])
+      // Only the one tools/call carries the lines; every other message is clean.
+      const others = (await log(page)).filter((m) => m.method !== "tools/call")
+      expect(scanForLeaks(JSON.stringify(others))).toEqual([])
+      expect(scanForLeaks(JSON.stringify(await frameSurfaces(frame)))).toEqual([])
     })
   })
 

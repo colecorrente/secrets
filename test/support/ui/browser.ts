@@ -277,9 +277,13 @@ export const frameSurfaces = (frame: Frame | Page) =>
       url: location.href,
       html: document.documentElement.outerHTML,
       text: document.documentElement.textContent ?? "",
-      inputValues: Array.from(document.querySelectorAll("input"))
-        .filter((input) => input.type !== "checkbox")
-        .map((input) => input.value),
+      // Text inputs and textareas (I9: a multi-line field's value is in one only while shown).
+      inputValues: [
+        ...Array.from(document.querySelectorAll("input"))
+          .filter((input) => input.type !== "checkbox")
+          .map((input) => input.value),
+        ...Array.from(document.querySelectorAll("textarea")).map((area) => area.value),
+      ],
       localStorage: JSON.stringify({ ...localStorage }),
       sessionStorage: JSON.stringify({ ...sessionStorage }),
       cookie: document.cookie,

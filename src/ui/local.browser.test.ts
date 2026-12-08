@@ -273,41 +273,103 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
     })
   })
 
-  it("I9: a real paste of more than one line is refused: the field keeps its value and says why, and submitting never sends the pasted text; a single line with a trailing line break pastes as usual", async () => {
-    const lines = [makeCanary(), makeCanary(), makeCanary()]
+  it("I9: a real paste of several lines (Ctrl+V) into a secret field leaves no text control and no line in the DOM while hidden, only a summary row with the line count; the row takes another paste; Reveal shows a textarea where Enter adds a line and a paste is inserted at the caret; the submit sends the canonical value; a single line with a trailing line break pastes as usual", async () => {
+    const first = [makeCanary(), makeCanary(), makeCanary()]
+    const second = [makeCanary(), makeCanary()]
+    const added = makeCanary()
     await withPage(tokenPage(), async (page, server) => {
       await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
         origin: new URL(server.url("tok1")).origin,
       })
-      const paste = async (text: string) => {
-        await page.evaluate((t) => navigator.clipboard.writeText(t), text)
-        await field(page, "value").focus()
-        await page.keyboard.press("ControlOrMeta+V")
-      }
+      const toClipboard = (text: string) =>
+        page.evaluate((t) => navigator.clipboard.writeText(t), text)
+      const summary = page.locator(".multiline-summary")
       const single = makeCanary()
-      await paste(`${single}\n`)
+      await toClipboard(`${single}\n`)
+      await field(page, "value").focus()
+      await page.keyboard.press("ControlOrMeta+V")
       expect(await field(page, "value").inputValue()).toBe(single)
 
       await field(page, "value").fill("long enough value")
-      await paste(`${lines.join("\n")}\n`)
-      expect(await field(page, "value").inputValue()).toBe("long enough value")
+      await toClipboard(`${first.join("\r\n")}\r\n`)
+      await field(page, "value").focus()
+      await page.keyboard.press("ControlOrMeta+V")
+      await summary.waitFor({ timeout: 5000 })
+      expect(await summary.textContent()).toBe("Hidden value, 3 lines")
+      expect(
+        await page.getByText("Stored with LF line endings and one line break at the end.").count(),
+      ).toBe(1)
       await page
-        .getByText("This value has more than one line, so it was not pasted.", { exact: false })
-        .waitFor({ timeout: 5000 })
-      expect(await field(page, "value").getAttribute("aria-invalid")).toBe("true")
-      await store(page).click()
+        .getByRole("status")
+        .filter({ hasText: "3 lines pasted; the value is hidden." })
+        .waitFor()
+      expect(await page.locator("textarea").count()).toBe(0)
+      // The row has the focus, so the next Ctrl+V lands there and replaces the value.
+      expect(await page.evaluate(() => document.activeElement?.className)).toBe("multiline-summary")
+      const hidden = await frameSurfaces(page)
+      for (const line of [...first, single]) expect(JSON.stringify(hidden)).not.toContain(line)
+      expect(scanForLeaks(JSON.stringify(hidden))).toEqual([])
+
+      await toClipboard(second.join("\n"))
+      await page.keyboard.press("ControlOrMeta+V")
+      await page.getByText("Hidden value, 2 lines").waitFor({ timeout: 5000 })
+      expect(scanForLeaks(JSON.stringify(await frameSurfaces(page)))).toEqual([])
+
+      await page.getByRole("button", { name: "Show value" }).click()
+      const area = page.locator("textarea")
+      expect(await area.inputValue()).toBe(`${second.join("\n")}\n`)
+      expect(await area.getAttribute("rows")).toBe("2")
+      await area.focus()
+      await area.press("ControlOrMeta+End")
+      await area.press("Enter")
+      await area.pressSequentially(added)
       expect(server.hellos).toEqual([])
       expect(server.posts).toEqual([])
+      expect(await area.inputValue()).toBe(`${second.join("\n")}\n\n${added}`)
+      // In the textarea a paste of several lines is the browser's own: it is
+      // inserted at the caret, and the value stays shown.
+      const more = [makeCanary(), makeCanary()]
+      await area.press("Enter")
+      await toClipboard(more.join("\n"))
+      await page.keyboard.press("ControlOrMeta+V")
+      const edited = `${second.join("\n")}\n\n${added}\n${more.join("\n")}`
+      expect(await area.inputValue()).toBe(edited)
+      expect(await page.locator(".multiline-summary").count()).toBe(0)
+      await page.getByRole("button", { name: "Hide value" }).click()
+      await page.getByText("Hidden value, 6 lines").waitFor()
+      expect(await page.locator("textarea").count()).toBe(0)
 
-      await field(page, "value").fill("another long value")
       await store(page).click()
       await page.getByRole("heading", { name: "Stored" }).waitFor()
       expect(server.posts).toHaveLength(1)
       expect(sentBody(server).fields).toEqual({
-        value: { value: "another long value", sensitive: true },
+        value: { value: `${edited}\n`, sensitive: true },
       })
-      for (const line of lines) expect(server.posts[0]!.body).not.toContain(line)
+      for (const line of first) expect(server.posts[0]!.body).not.toContain(line)
+      const after = await frameSurfaces(page)
+      expect(after.inputValues).toEqual([])
+      expect(scanForLeaks(JSON.stringify(after))).toEqual([])
+    })
+  })
+
+  it("I9: Clear returns a multi-line field to an empty, focused single-line input; unticking Secret on a hidden one shows the textarea", async () => {
+    const lines = [makeCanary(), makeCanary()]
+    await withPage(tokenPage(), async (page, server) => {
+      await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+        origin: new URL(server.url("tok1")).origin,
+      })
+      await page.evaluate((t) => navigator.clipboard.writeText(t), `${lines.join("\n")}\n`)
+      await field(page, "value").focus()
+      await page.keyboard.press("ControlOrMeta+V")
+      await page.getByText("Hidden value, 2 lines").waitFor({ timeout: 5000 })
+      await secretBox(page, "value").click()
+      expect(await page.locator("textarea").inputValue()).toBe(`${lines.join("\n")}\n`)
+      await page.getByRole("button", { name: "Clear value" }).click()
+      expect(await page.locator("textarea").count()).toBe(0)
+      expect(await field(page, "value").inputValue()).toBe("")
+      expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("INPUT")
       expect(scanForLeaks(JSON.stringify(await frameSurfaces(page)))).toEqual([])
+      expect(server.posts).toEqual([])
     })
   })
 
