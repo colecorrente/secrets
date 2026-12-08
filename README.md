@@ -351,6 +351,14 @@ chat or a link to a local page, depending on your client. In the form:
   7 days (and your `SECRETS_LOCAL_TTL_SECONDS` default if it is another
   value).
 
+**A value of several lines** (a private key, a JSON key file, a certificate
+chain): paste it into the field. The form keeps it hidden and shows only
+"Hidden value, N lines"; **Show** lets you check or edit it, **Clear** starts
+over. It is stored with LF line endings and one line break at the end
+(OpenSSH refuses a key file without one); nothing else is changed. You
+cannot type such a value blind: paste it, or show the field and edit it. A
+reference to a 1Password item is always one line.
+
 If a secret with that name exists, you are asked first whether to replace
 it. The prompt names the store it is in and, for the local store, when it
 expires; the form then offers only that store. Replacing replaces the
@@ -362,22 +370,25 @@ in the item's history.)
 ### Managing the local store from a terminal
 
 ```sh
-secrets add NAME [--field FIELD]... [--ttl 30m|8h|1d]
+secrets add NAME [--field FIELD]... [--ttl 30m|8h|1d] [--multiline]
 secrets list
 secrets remove NAME
 ```
 
 - **`secrets add NAME`** asks, for each field, whether it is secret (default
   yes), then for the value at a hidden prompt: nothing you type is shown, not
-  even its length. A value is one line: a value with line breaks, such as
-  a private key, cannot be stored yet, neither here nor through the form.
-  One field `value` unless you give `--field` (repeatable,
+  even its length. One field `value` unless you give `--field` (repeatable,
   e.g. `--field username --field password`). `--ttl` sets the lifetime, from
   `1m` to `7d` (default 24 hours, or `SECRETS_LOCAL_TTL_SECONDS`). If the
   name is already in the local store, it asks before replacing it (default
   No); if it is in 1Password, it refuses. It prints the name, the fields and
   until when it is kept:
   `Stored NPM_TOKEN (field value) in the local store until 2026-12-08 14:05 UTC (in 1 day).`
+- **`secrets add NAME --multiline`** takes values of several lines, such as
+  a private key: paste it (or type it) at the prompt and finish with
+  **Ctrl-D**. Nothing is shown while you do, not even the number of lines.
+  It is stored like a pasted value in the form: LF line endings and one
+  line break at the end.
 - **`secrets list`** prints every secret of every enabled store (the local
   store, 1Password, or both), never a value:
 
@@ -398,12 +409,20 @@ need a terminal and refuse otherwise. Wait for the prompt before you type:
 `secrets add` never uses what you typed earlier as an answer, but what you
 type in the first moments after starting it can still be shown by the
 terminal, and an early `y` does answer `secrets remove`'s question. A value
-cannot contain control characters (a tab, an arrow key, an escape
-sequence). If you paste something of more than one line (a private key),
-`secrets add` stores nothing and says so; the form refuses such a paste
-too. `secrets add` notices the extra lines by their arriving within a
+cannot contain control characters (an arrow key, an escape sequence, or a
+tab without `--multiline`). Without `--multiline`, if you paste something of
+more than one line, `secrets add` stores nothing and tells you to use
+`--multiline`. It notices the extra lines by their arriving within a
 quarter of a second after the line break, so after pressing Enter, wait for
 the next question before you type.
+
+A command gets a value of several lines in its environment variable, line
+breaks included. To hand a private key to `ssh-agent`, for example, approve
+`sh -c 'printf "%s" "$DEPLOY_KEY" | ssh-add -'` with `DEPLOY_KEY` bound to
+the secret (`ssh-add` also needs `SSH_AUTH_SOCK` in `SECRETS_PASS_ENV`).
+Masking covers such a value line by line, but a line shorter than 16 bytes
+printed on its own is not masked (the `-----END ... -----` line of a key is
+long enough; a short line of a JSON file may not be).
 
 The commands read their settings from your terminal's environment, not from
 your MCP client's configuration: give the terminal the same
@@ -606,14 +625,15 @@ type the value at the prompt. A value given as an argument is refused too
 
 **`The value contained a control character (an arrow key, a tab, an escape
 sequence)`** at the hidden prompt. What you typed was discarded; type it
-again without arrow keys or tabs. A value with line breaks (a private key)
-cannot be stored yet, neither here nor through the form.
+again without arrow keys (or tabs, without `--multiline`). With
+`--multiline` this shows when you press Ctrl-D.
 
-**`secrets: the value had more than one line; secrets add takes single-line
-values only, so nothing was stored`** (exit code 1). You pasted text with a
-line break in it, or typed something right after pressing Enter. Nothing
-was stored or changed, and the rest of what you pasted was discarded, not
-passed to your shell. A value with line breaks cannot be stored yet.
+**`secrets: the value had more than one line, so nothing was stored; to
+store a value of several lines use: secrets add NAME --multiline`** (exit
+code 1). You pasted text with a line break in it, or typed something right
+after pressing Enter. Nothing was stored or changed, and the rest of what
+you pasted was discarded, not passed to your shell. Run it again with
+`--multiline` and finish the value with Ctrl-D.
 
 **`Secret NAME has expired; ask the user to store it again`**, or **`Secret
 NAME was not found (see secrets_list)`** for a local secret you stored
@@ -746,7 +766,9 @@ Early; do not rely on it for anything important yet.
   automated tests: on Linux, and on macOS only in CI. Nobody has used it by
   hand on either.
 - The `op` integration is tested against a fake `op` that follows the CLI's
-  documented behaviour, not a real 1Password account.
+  documented behaviour, not a real 1Password account. That includes values
+  of several lines: the 1Password app shows a concealed field on one line
+  and may flatten its line breaks if you edit it there.
 - How real MCP clients display the approval prompt and the intake form is
   unverified.
 - On macOS the automated tests pass in CI, but nobody has used it there by

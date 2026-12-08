@@ -39,7 +39,11 @@ import { TOKEN_PATTERN } from "./token.ts"
  * - `required`: missing, empty, or neither `{ value: string, sensitive: boolean }`
  *   nor `{ reference: string }`.
  * - `too_long`: more than `MAX_VALUE_LENGTH` UTF-16 code units.
- * - `invalid_characters` (S9): contains U+0000 or an unpaired surrogate.
+ * - `invalid_characters` (S9, I9): contains U+0000, an unpaired surrogate,
+ *   or a CR. The form sends a value of several lines in its canonical form
+ *   (LF line endings, `domain/lines.ts`) and never a CR; refusing one keeps
+ *   other line endings out of the stores whatever the client. LF is
+ *   accepted. Nothing is added or removed here.
  * - `too_short` (S5): marked sensitive and shorter than 8 code points.
  * - `unexpected`: a valid field name the session did not ask for.
  * - `invalid_reference` (L3): a link whose reference the sink's syntax refuses.
@@ -219,7 +223,7 @@ const valueProblem = (entry: SubmittedValue): FieldProblem | undefined => {
   const value = Redacted.value(entry.value)
   if (value.length === 0) return "required"
   if (value.length > MAX_VALUE_LENGTH) return "too_long"
-  if (hasUnsafeText(value)) return "invalid_characters"
+  if (hasUnsafeText(value) || value.includes("\r")) return "invalid_characters"
   if (entry.sensitive && codePointLength(value) < MIN_SENSITIVE_LENGTH) return "too_short"
   return undefined
 }

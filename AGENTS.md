@@ -78,7 +78,8 @@ src/
   bin.ts      entrypoint: cli/startup.ts first, then cli/main.ts
   domain/     pure kernel: names, X4 denylist, env lists, limits, errors,
               store ids and expiry policy (storage.ts), SECRETS_PROVIDERS
-              parsing (providerSettings.ts)
+              parsing (providerSettings.ts), the canonical form of a
+              value of several lines (lines.ts)
   provider/   SecretProvider port, Registry (every enabled store; P5, C4),
               local/ (the local store and its file format), onepassword/
               (op), InMemory (tests only)
@@ -96,7 +97,8 @@ src/
               (serverEnd.ts: reportEnd, how secrets mcp ends);
               commands/: secrets add, list, remove (T9; each sweeps the
               stores once before its work; hiddenPrompt.ts refuses a
-              value of more than one line)
+              value of more than one line, or takes one with
+              --multiline)
 test/         support/ (harnesses, fakes), e2e/, redteam/, release/
 scripts/      UI, binary and release builds, signing, install.sh
 ```

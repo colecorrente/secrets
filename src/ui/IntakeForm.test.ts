@@ -13,13 +13,7 @@ import { HtmlLocator, HtmlPlay, HtmlScene } from "effect/ui/html/testing"
 import { Locator, Story, TestHost } from "effect/ui/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
-import {
-  checkField,
-  checkReference,
-  fieldMode,
-  hasInnerLineBreak,
-  matchesLinkPrefix,
-} from "./form/checks.ts"
+import { checkField, checkReference, fieldMode, matchesLinkPrefix } from "./form/checks.ts"
 import {
   IntakeFormEvents,
   IntakeFormMessage,
@@ -27,7 +21,7 @@ import {
   type SubmitFields,
 } from "./form/model.ts"
 import { submitStorage } from "./form/storage.ts"
-import { displayText, formatDateTime, MORE_THAN_ONE_LINE_TEXT } from "./form/text.ts"
+import { displayText, formatDateTime, MULTILINE_TEXT } from "./form/text.ts"
 import { CancelSecret, hostLayer, IntakeForm, SubmitSecret } from "./IntakeForm.ts"
 import { type IntakeFormProps, SubmitOutcome } from "./session.ts"
 
@@ -573,76 +567,312 @@ describe("IntakeForm message log (Play on TestHost)", () => {
   )
 })
 
-describe("IntakeForm values of more than one line", () => {
+describe("IntakeForm values of several lines", () => {
   const field = (name: string) => HtmlLocator.label(name, { exact: true })
-  const pasted = () => [makeCanary(), makeCanary(), makeCanary()]
-
-  it("I9: a line break before the end of pasted text counts; trailing ones (a copied line's own) do not", () => {
-    for (const text of [
-      "a\nb",
-      "a\rb",
-      "a\r\nb\r\n",
-      "\nabc",
-      "a\n\nb",
-      "-----BEGIN\nx\n-----END\n",
-    ]) {
-      assert.isTrue(hasInnerLineBreak(text), JSON.stringify(text))
-    }
-    for (const text of ["", "abc", "abc\n", "abc\r\n", "abc\n\n", "\n", "a b\tc", "a\u2028b"]) {
-      assert.isFalse(hasInnerLineBreak(text), JSON.stringify(text))
-    }
-  })
+  const summary = Locator.className("multiline-summary")
+  /** One canary per line. */
+  const pasted = (n = 3) => Array.from({ length: n }, () => makeCanary())
+  const pastedLines = (name: string, value: string) =>
+    IntakeFormMessage.PastedLines({ field: name, value: secret(value) })
+  /**
+   * Every line of `lines` is absent from the rendered tree; with `scan`, the
+   * leak scanner finds no canary at all (not when a reference shows one).
+   */
+  const nowhereIn = (s: { readonly root: unknown }, lines: ReadonlyArray<string>, scan = true) => {
+    const tree = inspect(s.root, { depth: 40, maxStringLength: Infinity })
+    for (const line of lines) assert.notInclude(tree, line)
+    if (scan) assert.deepStrictEqual(scanForLeaks(tree), [])
+  }
 
   it.effect(
-    "I9: a refused paste marks the field without changing its value and blocks submit until the field is edited",
+    "I9: a paste of several lines makes a multi-line field holding the canonical value; it stays one while edited and is submitted canonical, as a single-line value if edited down to one line",
     () =>
       Effect.gen(function* () {
-        const s = yield* Story.make(IntakeForm, login)
-        s.send(untick("username"))
-          .send(changed("username", "builder"))
-          .send(changed("password", "long enough value"))
-          .send(IntakeFormMessage.PastedMoreThanOneLine({ field: "password" }))
-          .send(IntakeFormMessage.PastedMoreThanOneLine({ field: "ghost" }))
-        assert.deepStrictEqual(s.model.multiline, ["password"])
-        assert.deepStrictEqual(values(s.model), {
-          username: "builder",
-          password: "long enough value",
-        })
-        s.send(IntakeFormMessage.SubmittedForm()).expectNone()
-        assert.strictEqual(s.model.phase, "editing")
-        s.send(changed("password", "another long value"))
-        assert.deepStrictEqual(s.model.multiline, [])
+        const lines = pasted()
+        const s = yield* Story.make(IntakeForm, token)
+        s.send(pastedLines("value", `${lines.join("\n")}\n`))
+          .expectExact(HtmlCommand.Focus)
+          .resolve(HtmlCommand.Focus, focused)
+          .send(pastedLines("ghost", "a\nb\n"))
+        assert.deepStrictEqual(s.model.multiline, ["value"])
+        assert.strictEqual(s.model.announced, "value")
+        assert.deepStrictEqual(values(s.model), { value: `${lines.join("\n")}\n` })
+        // Edited in the textarea: CR LF, no final line break. Still multi-line.
+        s.send(changed("value", `${lines[0]}\r\n${lines[1]}`))
+        assert.deepStrictEqual(s.model.multiline, ["value"])
+        assert.isNull(s.model.announced)
         s.send(IntakeFormMessage.SubmittedForm()).expectExact(SubmitSecret)
         const args = s.pending[0]!.command.args as { fields: SubmitFields }
         assert.strictEqual(
-          Redacted.value(asValue(args.fields.password).value),
-          "another long value",
+          Redacted.value(asValue(args.fields.value).value),
+          `${lines[0]}\n${lines[1]}\n`,
         )
+        s.resolve(SubmitSecret, outcome(cases.Unavailable.make({}))).resolve(
+          HtmlCommand.Focus,
+          focused,
+        )
+        s.send(changed("value", `${lines[2]}\n\n`)).send(IntakeFormMessage.SubmittedForm())
+        const single = s.pending[0]!.command.args as { fields: SubmitFields }
+        assert.strictEqual(Redacted.value(asValue(single.fields.value).value), lines[2])
         s.resolve(SubmitSecret, outcome(cases.Stored.make({})))
+          .emitted(IntakeFormEvents.Stored())
+          .resolve(HtmlCommand.Focus, focused)
+        assert.deepStrictEqual(s.model.multiline, [])
+      }),
+  )
+
+  it.effect(
+    "I9: Clear empties a multi-line field and makes it one line again; the page being hidden drops it too",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* Story.make(IntakeForm, login)
+        s.send(pastedLines("password", `${pasted().join("\n")}\n`))
+          .resolve(HtmlCommand.Focus, focused)
+          .send(IntakeFormMessage.ClearedField({ field: "password" }))
+          .expectExact(HtmlCommand.Focus)
+          .resolve(HtmlCommand.Focus, focused)
+        assert.deepStrictEqual(s.model.multiline, [])
+        assert.deepStrictEqual(values(s.model), { username: "", password: "" })
+        s.send(pastedLines("username", `${pasted().join("\n")}\n`)).resolve(
+          HtmlCommand.Focus,
+          focused,
+        )
+        s.send(IntakeFormMessage.HidPage())
+        assert.deepStrictEqual(s.model.multiline, [])
+        assert.deepStrictEqual(values(s.model), { username: "", password: "" })
+      }),
+  )
+
+  it.effect(
+    "I9 L2: a field in link mode stays one line: a paste of several lines is refused until the field is edited; a multi-line value is never offered as a link",
+    () =>
+      Effect.gen(function* () {
+        const ref = reference()
+        const s = yield* Story.make(IntakeForm, linkable)
+        s.send(changed("value", ref)).send(chose("value", "link"))
+        s.send(IntakeFormMessage.PastedLinesIntoReference({ field: "value" }))
+        // The update refuses pasted lines for a field in link mode too.
+        s.send(pastedLines("value", `${pasted().join("\n")}\n`))
+        assert.deepStrictEqual(s.model.refusedPaste, ["value"])
+        assert.deepStrictEqual(s.model.multiline, [])
+        assert.deepStrictEqual(values(s.model), { value: ref })
+        s.send(IntakeFormMessage.SubmittedForm()).expectNone()
+        s.send(changed("value", `${ref}x`))
+        assert.deepStrictEqual(s.model.refusedPaste, [])
+
+        // Text of several lines that starts like a reference is a value, with no choice to make.
+        const lines = [`op://Private/${makeCanary()}/password`, makeCanary()]
+        const t = yield* Story.make(IntakeForm, linkable)
+        t.send(pastedLines("value", `${lines.join("\n")}\n`)).resolve(HtmlCommand.Focus, focused)
+        assert.strictEqual(fieldMode(LINK, t.model, "value"), "plain")
+        t.send(IntakeFormMessage.SubmittedForm()).expectExact(SubmitSecret)
+        const args = t.pending[0]!.command.args as { fields: SubmitFields }
+        assert.deepStrictEqual(
+          Redacted.value(asValue(args.fields.value).value),
+          `${lines.join("\n")}\n`,
+        )
+        t.resolve(SubmitSecret, outcome(cases.Stored.make({})))
           .emitted(IntakeFormEvents.Stored())
           .resolve(HtmlCommand.Focus, focused)
       }),
   )
 
   it.effect(
-    "I9: pasting text of more than one line is cancelled: the input keeps its value, the field shows the fixed problem (aria-invalid, described by it), and the text is nowhere",
+    "I9: while a multi-line secret is hidden the DOM has no text control and no part of the value: a focusable summary row with the line count, Reveal and Clear, the fixed helper text, and the announcement",
     () =>
       Effect.gen(function* () {
         const lines = pasted()
         const s = yield* HtmlScene.make(IntakeForm, token)
-        s.type(field("value"), "long enough value")
+        s.type(field("value"), "typed before the paste")
+        for (const eol of ["\n", "\r\n", "\r"]) {
+          // The first paste goes to the input; then the summary row takes it and replaces the value.
+          const target = eol === "\n" ? field("value") : summary
+          s.fire(target, "paste", { text: `${lines.join(eol)}${eol}`, files: [] })
+          assert.isTrue(s.defaultPrevented)
+          s.resolve(HtmlCommand.Focus, focused)
+        }
+        // No textarea, and the only input left is the Secret checkbox.
+        s.expect(Locator.tag("textarea")).toHaveCount(0)
+        const inputs = s.all(Locator.tag("input"))
+        assert.deepStrictEqual(
+          inputs.map((i) => i.attrs?.type),
+          ["checkbox"],
+        )
+        const row = s.get(summary)
+        assert.strictEqual(Locator.textOf(row), "Hidden value, 3 lines")
+        assert.strictEqual(row.attrs?.tabindex, "0")
+        assert.strictEqual(row.attrs?.role, "group")
+        const label = s.all(Locator.tag("label"))[0]!
+        assert.strictEqual(Locator.textOf(label), "value")
+        assert.include((row.attrs?.["aria-labelledby"] ?? "").split(" "), label.attrs?.id)
+        const hint = s.get(Locator.text(MULTILINE_TEXT.hint))
+        assert.include((row.attrs?.["aria-describedby"] ?? "").split(" "), hint.attrs?.id)
+        s.expect(HtmlLocator.role("button", { name: "Show value" }))
+          .toExist()
+          .expect(HtmlLocator.role("button", { name: "Clear value" }))
+          .toExist()
+          .expect(HtmlLocator.role("status"))
+          .toHaveText("3 lines pasted; the value is hidden.")
+        nowhereIn(s, lines)
+        // The summary row holds no text: a single line pasted there replaces the value too.
+        const one = makeCanary()
+        s.fire(summary, "paste", { text: `${one}\r\n`, files: [] })
+        assert.isTrue(s.defaultPrevented)
+        s.resolve(HtmlCommand.Focus, focused)
+        assert.strictEqual(Locator.textOf(s.get(summary)), "Hidden value, 1 line")
+        s.expect(HtmlLocator.role("status")).toHaveText("1 line pasted; the value is hidden.")
+        nowhereIn(s, [one])
+        s.click(HtmlLocator.role("button", { name: "Store secret" })).expectExact(SubmitSecret)
+        const args = s.pending[0]!.command.args as { fields: SubmitFields }
+        assert.strictEqual(Redacted.value(asValue(args.fields.value).value), one)
+        s.resolve(SubmitSecret, outcome(cases.Unavailable.make({}))).resolve(
+          HtmlCommand.Focus,
+          focused,
+        )
+      }),
+  )
+
+  it.effect(
+    "I9: revealed, or with Secret unticked, a multi-line field is a monospace textarea (no wrap, at most 12 rows, no autocomplete or spellcheck, password managers told to keep out) where Enter is a line break, never a submit",
+    () =>
+      Effect.gen(function* () {
+        const lines = pasted()
+        const value = `${lines.join("\n")}\n`
+        const s = yield* HtmlScene.make(IntakeForm, token)
+        s.fire(field("value"), "paste", { text: value, files: [] }).resolve(
+          HtmlCommand.Focus,
+          focused,
+        )
+        s.click(HtmlLocator.role("button", { name: "Show value" }))
+        const area = s.get(Locator.tag("textarea"))
+        assert.strictEqual(area.props?.value, value)
+        assert.deepInclude(area.attrs, {
+          rows: "3",
+          wrap: "off",
+          autocomplete: "off",
+          spellcheck: "false",
+          autocapitalize: "off",
+          autocorrect: "off",
+          "data-1p-ignore": "",
+          "data-lpignore": "true",
+        })
+        assert.isUndefined(area.attrs?.name)
+        // No keydown handler: Enter is the textarea's own line break (the browser tests press it).
+        s.expect(field("value")).toExist()
+        s.click(HtmlLocator.role("button", { name: "Hide value" }))
+          .expect(Locator.tag("textarea"))
+          .toHaveCount(0)
+        // Unticking Secret shows the textarea, as it shows a single-line value.
+        s.click(HtmlLocator.role("checkbox", { name: "Secret (value)" }))
+        assert.strictEqual(s.get(Locator.tag("textarea")).props?.value, value)
+        // More than 12 lines: 12 rows, the rest scrolls. The textarea has no
+        // paste handler (a paste there is the browser's own, at the caret),
+        // so the new text arrives as an edit.
+        const many = `${pasted(20).join("\n")}\n`
+        s.type(field("value"), many)
+        assert.strictEqual(s.get(Locator.tag("textarea")).attrs?.rows, "12")
+        assert.strictEqual(s.get(Locator.tag("textarea")).props?.value, many)
+      }),
+  )
+
+  it.effect(
+    "I9: a paste into the summary row replaces the value again; Clear returns to an empty single-line input",
+    () =>
+      Effect.gen(function* () {
+        const first = pasted()
+        const second = pasted(2)
+        const s = yield* HtmlScene.make(IntakeForm, token)
+        s.fire(field("value"), "paste", { text: `${first.join("\n")}\n`, files: [] }).resolve(
+          HtmlCommand.Focus,
+          focused,
+        )
+        s.fire(summary, "paste", { text: `${second.join("\r\n")}`, files: [] })
+        assert.isTrue(s.defaultPrevented)
+        s.resolve(HtmlCommand.Focus, focused)
+        assert.strictEqual(Locator.textOf(s.get(summary)), "Hidden value, 2 lines")
+        s.click(HtmlLocator.role("button", { name: "Store secret" })).expectExact(SubmitSecret)
+        assert.strictEqual(
+          Redacted.value(
+            asValue((s.pending[0]!.command.args as { fields: SubmitFields }).fields.value).value,
+          ),
+          `${second.join("\n")}\n`,
+        )
+        s.resolve(SubmitSecret, outcome(cases.Unavailable.make({}))).resolve(
+          HtmlCommand.Focus,
+          focused,
+        )
+        s.click(HtmlLocator.role("button", { name: "Clear value" }))
+          .expectExact(HtmlCommand.Focus)
+          .resolve(HtmlCommand.Focus, focused)
+        s.expect(field("value")).toHaveAttribute("type", "password")
+        assert.strictEqual(s.get(field("value")).props?.value, "")
+        s.expect(summary).toBeAbsent()
+        nowhereIn(s, [...first, ...second])
+      }),
+  )
+
+  it.effect(
+    "I9 S5: the checks run on the canonical value and show as today: too short, too long, a NUL",
+    () =>
+      Effect.gen(function* () {
+        const s = yield* HtmlScene.make(IntakeForm, token)
+        // "ab\ncd" is "ab\ncd\n" stored: 6 characters, too short for a secret.
+        s.fire(field("value"), "paste", { text: "ab\r\ncd", files: [] })
+          .resolve(HtmlCommand.Focus, focused)
+          .click(HtmlLocator.role("button", { name: "Store secret" }))
+          .expectNone()
+        assert.include(Locator.textOf(s.get(Locator.className("error"))), "at least 8 characters")
+        assert.strictEqual(s.get(summary).attrs?.["aria-invalid"], "true")
+        const line = "x".repeat(8191)
+        s.fire(summary, "paste", { text: `${line}\n${line}\n\n`, files: [] }).resolve(
+          HtmlCommand.Focus,
+          focused,
+        )
+        // 16 384 characters with the final line break: just fits.
+        s.click(HtmlLocator.role("button", { name: "Store secret" })).expectExact(SubmitSecret)
+        s.resolve(SubmitSecret, outcome(cases.Unavailable.make({}))).resolve(
+          HtmlCommand.Focus,
+          focused,
+        )
+        s.fire(summary, "paste", { text: `${line}\n${line}x`, files: [] })
+          .resolve(HtmlCommand.Focus, focused)
+          .click(HtmlLocator.role("button", { name: "Store secret" }))
+          .expectNone()
+        assert.strictEqual(
+          Locator.textOf(s.get(Locator.className("error"))),
+          "This value is too long.",
+        )
+        s.fire(summary, "paste", { text: `${makeCanary()}\n\u0000${makeCanary()}`, files: [] })
+          .resolve(HtmlCommand.Focus, focused)
+          .click(HtmlLocator.role("button", { name: "Store secret" }))
+          .expectNone()
+        assert.include(Locator.textOf(s.get(Locator.className("error"))), "null character")
+      }),
+  )
+
+  it.effect(
+    "I9 L2: in link mode a paste of several lines is cancelled: the input keeps its reference and shows the fixed problem (aria-invalid, described by it), and the text is nowhere",
+    () =>
+      Effect.gen(function* () {
+        const lines = pasted()
+        const ref = reference()
+        const s = yield* HtmlScene.make(IntakeForm, linkable)
+        s.type(field("value"), ref).click(
+          HtmlLocator.role("radio", { name: /Link to the existing item/ }),
+        )
         for (const eol of ["\n", "\r\n", "\r"]) {
           s.fire(field("value"), "paste", { text: `${lines.join(eol)}${eol}`, files: [] })
           assert.isTrue(s.defaultPrevented)
         }
         const input = s.get(field("value"))
-        assert.strictEqual(input.props?.value, "long enough value")
+        assert.strictEqual(input.props?.value, ref)
         assert.strictEqual(input.attrs?.["aria-invalid"], "true")
         const error = s.get(Locator.className("error"))
-        assert.strictEqual(Locator.textOf(error), MORE_THAN_ONE_LINE_TEXT)
+        assert.strictEqual(Locator.textOf(error), MULTILINE_TEXT.referenceOneLine)
         assert.include((input.attrs?.["aria-describedby"] ?? "").split(" "), error.attrs?.id)
-        assert.deepStrictEqual(scanForLeaks(inspect(s.root, { depth: 30 })), [])
-        // The button does not send the old value while the problem shows.
+        s.expect(Locator.tag("textarea")).toHaveCount(0)
+        // The reference is in its input, as typed; no pasted line is anywhere.
+        nowhereIn(s, lines, false)
         s.click(HtmlLocator.role("button", { name: "Store secret" })).expectNone()
       }),
   )
@@ -658,6 +888,7 @@ describe("IntakeForm values of more than one line", () => {
             .expectDefaultPrevented(false)
         }
         s.expect(Locator.className("error")).toBeAbsent()
+        s.expect(summary).toBeAbsent()
       }),
   )
 })

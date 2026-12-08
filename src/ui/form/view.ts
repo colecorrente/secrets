@@ -6,7 +6,8 @@
  * - I9: agent-supplied text (the name, field names, the reason) goes through
  *   `text.ts` and is only ever a text child, never markup or an attribute
  *   that acts.
- * - I9: a value is unwrapped here only to fill its own `<input>`. Inputs
+ * - I9: a value is unwrapped here only to fill its own `<input>` or
+ *   `<textarea>`, and to count a multi-line value's lines. Inputs
  *   carry no `name` attribute, so a browser form payload holds nothing
  *   (only the link choice's radios have one, for grouping: their values are
  *   `link` and `value`).
@@ -19,10 +20,16 @@
  *   own input (I9). The offer's label and example go through `text.ts`.
  * - Submit is the button's `click` and Enter in a field, never only the
  *   form's `submit` event (see `formView`).
- * - I9: a paste with a line break before its end is cancelled, so the field
- *   keeps its value, and only the field's name is sent on
- *   (`PastedMoreThanOneLine`); the clipboard text is looked at here and
- *   nowhere else. Any other paste is the browser's own.
+ * - I9: a paste with a line break before its end is taken here: into a
+ *   value field its canonical form replaces the field's value
+ *   (`PastedLines`); into a field in link mode it is cancelled and only the
+ *   field's name is sent on (`PastedLinesIntoReference`). Any other paste
+ *   is the browser's own. A multi-line field, while secret and hidden, is a
+ *   focusable summary row with no text control and no part of the value in
+ *   the DOM (only its line count), Reveal and Clear; revealed or not secret,
+ *   a monospace `<textarea>` (no wrapping, Enter is a line break, never a
+ *   submit). The summary row takes a paste as a replacement of the value;
+ *   in the textarea a paste is the browser's own (inserted at the caret).
  * - I11, only with a `storage` offer: a store picker (a radio group with a
  *   legend) when two stores are offered, a lifetime picker for a store that
  *   expires, and always one fixed sentence saying what the selected store
@@ -31,18 +38,15 @@
  *   the local store gets its own wording.
  */
 import { Redacted } from "effect"
-import { Html } from "effect/ui/html"
 import { MIN_SENSITIVE_LENGTH } from "../../domain/limits.ts"
+import { canonicalValue, isMultiline, lineCount } from "../../domain/lines.ts"
 import type { IntakeFormProps } from "../session.ts"
-import {
-  type FieldMode,
-  fieldMode,
-  hasInnerLineBreak,
-  problemText,
-  shownProblem,
-} from "./checks.ts"
+import { type FieldMode, fieldMode, isMultilineField, problemText, shownProblem } from "./checks.ts"
 import {
   EMPTY_VALUE,
+  FieldArea,
+  FieldInput,
+  FieldSummary,
   type FinalPhase,
   IntakeFormDef,
   IntakeFormMessage,
@@ -71,10 +75,49 @@ import {
   MAX_LINK_LABEL_DISPLAY,
   MAX_LOCATION_DISPLAY,
   MAX_REASON_DISPLAY,
+  MULTILINE_TEXT,
   STORE_TEXT,
 } from "./text.ts"
 
-const FieldInput = Html.ref("IntakeForm.field", "input")
+/**
+ * I9: pasted text as a message: its canonical form for a value field, a
+ * refusal for a field in link mode (a reference is one line). The clipboard
+ * text is looked at here and nowhere else.
+ */
+const pastedLines = (fieldName: string, mode: FieldMode, text: string) =>
+  mode === "link"
+    ? IntakeFormMessage.PastedLinesIntoReference({ field: fieldName })
+    : IntakeFormMessage.PastedLines({
+        field: fieldName,
+        value: Redacted.make(canonicalValue(text)),
+      })
+
+/**
+ * I9: a paste into an `<input>` or `<textarea>`: text of several lines is
+ * taken (`pastedLines`); anything else is the browser's own paste.
+ */
+const pasteMessage = (fieldName: string, mode: FieldMode, text: string) =>
+  isMultiline(text) ? pastedLines(fieldName, mode, text) : undefined
+
+/**
+ * I9: a paste into a hidden multi-line field's summary row, which holds no
+ * text: any text replaces the value (canonical form); the field stays
+ * multi-line.
+ */
+const summaryPasteMessage = (fieldName: string, mode: FieldMode, text: string) =>
+  text === "" ? undefined : pastedLines(fieldName, mode, text)
+
+/** Attributes every text control of a field carries (password managers told to keep out). */
+const TEXT_CONTROL_ATTRS = {
+  spellcheck: "false",
+  autocapitalize: "off",
+  autocorrect: "off",
+  "data-1p-ignore": "",
+  "data-lpignore": "true",
+} as const
+
+/** The most rows a multi-line field's textarea shows; it scrolls beyond. */
+const MAX_TEXTAREA_ROWS = 12
 
 /** `name` must already have been through `displayName`. */
 const secretName = IntakeFormDef.fragment((h, name: string) =>
@@ -235,10 +278,12 @@ const fieldHint = IntakeFormDef.fragment((h, mode: FieldMode, secret: boolean) =
 const fieldView = IntakeFormDef.fragment(
   (h, model: IntakeFormModel, fieldName: string, submitting: boolean) => {
     const id = h.id(`field-${fieldName}`)
+    const labelId = h.id(`label-${fieldName}`)
     const shownName = displayName(fieldName)
     const link = linkOfferFor(h.props, model)
     const mode = fieldMode(link, model, fieldName)
     const linked = mode === "link"
+    const multi = isMultilineField(model, fieldName)
     // A linked field is always sensitive server-side (S5); the form has
     // nothing to mask, since a reference is not a value.
     const secret = !linked && isSecret(model, fieldName)
@@ -246,13 +291,118 @@ const fieldView = IntakeFormDef.fragment(
     const revealed = secret && model.revealed.includes(fieldName)
     const errorId = problem !== undefined ? h.id(`error-${fieldName}`) : null
     const value = model.values[fieldName] ?? EMPTY_VALUE
-    const describedBy = [h.id(`hint-${fieldName}`), errorId].filter((x) => x !== null).join(" ")
+    const linesHintId = multi ? h.id(`lines-${fieldName}`) : null
+    const describedBy = [h.id(`hint-${fieldName}`), linesHintId, errorId]
+      .filter((x) => x !== null)
+      .join(" ")
+    const onPaste = ({ text }: { readonly text: string }) => pasteMessage(fieldName, mode, text)
+    const reveal = secret
+      ? h.button
+          .class("reveal")
+          .attrs({
+            type: "button",
+            "aria-controls": id,
+            "aria-pressed": revealed ? "true" : "false",
+          })
+          .disabled(submitting)
+          .on("click", IntakeFormMessage.ToggledReveal({ field: fieldName }))
+          .children(
+            revealed ? "Hide" : "Show",
+            h.span.class("visually-hidden").children(` ${shownName}`),
+          )
+      : null
+    const clear = h.button
+      .class("clear")
+      .attrs({ type: "button", "aria-controls": id })
+      .disabled(submitting)
+      .on("click", IntakeFormMessage.ClearedField({ field: fieldName }))
+      .children(MULTILINE_TEXT.clear, h.span.class("visually-hidden").children(` ${shownName}`))
+    const invalid = problem !== undefined ? "true" : undefined
+    // I9: hidden, a multi-line value has no text control and is nowhere in
+    // the DOM: only its line count is shown.
+    const control = !multi
+      ? h.input
+          .ref(FieldInput.at(fieldName))
+          .attrs({
+            id,
+            type: secret && !revealed ? "password" : "text",
+            autocomplete: secret && !linked ? "new-password" : "off",
+            ...TEXT_CONTROL_ATTRS,
+            required: "",
+            "aria-required": "true",
+            "aria-invalid": invalid,
+            "aria-describedby": describedBy,
+          })
+          .value(Redacted.value(value))
+          .disabled(submitting)
+          .on("input", ({ value: typed }) =>
+            IntakeFormMessage.ChangedField({ field: fieldName, value: Redacted.make(typed) }),
+          )
+          .on("blur", IntakeFormMessage.LeftField({ field: fieldName }))
+          // I9: text of several lines replaces the value (or, for a
+          // reference, is refused); never stored with its line breaks dropped.
+          .on("paste", onPaste, { preventDefault: true })
+          // Enter submits. Not through the form's `submit` event: see
+          // `formView`.
+          .on(
+            "keydown",
+            ({ key, composing }) =>
+              key === "Enter" && !composing ? IntakeFormMessage.SubmittedForm() : undefined,
+            { preventDefault: true },
+          )
+      : secret && !revealed
+        ? h.div
+            .ref(FieldSummary.at(fieldName))
+            .class("multiline-summary")
+            .attrs({
+              id,
+              role: "group",
+              tabindex: submitting ? undefined : "0",
+              "aria-labelledby": `${labelId} ${h.id(`summary-${fieldName}`)}`,
+              "aria-describedby": describedBy,
+              "aria-invalid": invalid,
+            })
+            .on("blur", IntakeFormMessage.LeftField({ field: fieldName }))
+            .on("paste", ({ text }) => summaryPasteMessage(fieldName, mode, text), {
+              preventDefault: true,
+            })
+            .children(
+              h.span
+                .attr("id", h.id(`summary-${fieldName}`))
+                .children(MULTILINE_TEXT.hidden(lineCount(Redacted.value(value)))),
+            )
+        : h.textarea
+            .ref(FieldArea.at(fieldName))
+            .class("multiline-value")
+            .attrs({
+              id,
+              rows: String(
+                Math.min(Math.max(lineCount(Redacted.value(value)), 1), MAX_TEXTAREA_ROWS),
+              ),
+              wrap: "off",
+              autocomplete: "off",
+              ...TEXT_CONTROL_ATTRS,
+              required: "",
+              "aria-required": "true",
+              "aria-invalid": invalid,
+              "aria-describedby": describedBy,
+            })
+            .value(Redacted.value(value))
+            .disabled(submitting)
+            .on("input", ({ value: typed }) =>
+              IntakeFormMessage.ChangedField({ field: fieldName, value: Redacted.make(typed) }),
+            )
+            .on("blur", IntakeFormMessage.LeftField({ field: fieldName }))
+    // No paste handler on the textarea: the value is visible and being
+    // edited there, so a paste is the browser's own (inserted at the caret).
     return h.div
       .class(linked ? "field field-link" : secret ? "field" : "field field-plain")
       .key(fieldName)
       .children(
         h.div.class("field-head").children(
-          h.label.attr("for", id).children(h.span.class("field-name").children(shownName)),
+          h.label
+            .attrs({ id: labelId, for: multi && secret && !revealed ? undefined : id })
+            .children(h.span.class("field-name").children(shownName)),
           linked
             ? h.span.class("badge badge-link").children(LINK_TEXT.badge)
             : h.label
@@ -267,67 +417,17 @@ const fieldView = IntakeFormDef.fragment(
                   h.span.class("visually-hidden").children(` (${shownName})`),
                 ),
         ),
-        h.div.class("input-row").children(
-          h.input
-            .ref(FieldInput.at(fieldName))
-            .attrs({
-              id,
-              type: secret && !revealed ? "password" : "text",
-              autocomplete: secret && !linked ? "new-password" : "off",
-              spellcheck: "false",
-              autocapitalize: "off",
-              autocorrect: "off",
-              "data-1p-ignore": "",
-              "data-lpignore": "true",
-              required: "",
-              "aria-required": "true",
-              "aria-invalid": problem !== undefined ? "true" : undefined,
-              "aria-describedby": describedBy,
-            })
-            .value(Redacted.value(value))
-            .disabled(submitting)
-            .on("input", ({ value: typed }) =>
-              IntakeFormMessage.ChangedField({ field: fieldName, value: Redacted.make(typed) }),
-            )
-            .on("blur", IntakeFormMessage.LeftField({ field: fieldName }))
-            // I9: a value of more than one line is refused, not stored altered.
-            .on(
-              "paste",
-              ({ text }) =>
-                hasInnerLineBreak(text)
-                  ? IntakeFormMessage.PastedMoreThanOneLine({ field: fieldName })
-                  : undefined,
-              { preventDefault: true },
-            )
-            // Enter submits. Not through the form's `submit` event: see
-            // `formView`.
-            .on(
-              "keydown",
-              ({ key, composing }) =>
-                key === "Enter" && !composing ? IntakeFormMessage.SubmittedForm() : undefined,
-              { preventDefault: true },
-            ),
-          secret
-            ? h.button
-                .class("reveal")
-                .attrs({
-                  type: "button",
-                  "aria-controls": id,
-                  "aria-pressed": revealed ? "true" : "false",
-                })
-                .disabled(submitting)
-                .on("click", IntakeFormMessage.ToggledReveal({ field: fieldName }))
-                .children(
-                  revealed ? "Hide" : "Show",
-                  h.span.class("visually-hidden").children(` ${shownName}`),
-                )
-            : null,
-        ),
+        h.div
+          .class(multi ? "input-row input-row-multiline" : "input-row")
+          .children(control, reveal, multi ? clear : null),
         mode === "plain" ? null : modeChoice(h, fieldName, shownName, mode, errorId, submitting),
         h.p
           .class(secret || mode !== "plain" ? "hint" : "hint hint-warning")
           .attr("id", h.id(`hint-${fieldName}`))
           .children(...fieldHint(h, mode, secret)),
+        linesHintId === null
+          ? null
+          : h.p.class("hint").attr("id", linesHintId).children(MULTILINE_TEXT.hint),
         problem !== undefined
           ? h.p
               .class("error")
@@ -737,6 +837,22 @@ export const intakeFormView = IntakeFormDef.view((h, model) => {
     h.p
       .class("visually-hidden")
       .attrs({ role: "status", "aria-live": "polite" })
-      .children(linking ? LINK_TEXT.pending : submitting ? `Storing the secret${ELLIPSIS}` : ""),
+      .children(
+        linking
+          ? LINK_TEXT.pending
+          : submitting
+            ? `Storing the secret${ELLIPSIS}`
+            : pastedAnnouncement(model),
+      ),
   )
 })
+
+/** I9: what the live region says after a paste of several lines: the line count only. */
+const pastedAnnouncement = (model: IntakeFormModel): string => {
+  const field = model.announced
+  if (field === null || !isMultilineField(model, field)) return ""
+  const lines = lineCount(Redacted.value(model.values[field] ?? EMPTY_VALUE))
+  return isSecret(model, field) && !model.revealed.includes(field)
+    ? MULTILINE_TEXT.pastedHidden(lines)
+    : MULTILINE_TEXT.pastedShown(lines)
+}

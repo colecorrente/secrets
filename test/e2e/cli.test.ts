@@ -290,7 +290,7 @@ describe(`secrets add (${serverMode()})`, () => {
 
 describe(`secrets add: a pasted value of more than one line (${serverMode()})`, () => {
   const REFUSED =
-    "secrets: the value had more than one line; secrets add takes single-line values only, so nothing was stored\n"
+    "secrets: the value had more than one line, so nothing was stored; to store a value of several lines use: secrets add NAME --multiline\n"
 
   /**
    * Three canary lines. Each later line starts with `y`, so a line that
@@ -624,6 +624,186 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
       }
     },
   )
+})
+
+describe(`secrets add --multiline (${serverMode()})`, () => {
+  const PROMPT = "? Value for PEM (several lines; typing is not shown; finish with Ctrl-D) > "
+  /** One canary per line. */
+  const lines = (n = 3) => Array.from({ length: n }, () => makeCanary())
+
+  /** "secret? yes", wait for the multi-line prompt, paste `text`, Ctrl-D. */
+  const pasteSteps = (text: string): ReadonlyArray<PtyStep> => [
+    { expect: "secret" },
+    { send: "\r" },
+    { expect: "finish with Ctrl-D" },
+    { probe: true },
+    { send: text },
+    { send: "\x04" },
+  ]
+
+  /** Nothing of `pasted` anywhere the command wrote, or in the input it left for the shell. */
+  const nowhere = (r: PtyRun, pasted: ReadonlyArray<string>) => {
+    for (const where of [r.text, r.stderr.toString(), r.pending.toString()]) {
+      for (const line of pasted) expect(where).not.toContain(line)
+    }
+    expect(
+      leaksIn("terminal", r.output).concat(
+        leaksIn("stderr", r.stderr),
+        leaksIn("pending input", r.pending),
+      ),
+    ).toEqual([])
+  }
+
+  it.runIf(ptyOk).each([
+    ["CR", "\r"],
+    ["LF", "\n"],
+    ["CR LF", "\r\n"],
+  ])(
+    "T9: a pasted value of several lines (%s), ended with Ctrl-D, is stored in canonical form (LF, one final LF); no line reaches the terminal, stderr or the shell; echo is off while typing and back on after",
+    async (_, eol) => {
+      const h = home()
+      const pasted = lines()
+      const r = runPty(
+        ["add", "PEM", "--multiline"],
+        h.env(),
+        [...pasteSteps(`${pasted.join(eol)}${eol}${eol}`), { expect: "Stored" }],
+        { pending: 0.3 },
+      )
+      expect(r.failedStep, r.text + r.stderr.toString()).toBe(null)
+      expect(r.status, r.text + r.stderr.toString()).toBe(0)
+      expect(r.probes).toEqual([{ echo: false, icanon: false }])
+      expect({ echo: r.echo, icanon: r.icanon }).toEqual({ echo: true, icanon: true })
+      expect(r.text).toContain(PROMPT)
+      expect(r.text).toMatch(/Stored PEM \(field value\) in the local store until /)
+      expect(r.stderr.toString()).toBe("")
+      nowhere(r, pasted)
+      expect(r.pending.length).toBe(0)
+      expect(await readStored(h.storeDir, "PEM")).toBe(`${pasted.join("\n")}\n`)
+    },
+  )
+
+  it.runIf(ptyOk)(
+    "T9: a pasted value the size of a 4096-bit private key (over 3 KB, 120 lines) is stored whole, byte for byte, and no line of it reaches the terminal, stderr or the shell",
+    async () => {
+      const h = home()
+      const pasted = lines(120)
+      const text = `${pasted.join("\n")}\n`
+      expect(text.length).toBeGreaterThan(3300)
+      const r = runPty(
+        ["add", "PEM", "--multiline"],
+        h.env(),
+        [...pasteSteps(text), { expect: "Stored" }],
+        { pending: 0.3 },
+      )
+      expect(r.failedStep, r.text + r.stderr.toString()).toBe(null)
+      expect(r.status, r.text + r.stderr.toString()).toBe(0)
+      expect(r.stderr.toString()).toBe("")
+      nowhere(r, pasted)
+      expect(r.pending.length).toBe(0)
+      expect(await readStored(h.storeDir, "PEM")).toBe(text)
+    },
+  )
+
+  it.runIf(ptyOk)(
+    "T9: what the multi-line prompt writes does not depend on the value: a value of 2 lines and one of 8 lines give the same bytes up to the success line",
+    () => {
+      const h = home()
+      const run = (name: string, pasted: ReadonlyArray<string>) => {
+        const r = runPty(["add", name, "--multiline"], h.env(), [
+          ...pasteSteps(pasted.join("\r")),
+          { expect: "Stored" },
+        ])
+        expect(r.status, r.text).toBe(0)
+        nowhere(r, pasted)
+        return r.text.slice(0, r.text.indexOf("Stored")).replaceAll(name, "NAME")
+      }
+      const short = lines(2)
+      const long = lines(8)
+      expect(run("PEM", short)).toBe(run("KEY", long))
+    },
+  )
+
+  it.runIf(ptyOk)(
+    "T9: a control key in a multi-line value makes Ctrl-D show fixed text and ask again; the value typed then is stored, the first one nowhere",
+    async () => {
+      const h = home()
+      const first = lines(2)
+      const second = lines(2)
+      const r = runPty(
+        ["add", "PEM", "--multiline"],
+        h.env(),
+        [
+          ...pasteSteps(`${first[0]}\r\x1b[A${first[1]}\r`),
+          { expect: "control character" },
+          { send: `${second.join("\r")}\x04` },
+          { expect: "Stored" },
+        ],
+        { pending: 0.3 },
+      )
+      expect(r.failedStep).toBe(null)
+      expect(r.status, r.text).toBe(0)
+      expect(r.text.split(PROMPT)).toHaveLength(3)
+      nowhere(r, [...first, ...second])
+      expect(await readStored(h.storeDir, "PEM")).toBe(`${second.join("\n")}\n`)
+    },
+  )
+
+  it.runIf(ptyOk).each([
+    ["Ctrl-C", "\x03"],
+    ["Esc", "\x1b"],
+  ])(
+    "T9: %s at a multi-line prompt cancels (130): nothing is stored and no line reaches the terminal or the shell",
+    async (_, quit) => {
+      const h = home()
+      const pasted = lines()
+      const r = runPty(
+        ["add", "PEM", "--multiline"],
+        h.env(),
+        [
+          { expect: "secret" },
+          { send: "\r" },
+          { expect: "finish with Ctrl-D" },
+          { send: `${pasted.join("\r")}\r` },
+          { sleep: 0.2 },
+          { send: quit },
+          { expect: "secrets: ", stream: "stderr" },
+        ],
+        { pending: 0.3 },
+      )
+      expect(r.failedStep).toBe(null)
+      expect(r.status).toBe(130)
+      expect(r.stderr.toString()).toBe("secrets: cancelled at the prompt; nothing was stored\n")
+      nowhere(r, pasted)
+      expect(await listStore(h.storeDir)).toEqual([])
+    },
+  )
+
+  it("T9: --multiline given twice, or with a value, is refused (64) before anything is asked, never quoting the value", () => {
+    const h = home()
+    const value = makeCanary()
+    for (const args of [
+      ["add", "PEM", "--multiline", "--multiline"],
+      ["add", "PEM", `--multiline=${value}`],
+      ["add", "PEM", "--multiline=false"],
+      ["add", "PEM", "--multiline", value],
+    ]) {
+      const r = runCli(args, h.env())
+      expect(r.status, args.join(" ")).toBe(64)
+      expect(r.stdout + r.stderr).not.toContain(value)
+      expect(leaksIn("stdout", r.stdout).concat(leaksIn("stderr", r.stderr))).toEqual([])
+      expect(r.stderr).not.toContain("Value for")
+    }
+    expect(runCli(["add", "PEM", "--multiline=false"], h.env()).stderr).toBe(
+      "secrets: --multiline takes no value\n",
+    )
+    expect(existsSync(h.storeDir) ? readdirSync(h.storeDir) : []).toEqual([])
+  })
+
+  it("T9: secrets add --help names --multiline", () => {
+    const r = runCli(["add", "--help"], home().env())
+    expect(r.status).toBe(0)
+    expect(r.stdout).toMatch(/--multiline\s+Ask for values of several lines/)
+  })
 })
 
 describe(`secrets list and remove (${serverMode()})`, () => {

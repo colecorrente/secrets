@@ -37,10 +37,12 @@ describe("built UI documents", () => {
   it("the bundles carry no server-side code: of src/ only src/ui and the browser-safe domain modules", () => {
     // `domain/names.ts` would bring the env-name denylist (server-only policy)
     // and the error classes into both documents; the form needs only the
-    // patterns, limits, Unicode checks, shape guards and the store ids.
+    // patterns, limits, Unicode checks, shape guards, the store ids and the
+    // canonical form of a value of several lines.
     const browserSafeDomain = [
       "src/domain/guards.ts",
       "src/domain/limits.ts",
+      "src/domain/lines.ts",
       "src/domain/patterns.ts",
       "src/domain/storage.ts",
       "src/domain/unicode.ts",

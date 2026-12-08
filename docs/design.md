@@ -576,7 +576,7 @@ What keeps values out of everything but the store:
   SIGHUP (`startup.ts`). Only plain text is appended; Backspace and Ctrl-U
   edit; Enter (CR or LF) submits. Everything else marks
   the value invalid rather than being dropped: a control character in the
-  text (a pasted tab), a key that carries no text (an arrow key, and the
+  text (a pasted tab, except under `--multiline`), a key that carries no text (an arrow key, and the
   pieces the terminal layer splits an escape sequence into, such as the
   `ESC ]` of `ESC ] 0 ; ... BEL`), any other Ctrl key, any Meta key. Enter
   on an invalid value clears it and shows the fixed message. The rule is on
@@ -600,6 +600,19 @@ What keeps values out of everything but the store:
   terminal. The platform terminal reads keys per prompt and keeps raw mode
   for 10 ms after one ends, so prompts that follow each other keep it; the
   window runs inside the prompt, so its reader is still active.
+- **`--multiline`** (`hiddenValue` with `multiline`). Every value prompt of
+  the run takes several lines and has no timing check: Enter (CR or LF; the
+  LF of a CR LF is skipped, `afterCR`) appends a line break, a tab is text,
+  Backspace also removes a line break, Ctrl-D ends the value, Ctrl-C and Esc
+  quit. At Ctrl-D the value is put in canonical form (`canonicalValue`,
+  `src/domain/lines.ts`: LF line endings, exactly one final LF, a value
+  without an inner line break stays one line) and checked; an invalid key
+  or a refused value gives `Retry` with fixed text, and `readHidden` asks
+  again (a new prompt run, so keys typed meanwhile are dropped). The prompt
+  line is written once and then one line break, whatever the value. The flag
+  is `Flag.Boolean` without negation: `--multiline=false` (and the other
+  false words) is refused as "--multiline takes no value" (64); effect/cli
+  cannot tell `--multiline=true` from the bare flag, so that is accepted.
 - **After the last prompt** `add` opens a reader of its own
   (`CommandIo.holdQuietTerminal`) until the command ends, so the terminal
   stays in raw mode while the value is stored (the lock may take a while):
@@ -1553,10 +1566,21 @@ For an overwrite, the form repeats that the whole item is replaced and lists
 the fields known to be removed. A field is a single-line `<input>`, which
 would drop the line breaks of a pasted value without a word, so the view's
 `paste` handler cancels a paste whose text has a line break before its end
-(`hasInnerLineBreak`) and sends only the field's name
-(`PastedMoreThanOneLine`): the field keeps its value and shows a fixed
-problem until it is edited, and the form does not submit meanwhile. The
-clipboard text goes no further than that handler. The store and lifetime pickers are described
+(`isMultiline`) and sends its canonical form (`PastedLines`,
+`canonicalValue` from `src/domain/lines.ts`): the field becomes a
+multi-line field (`multiline`). While it is secret and hidden it renders no
+text control at all, only a focusable row (`FieldSummary`, "Hidden value,
+N lines") with Reveal and Clear that takes a paste too; revealed or not
+secret it is a `<textarea>` (`FieldArea`, at most 12 rows, `wrap=off`)
+whose Enter is a line break and whose paste is the browser's own (inserted
+at the caret). Clear (`ClearedField`) returns it to an empty
+single-line input. The submit sends `submittedValue`, the canonical form,
+and the checks run on it. In link mode the paste is cancelled and only the
+field's name is sent (`PastedLinesIntoReference`): the field keeps its
+reference and shows "A reference is one line." until it is edited. The MCP
+App reports its height from the document's bounding box, so the frame
+follows the textarea when it appears and goes. The clipboard text goes no
+further than the paste handler and the field. The store and lifetime pickers are described
 in [6.8](#68-choosing-the-store-and-the-lifetime).
 
 **The build step.** `scripts/build-ui.ts` bundles the two entries with
@@ -2282,12 +2306,13 @@ checked, security.md), GitHub's action pins, and npm packages through
   user can read it ([11](#11-decisions-and-trade-offs)). No local links, no
   renewal without retyping, no `remove` of 1Password items from the command
   line, no backup exclusion on macOS.
-- **Multi-line values** cannot be stored. `secrets add` refuses a value that
-  turns out to have more than one line (by timing, see
-  [3.5](#35-the-store-commands)), and the form refuses a paste with a line
-  break before its end; both store nothing rather than an altered value.
-  Supporting them needs a multi-line field in the form (a `textarea`) and a
-  different way to enter them on the command line.
+- **Values of several lines** are entered by a paste in the form or with
+  `secrets add --multiline`, and stored in canonical form (LF, one final
+  LF). Without `--multiline`, `secrets add` still refuses a value that turns
+  out to have more than one line (by timing, see
+  [3.5](#35-the-store-commands)). No file chooser in the form, no delivery
+  of a value to a command as a file; a line under 16 bytes printed on its
+  own is not masked; a real `op` keeping the line breaks is unverified.
 - **Sandboxing the approved command.** The minimal environment is not a
   sandbox (X7): the command runs as the user and can read the user's files,
   start daemons outside the server's tree, or kill the server with `SIGKILL`.

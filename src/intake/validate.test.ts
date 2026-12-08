@@ -138,12 +138,25 @@ describe("validateSubmission", () => {
     ["lone high surrogate", `${"x".repeat(10)}\uD800`, true],
     ["lone low surrogate", `\uDC00${"x".repeat(10)}`, false],
     ["reversed pair", `\uDC00\uD800${"x".repeat(10)}`, true],
+    ["CR LF line ending (I9: the form sends LF only)", `${"x".repeat(10)}\r\ny\n`, true],
+    ["lone CR", `${"x".repeat(10)}\ry`, true],
+    ["trailing CR in a short non-secret value", "ab\r", false],
   ])("S9: a value with a %s is refused as invalid_characters", (_label, value, sensitive) => {
     const result = validateSubmission(
       ["value" as FieldName],
       new Map([["value", { value: Redacted.make(value), sensitive }]]),
     )
     expect(result).toEqual({ _tag: "invalid", fields: { value: "invalid_characters" } })
+  })
+
+  it("I9: a canonical value of several lines (LF, one final LF) is accepted and passed on unchanged", () => {
+    const value = `${makeCanary()}\n\n${makeCanary()}\n`
+    const result = validateSubmission(
+      ["value" as FieldName],
+      new Map([["value", { value: Redacted.make(value), sensitive: true }]]),
+    )
+    expect(result._tag).toBe("valid")
+    if (result._tag === "valid") expect(Redacted.value(result.fields[0]!.value)).toBe(value)
   })
 
   it("S9: paired surrogates (emoji) and other control characters are fine", () => {

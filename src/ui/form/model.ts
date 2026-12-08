@@ -54,10 +54,18 @@ export type Notice = Exclude<typeof Notice.Type, null>
 export const IntakeFormMessage = UiSchema.TaggedEnum({
   ChangedField: { field: Schema.String, value: Secret },
   /**
-   * I9: a paste into `field` was refused for having more than one line. The
-   * message carries no text: the pasted text is never in the Model or a message.
+   * I9: text of several lines was pasted into a value field: `value` is its
+   * canonical form (`domain/lines.ts`), which replaces the field's value and
+   * makes it a multi-line field. The only message that carries pasted text.
    */
-  PastedMoreThanOneLine: { field: Schema.String },
+  PastedLines: { field: Schema.String, value: Secret },
+  /**
+   * I9: a paste of several lines into a field in link mode was refused (a
+   * reference is one line). The message carries no text.
+   */
+  PastedLinesIntoReference: { field: Schema.String },
+  /** I9: "Clear": the field is emptied and is a single-line field again. */
+  ClearedField: { field: Schema.String },
   LeftField: { field: Schema.String },
   ToggledReveal: { field: Schema.String },
   ToggledSecret: { field: Schema.String },
@@ -98,8 +106,15 @@ export const IntakeFormModel = Schema.Struct({
   touched: Schema.Array(Schema.String),
   attempted: Schema.Boolean,
   rejected: FieldProblems,
-  /** I9: fields whose last paste was refused for having more than one line, until edited. */
+  /**
+   * I9: multi-line fields (a value of several lines was pasted): a summary
+   * row while hidden, a textarea otherwise. A field stays one until cleared.
+   */
   multiline: Schema.Array(Schema.String),
+  /** I9: link-mode fields whose last paste was refused for having several lines, until edited. */
+  refusedPaste: Schema.Array(Schema.String),
+  /** I9: the field whose paste of several lines is announced to assistive technology, if any. */
+  announced: Schema.NullOr(Schema.String),
   phase: Phase,
   notice: Notice,
   /** An earlier submit was sent without a trustworthy answer: it may have stored. */
@@ -130,6 +145,15 @@ export type SubmitEntry =
   | { readonly value: Redacted.Redacted<string>; readonly sensitive: boolean }
   | { readonly reference: Redacted.Redacted<string> }
 export type SubmitFields = Readonly<Record<string, SubmitEntry>>
+
+/** A field's single-line input, focused after "Clear". */
+export const FieldInput = Html.ref("IntakeForm.field", "input")
+
+/** I9: a hidden multi-line field's summary row (focusable, takes a paste), focused after a paste. */
+export const FieldSummary = Html.ref("IntakeForm.summary", "div")
+
+/** I9: a multi-line field's textarea (revealed, or not secret), focused after a paste. */
+export const FieldArea = Html.ref("IntakeForm.area", "textarea")
 
 /** The result heading, focused when a final outcome replaces the form. */
 export const OutcomeHeading = Html.ref("IntakeForm.outcome", "h2")

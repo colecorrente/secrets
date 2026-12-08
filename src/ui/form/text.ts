@@ -64,13 +64,26 @@ export const formatExpiry = (expiresAt: number): string => {
 }
 
 /**
- * I9: shown under a field when a paste was refused because the pasted text
- * had a line break before its end. A single-line `<input>` would silently
- * drop the line breaks (or turn them into spaces), so a pasted private key
- * would be stored altered; the form refuses the paste instead.
+ * I9: values of several lines (a private key, a JSON key file). A paste of
+ * several lines into a value field makes it a multi-line field; these are
+ * its fixed texts. Only the line count, never any part of the value, is
+ * shown, and only in the form.
  */
-export const MORE_THAN_ONE_LINE_TEXT =
-  "This value has more than one line, so it was not pasted. Only single-line values can be stored for now."
+export const MULTILINE_TEXT = {
+  /** The helper text under a multi-line field. */
+  hint: "Stored with LF line endings and one line break at the end.",
+  /** The summary row of a hidden multi-line field. */
+  hidden: (lines: number): string => `Hidden value, ${lines} ${lines === 1 ? "line" : "lines"}`,
+  /** The button that empties a multi-line field and makes it one line again. */
+  clear: "Clear",
+  /** Announced after a paste of several lines into a secret field. */
+  pastedHidden: (lines: number): string =>
+    `${lines} ${lines === 1 ? "line" : "lines"} pasted; the value is hidden.`,
+  /** Announced after a paste of several lines into a field that is not secret. */
+  pastedShown: (lines: number): string => `${lines} ${lines === 1 ? "line" : "lines"} pasted.`,
+  /** A paste of several lines into a field in link mode is refused. */
+  referenceOneLine: "A reference is one line.",
+} as const
 
 // ---------------------------------------------------------------------------
 // Linking (L1, L2): fixed wording. The offer's `label` and `example` come from

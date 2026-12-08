@@ -21,17 +21,22 @@
  * the terminal in raw mode at once) and is discarded before that prompt is
  * shown (`process/terminal.ts`).
  *
- * Values are single lines. A value that turns out to have had more than
- * one line (a pasted private key: its line breaks arrive as Enter) is
- * refused with fixed text, exit 1, before anything is stored, and none of
- * its later lines answers a later prompt (`hiddenPrompt.ts`, which also
- * states the timing limit of that check). After the last prompt the
- * terminal stays quiet (no echo; Ctrl-C signals) until the command ends,
- * and whatever is still queued on it then is discarded, never left for the
- * shell (`startup.ts`, `process/terminal.ts`).
+ * Without `--multiline`, values are single lines. A value that turns out
+ * to have had more than one line (a pasted private key: its line breaks
+ * arrive as Enter) is refused with fixed text naming the flag, exit 1,
+ * before anything is stored, and none of its later lines answers a later
+ * prompt (`hiddenPrompt.ts`, which also states the timing limit of that
+ * check). With `--multiline`, every value prompt of the run takes several
+ * lines and ends at Ctrl-D; the value is stored in canonical form (LF line
+ * endings, one final LF, `domain/lines.ts`), or as a single-line value if
+ * it turns out to have one line. After the last prompt the terminal stays
+ * quiet (no echo; Ctrl-C signals) until the command ends, and whatever is
+ * still queued on it then is discarded, never left for the shell
+ * (`startup.ts`, `process/terminal.ts`).
  *
- * Cancelling a prompt (Ctrl-C, Ctrl-D, Esc: the terminal's raw mode turns
- * them into keys, not signals) stores nothing and exits 130.
+ * Cancelling a prompt (Ctrl-C, Esc, and Ctrl-D except at a multi-line
+ * prompt: the terminal's raw mode turns them into keys, not signals) stores
+ * nothing and exits 130.
  */
 import { Clock, Effect, Option, Result } from "effect"
 import { Argument, Command, Flag, Prompt } from "effect/cli"
@@ -54,6 +59,7 @@ import {
   describeSecret,
   EXIT_CANCELLED,
   EXIT_FAILURE,
+  EXIT_USAGE,
   formatDuration,
   formatExpiry,
   parseFields,
@@ -66,12 +72,18 @@ export interface AddRequest {
   readonly name: SecretName
   readonly fields: ReadonlyArray<FieldName>
   readonly ttlSeconds: number
+  /** `--multiline`: every value prompt takes several lines, ended by Ctrl-D (default false). */
+  readonly multiline?: boolean
 }
 
 export const CANCELLED_TEXT = "cancelled at the prompt; nothing was stored"
 
+/** T9: fixed text; `NAME` is literal, never the user's argument. */
 export const MORE_THAN_ONE_LINE_TEXT =
-  "the value had more than one line; secrets add takes single-line values only, so nothing was stored"
+  "the value had more than one line, so nothing was stored; to store a value of several lines use: secrets add NAME --multiline"
+
+/** T9: `--multiline` takes no value (`--multiline=false` and the like). */
+export const MULTILINE_VALUE_TEXT = "--multiline takes no value"
 
 const cancelled = () => new CommandFailed({ text: CANCELLED_TEXT, code: EXIT_CANCELLED })
 
@@ -119,6 +131,7 @@ export const addSecret = (registry: SecretRegistryService, request: AddRequest) 
   Effect.gen(function* () {
     const io = yield* CommandIo
     const { name, fields, ttlSeconds } = request
+    const multiline = request.multiline === true
     const existing = yield* checkName(registry, name)
     // T9: what was typed before the first prompt (while the command started
     // or waited for the lock) is never an answer. Not before later prompts:
@@ -146,9 +159,12 @@ export const addSecret = (registry: SecretRegistryService, request: AddRequest) 
         }),
       )
       const answer = yield* readHidden({
-        message: `Value for ${label} (typing is not shown)`,
+        message: multiline
+          ? `Value for ${label} (several lines; typing is not shown; finish with Ctrl-D)`
+          : `Value for ${label} (typing is not shown)`,
         label,
         check: (typed) => valueProblem(typed, sensitive),
+        multiline,
       }).pipe(Effect.mapError(cancelled))
       if (answer._tag === "Quit") return yield* Effect.fail(cancelled())
       if (answer._tag === "MoreThanOneLine") {
@@ -182,6 +198,8 @@ export const parseAddArgs = (
     readonly name: string
     readonly field: ReadonlyArray<string>
     readonly ttl: Option.Option<string>
+    /** `--multiline`: `Some(true)` when given bare; a value given with it is refused. */
+    readonly multiline: Option.Option<boolean>
   },
   policy: Parameters<typeof parseTtl>[1],
 ): Result.Result<AddRequest, { readonly text: string; readonly code: number }> =>
@@ -189,7 +207,12 @@ export const parseAddArgs = (
     const name = yield* parseName(input.name)
     const fields = yield* parseFields(input.field)
     const ttlSeconds = yield* parseTtl(Option.getOrUndefined(input.ttl), policy)
-    return { name, fields, ttlSeconds }
+    // effect/cli reads `--multiline=false` (or `no`, `0`...) as false: a value, refused.
+    const multiline = Option.getOrUndefined(input.multiline)
+    if (multiline === false) {
+      return yield* Result.fail({ text: MULTILINE_VALUE_TEXT, code: EXIT_USAGE })
+    }
+    return { name, fields, ttlSeconds, multiline: multiline === true }
   })
 
 export const addCommand = Command.make(
@@ -206,6 +229,13 @@ export const addCommand = Command.make(
       Flag.withDescription(
         "How long the local store keeps it: 30m, 8h, 1d... from 1 min to 7 days " +
           "(default: SECRETS_LOCAL_TTL_SECONDS, else 24 hours)",
+      ),
+      Flag.optional,
+    ),
+    multiline: Flag.Boolean("multiline").pipe(
+      Flag.withoutNegation,
+      Flag.withDescription(
+        "Ask for values of several lines (a private key, a JSON key file), each ended with Ctrl-D",
       ),
       Flag.optional,
     ),
