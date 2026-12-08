@@ -10,7 +10,7 @@
 import { networkInterfaces } from "node:os"
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
-import { sha256 } from "../../test/support/intake/fakes.ts"
+import { refCanary, sha256, TEST_LINK_VAULT } from "../../test/support/intake/fakes.ts"
 import {
   type CreatedSession,
   challenge,
@@ -886,6 +886,114 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       expect((await postTo(s, "/hello", JSON.stringify({ challenge: challenge() }))).status).toBe(
         404,
       )
+    })
+  })
+
+  describe("L1: a submit with a link, over HTTP", () => {
+    const LINKED: SessionSpec = {
+      name: "LINKED",
+      fields: [{ name: "username", sensitive: false }, { name: "token" }],
+      reason: HOSTILE_REASON,
+      link: true,
+    }
+    const REF = `op://${TEST_LINK_VAULT}/${refCanary()}/token`
+    const linkFields = () => ({ username: "me", token: { reference: REF } })
+
+    it("I10, L1: a valid link submit answers 202 confirming with a valid proof, and stores nothing", async () => {
+      await t.sink({ linking: true })
+      const s = await create(LINKED)
+      const before = (await t.stored()).calls
+      const ch = challenge()
+      const r = await post(s, linkFields(), ch)
+      expect(r.status).toBe(202)
+      expect(proven(s, r, "submit", ch)).toEqual({ status: "confirming" })
+      expect(Object.keys(r.json() as object).sort()).toEqual(["proof", "status"])
+      // The proof is for `confirming`, not `stored`.
+      const { proof } = r.json() as { proof: string }
+      expect(verifyProof(s, "submit", ch, { _tag: "stored" }, proof)).toBe(false)
+      expect(r.raw.includes("op://")).toBe(false)
+      expect((await t.stored()).calls).toBe(before)
+      // I1: a confirming session is still pending; the approval settles it.
+      expect(await t.pending()).toBeGreaterThan(0)
+      expect(await t.settle(s.session, true)).toBe("stored")
+      expect((await t.stored()).stored.at(-1)?.links).toEqual([{ name: "token", reference: REF }])
+    })
+
+    it("I1, I5: once confirming, the token is spent: replay, a second submit, hello, cancel and the page look like an unknown token", async () => {
+      await t.sink({ linking: true })
+      const s = await create(LINKED)
+      expect((await post(s, linkFields())).status).toBe(202)
+      const unknown = { ...s, path: `/s/${"A".repeat(43)}` }
+      const shape = (r: RawResponse) => ({
+        status: r.status,
+        body: r.text,
+        headers: r.headers
+          .map(([k, v]) => `${k}: ${k === "content-security-policy" || k === "date" ? "*" : v}`)
+          .sort(),
+      })
+      for (const request of [
+        (x: CreatedSession) => post(x, linkFields()),
+        (x: CreatedSession) => post(x, { username: "me", token: makeCanary() }),
+        (x: CreatedSession) => get(x),
+        (x: CreatedSession) => postTo(x, "/hello", JSON.stringify({ challenge: challenge() })),
+        (x: CreatedSession) => postTo(x, "/cancel", JSON.stringify({ challenge: challenge() })),
+      ]) {
+        const [confirming, other] = await Promise.all([request(s), request(unknown)])
+        expect(shape(confirming as RawResponse)).toEqual(shape(other as RawResponse))
+        expect(confirming?.status).toBe(404)
+      }
+      // The page's cancel could not end it; the user's decline does, storing nothing.
+      const before = (await t.stored()).calls
+      expect(await t.settle(s.session, false)).toBe("declined")
+      expect((await t.stored()).calls).toBe(before)
+    })
+
+    it("L1, L2: a link where the session does not offer one, or a bad reference, is refused; the form stays open", async () => {
+      await t.sink({ linking: true })
+      const plain = await create({ ...LINKED, link: false })
+      const ch = challenge()
+      const r = await post(plain, linkFields(), ch)
+      expect(r.status).toBe(400)
+      expect(proven(plain, r, "submit", ch)).toEqual({
+        error: "invalid",
+        fields: { token: "link_not_allowed" },
+      })
+      const s = await create(LINKED)
+      const c = refCanary()
+      for (const [reference, problem] of [
+        [`op://Private/${c}/x`, "link_not_allowed"],
+        [`op://${TEST_LINK_VAULT}/${c}?attribute=otp`, "invalid_reference"],
+      ] as const) {
+        const bad = await post(s, { username: "me", token: { reference } })
+        expect(bad.status).toBe(400)
+        expect(bad.json()).toMatchObject({ error: "invalid", fields: { token: problem } })
+        expect(bad.raw.includes(c)).toBe(false)
+      }
+      // A value that looks like a reference is stored as a value (L2).
+      expect((await post(s, { username: "me", token: `${REF}-as-text` })).status).toBe(200)
+      expect((await t.stored()).stored.at(-1)?.links).toBeUndefined()
+    })
+
+    it("I3: a cross-origin submit carrying a link is refused before the session is looked up", async () => {
+      await t.sink({ linking: true })
+      const s = await create(LINKED)
+      const body = submitBody(s, linkFields())
+      for (const headers of [
+        [["Content-Type", "application/json"]],
+        [
+          ["Origin", "http://evil.example"],
+          ["Content-Type", "application/json"],
+        ],
+        [
+          ["Origin", origin(s)],
+          ["Content-Type", "text/plain"],
+        ],
+      ] as ReadonlyArray<ReadonlyArray<readonly [string, string]>>) {
+        const r = await postRaw(s, body, headers)
+        expect([403, 415]).toContain(r.status)
+      }
+      // Still open: the real page can submit, which then waits for the approval.
+      expect((await post(s, linkFields())).status).toBe(202)
     })
   })
 

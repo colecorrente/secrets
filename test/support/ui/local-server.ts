@@ -11,9 +11,13 @@
  * - `POST /s/<token>/cancel`: `cancelled` with a valid proof.
  *
  * A scripted response says what to claim and how to prove it (`proof`:
- * `valid` (default), `wrong` (a proof for another challenge), `none`), or
- * gives a raw body, or drops the connection (`drop`). Every request is
+ * `valid` (default), `wrong` (a proof for another challenge), `echo` (the
+ * request's challenge as the proof, like a listener that echoes), `none`),
+ * or gives a raw body, or drops the connection (`drop`). Every request is
  * recorded.
+ *
+ * Every proof, `confirming` (a submit with a link, HTTP 202) included, is
+ * the server's own `prove` (`src/intake/proof.ts`).
  */
 import { randomBytes } from "node:crypto"
 import { createServer, type IncomingMessage } from "node:http"
@@ -40,7 +44,7 @@ export interface ScriptedResponse {
   /** Raw body text instead of JSON (to test malformed replies). */
   readonly raw?: string
   /** How to prove `body` (default `valid`; only for bodies the protocol proves). */
-  readonly proof?: "valid" | "wrong" | "none"
+  readonly proof?: "valid" | "wrong" | "echo" | "none"
   /** Destroy the connection without answering (a network error in the page). */
   readonly drop?: boolean
 }
@@ -80,9 +84,17 @@ const readBody = (request: IncomingMessage) =>
     request.on("error", reject)
   })
 
-/** The `ProofResult` a JSON body claims (for computing its proof). */
-const claimOf = (body: Record<string, unknown>): ProofResult | undefined => {
-  if (body.status === "ready" || body.status === "stored" || body.status === "cancelled") {
+/** A result the page accepts (the server's, `confirming` included: L1, I10). */
+type Claim = ProofResult
+
+/** The `Claim` a JSON body makes (for computing its proof). */
+const claimOf = (body: Record<string, unknown>): Claim | undefined => {
+  if (
+    body.status === "ready" ||
+    body.status === "stored" ||
+    body.status === "cancelled" ||
+    body.status === "confirming"
+  ) {
     return { _tag: body.status }
   }
   if (body.error === "exists" || body.error === "unavailable") return { _tag: body.error }
@@ -91,6 +103,14 @@ const claimOf = (body: Record<string, unknown>): ProofResult | undefined => {
   }
   return undefined
 }
+
+/** The proof of `claim`: the server's own `prove`. */
+const proveClaim = (
+  key: Uint8Array,
+  purpose: ProofPurpose,
+  challenge: string,
+  claim: Claim,
+): string => prove(Redacted.make(key), purpose, challenge, claim)
 
 export const startLocalServer = async (
   pages: Record<string, PageSpec>,
@@ -162,10 +182,12 @@ export const startLocalServer = async (
           const body = (next.body ?? {}) as Record<string, unknown>
           const claim = claimOf(body)
           const mode = next.proof ?? "valid"
-          if (claim !== undefined && mode !== "none") {
+          if (claim !== undefined && mode === "echo") {
+            out = JSON.stringify({ ...body, proof: challenge })
+          } else if (claim !== undefined && mode !== "none") {
             const forChallenge =
               mode === "valid" ? challenge : randomBytes(32).toString("base64url")
-            const proof = prove(Redacted.make(key), purpose, forChallenge, claim)
+            const proof = proveClaim(key, purpose, forChallenge, claim)
             out = JSON.stringify({ ...body, proof })
           } else {
             out = JSON.stringify(body)

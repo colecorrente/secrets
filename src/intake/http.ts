@@ -37,12 +37,14 @@
  * challenge chosen by the page, `P` the proof from `proof.ts`):
  *
  * - `/s/<t>/hello` `{"challenge":C}` -> 200 `{"status":"ready","proof":P}`.
- * - `/s/<t>` `{"challenge":C,"fields":{"<f>":{"value":"..","sensitive":b}}}`
+ * - `/s/<t>` `{"challenge":C,"fields":{"<f>":{"value":"..","sensitive":b} | {"reference":".."}}}`
  *   -> 200 `{"status":"stored","proof":P}`,
+ *   202 `{"status":"confirming","proof":P}` (a field is a link: the token is
+ *   spent and the user is asked to approve the link in their MCP client, L1),
  *   400 `{"error":"invalid","fields":{"<f>":"<problem>"},"proof":P}`,
  *   409 `{"error":"exists","proof":P}`, 503 `{"error":"unavailable","proof":P}`.
  * - `/s/<t>/cancel` `{"challenge":C}` -> 200 `{"status":"cancelled","proof":P}`.
- * - Any of them, for an unknown, used, expired or cancelled token: 404
+ * - Any of them, for an unknown, used, expired, cancelled or confirming token: 404
  *   `{"error":"gone"}` (no proof: identical for every such token, I5).
  * - A malformed body: 400 `{"error":"invalid","fields":{}}` (no proof).
  *
@@ -129,6 +131,7 @@ const MALFORMED_BODY = { error: "invalid", fields: {} }
 
 const submitStatus: Record<SubmitResult["_tag"], number> = {
   stored: 200,
+  confirming: 202,
   gone: 404,
   invalid: 400,
   exists: 409,
@@ -140,6 +143,7 @@ const provenBody = (result: ProofResult, proof: string): unknown => {
   switch (result._tag) {
     case "ready":
     case "stored":
+    case "confirming":
     case "cancelled":
       return { status: result._tag, proof }
     case "invalid":
@@ -352,6 +356,7 @@ export const makeHandler = (deps: HandlerDeps) => {
         expiresAt: v.expiresAt,
         overwrite: v.overwrite,
         ...(v.overwrite ? { removedFields: v.removedFields } : {}),
+        ...(v.link === undefined ? {} : { link: v.link }),
       })
       return html(nonce, 200, body)
     })
@@ -366,8 +371,10 @@ export const makeHandler = (deps: HandlerDeps) => {
       if (Option.isNone(view)) return json(nonce, 404, GONE_BODY)
       const result = yield* deps.sessions.submit(token, parsed.fields)
       if (result._tag === "gone") return json(nonce, 404, GONE_BODY)
-      const proof = prove(view.value.pageKey, "submit", parsed.challenge, result)
-      return json(nonce, submitStatus[result._tag], provenBody(result, proof))
+      // `confirming` carries the pending link for the MCP side; the page gets the tag only.
+      const proven: ProofResult = result._tag === "confirming" ? { _tag: "confirming" } : result
+      const proof = prove(view.value.pageKey, "submit", parsed.challenge, proven)
+      return json(nonce, submitStatus[result._tag], provenBody(proven, proof))
     })
 
   /** POST `/s/<t>/hello` or `/s/<t>/cancel`: answer a challenge, with a proof. */

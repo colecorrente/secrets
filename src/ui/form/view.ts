@@ -7,16 +7,24 @@
  *   `text.ts` and is only ever a text child, never markup or an attribute
  *   that acts.
  * - I9: a value is unwrapped here only to fill its own `<input>`. Inputs
- *   carry no `name` attribute, so a browser form payload holds nothing.
+ *   carry no `name` attribute, so a browser form payload holds nothing
+ *   (only the link choice's radios have one, for grouping: their values are
+ *   `link` and `value`).
  * - S5: each field has a "Secret" checkbox; a secret field is a password
  *   input with show/hide, a plain one says what being shown means.
+ * - L2: with a link offer, a field whose text starts with its prefix gets a
+ *   required radio group ("link" or "value", nothing preselected). In link
+ *   mode the Secret checkbox and show/hide are gone and the input is plain
+ *   text, so the user can check the reference; it is still shown only in its
+ *   own input (I9). The offer's label and example go through `text.ts`.
  * - Submit is the button's `click` and Enter in a field, never only the
  *   form's `submit` event (see `formView`).
  */
 import { Redacted } from "effect"
 import { Html } from "effect/ui/html"
 import { MIN_SENSITIVE_LENGTH } from "../../domain/limits.ts"
-import { problemText, shownProblem } from "./checks.ts"
+import type { IntakeFormProps } from "../session.ts"
+import { type FieldMode, fieldMode, problemText, shownProblem } from "./checks.ts"
 import {
   EMPTY_VALUE,
   type FinalPhase,
@@ -28,7 +36,16 @@ import {
   NoticeText,
   OutcomeHeading,
 } from "./model.ts"
-import { displayName, displayText, ELLIPSIS, formatExpiry, MAX_REASON_DISPLAY } from "./text.ts"
+import {
+  displayName,
+  displayText,
+  ELLIPSIS,
+  formatExpiry,
+  LINK_TEXT,
+  MAX_LINK_EXAMPLE_DISPLAY,
+  MAX_LINK_LABEL_DISPLAY,
+  MAX_REASON_DISPLAY,
+} from "./text.ts"
 
 const FieldInput = Html.ref("IntakeForm.field", "input")
 
@@ -103,37 +120,104 @@ const overwriteCallout = IntakeFormDef.fragment((h, name: string) => {
     )
 })
 
+/**
+ * L2: the required choice for a field whose text starts with the link prefix.
+ * A real radio group (shared `name`, so arrow keys move within it and Tab
+ * stops once); nothing is checked until the user picks.
+ */
+const modeChoice = IntakeFormDef.fragment(
+  (
+    h,
+    fieldName: string,
+    shownName: string,
+    mode: FieldMode,
+    errorId: string | null,
+    submitting: boolean,
+  ) => {
+    const label = displayText(h.props.link?.label ?? "", MAX_LINK_LABEL_DISPLAY).text
+    const group = h.id(`mode-${fieldName}`)
+    const option = (value: "link" | "value", text: string) =>
+      h.label.class("mode-option").children(
+        h.input
+          .attrs({ type: "radio", name: group, value, required: "" })
+          .checked(mode === value)
+          .disabled(submitting)
+          .on("change", ({ checked }) =>
+            checked ? IntakeFormMessage.ChoseMode({ field: fieldName, mode: value }) : undefined,
+          ),
+        ` ${text}`,
+        h.span.class("visually-hidden").children(` (${shownName})`),
+      )
+    return h.fieldset
+      .class("mode-choice")
+      .attrs({
+        "aria-describedby": errorId ?? undefined,
+        "aria-invalid": mode === "undecided" && errorId !== null ? "true" : undefined,
+      })
+      .children(
+        h.legend.children(
+          LINK_TEXT.legendStart,
+          h.bdi.class("link-label").children(label),
+          LINK_TEXT.legendEnd,
+          h.span.class("visually-hidden").children(` (${shownName})`),
+        ),
+        option("link", LINK_TEXT.chooseLink),
+        option("value", LINK_TEXT.chooseValue),
+      )
+  },
+)
+
+const fieldHint = IntakeFormDef.fragment((h, mode: FieldMode, secret: boolean) => {
+  if (mode === "link") {
+    const example = displayText(h.props.link?.example ?? "", MAX_LINK_EXAMPLE_DISPLAY).text
+    return [
+      LINK_TEXT.linkHint,
+      example === ""
+        ? null
+        : h.span.class("link-example").children(" ", LINK_TEXT.example, h.code(example)),
+    ]
+  }
+  if (mode === "undecided") return [LINK_TEXT.undecidedHint]
+  return [
+    secret
+      ? `Secret: hidden as you type and masked if a command prints it. At least ${MIN_SENSITIVE_LENGTH} characters.`
+      : `Not secret: shown as you type. The agent is still never given it, but if a command prints it and it is shorter than ${MIN_SENSITIVE_LENGTH} characters, the agent can read it in the output. Only for values like a username.`,
+  ]
+})
+
 const fieldView = IntakeFormDef.fragment(
   (h, model: IntakeFormModel, fieldName: string, submitting: boolean) => {
     const id = h.id(`field-${fieldName}`)
     const shownName = displayName(fieldName)
-    const secret = isSecret(model, fieldName)
-    const problem = shownProblem(model, fieldName)
+    const mode = fieldMode(h.props.link, model, fieldName)
+    const linked = mode === "link"
+    // A linked field is always sensitive server-side (S5); the form has
+    // nothing to mask, since a reference is not a value.
+    const secret = !linked && isSecret(model, fieldName)
+    const problem = shownProblem(h.props.link, model, fieldName)
     const revealed = secret && model.revealed.includes(fieldName)
+    const errorId = problem !== undefined ? h.id(`error-${fieldName}`) : null
     const value = model.values[fieldName] ?? EMPTY_VALUE
-    const describedBy = [
-      h.id(`hint-${fieldName}`),
-      problem !== undefined ? h.id(`error-${fieldName}`) : null,
-    ]
-      .filter((x) => x !== null)
-      .join(" ")
+    const describedBy = [h.id(`hint-${fieldName}`), errorId].filter((x) => x !== null).join(" ")
     return h.div
-      .class(secret ? "field" : "field field-plain")
+      .class(linked ? "field field-link" : secret ? "field" : "field field-plain")
       .key(fieldName)
       .children(
         h.div.class("field-head").children(
           h.label.attr("for", id).children(h.span.class("field-name").children(shownName)),
-          h.label
-            .class(secret ? "secret-toggle badge badge-secret" : "secret-toggle badge")
-            .children(
-              h.input
-                .attrs({ type: "checkbox", "aria-describedby": h.id(`hint-${fieldName}`) })
-                .checked(secret)
-                .disabled(submitting)
-                .on("click", IntakeFormMessage.ToggledSecret({ field: fieldName })),
-              " Secret",
-              h.span.class("visually-hidden").children(` (${shownName})`),
-            ),
+          linked
+            ? h.span.class("badge badge-link").children(LINK_TEXT.badge)
+            : h.label
+                .class(secret ? "secret-toggle badge badge-secret" : "secret-toggle badge")
+                .children(
+                  h.input
+                    .attrs({ type: "checkbox", "aria-describedby": h.id(`hint-${fieldName}`) })
+                    .checked(secret)
+                    .disabled(submitting)
+                    .on("click", IntakeFormMessage.ToggledSecret({ field: fieldName })),
+                  " Secret",
+                  h.span.class("visually-hidden").children(` (${shownName})`),
+                ),
         ),
         h.div.class("input-row").children(
           h.input
@@ -141,7 +225,7 @@ const fieldView = IntakeFormDef.fragment(
             .attrs({
               id,
               type: secret && !revealed ? "password" : "text",
-              autocomplete: secret ? "new-password" : "off",
+              autocomplete: secret && !linked ? "new-password" : "off",
               spellcheck: "false",
               autocapitalize: "off",
               autocorrect: "off",
@@ -182,18 +266,15 @@ const fieldView = IntakeFormDef.fragment(
                 )
             : null,
         ),
+        mode === "plain" ? null : modeChoice(h, fieldName, shownName, mode, errorId, submitting),
         h.p
-          .class(secret ? "hint" : "hint hint-warning")
+          .class(secret || mode !== "plain" ? "hint" : "hint hint-warning")
           .attr("id", h.id(`hint-${fieldName}`))
-          .children(
-            secret
-              ? `Secret: hidden as you type and masked if a command prints it. At least ${MIN_SENSITIVE_LENGTH} characters.`
-              : `Not secret: shown as you type. The agent is still never given it, but if a command prints it and it is shorter than ${MIN_SENSITIVE_LENGTH} characters, the agent can read it in the output. Only for values like a username.`,
-          ),
+          .children(...fieldHint(h, mode, secret)),
         problem !== undefined
           ? h.p
               .class("error")
-              .attr("id", h.id(`error-${fieldName}`))
+              .attr("id", errorId ?? undefined)
               .children(problemText(problem))
           : null,
       )
@@ -224,9 +305,17 @@ const noticeView = IntakeFormDef.fragment((h, notice: Notice, name: string) => {
   }
 })
 
+/** Whether the submit carries a link (L1: the user then has a prompt to answer). */
+const carriesLink = (
+  link: IntakeFormProps["link"],
+  model: IntakeFormModel,
+  fields: ReadonlyArray<string>,
+) => fields.some((field) => fieldMode(link, model, field) === "link")
+
 const formView = IntakeFormDef.fragment((h, model: IntakeFormModel, name: string) => {
   const props = h.props
   const submitting = model.phase === "submitting"
+  const linking = submitting && carriesLink(props.link, model, props.fields)
   return (
     h.form
       .class("intake-form")
@@ -243,6 +332,11 @@ const formView = IntakeFormDef.fragment((h, model: IntakeFormModel, name: string
       .children(
         ...props.fields.map((field) => fieldView(h, model, field, submitting)),
         model.notice === null ? null : noticeView(h, model.notice, name),
+        linking
+          ? h.p
+              .class("callout callout-info")
+              .children(h.strong(LINK_TEXT.pending), ". ", LINK_TEXT.pendingDetail)
+          : null,
         h.p
           .class("meta")
           .children(
@@ -261,11 +355,13 @@ const formView = IntakeFormDef.fragment((h, model: IntakeFormModel, name: string
             .disabled(submitting)
             .on("click", IntakeFormMessage.SubmittedForm())
             .children(
-              submitting
-                ? `Storing${ELLIPSIS}`
-                : props.overwrite
-                  ? "Replace secret"
-                  : "Store secret",
+              linking
+                ? LINK_TEXT.pendingButton
+                : submitting
+                  ? `Storing${ELLIPSIS}`
+                  : props.overwrite
+                    ? "Replace secret"
+                    : "Store secret",
             ),
           h.button
             .class("secondary")
@@ -293,17 +389,20 @@ const outcomeView = IntakeFormDef.fragment(
     const n = secretName(h, name)
     const uncertain = model.uncertain
     const plain = Object.entries(model.secret)
-      .filter(([, secret]) => !secret)
+      .filter(([field, secret]) => !secret && model.mode[field] !== "link")
       .map(([field]) => displayName(field))
     const tone =
       phase === "stored"
         ? "success"
-        : phase === "cancelled" || phase === "expired"
+        : phase === "cancelled" ||
+            phase === "expired" ||
+            phase === "confirming" ||
+            phase === "declined"
           ? "neutral"
           : "error"
     const section = h.section
       .class(`outcome outcome-${tone}`)
-      .attrs({ role: tone === "success" ? "status" : "alert" })
+      .attrs({ role: tone === "success" || phase === "confirming" ? "status" : "alert" })
     const heading = (title: string) =>
       h.h2.ref(OutcomeHeading).attr("tabindex", "-1").children(title)
     const close = h.p.class("close-hint").children("You can close this page.")
@@ -359,6 +458,24 @@ const outcomeView = IntakeFormDef.fragment(
           uncertain ? uncertainNote(h, name) : h.p.children("Nothing was stored for ", n, "."),
           close,
         )
+      case "confirming":
+        return section.children(
+          heading(LINK_TEXT.confirmingTitle),
+          h.p.children(LINK_TEXT.confirmingBody),
+          close,
+        )
+      case "declined":
+        return section.children(
+          heading(LINK_TEXT.declinedTitle),
+          h.p.children(LINK_TEXT.declinedBody, n, LINK_TEXT.askAgain),
+          close,
+        )
+      case "failed":
+        return section.children(
+          heading(LINK_TEXT.failedTitle),
+          h.p.children(LINK_TEXT.failedBody, n, LINK_TEXT.askAgain),
+          close,
+        )
       case "notRunning":
         return section.children(
           heading("secrets is no longer running"),
@@ -389,6 +506,7 @@ export const intakeFormView = IntakeFormDef.view((h, model) => {
   }
 
   const submitting = model.phase === "submitting"
+  const linking = submitting && carriesLink(h.props.link, model, h.props.fields)
   return main.children(
     header(h, name),
     reasonSection(h),
@@ -397,6 +515,6 @@ export const intakeFormView = IntakeFormDef.view((h, model) => {
     h.p
       .class("visually-hidden")
       .attrs({ role: "status", "aria-live": "polite" })
-      .children(submitting ? `Storing the secret${ELLIPSIS}` : ""),
+      .children(linking ? LINK_TEXT.pending : submitting ? `Storing the secret${ELLIPSIS}` : ""),
   )
 })

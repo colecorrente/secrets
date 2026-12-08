@@ -34,6 +34,9 @@ const Phase = Schema.Literals([
   "expired",
   "cancelled",
   "notRunning",
+  "confirming",
+  "declined",
+  "failed",
 ])
 export type Phase = typeof Phase.Type
 
@@ -49,6 +52,7 @@ export const IntakeFormMessage = UiSchema.TaggedEnum({
   LeftField: { field: Schema.String },
   ToggledReveal: { field: Schema.String },
   ToggledSecret: { field: Schema.String },
+  ChoseMode: { field: Schema.String, mode: Schema.Literals(["value", "link"]) },
   SubmittedForm: {},
   Submitted: { outcome: SubmitOutcome },
   ClickedCancel: {},
@@ -62,6 +66,8 @@ export type IntakeFormMessage = typeof IntakeFormMessage.Type
 export const IntakeFormEvents = UiSchema.TaggedEnum({
   Stored: {},
   Cancelled: {},
+  /** A submit with a link was accepted; it is stored only if the user approves (L1). */
+  Confirming: {},
 })
 export type IntakeFormEvents = typeof IntakeFormEvents.Type
 
@@ -69,6 +75,12 @@ export const IntakeFormModel = Schema.Struct({
   values: Schema.Record(Schema.String, Secret),
   /** The user's choice per field; every field starts `true` (S5). */
   secret: Schema.Record(Schema.String, Schema.Boolean),
+  /**
+   * L2: the user's choice for a field whose text starts with the link prefix.
+   * Absent means undecided: there is no default, and the entry is dropped as
+   * soon as the text no longer starts with the prefix.
+   */
+  mode: Schema.Record(Schema.String, Schema.Literals(["value", "link"])),
   revealed: Schema.Array(Schema.String),
   touched: Schema.Array(Schema.String),
   attempted: Schema.Boolean,
@@ -84,11 +96,19 @@ export type IntakeFormModel = typeof IntakeFormModel.Type
 export const isSecret = (model: IntakeFormModel, field: string): boolean =>
   model.secret[field] !== false
 
-/** One field as submitted: the value and the user's sensitivity choice. */
-export const SubmitField = Schema.Struct({ value: Secret, sensitive: Schema.Boolean })
-export type SubmitFields = Readonly<
-  Record<string, { readonly value: Redacted.Redacted<string>; readonly sensitive: boolean }>
->
+/**
+ * One field as submitted: the value and the user's sensitivity choice, or
+ * (L2: only when the user chose "link") the reference. Both stay `Redacted`
+ * (I9).
+ */
+export const SubmitField = Schema.Union([
+  Schema.Struct({ value: Secret, sensitive: Schema.Boolean }),
+  Schema.Struct({ reference: Secret }),
+])
+export type SubmitEntry =
+  | { readonly value: Redacted.Redacted<string>; readonly sensitive: boolean }
+  | { readonly reference: Redacted.Redacted<string> }
+export type SubmitFields = Readonly<Record<string, SubmitEntry>>
 
 /** The result heading, focused when a final outcome replaces the form. */
 export const OutcomeHeading = Html.ref("IntakeForm.outcome", "h2")

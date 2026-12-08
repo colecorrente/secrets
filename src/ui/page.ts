@@ -47,7 +47,7 @@ export const renderLocalPage = (input: LocalPageInput): string => {
   if (typeof pageKey !== "string" || !PAGE_KEY.test(pageKey)) throw new LocalPageError("key")
   const session = decodeSession(rest)
   if (Option.isNone(session)) throw new LocalPageError("session")
-  const { name, fields, reason, expiresAt, overwrite, removedFields } = session.value
+  const { name, fields, reason, expiresAt, overwrite, removedFields, link } = session.value
   const data = jsonForHtml({
     name,
     fields,
@@ -55,6 +55,7 @@ export const renderLocalPage = (input: LocalPageInput): string => {
     expiresAt,
     overwrite,
     ...(removedFields === undefined ? {} : { removedFields }),
+    ...(link === undefined ? {} : { link }),
     pageKey,
   })
   return [

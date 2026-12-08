@@ -4,10 +4,13 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
 import { RUN_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
+import type { LinkReference } from "../domain/reference.ts"
 import {
+  checkRunRequest,
   type FreezeOptions,
   freezeRunRequest,
   type InvalidRunInputReason,
+  linkKey,
   type RunInput,
 } from "./request.ts"
 
@@ -16,8 +19,18 @@ const options: FreezeOptions = {
   providerEnvDenylist: ["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_*"],
 }
 
+/** Check, then freeze with `links` (default: no bound field is a link). */
+const freeze = (
+  input: RunInput,
+  opts: FreezeOptions = options,
+  links?: ReadonlyMap<string, LinkReference | null>,
+) =>
+  Result.flatMap(checkRunRequest(input, opts), (checked) =>
+    freezeRunRequest(checked, links ?? new Map(checked.env.map((b) => [linkKey(b.ref), null]))),
+  )
+
 const reason = (input: RunInput): InvalidRunInputReason | "ok" => {
-  const r = freezeRunRequest(input, options)
+  const r = freeze(input, options)
   return Result.isSuccess(r) ? "ok" : r.failure.reason
 }
 
@@ -25,7 +38,7 @@ describe("freezeRunRequest", () => {
   it("C4: the result is deeply frozen and detached from the input", () => {
     const command = ["echo", "hi"]
     const env: Record<string, unknown> = { TOKEN: "GITHUB", DB: "db.password" }
-    const r = Result.getOrThrow(freezeRunRequest({ command, env }, options))
+    const r = Result.getOrThrow(freeze({ command, env }, options))
     command[0] = "rm"
     env.TOKEN = "OTHER"
     expect(r.command).toEqual(["echo", "hi"])
@@ -103,7 +116,7 @@ describe("freezeRunRequest", () => {
       { command: ["a"], env: { A: `${marker}.x.y` } },
       { command: ["a"], cwd: marker },
     ] satisfies ReadonlyArray<RunInput>) {
-      const r = freezeRunRequest(input, options)
+      const r = freeze(input, options)
       expect(Result.isFailure(r)).toBe(true)
       if (Result.isFailure(r)) expect(r.failure.message).not.toContain(marker)
     }
@@ -111,7 +124,7 @@ describe("freezeRunRequest", () => {
 
   it("X7 C4: pass-through names are frozen, sorted and shown; bound, invalid and provider names are dropped", () => {
     const r = Result.getOrThrow(
-      freezeRunRequest(
+      freeze(
         { command: ["git", "push"], env: { TOKEN: "GITHUB" } },
         {
           ...options,
@@ -130,8 +143,48 @@ describe("freezeRunRequest", () => {
     expect(Object.isFrozen(r.passEnv)).toBe(true)
     expect(r.prompt).toContain("passes them through: AWS_PROFILE, SSH_AUTH_SOCK.")
     expect(r.prompt).not.toContain("OP_SESSION_x")
-    const none = Result.getOrThrow(freezeRunRequest({ command: ["true"] }, options))
+    const none = Result.getOrThrow(freeze({ command: ["true"] }, options))
     expect(none.passEnv).toEqual([])
     expect(none.prompt).toContain("in a minimal environment")
+  })
+
+  it("C3 C4: each bound field's link state is frozen with the request and shown on its line", () => {
+    const link = "op://Personal/npm/token" as LinkReference
+    const r = Result.getOrThrow(
+      freeze(
+        { command: ["npm", "publish"], env: { NPM_TOKEN: "NPM", DB: "db.password" } },
+        options,
+        new Map<string, LinkReference | null>([
+          ["NPM.value", link],
+          ["db.password", null],
+        ]),
+      ),
+    )
+    expect(r.env.map((b) => [b.env, b.label, b.link])).toEqual([
+      ["NPM_TOKEN", "NPM", link],
+      ["DB", "db.password", null],
+    ])
+    for (const b of r.env) expect(Object.isFrozen(b)).toBe(true)
+    expect(r.prompt).toContain(' \u25B8 NPM_TOKEN <- NPM linked to "op://Personal/npm/token"\n')
+    expect(r.prompt).toContain(" \u25B8 DB <- db.password\n")
+  })
+
+  it("C4: a bound field whose link state is unknown or malformed is refused, never shown as a plain secret", () => {
+    const input = { command: ["true"], env: { A: "ALPHA" } }
+    for (const links of [
+      new Map<string, LinkReference | null>(),
+      new Map<string, LinkReference | null>([["ALPHA", null]]),
+      new Map([["ALPHA.value", "op://x/y/z\n```" as LinkReference]]),
+      new Map([["ALPHA.value", "" as LinkReference]]),
+      new Map([["ALPHA.value", 5 as unknown as LinkReference]]),
+    ]) {
+      const r = freeze(input, options, links)
+      expect(Result.isFailure(r) && r.failure.reason).toBe("unknown-link-state")
+      expect(Result.isFailure(r) && r.failure.message).toBe(
+        "Invalid run request: whether a secret is a link could not be determined. Nothing was run.",
+      )
+    }
+    // No binding: nothing to look up.
+    expect(Result.isSuccess(freeze({ command: ["true"] }, options, new Map()))).toBe(true)
   })
 })

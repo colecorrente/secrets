@@ -9,17 +9,23 @@
  *    session and token from its `_meta` (never from `tool-input`, which is
  *    the model's unvalidated arguments).
  * 3. Mount the form. Submit is a `tools/call` of the app-only
- *    `secret_submit` with `{ token, fields: { <name>: { value, sensitive } } }`;
+ *    `secret_submit` with
+ *    `{ token, fields: { <name>: { value, sensitive } | { reference } } }`;
  *    Cancel is `secret_submit` with `{ token, cancel: true }`, so the session
  *    ends at once rather than at its expiry. The host relays these; the page
  *    does not authenticate a server (no HTTP is involved).
- * 4. On stored or cancelled, tell the conversation with
+ *    A submit that carries a link stays in flight while the server asks
+ *    the user to approve the link inside that same call (L1); the form
+ *    shows "Approve the link prompt in your client" meanwhile, and the
+ *    call's result (`stored`, `declined`, `failed`, ...) is final.
+ * 4. On stored, cancelled or confirming, tell the conversation with
  *    `ui/update-model-context` and `ui/message`: the secret's name and the
- *    outcome only.
+ *    outcome only (never a value or a reference).
  */
 import { Effect, Option } from "effect"
+import { APPROVAL_TIMEOUT_MAX_SECONDS } from "../../domain/limits.ts"
 import { mountIntake, showStatic } from "../browser/mount.ts"
-import { toWireFields } from "../browser/wire.ts"
+import { carriesReference, toWireFields } from "../browser/wire.ts"
 import type { IntakeFormEvents, SubmitFields } from "../form/model.ts"
 import { APP_ELEMENT_ID } from "../ids.ts"
 import { hostLayer } from "../IntakeForm.ts"
@@ -31,6 +37,9 @@ const APP_INFO = { name: "secrets-intake", version: "1" }
 
 /** Submits can wait on a password manager unlock prompt. */
 const SUBMIT_TIMEOUT_MS = 5 * 60_000
+
+/** A submit with a link also waits for the user's link approval (at most the longest approval timeout). */
+const LINK_SUBMIT_TIMEOUT_MS = APPROVAL_TIMEOUT_MAX_SECONDS * 1000 + SUBMIT_TIMEOUT_MS
 
 /** The request reached the host, so the values may have been stored: never claim otherwise. */
 const unconfirmed = SubmitOutcome.cases.Unconfirmed.make({})
@@ -44,7 +53,7 @@ const submitVia = (bridge: Bridge, token: string) => (fields: SubmitFields) =>
           name: SUBMIT_TOOL_NAME,
           arguments: { token, fields: toWireFields(fields) },
         },
-        SUBMIT_TIMEOUT_MS,
+        carriesReference(fields) ? LINK_SUBMIT_TIMEOUT_MS : SUBMIT_TIMEOUT_MS,
       ),
     catch: () => unconfirmed,
   }).pipe(
@@ -69,16 +78,33 @@ const cancelVia = (bridge: Bridge, token: string) => () =>
   }).pipe(Effect.ignore)
 
 /** Fixed wording; the name is validated (P2) and the values are never mentioned. */
+const conversationText = (name: string, event: IntakeFormEvents) => {
+  switch (event._tag) {
+    case "Stored":
+      return {
+        status: "stored",
+        text: `The user stored the secret "${name}" in their password manager.`,
+      }
+    case "Cancelled":
+      return {
+        status: "cancelled",
+        text: `The user cancelled storing the secret "${name}". Nothing was stored.`,
+      }
+    case "Confirming":
+      return {
+        status: "confirming",
+        text: `The user submitted the secret "${name}" with a link. It is not stored until they approve the link prompt in their client.`,
+      }
+  }
+}
+
 const tellConversation = (bridge: Bridge, name: string, event: IntakeFormEvents) => {
-  const stored = event._tag === "Stored"
-  const text = stored
-    ? `The user stored the secret "${name}" in their password manager.`
-    : `The user cancelled storing the secret "${name}". Nothing was stored.`
+  const { status, text } = conversationText(name, event)
   const ignore = () => {}
   bridge
     .request("ui/update-model-context", {
       content: [{ type: "text", text }],
-      structuredContent: { secret: name, status: stored ? "stored" : "cancelled" },
+      structuredContent: { secret: name, status },
     })
     .catch(ignore)
   bridge.request("ui/message", { role: "user", content: [{ type: "text", text }] }).catch(ignore)

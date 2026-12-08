@@ -15,7 +15,7 @@ tests is in [testing.md](testing.md).
 - [What this does not protect](#what-this-does-not-protect)
 - [Invariants](#invariants): [Secrecy](#secrecy), [Consent](#consent),
   [Execution](#execution), [Scope and input](#scope-and-input),
-  [Intake](#intake)
+  [Intake](#intake), [Links](#links)
 - [How the tests enforce this](#how-the-tests-enforce-this)
 - [Known gaps in the proof](#known-gaps-in-the-proof)
 
@@ -38,7 +38,8 @@ tests is in [testing.md](testing.md).
 2. A command running, or a secret being resolved, without the user approving
    that exact command.
 3. The agent reaching, *through this tool*, secrets outside the configured
-   vault or the provider's own credentials.
+   vault, other than items the user linked into a vault their configuration
+   allows (L1, L4), or the provider's own credentials.
 4. A hostile web page or the agent submitting, replaying or reading a secret
    through the intake page.
 5. Secret values on disk, in process arguments, or in error messages.
@@ -104,7 +105,39 @@ State each of these plainly in user documentation.
   client's own prompt, never from a link in the agent's messages.
 - **Nudging.** The agent chooses field names and the reason text and can use
   them to persuade the user, for example to untick "Secret". The form defaults
-  every field to secret and warns, but cannot stop a user who unticks.
+  every field to secret and warns, but cannot stop a user who unticks. The
+  agent can also ask the user to link a high-value item. A token holder can
+  submit first, and a user who approves without reading the reference links
+  what the token holder chose.
+- **What a link points to can change.** A link names an item by vault, title
+  and field. Whoever can edit that vault decides what approved commands
+  receive: they can change the value, or rename another item into its place.
+  Prompts show the reference, not the item's identity.
+- **Anyone who can write the configured vault can create links**, including
+  teammates in a shared vault, other tools' credentials, and an agent with
+  `op` in its shell. The link approval (L1) does not cover them. Every run
+  prompt shows each link, and `SECRETS_LINK_VAULTS` limits where links can
+  point.
+- **What `op` can reach is wider than the allowlist suggests.** With the
+  desktop-app integration, `op` reaches every vault of the account.
+  `SECRETS_LINK_VAULTS` is the boundary, not 1Password's permissions.
+- **The allowlist matches vault names.** Whoever can rename a vault, or
+  create one, under a name listed in `SECRETS_LINK_VAULTS` makes it linkable.
+- **Look-alike characters in a reference are not flagged.** A reference is
+  ASCII and has no doubled spaces (L3), but `l` and `1`, `O` and `0`, or `rn`
+  and `m` look alike in many fonts: `op://Shared/deploy-key/token` and
+  `op://Shared/dep1oy-key/token` are both valid and both shown as typed.
+- **The form's token tells allowed vaults from others.** Someone holding the
+  form's token can submit references and learn from the answer whether a
+  vault name is in `SECRETS_LINK_VAULTS` (an allowed one raises the link
+  approval, which the user sees and can decline; any other is refused at
+  once). The token is single-use, so each guess about an allowed vault costs
+  a prompt the user sees.
+- **The agent chooses when the link approval appears on the localhost
+  path.** The page's submit is not a tool call, so the approval is asked
+  inside a `secret_request` call the agent makes (L1). The agent decides
+  when, never what the prompt says or what the user answers; in the MCP App
+  path the approval belongs to the App's own `secret_submit` call.
 - **The host application.** A malicious or compromised MCP host is out of
   scope. The in-chat form relies on the host keeping tool-result `_meta` out
   of the model's context, which the MCP Apps spec recommends but does not
@@ -213,14 +246,17 @@ mask safely is never used.
   it (the result lists it as not masked).
 - A value that would collide with the mask token, or is larger than 16 KiB
   (32 KiB in total for one run), refuses the run.
+- A linked field is always sensitive, whatever the target field's type.
 
 **Proof:** unit (`src/masking/Masker.test.ts`, `src/runner/Runner.test.ts`,
-`src/intake/validate.test.ts`, `src/ui/IntakeForm.test.ts`,
+`src/provider/onepassword/OnePassword.test.ts`, the provider contract
+`test/support/provider-contract.ts`, `src/intake/validate.test.ts`, `src/ui/IntakeForm.test.ts`,
 `src/mcp/intake/intake.test.ts`); integration, in a real browser
 (`src/ui/local.browser.test.ts`, `src/ui/real-server.browser.test.ts`) and
 over HTTP (`src/intake/localhost.blackbox.test.ts`); e2e
 (`test/e2e/run-execution.test.ts`, `test/e2e/intake.test.ts`,
-`test/e2e/intake.browser.test.ts`); redteam-mcp
+`test/e2e/intake.browser.test.ts`); redteam-core
+(`test/redteam/core/provider.redteam.test.ts`); redteam-mcp
 (`test/redteam/mcp/channel.redteam.test.ts`).
 
 #### S6 — Values live only as `Redacted`, never on disk, in argv or in errors
@@ -244,10 +280,17 @@ redteam-core (`test/redteam/core/provider.redteam.test.ts`,
 #### S7 — No tool returns a value
 
 No tool returns a secret value. There is no reveal tool. Listing returns names,
-field names, per-field sensitivity hints and timestamps only.
+field names, per-field sensitivity hints, whether a field is a link, and
+timestamps only. It never returns what a link points to.
 
-**Proof:** e2e (`test/e2e/mcp.test.ts`, `test/e2e/intake.test.ts`); unit (the
-provider contract, `test/support/provider-contract.ts`).
+- `secrets_list` marks a linked field `linked: true`, and a link whose stored
+  reference cannot be read back or is not allowed (L3, L4) also
+  `invalidLink: true`: the agent learns that a run binding it is refused, not
+  why or where it points.
+
+**Proof:** e2e (`test/e2e/mcp.test.ts`, `test/e2e/intake.test.ts`); unit
+(`src/mcp/tools.test.ts`, the provider contract,
+`test/support/provider-contract.ts`).
 
 #### S8 — Only metadata before approval
 
@@ -255,6 +298,10 @@ Listing and existence checks use metadata-only provider calls. No provider call
 that returns a secret value is made except to resolve the secrets of an
 approved `run`. A parsing bug in a listing path therefore has no value to
 leak.
+
+- What a link points to is read from item metadata (1Password: tags), and
+  storing a link checks its target with metadata-only calls. No
+  value-returning call is made when a link is created.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts` and the
 provider contract, both on the fake `op`'s call log); e2e
@@ -297,11 +344,13 @@ an explicit `approve: true` (the form's default is false).
 
 No provider call that returns a secret value happens before approval, for any
 secret (see S8). After approval, only the secrets named in that request are
-resolved.
+resolved. For a linked secret, exactly one field of the one item it links to
+is read.
 
 **Proof:** e2e, with a snapshot of the fake `op`'s call log at the moment of
 the prompt (`test/e2e/run-approval.test.ts`); unit (`src/mcp/run.test.ts`,
-`src/provider/onepassword/OnePassword.test.ts`).
+`src/provider/onepassword/OnePassword.test.ts`, the provider contract
+`test/support/provider-contract.ts`).
 
 #### C3 — The prompt shows exactly what runs
 
@@ -318,18 +367,34 @@ command gets (X7). It contains no secret value.
 - Every argument longer than 100 characters as shown is listed with its length
   before the command.
 - A request too large to show in full is refused, never truncated.
+- For a secret that is a link, the line also shows the reference it reads,
+  quoted like an argument, for example
+  `NPM_TOKEN <- NPM linked to "op://Personal/npm/token"`. Fixed text before the fence says that linked
+  secrets are read from other items. The secrets are listed before the
+  prompt is rendered, so the prompt shows each link as the listing found it;
+  a bound field whose stored link is invalid (L3) refuses the run before
+  anyone is asked.
 
 **Proof:** unit, including a quoting round-trip property
 (`src/approval/prompt.test.ts`, `src/approval/request.test.ts`); e2e, where
 the prompt is parsed back independently (`test/support/e2e/prompt.ts`) and
 compared with the argv the child received (`test/e2e/run-prompt.test.ts`);
-redteam-mcp (`test/redteam/mcp/prompt.redteam.test.ts`).
+redteam-mcp (`test/redteam/mcp/prompt.redteam.test.ts`,
+`test/redteam/mcp/elicitation.redteam.test.ts`, and the independent
+reviewer's `test/redteam/mcp/links.redteam.test.ts`).
 
 #### C4 — What is approved is what runs
 
 The request is frozen before the prompt and the same object is executed.
 
-**Proof:** unit (`src/approval/request.test.ts`, `src/mcp/run.test.ts`); e2e
+- Whether each bound field is a link, and its reference, are frozen with the
+  request. If either differs when it is resolved, the run fails and nothing
+  runs.
+
+**Proof:** unit (`src/approval/request.test.ts`, `src/mcp/run.test.ts`,
+`src/guard/Exclusive.test.ts`,
+the provider contract `test/support/provider-contract.ts`); e2e, with the
+link changed in the fake `op` while the prompt is open
 (`test/e2e/run-approval.test.ts`); redteam-mcp
 (`test/redteam/mcp/prompt.redteam.test.ts`,
 `test/redteam/mcp/elicitation.redteam.test.ts`).
@@ -527,15 +592,20 @@ non-empty value: `BUN_OPTIONS`, `BUN_INSPECT*`, `BUN_JSC_*`,
 
 ### Scope and input
 
-#### P1 — One vault
+#### P1 — The configured vault, plus vaults the user allows for links
 
-Every provider call is confined to the one configured vault. The agent cannot
-name another vault.
+Every provider call names one vault chosen by the server: the configured
+vault, or the vault a link points to (L4). A link's vault is touched only to
+check a link the user has just approved (metadata only) and to resolve an
+approved run (C2). The agent cannot name a vault, and no link reaches a vault
+missing from `SECRETS_LINK_VAULTS`.
 
 **Proof:** unit, on the fake `op`'s call log
-(`src/provider/onepassword/OnePassword.test.ts`); e2e
-(`test/e2e/mcp.test.ts`); redteam-core
-(`test/redteam/core/provider.redteam.test.ts`).
+(`src/provider/onepassword/OnePassword.test.ts`); e2e, on the fake `op`'s
+call log at the prompt and after the run (`test/e2e/mcp.test.ts`,
+`test/e2e/run-approval.test.ts`); redteam-core
+(`test/redteam/core/provider.redteam.test.ts`, and for links the independent
+reviewer's `test/redteam/core/links.redteam.test.ts`).
 
 #### P2 — Names are validated before the provider
 
@@ -551,12 +621,16 @@ provider contract `test/support/provider-contract.ts`); e2e
 
 #### P3 — Agent strings are never provider CLI flags
 
-Agent-supplied strings are never parsed as provider CLI flags: they are
-validated, and passed after `--` or as flag values.
+Agent strings and user-typed references are never parsed as provider CLI
+flags: they are validated, and passed after `--` or as flag values.
+References are parsed against a strict grammar (L3), and only their vault and
+field parts reach argv, as flag values. Positionals remain IDs from the
+provider's own output.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts` and the
 provider contract); redteam-core with a hostile `op`
-(`test/redteam/core/provider.redteam.test.ts`).
+(`test/redteam/core/provider.redteam.test.ts`, and for links the independent
+reviewer's `test/redteam/core/links.redteam.test.ts`).
 
 #### P4 — No in-memory provider in a shipped binary
 
@@ -572,9 +646,12 @@ the ambiguity and never picks one.
 
 - Two non-empty fields with the same label in one item fail the same way when
   that field is resolved.
+- Two items matching a link's target, or two fields matching its field, fail
+  the same way.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts`); redteam-core
-with a hostile `op` (`test/redteam/core/provider.redteam.test.ts`).
+with a hostile `op` (`test/redteam/core/provider.redteam.test.ts`, and for
+links the independent reviewer's `test/redteam/core/links.redteam.test.ts`).
 
 #### P6 — Configuration only from the environment and arguments
 
@@ -605,8 +682,10 @@ TTL, and is bound to one secret name and list of field names.
 
 - The TTL defaults to 10 minutes and is at most 30.
 - At most 8 sessions are pending per process.
-- A failed validation keeps the session; the first successful store consumes
-  it; the user's Cancel ends it.
+- A failed validation keeps the session; the first successful store, or the
+  first valid submit that carries a link, consumes the token; the user's
+  Cancel ends it. A session waiting for its link approval counts as pending
+  and ends stored, declined, failed, expired or cancelled.
 - Submits to one session are serialized, so concurrent submits store once.
 
 **Proof:** unit, with `TestClock` (`src/intake/IntakeSessions.test.ts`);
@@ -617,7 +696,8 @@ integration over HTTP (`src/intake/localhost.blackbox.test.ts`); e2e
 #### I2 — A submitted value goes straight to the provider
 
 A submitted value is never echoed in an HTTP response, a tool result or a log.
-The tool result returns the name and field names only.
+The tool result returns the name and field names only; it never contains a
+reference.
 
 **Proof:** e2e canary scan (`test/e2e/intake.test.ts`,
 `test/e2e/intake.browser.test.ts`); unit (`src/ui/IntakeForm.test.ts`,
@@ -664,8 +744,8 @@ The submit tool is app-only and also requires the session token.
 
 - The token travels only in the `_meta` of the `secret_request` result (never
   in `content` or `structuredContent`) or in the localhost URL.
-- Unknown, expired, used and cancelled tokens are indistinguishable on every
-  endpoint: same status, body and headers.
+- Unknown, expired, used, cancelled and confirming tokens are
+  indistinguishable on every endpoint: same status, body and headers.
 - `secret_submit` parses its raw arguments itself: every malformed shape gets
   one fixed answer and no argument is logged at any log level.
 
@@ -715,13 +795,15 @@ integration on Node and Bun (`src/intake/localhost.blackbox.test.ts`,
 A secret value is never collected through form-mode elicitation. Values enter
 only through the MCP App form or the localhost page. Form-mode elicitation is
 used for yes/no approvals only, and a malformed reply is handled without
-logging its content.
+logging its content. There are three approvals (run, overwrite, link), all
+with the same schema.
 
 **Proof:** e2e, redteam-mcp and redteam-process: the harness checks every
 form-mode elicitation of every test for exactly one required boolean
 `approve` with default false (`formSchemaProblem` in
 `test/support/e2e/harness.ts`), plus `test/e2e/intake.test.ts`; unit
-(`src/approval/Approval.test.ts`, `src/approval/elicit.test.ts`).
+(`src/approval/Approval.test.ts`, `src/approval/elicit.test.ts`,
+`src/approval/linkPrompt.test.ts`).
 
 #### I9 — The intake documents keep values in the inputs only
 
@@ -729,6 +811,8 @@ The intake documents make no third-party requests and run under a strict CSP.
 
 - Typed values exist only in the inputs and in `Redacted` state: never in the
   URL, storage, cookies, `history.state`, `window.name` or the console.
+- A reference the user types is handled like a value (inputs and `Redacted`
+  state only) until it is submitted.
 - They are cleared after a final outcome and on `pagehide`; they are kept
   while the tab is merely in the background, so the user can copy a value
   from their password manager.
@@ -753,7 +837,8 @@ The localhost page authenticates the server before it sends any value.
   unless the reply carries an HMAC-SHA-256 proof under that key.
 - Every reply that reports an outcome is authenticated the same way, so a
   listener that echoes or replays can neither collect values nor make the page
-  claim an outcome.
+  claim an outcome. That includes `confirming` (a submit that carries a link,
+  waiting for the link approval).
 - When values were sent but no authenticated answer came back, the page says
   it could not confirm the store and never later claims nothing was stored.
 
@@ -763,6 +848,137 @@ echoing listener taking the freed port (`src/ui/real-server.browser.test.ts`,
 `src/ui/local.browser.test.ts`) and over HTTP
 (`src/intake/localhost.blackbox.test.ts`); e2e
 (`test/e2e/intake.browser.test.ts`).
+
+### Links
+
+A secret's field can be a link: it reads a field of an existing item in
+another vault (1Password: `op://vault/item/field`) each time an approved
+command needs it.
+
+#### L1 — Only the user links, and only after an approval that says so
+
+A field becomes a link only when the user chooses "link" for it in the intake
+form and then accepts a form-mode approval. The approval names the secret,
+the vault the link is stored in, each linked field with its exact reference,
+the fields stored as typed values, and whether it replaces an existing
+secret. It says that every command the user approves with that secret
+receives the linked item's current value.
+
+- No tool argument creates, changes or names a link target.
+- The approval comes after the submit; the token is spent by then. Before it,
+  no provider call touches the linked item.
+- The approval is asked only inside a tool call the client has in flight: on
+  the MCP App path the App's own `secret_submit` call, never a
+  `secret_request` call; on the localhost path a `secret_request` call for
+  the name (the page's submit is not a tool call).
+- Decline, cancel, `approve: false`, any other reply, a timeout, the session
+  expiring or being cancelled first, and a client without form elicitation
+  all store nothing. The form does not offer linking to a client that cannot
+  show the approval.
+
+**Proof:** e2e, with a snapshot of the fake `op`'s call log at the link
+prompt (`test/e2e/intake.test.ts`, `test/e2e/intake.browser.test.ts`); unit,
+with `TestClock` (`src/intake/IntakeSessions.test.ts`), the prompt
+(`src/approval/linkPrompt.test.ts`), and the provider contract
+(`test/support/provider-contract.ts`); integration in a real browser
+(`src/ui/mcp.browser.test.ts`, `src/ui/real-server.browser.test.ts`);
+redteam-mcp (`test/redteam/mcp/intake.redteam.test.ts`,
+`test/redteam/mcp/elicitation.redteam.test.ts`, and the independent
+reviewer's `test/redteam/mcp/links.redteam.test.ts`); redteam-core (the
+reviewer's `test/redteam/core/links.redteam.test.ts`).
+
+#### L2 — A link is never inferred
+
+Text becomes a link only when the submit marks that field as one
+(`{ "reference": ... }`). A value that parses as a reference is stored as a
+value. The form marks no field as a link without the user's choice, and
+requires a choice when a field's text starts with the provider's reference
+prefix.
+
+**Proof:** unit (`src/intake/validate.test.ts`, `src/ui/IntakeForm.test.ts`,
+`src/ui/session.test.ts`, `src/ui/page.test.ts`,
+`src/ui/browser/wire.test.ts`); integration over HTTP
+(`src/intake/localhost.blackbox.test.ts`) and in a real browser
+(`src/ui/local.browser.test.ts`, `src/ui/mcp.browser.test.ts`,
+`src/ui/real-server.browser.test.ts`); e2e
+(`test/e2e/intake.browser.test.ts`); redteam-mcp
+(`test/redteam/mcp/intake.redteam.test.ts`).
+
+#### L3 — References are parsed strictly, re-checked when read back, and shown only in prompts
+
+A 1Password reference is `op://VAULT/ITEM/FIELD` or
+`op://VAULT/ITEM/SECTION/FIELD`:
+
+- each segment is 1 to 100 characters of `[A-Za-z0-9 _.-]`, without leading
+  or trailing spaces, without two spaces in a row (a doubled space reads
+  like one in a prompt; name such an item by its ID), not starting with `-`,
+  and not made only of dots;
+- the vault segment also matches the vault-name rule;
+- surrounding ASCII whitespace is trimmed; the scheme is matched in any
+  letter case and stored as `op://`; the whole is at most 200 characters;
+- there is no query, fragment or percent-escape.
+
+Anything else is refused at intake, at the provider boundary, and when read
+back from the provider's metadata (an unreadable link is listed as invalid
+and refuses every run). The stored form carries its own length (1Password:
+`secrets/link/<field>/<N>x<hex>`, `<N>` the length of `<hex>`), so a stored
+link cut short is invalid, never a shorter valid reference. A reference is shown only in approval prompts, quoted
+with C3's escaping, and never in a tool result, an error or a log.
+
+**Proof:** unit, with a refusal table and a round-trip property
+(`src/provider/onepassword/reference.test.ts`), hostile tags
+(`src/provider/onepassword/OnePassword.test.ts`, `src/provider/InMemory.test.ts`,
+the provider contract `test/support/provider-contract.ts`), the prompt
+(`src/approval/prompt.test.ts`), the run handler (`src/mcp/run.test.ts`) and
+the listing (`src/mcp/tools.test.ts`), intake (`src/intake/validate.test.ts`)
+and the link prompt (`src/approval/linkPrompt.test.ts`); e2e
+(`test/e2e/run-prompt.test.ts`); redteam-core
+(`test/redteam/core/provider.redteam.test.ts`, whose link section is the
+feature author's, and the independent reviewer's
+`test/redteam/core/links.redteam.test.ts`); redteam-mcp
+(`test/redteam/mcp/prompt.redteam.test.ts`, and the reviewer's
+`test/redteam/mcp/links.redteam.test.ts`).
+
+#### L4 — One hop, into allowed vaults only
+
+A link points to one field of one item in a vault listed in
+`SECRETS_LINK_VAULTS` (default: none, which turns linking off), never into the
+configured vault, under any of its names.
+
+- Resolving reads that field only.
+- These fail closed with fixed text naming the secret and field: a target
+  vault that is unreachable; an item missing or ambiguous (P5); a field
+  missing or ambiguous; a field of type OTP; a target that itself carries a
+  link.
+- A link is never followed further.
+- `SECRETS_LINK_VAULTS` is server configuration. An invalid entry (one a
+  reference could not name), a repeated entry, more than 16 entries, or the
+  configured vault itself (in any letter case) refuses to start (fixed text,
+  exit 78). That start-up check compares the two settings as written: it
+  cannot tell that a vault name and a vault ID are the same vault without
+  asking the provider.
+- So every use checks again: storing or resolving a link fails
+  (`not-allowed`) when any item the link vault's listing returns belongs to
+  the configured vault, judged by that item's own vault ID and name against
+  `SECRETS_VAULT` (ignoring case) and against the configured vault's ID when
+  known. This holds even while the configured vault lists no secret.
+- Storing a link checks only that the target item exists, is unique and is
+  not itself a link; the field is checked when the link is resolved.
+- A reference that names a section matches only a field whose section the
+  provider reports in a shape it can read (1Password: a string `id` or
+  `label`); otherwise the field is not found. Section information it cannot
+  read never breaks the reading of plain (non-link) fields.
+
+**Proof:** unit (`src/provider/onepassword/reference.test.ts`,
+`src/provider/onepassword/OnePassword.test.ts`, `src/provider/InMemory.test.ts`,
+`src/guard/Exclusive.test.ts`, the provider contract
+`test/support/provider-contract.ts`, `src/provider/onepassword/linkVaults.test.ts`,
+`src/cli/config.test.ts`, `src/mcp/run.test.ts`); e2e, including the
+start-up refusal (`test/e2e/mcp.test.ts`, `test/e2e/run-approval.test.ts`,
+`test/e2e/intake.test.ts`); redteam-core
+(`test/redteam/core/provider.redteam.test.ts`, whose link section is the
+feature author's, and the independent reviewer's
+`test/redteam/core/links.redteam.test.ts`).
 
 ## How the tests enforce this
 
@@ -785,8 +1001,10 @@ echoing listener taking the freed port (`src/ui/real-server.browser.test.ts`,
   (opt-in, needs an account).
 - **Adversarial tests.** `test/redteam/` holds attacks on each area, organised
   by invariant and titled by what holds when the test passes. Each file's
-  header records that it was written by an independent reviewer attacking the
-  code, not by the code's author. They run as part of `bun run verify`, the
+  header records who wrote it: an independent reviewer attacking the code,
+  except where the header names parts the code's author wrote or changed
+  (the link section of `provider.redteam.test.ts`; two re-expressed tests in
+  the `links.redteam.test.ts` files). They run as part of `bun run verify`, the
   process and MCP suites also against the compiled binary. Repeat an
   independent review before a release.
 
@@ -821,3 +1039,17 @@ echoing listener taking the freed port (`src/ui/real-server.browser.test.ts`,
   process can hold the lock and deny service.
 - Bun runtime downloads are pinned by SHA-256 taken from Bun's release
   checksums file; its GPG signature was not checked.
+- Links have not been used against a real `op`: that a link tag of up to
+  450 characters round-trips through `--tags` and `item list` (a tag cut
+  short is refused, not misread, L3); the wording of `item list` for a vault
+  a service account cannot reach; `--fields label=X` with spaces and dots,
+  and the `section` it returns; whether `--fields label=X` returns every
+  field with that label (if only the first, two fields with one label are
+  not detected as ambiguous); `item create` with no fields; and whether `op`
+  matches vault names, item titles and field labels by letter case (we match
+  exactly; users should copy a reference with 1Password's "Copy Secret
+  Reference"). See [design.md, 7.4](design.md#74-unverified-against-a-real-op).
+- The `section` of a field in `op item get` output is read loosely: if a
+  real `op` prints it in a shape we do not expect, links that name a section
+  find no field (closed); plain reads are unaffected.
+- How real clients show the link approval is unverified.

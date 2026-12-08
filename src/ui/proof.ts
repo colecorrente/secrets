@@ -6,6 +6,10 @@
  *
  *   message = "secrets-intake/v1" LF purpose LF challenge LF result
  *   proof   = base64url(HMAC-SHA-256(pageKey, message))
+ *
+ * `confirming` (purpose `submit`, result text `confirming`) is proven like
+ * `stored`: a submit with a link was accepted and waits for the user's link
+ * approval in their MCP client (L1, I10).
  */
 import type { FieldProblems } from "./session.ts"
 
@@ -14,6 +18,7 @@ export type ProofPurpose = "hello" | "submit" | "cancel"
 export type ProofResult =
   | { readonly _tag: "ready" }
   | { readonly _tag: "stored" }
+  | { readonly _tag: "confirming" }
   | { readonly _tag: "exists" }
   | { readonly _tag: "unavailable" }
   | { readonly _tag: "cancelled" }

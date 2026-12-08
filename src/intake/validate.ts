@@ -1,34 +1,49 @@
 /**
- * Submission parsing and validation (I2, S5, S9). Pure functions, shared by
- * the localhost page and the MCP App submit tool.
+ * Submission parsing and validation (I2, S5, S9, L2, L3). Pure functions,
+ * shared by the localhost page and the MCP App submit tool.
  *
  * The agent does not decide whether a field is sensitive: a session carries
  * field names only, and each submitted field carries the user's own choice
  * (`sensitive`, ticked by default in the form). S5 is checked against that
  * choice, and the choice is what the sink stores.
  *
- * Values are wrapped in `Redacted` as soon as they are taken out of the parsed
- * body and are only unwrapped here to measure them. Nothing in a result or an
- * error derived from these functions contains a value; field keys are echoed
- * only when they are valid field names (P2).
+ * A field is either a value, exactly `{ value, sensitive }`, or a link the
+ * user chose in the form, exactly `{ reference }` (L2). Nothing else, and no
+ * mix: a link is never inferred from a value, and a value that happens to
+ * parse as a reference is stored as a value.
+ *
+ * Values and references are wrapped in `Redacted` as soon as they are taken
+ * out of the parsed body. A value is unwrapped here only to measure it, a
+ * reference only to hand it to the sink's parser (L3). Nothing in a result or
+ * an error derived from these functions contains a value or a reference;
+ * field keys are echoed only when they are valid field names (P2).
  */
-import { Redacted } from "effect"
+import { Redacted, Result } from "effect"
 import { hasExactKeys, isPlainObject } from "../domain/guards.ts"
 import { MAX_FIELDS, MAX_VALUE_LENGTH, MIN_SENSITIVE_LENGTH } from "../domain/limits.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../domain/names.ts"
+import {
+  isLinkReferenceText,
+  type LinkReference,
+  type ReferenceSyntax,
+} from "../domain/reference.ts"
 import { codePointLength, hasUnsafeText } from "../domain/unicode.ts"
-import type { SinkField } from "./ports.ts"
+import type { SinkField, SinkLink } from "./ports.ts"
 import { TOKEN_PATTERN } from "./token.ts"
 
 /**
  * Why a field was refused. Fixed codes; the localhost 400 body and the
  * `secret_submit` result carry them by field name.
  *
- * - `required`: missing, empty, or not `{ value: string, sensitive: boolean }`.
+ * - `required`: missing, empty, or neither `{ value: string, sensitive: boolean }`
+ *   nor `{ reference: string }`.
  * - `too_long`: more than `MAX_VALUE_LENGTH` UTF-16 code units.
  * - `invalid_characters` (S9): contains U+0000 or an unpaired surrogate.
  * - `too_short` (S5): marked sensitive and shorter than 8 code points.
  * - `unexpected`: a valid field name the session did not ask for.
+ * - `invalid_reference` (L3): a link whose reference the sink's syntax refuses.
+ * - `link_not_allowed` (L1, L4): a link on a session that does not offer
+ *   linking, or a reference outside the allowed vaults.
  */
 export type FieldProblem =
   | "too_short"
@@ -36,22 +51,39 @@ export type FieldProblem =
   | "too_long"
   | "invalid_characters"
   | "unexpected"
+  | "invalid_reference"
+  | "link_not_allowed"
 
-/** One submitted field: the value and the user's sensitivity choice. */
-export interface SubmittedField {
+/** A field submitted as a value, with the user's sensitivity choice. */
+export interface SubmittedValue {
   readonly value: Redacted.Redacted<string>
   /** The user's choice in the form (default: sensitive). */
   readonly sensitive: boolean
 }
 
+/** A field the user chose to link (L2): the reference as typed, untrimmed. */
+export interface SubmittedLink {
+  readonly reference: Redacted.Redacted<string>
+}
+
+/** One submitted field: a value, or a link the user chose. */
+export type SubmittedField = SubmittedValue | SubmittedLink
+
 /**
  * Submitted fields by key. `undefined` means the key was present but its
- * entry was not `{ value: string, sensitive: boolean }`.
+ * entry was neither `{ value: string, sensitive: boolean }` nor
+ * `{ reference: string }`.
  */
 export type Submitted = ReadonlyMap<string, SubmittedField | undefined>
 
 export type Validation =
-  | { readonly _tag: "valid"; readonly fields: ReadonlyArray<SinkField> }
+  | {
+      readonly _tag: "valid"
+      /** Fields stored as typed values. */
+      readonly fields: ReadonlyArray<SinkField>
+      /** Fields stored as links (L1): stored only after the link approval. */
+      readonly links: ReadonlyArray<SinkLink>
+    }
   | { readonly _tag: "invalid"; readonly fields: Readonly<Record<string, FieldProblem>> }
 
 const fatalUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false })
@@ -67,15 +99,25 @@ export const parseJsonBytes = (body: Uint8Array): unknown => {
 }
 
 const parseEntry = (entry: unknown): SubmittedField | undefined => {
-  if (!isPlainObject(entry) || !hasExactKeys(entry, ["value", "sensitive"])) return undefined
+  if (!isPlainObject(entry)) return undefined
+  if (hasExactKeys(entry, ["reference"])) {
+    const { reference } = entry
+    if (typeof reference !== "string") return undefined
+    return { reference: Redacted.make(reference, { label: "intake-reference" }) }
+  }
+  if (!hasExactKeys(entry, ["value", "sensitive"])) return undefined
   const { value, sensitive } = entry
   if (typeof value !== "string" || typeof sensitive !== "boolean") return undefined
   return { value: Redacted.make(value, { label: "intake" }), sensitive }
 }
 
+/** Whether a submitted field is a link the user chose (L2). */
+export const isSubmittedLink = (entry: SubmittedField): entry is SubmittedLink =>
+  "reference" in entry
+
 /**
  * Parses the `fields` object of a submission:
- * `{ "<field>": { "value": "<text>", "sensitive": <boolean> }, ... }`.
+ * `{ "<field>": { "value": "<text>", "sensitive": <boolean> } | { "reference": "<text>" }, ... }`.
  * Used for the localhost body and for `secret_submit`'s `fields` argument.
  * Returns `undefined` when `fields` is not an object or has more than twice
  * the field limit of keys; a malformed entry becomes `undefined` in the map
@@ -126,8 +168,7 @@ export const parseChallengeBody = (body: Uint8Array): string | undefined => {
   return typeof challenge === "string" && CHALLENGE_PATTERN.test(challenge) ? challenge : undefined
 }
 
-const problemFor = (entry: SubmittedField | undefined): FieldProblem | undefined => {
-  if (entry === undefined) return "required"
+const valueProblem = (entry: SubmittedValue): FieldProblem | undefined => {
   const value = Redacted.value(entry.value)
   if (value.length === 0) return "required"
   if (value.length > MAX_VALUE_LENGTH) return "too_long"
@@ -137,15 +178,48 @@ const problemFor = (entry: SubmittedField | undefined): FieldProblem | undefined
 }
 
 /**
+ * L3: the reference as the sink's syntax parses it (trimmed, grammar and
+ * allowlist), or why not. A session that does not offer linking refuses
+ * every link (L1). The parser is the provider's; a defect in it refuses too.
+ */
+const parseLink = (
+  entry: SubmittedLink,
+  syntax: ReferenceSyntax | undefined,
+): Result.Result<LinkReference, FieldProblem> => {
+  if (syntax === undefined) return Result.fail("link_not_allowed")
+  const text = Redacted.value(entry.reference)
+  if (text.length > MAX_VALUE_LENGTH) return Result.fail("invalid_reference")
+  try {
+    const parsed = syntax.parse(text)
+    if (Result.isFailure(parsed)) {
+      return Result.fail(
+        parsed.failure === "link_not_allowed" ? "link_not_allowed" : "invalid_reference",
+      )
+    }
+    // The brand's outline once more: the parser is the provider's code.
+    return isLinkReferenceText(parsed.success)
+      ? Result.succeed(parsed.success)
+      : Result.fail("invalid_reference")
+  } catch {
+    return Result.fail("invalid_reference")
+  }
+}
+
+/**
  * The submitted key set must equal the session's field set. A field the
  * user marked sensitive needs at least 8 code points (S5); a non-sensitive
  * one may be short but not empty. No value may contain NUL or an unpaired
  * surrogate (S9). Unknown keys are `unexpected`; an unknown key that is not
  * even a valid field name makes the submission invalid without being echoed.
+ *
+ * A link (`{ reference }`) is checked with `links`, the session's syntax
+ * (`undefined` when the session does not offer linking: every link is then
+ * `link_not_allowed`).
  */
 export const validateSubmission = (
   expected: ReadonlyArray<FieldName>,
   submitted: Submitted,
+  links?: ReferenceSyntax | undefined,
 ): Validation => {
   const problems: Record<string, FieldProblem> = Object.create(null)
   let invalid = false
@@ -156,15 +230,26 @@ export const validateSubmission = (
     if (FIELD_NAME_PATTERN.test(key)) problems[key] = "unexpected"
   }
   const fields: Array<SinkField> = []
+  const linked: Array<SinkLink> = []
+  const refuse = (name: FieldName, problem: FieldProblem) => {
+    invalid = true
+    problems[name] = problem
+  }
   for (const name of expected) {
     const entry = submitted.get(name)
-    const problem = problemFor(entry)
-    if (problem !== undefined || entry === undefined) {
-      invalid = true
-      problems[name] = problem ?? "required"
+    if (entry === undefined) {
+      refuse(name, "required")
       continue
     }
-    fields.push({ name, sensitive: entry.sensitive, value: entry.value })
+    if (isSubmittedLink(entry)) {
+      const parsed = parseLink(entry, links)
+      if (Result.isFailure(parsed)) refuse(name, parsed.failure)
+      else linked.push({ name, reference: parsed.success })
+      continue
+    }
+    const problem = valueProblem(entry)
+    if (problem !== undefined) refuse(name, problem)
+    else fields.push({ name, sensitive: entry.sensitive, value: entry.value })
   }
-  return invalid ? { _tag: "invalid", fields: problems } : { _tag: "valid", fields }
+  return invalid ? { _tag: "invalid", fields: problems } : { _tag: "valid", fields, links: linked }
 }

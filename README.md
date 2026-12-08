@@ -92,7 +92,8 @@ What to know:
 **It protects against:** secret values reaching the model, the chat
 transcript or logs (there is no way to ask for one); a command running, or a
 secret being read, without you approving that exact command; the agent
-reaching, through this tool, another vault or 1Password's own credentials;
+reaching, through this tool, 1Password's own credentials or any vault other
+than the configured one and the items you linked from vaults you allowed;
 values on disk, in process arguments or in error messages; and a web page in
 your browser submitting, replaying or reading a secret through the local
 intake page.
@@ -265,6 +266,36 @@ form asked for. The prompt lists the fields that will be removed, but for an
 item you made by hand the list can miss some. 1Password keeps the previous
 version in the item's history.
 
+### Linking to an existing item
+
+If the credential is already in 1Password, in another vault, the secret can
+link to it instead of holding a copy. This needs that vault in
+`SECRETS_LINK_VAULTS` (see [Configuration](#configuration)); without the
+setting the form does not offer linking. In the form, paste the field's
+secret reference (in 1Password, **Copy Secret Reference** on the field, e.g.
+`op://Personal/npm/token`) and choose **Link to the existing item**. Your
+client then asks you to approve the link, showing the exact reference;
+nothing is stored unless you approve. From then on, every command you approve
+with that secret gets the field's current value, and every run prompt shows
+the reference next to the secret:
+`NPM_TOKEN <- NPM linked to "op://Personal/npm/token"`. The agent never sees
+the reference; `secrets_list` only says that a field is `linked`.
+
+A reference may hold letters, digits, spaces, `_`, `.` and `-`, but no two
+spaces in a row (they would read as one in the prompt). If an item's title
+or field label has them, name the item by its ID instead
+(`op://Personal/<item ID>/token`). Check the reference in the prompt
+character by character: look-alikes such as `l` and `1` are not flagged.
+
+A link reads whatever the item holds when the command runs: whoever can edit
+that vault, or rename another item into its place, decides what your approved
+commands get, and whoever can write your `SECRETS_VAULT` vault can create
+links, which is why every run prompt shows them. Links go one step only
+(never into `SECRETS_VAULT` under any of its names, never to an item that
+is itself a link) and
+cannot read one-time passwords. More in
+[docs/security.md](docs/security.md#links).
+
 ### Adding a secret by hand
 
 One item in the vault is one secret:
@@ -297,6 +328,7 @@ configuration for the server (`-e NAME=value` with `claude mcp add`, or the
 | `SECRETS_APPROVAL_TIMEOUT_SECONDS` | `600` | How long an approval prompt waits before the command is refused (clamped to 1 to 3600). |
 | `SECRETS_INTAKE_TTL_SECONDS` | `600` | How long a `secret_request` form stays valid (clamped to 1 to 1800). |
 | `SECRETS_INTAKE_WAIT_SECONDS` | `45` | With the local-page form: how long `secret_request` waits before telling the agent the form is still open (clamped to 0 to 50). |
+| `SECRETS_LINK_VAULTS` | (none) | Vaults a secret may link into, as comma-separated vault names exactly as 1Password shows them, e.g. `Personal,Shared Team`. Empty turns linking off. At most 16; an invalid or repeated name, or the `SECRETS_VAULT` vault itself, stops the server from starting (compared as written: if `SECRETS_VAULT` is a vault ID, a link into that vault by its name is refused when used instead). |
 | `SECRETS_PASS_ENV` | (none) | Extra variables an approved command gets, as comma-separated names, e.g. `AWS_PROFILE,SSH_AUTH_SOCK`. Every prompt names the ones that are set. Their values are **not masked** in output. At most 32; an invalid name or any `OP_*` name stops the server from starting. |
 
 `op` reads its own variables (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_ACCOUNT`, ...).
@@ -346,6 +378,19 @@ credential, store it in the vault instead, so it is masked. With
 **`SECRETS_PASS_ENV: ...` or `SECRETS_PASS_ENV may list at most 32 names`
 (exit code 78).** List at most 32 variable names (letters, digits, `_`, not
 starting with a digit), comma-separated, without values or `OP_*` names.
+
+**`SECRETS_LINK_VAULTS: entry N ...` or `SECRETS_LINK_VAULTS may list at
+most 16 vaults` (exit code 78).** List at most 16 vault names, comma-separated
+and each once. A name may hold letters, digits, spaces, `_`, `.` and `-`, and
+may not start with `-` or a space or hold two spaces in a row (a vault named
+otherwise cannot be linked to). Leave out the vault in `SECRETS_VAULT`: entry N `is the configured vault
+(SECRETS_VAULT), which links may never point into`.
+
+**`Secret NAME field FIELD is a link that cannot be used: its stored
+reference is not valid or its vault is not allowed`.** The link points into
+a vault `SECRETS_LINK_VAULTS` does not list, or its stored reference is
+damaged (for example cut short, or written by an older version of
+`secrets`). Add the vault to the setting, or store the secret again.
 
 **A secret is missing from `secrets_list`.** Check that it is in the
 configured vault and that its title is a valid name.

@@ -13,7 +13,9 @@
  *    `{error:"gone"}` is `Gone` (the session ended before the store; the
  *    server cannot authenticate it without telling unknown tokens apart,
  *    I5). Any other reply counts only if its status matches its body and its
- *    proof verifies; otherwise it is `Unconfirmed`.
+ *    proof verifies; otherwise it is `Unconfirmed`. A 202
+ *    `{status:"confirming",proof}` (a submit with a link, waiting for the
+ *    user's approval in their MCP client) is proven like a 200 `stored`.
  *
  * Cancel: `POST <page>/cancel {challenge}`. The form treats every result the
  * same (nothing is sent, so nothing can be lost); it waits only so the
@@ -67,6 +69,13 @@ export const claimed = (
   }
   if (reply.status === 200 && hasExactKeys(body, ["status", "proof"]) && body.status === "stored") {
     return { result: { _tag: "stored" }, proof }
+  }
+  if (
+    reply.status === 202 &&
+    hasExactKeys(body, ["status", "proof"]) &&
+    body.status === "confirming"
+  ) {
+    return { result: { _tag: "confirming" }, proof }
   }
   if (
     reply.status === 400 &&
@@ -139,6 +148,8 @@ export const submitWithProof = async (
   switch (result?._tag) {
     case "stored":
       return cases.Stored.make({})
+    case "confirming":
+      return cases.Confirming.make({})
     case "invalid":
       return cases.Rejected.make({ fields: result.fields })
     case "exists":

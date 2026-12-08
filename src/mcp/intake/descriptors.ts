@@ -34,8 +34,13 @@ export const requestTool = new McpSchema.Tool({
     "asking for a secret in chat. Give the secret's name, the field names (default a single " +
     '"value"; a login is ["username", "password"]) and a one-sentence reason shown to the ' +
     "user. The user decides in the form which fields are secret. If the secret already exists, " +
-    "the user is asked whether to replace it. Result status: stored, pending (the form is open; " +
-    "wait for the user), declined, cancelled, expired or exists. Then use it with run.",
+    "the user is asked whether to replace it. The user may also link a field to an item that " +
+    "already exists in their password manager; nothing is stored until they approve that link " +
+    "in a separate prompt. With the local form, that prompt is shown inside a secret_request " +
+    "call: if a call returned pending and the user says they linked a field, call " +
+    "secret_request again with the same name and fields. Result status: stored, pending (the " +
+    "form is open; wait for the user), declined, cancelled, expired, exists or failed. Then use " +
+    "it with run.",
   inputSchema: {
     type: "object",
     properties: {
@@ -70,7 +75,8 @@ export const submitTool = new McpSchema.Tool({
   title: "Submit the secret form",
   description:
     "Used only by the secret form shown in the chat (MCP App). Models cannot use it: it needs " +
-    "the form's one-time token.",
+    "the form's one-time token. A submit with a linked field waits for the user's approval of " +
+    "the link.",
   inputSchema: {
     type: "object",
     properties: {
@@ -78,9 +84,20 @@ export const submitTool = new McpSchema.Tool({
       fields: {
         type: "object",
         additionalProperties: {
-          type: "object",
-          properties: { value: { type: "string" }, sensitive: { type: "boolean" } },
-          required: ["value", "sensitive"],
+          anyOf: [
+            {
+              type: "object",
+              properties: { value: { type: "string" }, sensitive: { type: "boolean" } },
+              required: ["value", "sensitive"],
+              additionalProperties: false,
+            },
+            {
+              type: "object",
+              properties: { reference: { type: "string" } },
+              required: ["reference"],
+              additionalProperties: false,
+            },
+          ],
         },
       },
       cancel: { type: "boolean" },

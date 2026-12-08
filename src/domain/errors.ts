@@ -11,7 +11,14 @@ import { Schema } from "effect"
 
 /** Agent input failed validation (P2, X4). Never includes the input. */
 export class InvalidInput extends Schema.TaggedError<InvalidInput>()("InvalidInput", {
-  kind: Schema.Literals(["secretName", "fieldName", "secretRef", "envVarName", "fields"]),
+  kind: Schema.Literals([
+    "secretName",
+    "fieldName",
+    "secretRef",
+    "envVarName",
+    "fields",
+    "reference",
+  ]),
   reason: Schema.String,
 }) {
   override get message(): string {
@@ -73,6 +80,60 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
   }
 }
 
+/** Why a link could not be followed (L4). Each has its own fixed text. */
+export const LinkFailureReason = Schema.Literals([
+  "invalid",
+  "not-allowed",
+  "unreachable",
+  "item-not-found",
+  "item-ambiguous",
+  "field-not-found",
+  "field-ambiguous",
+  "chain",
+  "unsupported-field",
+])
+export type LinkFailureReason = typeof LinkFailureReason.Type
+
+const LINK_FAILURE_TEXT: Readonly<Record<LinkFailureReason, string>> = {
+  invalid:
+    "is a link that cannot be used: its stored reference is not valid or its vault is not allowed",
+  "not-allowed": "is a link into a vault that SECRETS_LINK_VAULTS does not allow",
+  unreachable: "is a link into a vault that cannot be reached",
+  "item-not-found": "is a link to an item that was not found",
+  "item-ambiguous": "is a link that matches more than one item",
+  "field-not-found": "is a link to a field that was not found or is empty",
+  "field-ambiguous": "is a link that matches more than one field",
+  chain: "is a link to an item that is itself a link (links are followed one step only)",
+  "unsupported-field": "is a link to a one-time password field, which cannot be used",
+}
+
+/**
+ * A link (L4) could not be followed or stored. The text names the secret and
+ * field only: never the reference, which may name items in other vaults and
+ * may have been written by anyone who can write the vault (L3).
+ */
+export class LinkFailed extends Schema.TaggedError<LinkFailed>()("LinkFailed", {
+  secret: Schema.String,
+  field: Schema.String,
+  reason: LinkFailureReason,
+}) {
+  override get message(): string {
+    return `Secret ${this.secret} field ${this.field} ${LINK_FAILURE_TEXT[this.reason]}`
+  }
+}
+
+/**
+ * C4: whether a field is a link, or what it links to, differs from what the
+ * approval prompt showed. Nothing was read.
+ */
+export class SecretChanged extends Schema.TaggedError<SecretChanged>()("SecretChanged", {
+  secret: Schema.String,
+}) {
+  override get message(): string {
+    return `Secret ${this.secret} changed after you approved`
+  }
+}
+
 export type ProviderError =
   | InvalidInput
   | SecretNotFound
@@ -80,3 +141,5 @@ export type ProviderError =
   | SecretAlreadyExists
   | SecretAmbiguous
   | ProviderUnavailable
+  | LinkFailed
+  | SecretChanged

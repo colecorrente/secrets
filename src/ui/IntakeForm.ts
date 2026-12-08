@@ -15,8 +15,8 @@
  *   args. A value is unwrapped in exactly two places: to fill its own
  *   `<input>` (`form/view.ts`) and in the host's submit implementation
  *   (`browser/wire.ts`).
- * - After a final outcome (stored, gone, exists, expired, cancelled, not
- *   running) and on `HidPage` (hosts send it on `pagehide`: the page is
+ * - After a final outcome (stored, confirming, declined, failed, gone,
+ *   exists, expired, cancelled, not running) and on `HidPage` (hosts send it on `pagehide`: the page is
  *   being unloaded or put in the back/forward cache), the values are dropped
  *   from the Model, which empties the inputs (they are controlled). Switching
  *   to another tab or app (`visibilitychange`) keeps them: the user may be
@@ -26,11 +26,18 @@
  * secret. Every field starts secret (masked, at least 8 characters); the
  * user can untick "Secret" for a value such as a username, which makes it a
  * plain text field that may be short. The choice is submitted with the value.
+ *
+ * Links (L2), only when the props carry a link offer: when a field's text
+ * starts with the offer's prefix, the user must choose "link" or "value";
+ * nothing is preselected and submit is blocked until they do. Editing the
+ * text so it no longer starts with the prefix drops the choice. A field is
+ * sent as `{ reference }` only in link mode, never inferred from the text.
+ * A reference is a typed value for I9: `Redacted`, cleared like the others.
  */
 import { Effect, Layer, Schema, Stream } from "effect"
 import { Command, Component, Subscription } from "effect/ui"
 import { HtmlCommand } from "effect/ui/html"
-import { checkField } from "./form/checks.ts"
+import { checkEntry, fieldMode, matchesLinkPrefix } from "./form/checks.ts"
 import {
   EMPTY_VALUE,
   type FinalPhase,
@@ -42,6 +49,7 @@ import {
   NoticeText,
   OutcomeHeading,
   type Secret,
+  type SubmitEntry,
   SubmitField,
   type SubmitFields,
 } from "./form/model.ts"
@@ -117,6 +125,9 @@ const final = (model: IntakeFormModel, phase: FinalPhase): IntakeFormModel => ({
 const withoutRejection = (rejected: FieldProblems, field: string): FieldProblems =>
   Object.fromEntries(Object.entries(rejected).filter(([name]) => name !== field))
 
+const without = <A>(record: Readonly<Record<string, A>>, field: string): Record<string, A> =>
+  Object.fromEntries(Object.entries(record).filter(([name]) => name !== field))
+
 const focusOutcome = HtmlCommand.focus(OutcomeHeading, () => Component.noop)
 const focusNotice = HtmlCommand.focus(NoticeText, () => Component.noop)
 
@@ -127,6 +138,7 @@ export const IntakeForm = IntakeFormDef.make({
   init: ($) => ({
     values: blankValues($.props),
     secret: Object.fromEntries($.props.fields.map((field) => [field, true])),
+    mode: {},
     revealed: [],
     touched: [],
     attempted: false,
@@ -142,6 +154,10 @@ export const IntakeForm = IntakeFormDef.make({
         : {
             ...$.model,
             values: { ...$.model.values, [field]: value },
+            // L2: text that no longer starts with the prefix drops the choice.
+            mode: matchesLinkPrefix($.props.link, value)
+              ? $.model.mode
+              : without($.model.mode, field),
             rejected: withoutRejection($.model.rejected, field),
           },
     LeftField: ($, { field }) =>
@@ -166,22 +182,35 @@ export const IntakeForm = IntakeFormDef.make({
             revealed: $.model.revealed.filter((name) => name !== field),
             rejected: withoutRejection($.model.rejected, field),
           },
+    ChoseMode: ($, { field, mode }) =>
+      $.model.phase !== "editing" ||
+      !Object.hasOwn($.model.values, field) ||
+      !matchesLinkPrefix($.props.link, $.model.values[field] ?? EMPTY_VALUE)
+        ? $.model
+        : {
+            ...$.model,
+            mode: { ...$.model.mode, [field]: mode },
+            revealed: $.model.revealed.filter((name) => name !== field),
+            rejected: withoutRejection($.model.rejected, field),
+          },
     SubmittedForm: ($) => {
       if ($.model.phase !== "editing") return $.model
       const attempted = { ...$.model, attempted: true, notice: null }
+      const link = $.props.link
       const invalid = $.props.fields.some(
         (field) =>
           attempted.rejected[field] !== undefined ||
-          checkField(isSecret(attempted, field), attempted.values[field] ?? EMPTY_VALUE) !==
-            undefined,
+          checkEntry(link, attempted, field) !== undefined,
       )
       if (invalid) return attempted
-      const fields = Object.fromEntries(
-        $.props.fields.map((field) => [
-          field,
-          { value: attempted.values[field] ?? EMPTY_VALUE, sensitive: isSecret(attempted, field) },
-        ]),
-      )
+      // L2: `{ reference }` only for a field the user put in link mode.
+      const entry = (field: string): SubmitEntry => {
+        const value = attempted.values[field] ?? EMPTY_VALUE
+        return fieldMode(link, attempted, field) === "link"
+          ? { reference: value }
+          : { value, sensitive: isSecret(attempted, field) }
+      }
+      const fields = Object.fromEntries($.props.fields.map((field) => [field, entry(field)]))
       return $.set({ ...attempted, phase: "submitting", revealed: [] }).run(
         SubmitSecret.make({ fields }),
       )
@@ -197,6 +226,14 @@ export const IntakeForm = IntakeFormDef.make({
           return $.set(final($.model, "exists")).run(focusOutcome)
         case "NotRunning":
           return $.set(final($.model, "notRunning")).run(focusOutcome)
+        case "Confirming":
+          return $.set(final($.model, "confirming"))
+            .emit(IntakeFormEvents.Confirming())
+            .run(focusOutcome)
+        case "Declined":
+          return $.set(final($.model, "declined")).run(focusOutcome)
+        case "Failed":
+          return $.set(final($.model, "failed")).run(focusOutcome)
         case "Rejected": {
           const known = Object.fromEntries(
             Object.entries(outcome.fields).filter(([name]) => Object.hasOwn($.model.values, name)),
@@ -233,7 +270,8 @@ export const IntakeForm = IntakeFormDef.make({
       $.model.phase !== "editing" ? $.model : $.set(final($.model, "expired")).run(focusOutcome),
     HidPage: ($) =>
       $.model.phase === "editing" || $.model.phase === "submitting"
-        ? { ...$.model, values: blankValues($.props), revealed: [] }
+        ? // L2: the choices go with the text they were made for.
+          { ...$.model, values: blankValues($.props), mode: {}, revealed: [] }
         : $.model,
   },
   subscriptions: ($) => [

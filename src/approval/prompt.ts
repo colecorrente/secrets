@@ -18,6 +18,12 @@
  *   its end.
  * - Secret references and env var names are shown as they are: they are
  *   validated (`[A-Za-z0-9_.-]`) before rendering.
+ * - A bound secret that is a link (L3) also shows the reference it reads,
+ *   quoted like an argument (` linked to "op://..."`). The reference is
+ *   hostile display input (anyone who can write the vault can write one), so
+ *   it goes through `quoteForPrompt` although the grammar already keeps it to
+ *   printable ASCII without a backtick. Fixed text before the fence says
+ *   that linked secrets are read from other items.
  * - All agent-influenced lines sit inside a fenced code block, and every one
  *   of them starts with fixed text (` U+25B8 [i] "`), so a client that renders
  *   Markdown shows them literally (no links, emphasis, headings or HTML), and
@@ -35,6 +41,7 @@
  */
 import { MINIMAL_ENV_TEXT } from "../domain/env.ts"
 import { type EnvVarName, refLabel, type SecretRef } from "../domain/names.ts"
+import type { LinkReference } from "../domain/reference.ts"
 
 /** The longest prompt we show. Longer requests are refused, never cut. */
 export const MAX_PROMPT_CHARS = 8000
@@ -116,21 +123,37 @@ export const quoteForPrompt = (s: string): string => {
  * glyph escaped agent text can never contain, so no line can pose as another
  * item, start a fence or a heading.
  */
-const MARK = " \u25B8 "
+export const MARK = " \u25B8 "
 
-const item = (text: string): string => `${MARK}${text}`
+/** One agent- or vault-influenced line inside the fence, behind `MARK`. */
+export const item = (text: string): string => `${MARK}${text}`
 
 /** A fenced code block: a Markdown client shows the lines literally. */
-const fenced = (lines: ReadonlyArray<string>): ReadonlyArray<string> => ["```", ...lines, "```"]
+export const fenced = (lines: ReadonlyArray<string>): ReadonlyArray<string> => [
+  "```",
+  ...lines,
+  "```",
+]
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 // --- The run prompt -------------------------------------------------------------
+
+/** One bound secret as the prompt shows it. */
+export interface PromptBinding {
+  readonly env: EnvVarName
+  readonly ref: SecretRef
+  /**
+   * C3, L3: the reference the bound field links to, as listing found it;
+   * `null` or absent for a field that is not a link.
+   */
+  readonly link?: LinkReference | null | undefined
+}
 
 export interface PromptInput {
   readonly command: ReadonlyArray<string>
   readonly cwd: string
-  readonly env: ReadonlyArray<{ readonly env: EnvVarName; readonly ref: SecretRef }>
+  readonly env: ReadonlyArray<PromptBinding>
   readonly timeoutSeconds: number
   /**
    * X7: the extra variables (the user's `SECRETS_PASS_ENV`) that are set and
@@ -156,6 +179,21 @@ const environmentSentence = (secretCount: number, passEnv: ReadonlyArray<string>
         "not masked in the output the agent sees.")
   )
 }
+
+/**
+ * C3: said before the fence whenever a bound secret is a link (L3), so the
+ * user knows what the quoted reference on its line means.
+ */
+export const LINKED_SECRETS_TEXT =
+  'Secrets shown as "linked to" a reference are read from other items in your password ' +
+  "manager: the command gets the current value of the field each quoted reference names."
+
+/** `ENV <- SECRET`, plus ` linked to "REFERENCE"` for a link (C3). */
+const bindingLine = (b: PromptBinding): string =>
+  item(
+    `${b.env} <- ${refLabel(b.ref)}` +
+      (b.link === null || b.link === undefined ? "" : ` linked to ${quoteForPrompt(b.link)}`),
+  )
 
 /** How to read the quoting (`quoteForPrompt`). */
 const QUOTING_LEGEND =
@@ -198,10 +236,12 @@ const warning = (secretCount: number, passEnv: ReadonlyArray<string>): string =>
 export const renderPrompt = (input: PromptInput): string => {
   const passEnv = input.passEnv ?? []
   const shown = input.command.map((arg) => quoteForPrompt(arg))
+  const linked = input.env.some((b) => b.link !== null && b.link !== undefined)
   return [
     "Run this command with your secrets?",
     "",
     environmentSentence(input.env.length, passEnv),
+    ...(linked ? ["", LINKED_SECRETS_TEXT] : []),
     "",
     QUOTING_LEGEND,
     ...longArgumentNotice(shown),
@@ -212,9 +252,7 @@ export const renderPrompt = (input: PromptInput): string => {
       "WORKING DIRECTORY",
       item(quoteForPrompt(input.cwd)),
       "SECRETS (environment variable <- secret)",
-      ...(input.env.length === 0
-        ? [item("none")]
-        : input.env.map((b) => item(`${b.env} <- ${refLabel(b.ref)}`))),
+      ...(input.env.length === 0 ? [item("none")] : input.env.map(bindingLine)),
       "TIMEOUT",
       item(plural(input.timeoutSeconds, "second", "seconds")),
     ]),

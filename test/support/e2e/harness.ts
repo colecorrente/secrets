@@ -134,6 +134,8 @@ export interface StartOptions {
   readonly seed?: SeedState
   /** SECRETS_VAULT. Default `Agents`. */
   readonly vault?: string
+  /** SECRETS_LINK_VAULTS, joined with commas (L4). Default unset: linking off. */
+  readonly linkVaults?: ReadonlyArray<string>
   /** Extra environment for the server process. */
   readonly env?: Readonly<Record<string, string>>
   readonly failMode?: FailMode
@@ -235,6 +237,9 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
       TMPDIR: dir,
       LANG: "C.UTF-8",
       SECRETS_VAULT: options.vault ?? "Agents",
+      ...(options.linkVaults === undefined
+        ? {}
+        : { SECRETS_LINK_VAULTS: options.linkVaults.join(",") }),
       // Overridden by `options.env` (tests of the lock itself pass their own).
       XDG_RUNTIME_DIR: runtimeDirFor(dir),
       ...fakeOp.env,

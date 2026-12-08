@@ -22,8 +22,22 @@ import {
   startServer,
   waitFor,
 } from "../support/e2e/harness.ts"
-import { APPROVE, js, output, seedOf, settle, touch } from "../support/e2e/run-helpers.ts"
-import { type FailMode, isMetadataOnlyOpCall } from "../support/fake-op/index.ts"
+import {
+  APPROVE,
+  js,
+  linkedItem,
+  output,
+  seedOf,
+  settle,
+  touch,
+} from "../support/e2e/run-helpers.ts"
+import {
+  type FailMode,
+  isMetadataOnlyOpCall,
+  type SeedItem,
+  type SeedState,
+  vaultOf,
+} from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
 
 const isError = (r: CallToolResult) => r.isError === true
@@ -442,5 +456,119 @@ describe(`run approval (${serverMode()})`, () => {
     expect(resultText(r2 as CallToolResult)).toMatch(/did not confirm/)
     expect(existsSync(first)).toBe(true)
     expect(existsSync(second)).toBe(false)
+  })
+
+  // -------------------------------------------------------------------------
+  // Links (C2, C4, P1)
+  // -------------------------------------------------------------------------
+
+  /** Agents holds NPM (as `npm`), Personal holds the link targets. */
+  const linkState = (npm: SeedItem, targets: ReadonlyArray<SeedItem>): SeedState => ({
+    vaults: { Agents: [npm], Personal: targets, Private: [canaryItem("bank", ["password"]).item] },
+  })
+
+  it("C2 P1 S8: at the prompt no link vault was touched; after approval only the configured vault and the link's vault are, and one field is read", async () => {
+    const target = makeCanary("npm")
+    let atPrompt: ReadonlyArray<ReadonlyArray<string>> | undefined
+    const server = await startServer({
+      linkVaults: ["Personal", "Work"],
+      seed: linkState(linkedItem("NPM", { value: "op://Personal/npm/token" }), [
+        { title: "npm", fields: { token: target, other: makeCanary("other") } },
+      ]),
+      elicitation: {
+        answers: [
+          (_params, ctx) => {
+            atPrompt = ctx.opLog().map((r) => r.argv)
+            return { action: "accept", content: { approve: true } }
+          },
+        ],
+      },
+    })
+    const out = output(
+      await server.callTool("run", {
+        command: js("process.stdout.write(process.env.T ?? '')"),
+        env: { T: "NPM" },
+      }),
+    )
+    expect(out.stdout).toBe("[secret:NPM]")
+    expect((atPrompt ?? []).length).toBeGreaterThan(0)
+    for (const argv of atPrompt ?? []) {
+      expect(isMetadataOnlyOpCall(argv), argv.join(" ")).toBe(true)
+      if (argv[0] === "item") expect(vaultOf(argv), argv.join(" ")).toBe("Agents")
+    }
+    const itemCalls = server.opLog().filter((r) => r.argv[0] === "item")
+    for (const rec of itemCalls) {
+      expect(["Agents", "Personal"], rec.argv.join(" ")).toContain(vaultOf(rec.argv))
+    }
+    const gets = itemCalls.filter((r) => r.argv[1] === "get")
+    expect(gets).toHaveLength(1)
+    expect(vaultOf(gets[0]?.argv ?? [])).toBe("Personal")
+    expect(gets[0]?.argv).toContain("label=token")
+    expect(itemCalls.some((r) => vaultOf(r.argv) === "Personal" && r.argv[1] === "list")).toBe(true)
+  })
+
+  const changes: ReadonlyArray<{
+    readonly title: string
+    readonly before: SeedItem
+    readonly after: SeedItem
+  }> = [
+    {
+      title: "a link added",
+      before: { title: "NPM", fields: { value: makeCanary("plain") } },
+      after: linkedItem("NPM", { value: "op://Personal/npm/token" }),
+    },
+    {
+      title: "a link removed",
+      before: linkedItem("NPM", { value: "op://Personal/npm/token" }),
+      after: { title: "NPM", fields: { value: makeCanary("plain") } },
+    },
+    {
+      title: "a link retargeted",
+      before: linkedItem("NPM", { value: "op://Personal/npm/token" }),
+      after: linkedItem("NPM", { value: "op://Personal/npm2/token" }),
+    },
+  ]
+
+  for (const { title, before, after } of changes) {
+    it(`C4: ${title} while the prompt is open runs nothing and reads no value`, async () => {
+      const targets: ReadonlyArray<SeedItem> = [
+        { title: "npm", fields: { token: makeCanary("t1") } },
+        { title: "npm2", fields: { token: makeCanary("t2") } },
+      ]
+      let server: E2EServer | undefined
+      server = await startServer({
+        linkVaults: ["Personal"],
+        seed: linkState(before, targets),
+        elicitation: {
+          answers: [
+            () => {
+              server?.fakeOp.seed(linkState(after, targets))
+              return { action: "accept", content: { approve: true } }
+            },
+          ],
+        },
+      })
+      const sentinel = join(server.dir, "sentinel")
+      const result = await server.callTool("run", { command: touch(sentinel), env: { T: "NPM" } })
+      expect(resultText(result)).toBe("Secret NPM changed after you approved. Nothing was run.")
+      expect(existsSync(sentinel)).toBe(false)
+      expectNoValueRead(server)
+      expect(server.transcript.stderr()).not.toContain("op://")
+    })
+  }
+
+  it("L4 C2: a link whose target item is gone fails after approval with fixed text; nothing runs", async () => {
+    const server = await startServer({
+      linkVaults: ["Personal"],
+      seed: linkState(linkedItem("NPM", { value: "op://Personal/gone/token" }), []),
+      elicitation: { answers: [APPROVE] },
+    })
+    const sentinel = join(server.dir, "sentinel")
+    const result = await server.callTool("run", { command: touch(sentinel), env: { T: "NPM" } })
+    expect(resultText(result)).toBe(
+      "Secret NPM field value is a link to an item that was not found. Nothing was run.",
+    )
+    expect(existsSync(sentinel)).toBe(false)
+    expectNoValueRead(server)
   })
 })

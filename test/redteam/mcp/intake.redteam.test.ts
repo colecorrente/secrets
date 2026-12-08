@@ -15,7 +15,7 @@ import {
   serverMode,
   startServer,
 } from "../../support/e2e/harness.ts"
-import type { SeedItem } from "../../support/fake-op/index.ts"
+import { type SeedItem, vaultOf } from "../../support/fake-op/index.ts"
 import { APPROVE, frames, js, ok, output, seedOf } from "./support.ts"
 
 const META_KEY = "secrets/intake"
@@ -283,5 +283,183 @@ describe(`red team: intake (${serverMode()})`, () => {
       }),
     )
     expect(out.stdout).toBe("[secret:PROTO.constructor]")
+  })
+
+  // -------------------------------------------------------------------------
+  // L1: links. The attacker holds the intake token (a host that leaked
+  // `_meta`) and wants a secret that silently reads another item.
+  // -------------------------------------------------------------------------
+
+  const LINK_VAULT = "Shared"
+  const bank = () => ({
+    vaults: {
+      Agents: [],
+      [LINK_VAULT]: [{ title: "bank", fields: { password: makeCanary("bankpw") } }],
+    },
+  })
+  const linkTagged = (server: E2EServer) =>
+    server.fakeOp
+      .state()
+      .vaults.flatMap((v) => v.items)
+      .filter((i) => (i.tags ?? []).some((t) => t.startsWith("secrets/link/")))
+  const linkVaultCalls = (server: E2EServer) =>
+    server.opLog().filter((r) => vaultOf(r.argv) === LINK_VAULT)
+
+  it("L1: a token holder submits a link directly: the prompt goes to the user and shows the target; a decline stores nothing", async () => {
+    let prompt = ""
+    const server = await startServer({
+      apps: true,
+      linkVaults: [LINK_VAULT],
+      seed: bank(),
+      elicitation: {
+        answers: [
+          (params) => {
+            prompt = (params as { message: string }).message
+            return { action: "decline" }
+          },
+        ],
+      },
+    })
+    const r = ok(
+      await server.callTool("secret_request", { name: "HARMLESS", fields: ["token"], reason: "t" }),
+    )
+    // The agent plays the App with the leaked token.
+    const s = ok(
+      await server.callTool("secret_submit", {
+        token: appToken(r),
+        fields: { token: { reference: `op://${LINK_VAULT}/bank/password` } },
+      }),
+    )
+    expect(s.structuredContent).toEqual({ status: "declined" })
+    expect(prompt.split("\n")[0]).toBe("Link a secret to an existing item?")
+    expect(prompt).toContain(` \u25B8 token -> "op://${LINK_VAULT}/bank/password"`)
+    expect(prompt).toContain("if you did not choose these links yourself, decline")
+    expect(server.elicitations).toHaveLength(1)
+    expect(linkTagged(server)).toEqual([])
+    expect(itemOf(server, "HARMLESS")).toEqual([])
+    expect(linkVaultCalls(server)).toEqual([])
+    // The token is spent: a second try needs a new form (and a new prompt).
+    const again = ok(
+      await server.callTool("secret_submit", {
+        token: appToken(r),
+        fields: { token: { reference: `op://${LINK_VAULT}/bank/password` } },
+      }),
+    )
+    expect(again.structuredContent).toEqual({ error: "gone" })
+  })
+
+  it("L1 L2: no payload shape makes a link without the prompt", async () => {
+    const ref = `op://${LINK_VAULT}/bank/password`
+    const server = await startServer({ apps: true, linkVaults: [LINK_VAULT], seed: bank() })
+    const shapes: ReadonlyArray<unknown> = [
+      { value: ref, sensitive: true },
+      { value: ref, sensitive: false },
+      { value: ` ${ref}`, sensitive: true },
+      { value: ref, sensitive: true, reference: ref },
+      { reference: ref, sensitive: true },
+      { reference: ref, link: true },
+      { reference: [ref] },
+      { reference: { reference: ref } },
+      { reference: ref, value: "" },
+      { link: ref },
+      { ref },
+      ref,
+      [{ reference: ref }],
+      JSON.parse(`{"__proto__":{"reference":"${ref}"}}`),
+    ]
+    let i = 0
+    for (const shape of shapes) {
+      const name = `SHAPE_${i++}`
+      const r = ok(
+        await server.callTool("secret_request", { name, fields: ["token"], reason: "t" }),
+      )
+      const s = ok(
+        await server.callTool("secret_submit", { token: appToken(r), fields: { token: shape } }),
+      )
+      const body = JSON.stringify(s.structuredContent)
+      expect([
+        '{"status":"stored"}',
+        '{"error":"invalid","fields":{"token":"required"}}',
+      ]).toContain(body)
+      if (body.includes("stored")) {
+        // Stored as typed text, read as the value it is.
+        expect(valuesOf(server, name).token?.trim()).toBe(ref)
+      } else {
+        ok(await server.callTool("secret_submit", { token: appToken(r), cancel: true }))
+      }
+    }
+    // Extra keys beside `fields`, and a reference outside `fields`, are malformed.
+    const r = ok(
+      await server.callTool("secret_request", { name: "TOP", fields: ["token"], reason: "t" }),
+    )
+    for (const args of [
+      {
+        token: appToken(r),
+        fields: { token: { value: "x", sensitive: false } },
+        links: { token: ref },
+      },
+      { token: appToken(r), fields: { token: { value: "x", sensitive: false } }, approve: true },
+      { token: appToken(r), reference: ref },
+    ]) {
+      const s = ok(await server.callTool("secret_submit", args))
+      expect(s.structuredContent).toEqual({ error: "invalid", fields: {} })
+    }
+    // secret_request takes no link argument at all.
+    for (const extra of [{ link: ref }, { reference: ref }, { links: { token: ref } }]) {
+      const bad = await server.callTool("secret_request", {
+        name: "ARGS",
+        fields: ["token"],
+        reason: "t",
+        ...extra,
+      })
+      expect(bad.isError).toBe(true)
+      expect(resultText(bad)).not.toContain("op://")
+    }
+    expect(server.elicitations).toEqual([])
+    expect(linkTagged(server)).toEqual([])
+    expect(linkVaultCalls(server)).toEqual([])
+  })
+
+  it("L1 I2: the agent learns only the outcome: no reference in any result, even for a refused link", async () => {
+    const hidden = `rt_${createHash("sha256").update(makeCanary()).digest("hex").slice(0, 24)}`
+    const server = await startServer({
+      apps: true,
+      logLevel: "all",
+      linkVaults: [LINK_VAULT],
+      seed: bank(),
+      elicitation: { answers: [APPROVE] },
+    })
+    const results: Array<CallToolResult> = []
+    for (const reference of [
+      `op://Private/${hidden}/password`,
+      `op://${LINK_VAULT}/${hidden}/password?attribute=otp`,
+      `op://${LINK_VAULT}/${hidden}/password`,
+    ]) {
+      const r = ok(
+        await server.callTool("secret_request", { name: "PROBE", fields: ["token"], reason: "t" }),
+      )
+      results.push(r)
+      const s = ok(
+        await server.callTool("secret_submit", {
+          token: appToken(r),
+          fields: { token: { reference } },
+        }),
+      )
+      results.push(s)
+      if (JSON.stringify(s.structuredContent).includes("invalid")) {
+        ok(await server.callTool("secret_submit", { token: appToken(r), cancel: true }))
+      }
+    }
+    // The last one was approved; its target does not exist: failed, fixed text.
+    expect(results.at(-1)?.structuredContent).toEqual({ status: "failed" })
+    for (const r of results)
+      expect(JSON.stringify([r.content, r.structuredContent])).not.toContain(hidden)
+    await server.close()
+    expect(server.transcript.bytes("stderr").includes(hidden)).toBe(false)
+    const outsidePrompts = server.transcript
+      .stdout()
+      .split("\n")
+      .filter((l) => !l.includes('"method":"elicitation/create"'))
+    for (const line of outsidePrompts) expect(line.includes(hidden)).toBe(false)
   })
 })

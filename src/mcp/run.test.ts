@@ -14,7 +14,7 @@ import { DEFAULT_PASS_ENV } from "../domain/env.ts"
 import type { SecretName } from "../domain/names.ts"
 import * as InMemory from "../provider/InMemory.ts"
 import { OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
-import { SecretProvider } from "../provider/SecretProvider.ts"
+import { type ResolveExpectation, SecretProvider } from "../provider/SecretProvider.ts"
 import {
   type Injection,
   Runner,
@@ -26,6 +26,8 @@ import { makeRunHandler, Run } from "./run.ts"
 
 interface Recorded {
   readonly events: Array<string>
+  /** What each `resolve` was told the prompt showed (C4). */
+  readonly expectations: Array<ResolveExpectation>
   prompt?: string
   request?: RunRequest
   injections?: ReadonlyArray<Injection>
@@ -36,6 +38,14 @@ interface SetupOptions {
   readonly childEnvDenylist?: ReadonlyArray<string>
   readonly passEnv?: ReadonlyArray<string>
   readonly parentEnv?: Readonly<Record<string, string | undefined>>
+  /** The provider's secrets (default: ALPHA with a canary `value`). */
+  readonly seed?: (value: string) => ReadonlyArray<InMemory.SeedSecret>
+  /**
+   * The provider's state from the moment the user is asked: `list` reads
+   * `seed`, `resolve` reads this (what changed while the prompt was open).
+   */
+  readonly seedAtResolve?: (value: string) => ReadonlyArray<InMemory.SeedSecret>
+  readonly linkTargets?: InMemory.InMemoryOptions["linkTargets"]
 }
 
 const setup = (
@@ -43,12 +53,19 @@ const setup = (
   onAsk?: () => void,
   config: SetupOptions = {},
 ) => {
-  const rec: Recorded = { events: [] }
+  const rec: Recorded = { events: [], expectations: [] }
   const value = makeCanary("run")
+  const seed = config.seed ?? (() => [{ name: "ALPHA" as SecretName, fields: { value } }])
+  const providerOptions =
+    config.linkTargets === undefined ? {} : { linkTargets: config.linkTargets }
   const provider = Layer.effect(
     SecretProvider,
     Effect.gen(function* () {
-      const inner = yield* InMemory.make([{ name: "ALPHA" as SecretName, fields: { value } }])
+      const inner = yield* InMemory.make(seed(value), providerOptions)
+      const atResolve =
+        config.seedAtResolve === undefined
+          ? inner
+          : yield* InMemory.make(config.seedAtResolve(value), providerOptions)
       return SecretProvider.of({
         ...inner,
         childEnvDenylist: config.childEnvDenylist ?? ["OP_SESSION_*"],
@@ -56,10 +73,11 @@ const setup = (
           rec.events.push("list")
           return inner.list
         }),
-        resolve: (ref) =>
+        resolve: (ref, expectation) =>
           Effect.suspend(() => {
             rec.events.push(`resolve ${ref.name}.${ref.field}`)
-            return inner.resolve(ref)
+            rec.expectations.push(expectation)
+            return atResolve.resolve(ref, expectation)
           }),
       })
     }),
@@ -229,4 +247,120 @@ describe("run handler", () => {
       expect(named.has(name), `${name} is passed but not named in the run description`).toBe(true)
     }
   })
+
+  // -------------------------------------------------------------------------
+  // Links (C3, C4, L3)
+  // -------------------------------------------------------------------------
+
+  const NPM = "NPM" as SecretName
+  const linkedSeed =
+    (reference: string) =>
+    (value: string): ReadonlyArray<InMemory.SeedSecret> => [
+      { name: "ALPHA" as SecretName, fields: { value } },
+      { name: NPM, fields: {}, links: { value: reference } },
+    ]
+  const plainNpm = (value: string): ReadonlyArray<InMemory.SeedSecret> => [
+    { name: "ALPHA" as SecretName, fields: { value } },
+    { name: NPM, fields: { value } },
+  ]
+
+  it.effect(
+    "C3 C4: the prompt is rendered after the listing, shows each link, and resolve is told exactly what it showed",
+    () =>
+      Effect.gen(function* () {
+        const target = makeCanary("target")
+        const { rec, run } = setup(() => ({ approved: true }), undefined, {
+          seed: linkedSeed("mem://npm"),
+          linkTargets: { npm: target },
+        })
+        yield* run({ command: ["true"], env: { NPM_TOKEN: "NPM", A: "ALPHA" } })
+        expect(rec.events).toEqual([
+          "list",
+          "ask",
+          "resolve NPM.value",
+          "resolve ALPHA.value",
+          "run",
+        ])
+        expect(rec.prompt).toContain(' \u25B8 NPM_TOKEN <- NPM linked to "mem://npm"\n')
+        expect(rec.prompt).toContain(" \u25B8 A <- ALPHA\n")
+        expect(rec.prompt).toContain("are read from other items in your password manager")
+        expect(rec.expectations).toEqual([{ link: "mem://npm" }, { link: null }])
+        // S5: a linked field is always sensitive.
+        const injected = rec.injections?.find((i) => i.env === "NPM_TOKEN")
+        expect(injected?.sensitive).toBe(true)
+        expect(injected === undefined ? undefined : Redacted.value(injected.value)).toBe(target)
+        expect(rec.prompt).not.toContain(target)
+      }),
+  )
+
+  it.effect(
+    "C4: a link added, removed or retargeted between the prompt and resolve fails closed with fixed text; nothing runs",
+    () =>
+      Effect.gen(function* () {
+        const cases = [
+          ["added", plainNpm, linkedSeed("mem://npm")],
+          ["removed", linkedSeed("mem://npm"), plainNpm],
+          ["retargeted", linkedSeed("mem://npm"), linkedSeed("mem://other")],
+        ] as const
+        for (const [what, before, after] of cases) {
+          const { rec, run } = setup(() => ({ approved: true }), undefined, {
+            seed: before,
+            seedAtResolve: after,
+            linkTargets: { npm: makeCanary("npm"), other: makeCanary("other") },
+          })
+          const error = yield* Effect.flip(run({ command: ["true"], env: { T: "NPM" } }))
+          expect(error.message, what).toBe(
+            "Secret NPM changed after you approved. Nothing was run.",
+          )
+          expect(rec.events, what).toEqual(["list", "ask", "resolve NPM.value"])
+          expect(error.message).not.toContain("mem://")
+        }
+      }),
+  )
+
+  it.effect(
+    "L3 C1: a bound field listed as an invalid link refuses before any prompt or resolve, naming only the secret and field",
+    () =>
+      Effect.gen(function* () {
+        for (const reference of ["mem://blocked-npm", "mem://Bad Key", "op://Private/x/y"]) {
+          const { rec, run } = setup(() => ({ approved: true }), undefined, {
+            seed: linkedSeed(reference),
+            linkTargets: { npm: makeCanary("npm") },
+          })
+          const error = yield* Effect.flip(run({ command: ["true"], env: { T: "NPM" } }))
+          expect(error.message).toBe(
+            "Secret NPM field value is a link that cannot be used: its stored reference is not valid or its vault is not allowed. Nothing was run.",
+          )
+          expect(rec.events).toEqual(["list"])
+        }
+      }),
+  )
+
+  it.effect("L3: an invalid link on a field the run does not bind does not refuse it", () =>
+    Effect.gen(function* () {
+      const { rec, run } = setup(() => ({ approved: true }), undefined, {
+        seed: (value) => [
+          { name: "ALPHA" as SecretName, fields: { value }, links: { other: "mem://Bad Key" } },
+        ],
+      })
+      yield* run({ command: ["true"], env: { A: "ALPHA" } })
+      expect(rec.events).toEqual(["list", "ask", "resolve ALPHA.value", "run"])
+    }),
+  )
+
+  it.effect(
+    "L4: a link whose target is missing fails after approval with fixed text; nothing runs",
+    () =>
+      Effect.gen(function* () {
+        const { rec, run } = setup(() => ({ approved: true }), undefined, {
+          seed: linkedSeed("mem://gone"),
+          linkTargets: { npm: makeCanary("npm") },
+        })
+        const error = yield* Effect.flip(run({ command: ["true"], env: { T: "NPM" } }))
+        expect(error.message).toBe(
+          "Secret NPM field value is a link to an item that was not found. Nothing was run.",
+        )
+        expect(rec.events).toEqual(["list", "ask", "resolve NPM.value"])
+      }),
+  )
 })

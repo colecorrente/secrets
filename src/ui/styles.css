@@ -214,6 +214,13 @@ h2 {
   border: 1px solid var(--danger);
 }
 
+/* A submit with a link, waiting for the user's approval in their client. */
+.callout-info {
+  margin: 0;
+  background: var(--quote-bg);
+  border: 1px solid var(--focus);
+}
+
 .intake-form {
   margin-top: 1.5rem;
   display: grid;
@@ -250,6 +257,14 @@ h2 {
   border-color: var(--accent);
 }
 
+/* Replaces the Secret switch on a field the user chose to link (L2). */
+.badge-link {
+  margin-left: auto;
+  padding: 0.1rem 0.55rem;
+  color: var(--focus);
+  border-color: var(--focus);
+}
+
 /* The user's per-field "Secret" switch (S5): a checkbox inside the badge. */
 .secret-toggle {
   display: inline-flex;
@@ -265,7 +280,7 @@ h2 {
   gap: 0.5rem;
 }
 
-input:not([type="checkbox"]) {
+input:not([type="checkbox"]):not([type="radio"]) {
   flex: 1;
   min-width: 0;
   font: inherit;
@@ -285,9 +300,50 @@ input:disabled {
   opacity: 0.6;
 }
 
-input[type="checkbox"] {
+input[type="checkbox"],
+input[type="radio"] {
+  flex: none;
   margin: 0;
   accent-color: var(--accent);
+}
+
+/* L2: the required "link or value" choice, a radio group with a legend. */
+.mode-choice {
+  margin: 0.5rem 0 0;
+  padding: 0.6rem 0.75rem 0.7rem;
+  border: 1px solid var(--warning);
+  border-radius: var(--radius);
+  background: var(--warning-bg);
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.mode-choice[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.mode-choice legend {
+  padding: 0 0.25rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.field .mode-option {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.link-label {
+  font-weight: 600;
+}
+
+.link-example code {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
 }
 
 button {
@@ -419,6 +475,8 @@ button.reveal {
 
 @media (forced-colors: active) {
   .badge-secret,
+  .badge-link,
+  .mode-choice,
   .callout,
   .outcome {
     border: 1px solid CanvasText;

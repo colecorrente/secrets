@@ -2,14 +2,19 @@ import { describe, expect, it } from "@effect/vitest"
 import { Duration, Effect, Fiber, Layer, Option, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
-import { makeFakeSink, sha256 } from "../../test/support/intake/fakes.ts"
+import {
+  makeFakeSink,
+  sha256,
+  TEST_LINK_VAULT,
+  testLinkSyntax,
+} from "../../test/support/intake/fakes.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import { MAX_PENDING_INTAKES } from "../domain/limits.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import { TooManyPendingIntakes } from "./errors.ts"
 import * as IntakeSessions from "./IntakeSessions.ts"
 import { TOKEN_PATTERN } from "./token.ts"
-import type { Submitted } from "./validate.ts"
+import type { Submitted, SubmittedField } from "./validate.ts"
 
 const name = "API_KEY" as SecretName
 const value = "value" as FieldName
@@ -525,4 +530,370 @@ describe("IntakeSessions", () => {
       }).pipe(Effect.provide(layer))
     },
   )
+})
+
+describe("IntakeSessions: links (L1)", () => {
+  const REF = `op://${TEST_LINK_VAULT}/npm/token`
+  const token = "token" as FieldName
+
+  const linking = () => {
+    const ctx = setup()
+    ctx.sink.setLinking(true)
+    return ctx
+  }
+
+  /** `password` typed, `token` linked to `ref`. */
+  const withLink = (ref: string = REF): Submitted =>
+    new Map<string, SubmittedField>([
+      ["password", { value: Redacted.make(makeCanary(), { label: "test" }), sensitive: true }],
+      ["token", { reference: Redacted.make(ref, { label: "test" }) }],
+    ])
+
+  const confirm = (s: IntakeSessions.IntakeSession) =>
+    Effect.gen(function* () {
+      const next = yield* s.next
+      if (next._tag !== "confirming") throw new Error("expected confirming")
+      return next.link
+    })
+
+  it.effect(
+    "L1: linking is offered only when the sink has a syntax and the client can show the approval",
+    () => {
+      const { layer, sink } = setup()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const offerOf = (linkApproval: boolean) =>
+          Effect.map(
+            intake.create({ name, fields: [value], reason: "", linkApproval }),
+            (s) => s.link,
+          )
+        expect(yield* offerOf(true)).toBeUndefined()
+        sink.setLinking(true)
+        expect(yield* offerOf(false)).toBeUndefined()
+        expect(yield* offerOf(true)).toEqual({
+          label: testLinkSyntax.label,
+          prefix: "op://",
+          example: testLinkSyntax.example,
+        })
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "L1: a link on a session that does not offer linking is refused; the form stays open",
+    () => {
+      const { layer, sink } = linking()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({ name, fields: [password, token], reason: "" })
+        expect(yield* intake.submit(tokenOf(s), withLink())).toEqual({
+          _tag: "invalid",
+          fields: { token: "link_not_allowed" },
+        })
+        expect(yield* s.isPending).toBe(true)
+        expect(sink.calls()).toBe(0)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "L1, I1: a valid link submit stores nothing, spends the token and waits; approval stores it",
+    () => {
+      const { layer, sink } = linking()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({
+          name,
+          fields: [password, token],
+          reason: "",
+          linkApproval: true,
+          linkClaimableByRequest: true,
+        })
+        const result = yield* intake.submit(tokenOf(s), withLink(` ${REF} `))
+        expect(result._tag).toBe("confirming")
+        expect(sink.calls()).toBe(0)
+        // I1: the token is spent; the session still counts as pending.
+        expect(yield* s.isPending).toBe(false)
+        expect(yield* intake.pendingCount).toBe(1)
+        expect(yield* intake.submit(tokenOf(s), submitted({ password: makeCanary() }))).toEqual({
+          _tag: "gone",
+        })
+        const link = yield* confirm(s)
+        expect(link.proposal).toEqual({
+          name,
+          fields: [password, token],
+          links: [{ name: "token", reference: REF }],
+          values: ["password"],
+          overwrite: false,
+          removedFields: [],
+        })
+        const approval = Option.getOrThrow(yield* link.claim)
+        // Claimed once only.
+        expect(Option.isNone(yield* link.claim)).toBe(true)
+        expect(yield* intake.claimLink(name)).toEqual({ _tag: "busy" })
+        expect(yield* approval.settle(true)).toEqual({ _tag: "stored" })
+        expect(yield* s.outcome).toEqual({ _tag: "stored" })
+        expect(sink.storedDigests()).toEqual([
+          {
+            name,
+            overwrite: false,
+            fields: [{ name: "password", sensitive: true, sha256: expect.any(String) }],
+            links: [{ name: "token", reference: REF }],
+          },
+        ])
+        expect(yield* intake.pendingCount).toBe(0)
+        // Settling again stores nothing more.
+        expect(yield* approval.settle(true)).toEqual({ _tag: "stored" })
+        expect(sink.calls()).toBe(1)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect("L1: anything but an approval ends the session declined; nothing is stored", () => {
+    const { layer, sink } = linking()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const s = yield* intake.create({
+        name,
+        fields: [password, token],
+        reason: "",
+        linkApproval: true,
+      })
+      yield* intake.submit(tokenOf(s), withLink())
+      const approval = Option.getOrThrow(yield* (yield* confirm(s)).claim)
+      expect(yield* approval.settle(false)).toEqual({ _tag: "declined" })
+      expect(yield* s.outcome).toEqual({ _tag: "declined" })
+      expect(yield* approval.settle(true)).toEqual({ _tag: "declined" })
+      expect(sink.calls()).toBe(0)
+      expect(yield* intake.pendingCount).toBe(0)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect(
+    "L1: an approved link whose store fails ends failed (the token is spent); exists ends exists",
+    () => {
+      const { layer, sink } = linking()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const run = Effect.gen(function* () {
+          const s = yield* intake.create({
+            name,
+            fields: [password, token],
+            reason: "",
+            linkApproval: true,
+          })
+          yield* intake.submit(tokenOf(s), withLink())
+          const approval = Option.getOrThrow(yield* (yield* confirm(s)).claim)
+          return yield* approval.settle(true)
+        })
+        for (const mode of ["link-failed", "unavailable", "defect"] as const) {
+          sink.setMode(mode)
+          expect(yield* run).toEqual({ _tag: "failed" })
+        }
+        sink.setMode("ok")
+        sink.seedExisting([name])
+        expect(yield* run).toEqual({ _tag: "exists" })
+        expect(sink.storedDigests()).toEqual([])
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "L1: the session expiring while confirming stores nothing, even if approved later",
+    () => {
+      const { layer, sink } = linking()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({
+          name,
+          fields: [password, token],
+          reason: "",
+          ttl: "2 minutes",
+          linkApproval: true,
+        })
+        yield* TestClock.adjust("1 minute")
+        yield* intake.submit(tokenOf(s), withLink())
+        const approval = Option.getOrThrow(yield* (yield* confirm(s)).claim)
+        const ended = yield* Effect.forkChild(approval.outcome)
+        yield* TestClock.adjust("1 minute")
+        expect(yield* Fiber.join(ended)).toEqual({ _tag: "expired" })
+        expect(yield* approval.settle(true)).toEqual({ _tag: "expired" })
+        expect(sink.calls()).toBe(0)
+        expect(yield* intake.pendingCount).toBe(0)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "L1: cancel while confirming ends it cancelled; a later approval stores nothing",
+    () => {
+      const { layer, sink } = linking()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const s = yield* intake.create({
+          name,
+          fields: [password, token],
+          reason: "",
+          linkApproval: true,
+        })
+        yield* intake.submit(tokenOf(s), withLink())
+        const approval = Option.getOrThrow(yield* (yield* confirm(s)).claim)
+        // The page's cancel has only the spent token: gone, like any unknown token (I5).
+        expect(yield* intake.cancel(tokenOf(s))).toEqual({ _tag: "gone" })
+        yield* s.cancel
+        expect(yield* approval.outcome).toEqual({ _tag: "cancelled" })
+        expect(yield* approval.settle(true)).toEqual({ _tag: "cancelled" })
+        expect(sink.calls()).toBe(0)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect("L1: shutdown while confirming ends it cancelled; nothing is stored", () =>
+    Effect.gen(function* () {
+      const { layer, sink } = linking()
+      const { s, approval } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const intake = yield* IntakeSessions.IntakeSessions
+          const created = yield* intake.create({
+            name,
+            fields: [password, token],
+            reason: "",
+            linkApproval: true,
+          })
+          yield* intake.submit(tokenOf(created), withLink())
+          const claimed = Option.getOrThrow(yield* (yield* confirm(created)).claim)
+          return { s: created, approval: claimed }
+        }).pipe(Effect.provide(layer)),
+      )
+      expect(yield* s.outcome).toEqual({ _tag: "cancelled" })
+      expect(yield* approval.settle(true)).toEqual({ _tag: "cancelled" })
+      expect(sink.calls()).toBe(0)
+    }),
+  )
+
+  it.effect("I5: a confirming token gets the same answer as an unknown one", () => {
+    const { layer } = linking()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const s = yield* intake.create({
+        name,
+        fields: [password, token],
+        reason: "",
+        linkApproval: true,
+      })
+      yield* intake.submit(tokenOf(s), withLink())
+      const unknown = Buffer.alloc(32, 9).toString("base64url")
+      for (const t of [tokenOf(s), unknown]) {
+        expect(yield* intake.submit(t, withLink())).toEqual({ _tag: "gone" })
+        expect(yield* intake.submit(t, submitted({ password: makeCanary() }))).toEqual({
+          _tag: "gone",
+        })
+        expect(yield* intake.cancel(t)).toEqual({ _tag: "gone" })
+        expect(Option.isNone(yield* intake.view(t))).toBe(true)
+      }
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("I1: confirming sessions count toward the pending cap", () => {
+    const { layer } = linking()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const made: Array<IntakeSessions.IntakeSession> = []
+      for (let i = 0; i < MAX_PENDING_INTAKES; i++) {
+        made.push(
+          yield* intake.create({
+            name,
+            fields: [password, token],
+            reason: "",
+            linkApproval: true,
+            linkClaimableByRequest: true,
+          }),
+        )
+      }
+      for (const s of made) {
+        expect((yield* intake.submit(tokenOf(s), withLink()))._tag).toBe("confirming")
+      }
+      expect(yield* intake.pendingCount).toBe(MAX_PENDING_INTAKES)
+      const refused = yield* Effect.flip(intake.create({ name, fields: [value], reason: "" }))
+      expect(refused).toBeInstanceOf(TooManyPendingIntakes)
+      const claim = yield* intake.claimLink(name)
+      if (claim._tag !== "claimed") throw new Error("expected a claim")
+      expect(claim.approval.proposal.name).toBe(name)
+      yield* claim.approval.settle(false)
+      yield* intake.create({ name, fields: [value], reason: "" })
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect("L1: claimLink finds the oldest unclaimed confirming session of a name, once", () => {
+    const { layer } = linking()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      expect(yield* intake.claimLink(name)).toEqual({ _tag: "none" })
+      const open = yield* intake.create({
+        name,
+        fields: [password, token],
+        reason: "",
+        linkApproval: true,
+        linkClaimableByRequest: true,
+      })
+      expect(yield* intake.claimLink(name)).toEqual({ _tag: "none" })
+      const other = yield* intake.create({
+        name: "OTHER" as SecretName,
+        fields: [password, token],
+        reason: "",
+        linkApproval: true,
+        linkClaimableByRequest: true,
+      })
+      yield* intake.submit(tokenOf(other), withLink())
+      expect(yield* intake.claimLink(name)).toEqual({ _tag: "none" })
+      yield* intake.submit(tokenOf(open), withLink())
+      const first = yield* intake.claimLink(name)
+      expect(first._tag).toBe("claimed")
+      expect(yield* intake.claimLink(name)).toEqual({ _tag: "busy" })
+      // The in-flight waiter can no longer claim it either.
+      expect(Option.isNone(yield* (yield* confirm(open)).claim)).toBe(true)
+    }).pipe(Effect.provide(layer))
+  })
+
+  it.effect(
+    "L1: claimLink never claims a session of the App path; its own submit keeps the approval",
+    () => {
+      const { layer } = linking()
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        // Default: not claimable by a `secret_request` call (the App path).
+        const s = yield* intake.create({
+          name,
+          fields: [password, token],
+          reason: "",
+          linkApproval: true,
+        })
+        const result = yield* intake.submit(tokenOf(s), withLink())
+        if (result._tag !== "confirming") throw new Error("expected confirming")
+        expect(yield* intake.claimLink(name)).toEqual({ _tag: "none" })
+        const approval = Option.getOrThrow(yield* result.link.claim)
+        expect(yield* approval.settle(true)).toEqual({ _tag: "stored" })
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect("I2: a refused link's result contains neither its reference nor a value", () => {
+    const { layer } = linking()
+    const c = makeCanary()
+    return Effect.gen(function* () {
+      const intake = yield* IntakeSessions.IntakeSessions
+      const s = yield* intake.create({
+        name,
+        fields: [password, token],
+        reason: "",
+        linkApproval: true,
+      })
+      const sub = new Map<string, SubmittedField>([
+        ["password", { value: Redacted.make(c), sensitive: true }],
+        ["token", { reference: Redacted.make(`op://Private/${c}/x`) }],
+      ])
+      const refused = yield* intake.submit(tokenOf(s), sub)
+      expect(scanForLeaks(JSON.stringify(refused), [c])).toEqual([])
+    }).pipe(Effect.provide(layer))
+  })
 })

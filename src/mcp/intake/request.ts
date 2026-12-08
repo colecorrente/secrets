@@ -11,6 +11,12 @@
  * 2. `chooseChannel` from the client's declared capabilities
  *    (`capabilities.ts`). Neither channel: fixed guidance for adding the item
  *    by hand; no provider call, no session.
+ * 2a. `finishLink` (L1, localhost): if a localhost session of this name was
+ *    submitted with a link and waits for its approval, this call asks it (the client's
+ *    request in flight), settles the session and returns its outcome. The
+ *    agent decides only when the prompt appears, never what it says or what
+ *    the user answers. A session of the MCP App path is never claimed here:
+ *    its approval belongs to the App's own `secret_submit` call.
  * 3. The pending cap (I1).
  * 4. `checkOverwrite`: a metadata-only existence check (S8). If the secret
  *    exists, a second metadata-only `list` names the item's other fields
@@ -18,7 +24,8 @@
  *    whether the form may replace it (I6). Any answer but an explicit yes ends
  *    the call with the secret untouched; a client that cannot show the
  *    approval gets an "already exists" error.
- * 5. `createSession` (`IntakeSessions.create`, overwrite only if approved).
+ * 5. `createSession` (`IntakeSessions.create`, overwrite only if approved;
+ *    linking offered only to a client that can show the link approval, L1).
  * 6. Present it:
  *    - `presentApp`: return at once with `status: "pending"`. The token goes
  *      only in the result's `_meta["secrets/intake"]` (I5), which the host
@@ -28,22 +35,34 @@
  *      log). A decline or cancel ends the session. After an accept, wait up
  *      to the configured bound for the outcome, else return `pending`; the
  *      session lives on either way, and `notifications/elicitation/complete`
- *      is sent when it ends, independently of this call.
+ *      is sent when it ends, independently of this call. If the user submits
+ *      a link while this call waits, the link approval is asked inside it
+ *      (L1); otherwise the next call for the name asks it (step 2a).
  */
 import { randomBytes } from "node:crypto"
 import { Cause, Clock, Duration, Effect, Exit, Option, Redacted, Result, type Scope } from "effect"
 import { McpSchema, type McpServer } from "effect/ai"
-import { type Approval, OVERWRITE_APPROVAL } from "../../approval/Approval.ts"
+import {
+  type Approval,
+  OVERWRITE_APPROVAL,
+  supportsFormElicitation,
+} from "../../approval/Approval.ts"
 import { elicit } from "../../approval/elicit.ts"
 import { renderOverwritePrompt } from "../../approval/prompt.ts"
 import { MAX_PENDING_INTAKES, MAX_REMOVED_FIELDS } from "../../domain/limits.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../../domain/names.ts"
 import type { IntakeServer } from "../../intake/IntakeServer.ts"
-import type { IntakeSession, IntakeSessions } from "../../intake/IntakeSessions.ts"
+import type {
+  IntakeSession,
+  IntakeSessions,
+  LinkApproval,
+  PendingLink,
+} from "../../intake/IntakeSessions.ts"
 import type { SecretProvider } from "../../provider/SecretProvider.ts"
 import { secretRequestResultMeta } from "../../ui/index.ts"
 import { parseRequestArgs, type RequestArgs } from "./args.ts"
 import { type Channel, channelFor } from "./capabilities.ts"
+import { askLinkApproval } from "./link.ts"
 import {
   errorResult,
   messages,
@@ -61,8 +80,10 @@ export interface RequestDeps {
   readonly approval: Approval["Service"]
   /** Where the elicitation-complete notifier runs: it outlives the tool call. */
   readonly layerScope: Scope.Scope
-  /** The configured vault, for the overwrite prompt and the no-channel guidance. */
+  /** The configured vault, for the overwrite and link prompts and the no-channel guidance. */
   readonly vault: string
+  /** The provider syntax's label, for the link prompt (L1). */
+  readonly label: string
   readonly ttl: Duration.Duration
   /** URL mode: how long the call waits for the user before returning `pending`. */
   readonly wait: Duration.Duration
@@ -99,6 +120,31 @@ const newElicitationId = (session: IntakeSession) =>
 /** The `secret_request` handler. Takes the raw arguments. */
 export const makeRequestHandler = (deps: RequestDeps) => {
   const { registry, provider, sessions, server, approval } = deps
+
+  /** The result of a settled link approval, for the session's own name and fields. */
+  const linkResult = (link: LinkApproval | PendingLink, client: Client) =>
+    Effect.gen(function* () {
+      const p = link.proposal
+      const forSession: RequestArgs = { name: p.name, fields: p.fields, reason: "" }
+      const outcome =
+        "settle" in link
+          ? yield* askLinkApproval({ approval, vault: deps.vault, label: deps.label }, link, client)
+          : yield* link.outcome
+      return outcomeResult(forSession, outcome)
+    })
+
+  /**
+   * Step 2a (L1, localhost): a session of this name waits for its link
+   * approval. Ask it inside this call. `undefined` when there is none.
+   */
+  const finishLink = (args: RequestArgs, client: Client) =>
+    Effect.gen(function* () {
+      const claim = yield* sessions.claimLink(args.name)
+      if (claim._tag === "none") return undefined
+      if (claim._tag === "busy") return statusResult(args, "pending", messages.linkBusy(args))
+      yield* Effect.logInfo("secret_request: asking a link approval")
+      return yield* linkResult(claim.approval, client)
+    })
 
   /** Step 2: the requesting client and the channel it supports. */
   const chooseChannel = (
@@ -178,6 +224,8 @@ export const makeRequestHandler = (deps: RequestDeps) => {
   const createSession = (
     args: RequestArgs,
     plan: OverwritePlan,
+    client: Client,
+    channel: Exclude<Channel, "none">,
   ): Effect.Effect<Step<IntakeSession>> =>
     Effect.gen(function* () {
       const created = yield* Effect.exit(
@@ -188,6 +236,11 @@ export const makeRequestHandler = (deps: RequestDeps) => {
           overwrite: plan.overwrite,
           removedFields: plan.removedFields,
           ttl: deps.ttl,
+          // L1: offer linking only to a client that can show the link approval.
+          linkApproval: supportsFormElicitation(client.clientCapabilities),
+          // L1: on the App path the approval belongs to `secret_submit`; only
+          // the localhost path lets a later `secret_request` ask it (step 2a).
+          linkClaimableByRequest: channel === "url",
         }),
       )
       if (Exit.isSuccess(created)) return Result.succeed(created.value)
@@ -213,6 +266,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         expiresAt: session.expiresAt,
         overwrite: session.overwrite,
         ...(session.overwrite ? { removedFields: [...session.removedFields] } : {}),
+        ...(session.link === undefined ? {} : { link: session.link }),
       }),
     })
 
@@ -258,11 +312,19 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         ),
         Effect.forkIn(deps.layerScope),
       )
-      const outcome = yield* session.outcome.pipe(Effect.timeoutOption(deps.wait))
-      if (Option.isSome(outcome)) return outcomeResult(args, outcome.value)
-      return statusResult(args, "pending", messages.urlPending(args, session.expiresAt), {
-        expiresAt: session.expiresAt,
-      })
+      const pending = () =>
+        statusResult(args, "pending", messages.urlPending(args, session.expiresAt), {
+          expiresAt: session.expiresAt,
+        })
+      const next = yield* session.next.pipe(Effect.timeoutOption(deps.wait))
+      if (Option.isNone(next)) return pending()
+      if (next.value._tag === "ended") return outcomeResult(args, next.value.outcome)
+      // L1: the user submitted a link while this call waits: ask it here.
+      const link = next.value.link
+      const claimed = yield* link.claim
+      if (Option.isSome(claimed)) return yield* linkResult(claimed.value, client)
+      const outcome = yield* link.outcome.pipe(Effect.timeoutOption(deps.wait))
+      return Option.isSome(outcome) ? outcomeResult(args, outcome.value) : pending()
     })
 
   return (input: unknown) =>
@@ -275,6 +337,9 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       if (Result.isFailure(chosen)) return chosen.failure
       const { client, channel } = chosen.success
 
+      const finished = yield* finishLink(args, client)
+      if (finished !== undefined) return finished
+
       if ((yield* sessions.pendingCount) >= MAX_PENDING_INTAKES) {
         return errorResult(messages.tooMany())
       }
@@ -282,7 +347,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       const plan = yield* checkOverwrite(args, client)
       if (Result.isFailure(plan)) return plan.failure
 
-      const created = yield* createSession(args, plan.success)
+      const created = yield* createSession(args, plan.success, client, channel)
       if (Result.isFailure(created)) return created.failure
       const session = created.success
       yield* Effect.logInfo(`secret_request: session ${session.id} created (${channel})`)

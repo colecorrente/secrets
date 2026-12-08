@@ -2,14 +2,14 @@
  * The real localhost page served by the real intake server, in headless
  * Chromium, with the server hosted under Bun (`BunHttpServer`, the shipped
  * code path) and under Node, by `test/support/intake/launcher.ts`. Covers the
- * whole page-server conversation (I10), cancel, and the page outliving its
- * session or its server.
+ * whole page-server conversation (I10), cancel, links (L1, L2), and the page
+ * outliving its session or its server.
  */
 import { createServer, type Server } from "node:http"
 import type { Page } from "playwright-core"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
-import { sha256 } from "../../test/support/intake/fakes.ts"
+import { refCanary, sha256, TEST_LINK_VAULT } from "../../test/support/intake/fakes.ts"
 import {
   type CreatedSession,
   type IntakeTarget,
@@ -29,6 +29,8 @@ afterAll(closeBrowser)
 const LOGIN = { name: "REAL_LOGIN", fields: [{ name: "username" }, { name: "password" }] }
 
 const field = (page: Page, name: string) => page.getByLabel(name, { exact: true })
+const radio = (page: Page, choice: string, name: string) =>
+  page.getByRole("radio", { name: `${choice} (${name})` })
 const store = (page: Page) => page.getByRole("button", { name: "Store secret" })
 
 /** Binds `port` on 127.0.0.1 as soon as it is free; records every request. */
@@ -78,9 +80,16 @@ describe.each(["bun", "node"] as const)(
         page: Page
         recorded: Recorded
       }) => Promise<void>,
+      options: { readonly link?: boolean } = {},
     ) => {
       const t = await startTarget(runtime, { page: "real" })
-      const s = await t.create({ ...LOGIN, name: `${LOGIN.name}_${++counter}`, reason: "real" })
+      if (options.link === true) await t.sink({ linking: true })
+      const s = await t.create({
+        ...LOGIN,
+        name: `${LOGIN.name}_${++counter}`,
+        reason: "real",
+        link: options.link === true,
+      })
       const recorded = await openPage()
       try {
         await recorded.page.goto(s.url)
@@ -125,6 +134,64 @@ describe.each(["bun", "node"] as const)(
         expect(surfaces.html).not.toContain(s.pageKey)
         expect(surfaces.windowName).toBe("")
         expect(surfaces.historyState).toBe("null")
+      })
+    })
+
+    it("L1/L2/I10: the user links a field: the real server answers a proven confirming, the inputs clear, and only the approval stores the link", async () => {
+      await withSession(
+        async ({ t, s, page }) => {
+          const ref = `op://${TEST_LINK_VAULT}/${refCanary()}/token`
+          await page.getByRole("checkbox", { name: "Secret (username)" }).click()
+          await field(page, "username").fill("me")
+          await field(page, "password").fill(ref)
+          await radio(page, "Link to the existing item", "password").check()
+          await store(page).click()
+          await page.getByRole("heading", { name: "Approve the link in your MCP client" }).waitFor()
+          const surfaces = await frameSurfaces(page)
+          expect(surfaces.inputValues).toEqual([])
+          expect(scanForLeaks(JSON.stringify(surfaces))).toEqual([])
+          expect((await t.stored()).calls).toBe(0)
+          expect(await t.settle(s.session, true)).toBe("stored")
+          const stored = (await t.stored()).stored.at(-1)
+          expect(stored?.links).toEqual([{ name: "password", reference: ref }])
+          expect(stored?.fields).toEqual([
+            { name: "username", sensitive: false, sha256: sha256("me") },
+          ])
+        },
+        { link: true },
+      )
+    })
+
+    it("L1: a declined link stores nothing, and the page's link is dead (I5)", async () => {
+      await withSession(
+        async ({ t, s, page }) => {
+          await page.getByRole("checkbox", { name: "Secret (username)" }).click()
+          await field(page, "username").fill("me")
+          await field(page, "password").fill(`op://${TEST_LINK_VAULT}/${refCanary()}/token`)
+          await radio(page, "Link to the existing item", "password").check()
+          await store(page).click()
+          await page.getByRole("heading", { name: "Approve the link in your MCP client" }).waitFor()
+          expect(await t.settle(s.session, false)).toBe("declined")
+          expect((await t.stored()).calls).toBe(0)
+          const reload = await page.goto(s.url)
+          expect(reload?.status()).toBe(404)
+        },
+        { link: true },
+      )
+    })
+
+    it("L2: without a link offer the page offers no choice, and reference-like text is stored as typed", async () => {
+      await withSession(async ({ t, page }) => {
+        const text = `op://${TEST_LINK_VAULT}/npm/token`
+        await page.getByRole("checkbox", { name: "Secret (username)" }).click()
+        await field(page, "username").fill("me")
+        await field(page, "password").fill(text)
+        expect(await page.getByRole("radio").count()).toBe(0)
+        await store(page).click()
+        await page.getByRole("heading", { name: "Stored" }).waitFor()
+        const stored = (await t.stored()).stored.at(-1)
+        expect(stored?.links).toBeUndefined()
+        expect(stored?.fields.map((f) => f.sha256)).toEqual([sha256("me"), sha256(text)])
       })
     })
 

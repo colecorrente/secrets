@@ -1,10 +1,12 @@
 import { describe, expect, it } from "@effect/vitest"
-import { Redacted } from "effect"
+import { Redacted, Result } from "effect"
 import fc from "fast-check"
 import { makeCanary } from "../../test/support/canary.ts"
+import { TEST_LINK_VAULT, TEST_VAULT, testLinkSyntax } from "../../test/support/intake/fakes.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import { MAX_FIELDS, MAX_VALUE_LENGTH } from "../domain/limits.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../domain/names.ts"
+import type { LinkReference, ReferenceSyntax } from "../domain/reference.ts"
 import { hasUnsafeText } from "../domain/unicode.ts"
 import {
   parseChallengeBody,
@@ -40,8 +42,9 @@ describe("parseSubmitBody", () => {
       expect(parsed?.fields.get(key)).toBeUndefined()
     }
     const entry = parsed?.fields.get("password")
-    expect(entry?.sensitive).toBe(true)
-    expect(entry !== undefined && Redacted.value(entry.value)).toBe(c)
+    if (entry === undefined || "reference" in entry) throw new Error("expected a value entry")
+    expect(entry.sensitive).toBe(true)
+    expect(Redacted.value(entry.value)).toBe(c)
     expect(String(entry?.value)).not.toContain(c)
   })
 
@@ -177,5 +180,130 @@ describe("validateSubmission", () => {
       }),
       { numRuns: 1000 },
     )
+  })
+})
+
+describe("links (L2, L3)", () => {
+  const syntax = testLinkSyntax
+  const value = "value" as FieldName
+  const token = "token" as FieldName
+  const body = (f: Record<string, unknown>) =>
+    parseSubmitBody(enc(JSON.stringify({ challenge: CHALLENGE, fields: f })))?.fields
+
+  it("L2: a field is exactly { value, sensitive } or exactly { reference }; mixed or extra keys are refused", () => {
+    const ref = `op://${TEST_LINK_VAULT}/npm/token`
+    const parsed = body({
+      link: { reference: ref },
+      mixed: { value: ref, sensitive: true, reference: ref },
+      halfMixed: { value: ref, reference: ref },
+      refExtra: { reference: ref, sensitive: true },
+      refNotText: { reference: 1 },
+      refNull: { reference: null },
+    })
+    const link = parsed?.get("link")
+    expect(link !== undefined && "reference" in link).toBe(true)
+    if (link !== undefined && "reference" in link) {
+      expect(Redacted.value(link.reference)).toBe(ref)
+      expect(String(link.reference)).not.toContain("op://")
+    }
+    for (const key of ["mixed", "halfMixed", "refExtra", "refNotText", "refNull"]) {
+      expect(parsed?.has(key)).toBe(true)
+      expect(parsed?.get(key)).toBeUndefined()
+    }
+    // A malformed entry for a known field is `required`, never a link.
+    const sub = new Map([[value, parsed?.get("mixed")]])
+    expect(validateSubmission([value], sub, syntax)).toEqual({
+      _tag: "invalid",
+      fields: { value: "required" },
+    })
+  })
+
+  it("L2: a value that parses as a reference is stored as a value, never as a link", () => {
+    const ref = `op://${TEST_LINK_VAULT}/npm/token`
+    const sub: Submitted = new Map([
+      [value, { value: Redacted.make(ref), sensitive: true }],
+      [token, { value: Redacted.make(` ${ref} `), sensitive: false }],
+    ])
+    const result = validateSubmission([value, token], sub, syntax)
+    expect(result._tag).toBe("valid")
+    if (result._tag === "valid") {
+      expect(result.links).toEqual([])
+      expect(result.fields.map((f) => [f.name, Redacted.value(f.value)])).toEqual([
+        ["value", ref],
+        ["token", ` ${ref} `],
+      ])
+    }
+  })
+
+  it("L3: a reference is parsed by the sink's syntax: trimmed, strict, and within the allowlist", () => {
+    const check = (text: string) =>
+      validateSubmission([value], new Map([[value, { reference: Redacted.make(text) }]]), syntax)
+    expect(check(`  op://${TEST_LINK_VAULT}/npm/token\n`)).toEqual({
+      _tag: "valid",
+      fields: [],
+      links: [{ name: "value", reference: `op://${TEST_LINK_VAULT}/npm/token` }],
+    })
+    for (const bad of [
+      "",
+      "   ",
+      "op://",
+      `op://${TEST_LINK_VAULT}/npm`,
+      `op://${TEST_LINK_VAULT}/npm/token?attribute=otp`,
+      `op://${TEST_LINK_VAULT}/npm/-token`,
+      `op://${TEST_LINK_VAULT}/n\u202Epm/token`,
+      `op://${TEST_LINK_VAULT}/npm/${"x".repeat(MAX_VALUE_LENGTH + 1)}`,
+      "https://example.invalid/x",
+    ]) {
+      expect(check(bad)).toEqual({ _tag: "invalid", fields: { value: "invalid_reference" } })
+    }
+    for (const notAllowed of ["op://Private/npm/token", `op://${TEST_VAULT}/npm/token`]) {
+      expect(check(notAllowed)).toEqual({ _tag: "invalid", fields: { value: "link_not_allowed" } })
+    }
+  })
+
+  it("L1: a link on a session that does not offer linking is link_not_allowed", () => {
+    const sub: Submitted = new Map([
+      [value, { reference: Redacted.make(`op://${TEST_LINK_VAULT}/npm/token`) }],
+    ])
+    expect(validateSubmission([value], sub, undefined)).toEqual({
+      _tag: "invalid",
+      fields: { value: "link_not_allowed" },
+    })
+    expect(validateSubmission([value], sub)).toEqual({
+      _tag: "invalid",
+      fields: { value: "link_not_allowed" },
+    })
+  })
+
+  it("L3: a parser that throws or returns something that is not a reference refuses the link", () => {
+    const sub: Submitted = new Map([[value, { reference: Redacted.make("x://y") }]])
+    const throwing: ReferenceSyntax = {
+      ...syntax,
+      parse: () => {
+        throw new Error("x://y")
+      },
+    }
+    const lying: ReferenceSyntax = {
+      ...syntax,
+      parse: () => Result.succeed(" spaced " as LinkReference),
+    }
+    for (const s of [throwing, lying]) {
+      expect(validateSubmission([value], sub, s)).toEqual({
+        _tag: "invalid",
+        fields: { value: "invalid_reference" },
+      })
+    }
+  })
+
+  it("I2: a result never contains a reference, whatever it is refused for", () => {
+    const c = makeCanary()
+    for (const text of [`op://${TEST_LINK_VAULT}/${c}`, `op://Private/${c}/x`, `${c}`]) {
+      const sub: Submitted = new Map([[value, { reference: Redacted.make(text) }]])
+      for (const s of [syntax, undefined]) {
+        const result = validateSubmission([value], sub, s)
+        expect(result._tag).toBe("invalid")
+        expect(scanForLeaks(JSON.stringify(result), [c])).toEqual([])
+      }
+    }
   })
 })

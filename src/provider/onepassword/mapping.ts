@@ -6,7 +6,12 @@
  *
  * - Listing (S8) never reads fields. Field hints come from tags that `put`
  *   writes (`secrets/field/<name>/<concealed|text>`), or, for items without
- *   such tags (made by hand in 1Password), from the item category.
+ *   any `secrets/` tag (made by hand in 1Password), from the item category.
+ * - A link (L4) is a tag `secrets/link/<field>/<N>x<hex>`: `<hex>` is the
+ *   lowercase hex of the UTF-8 reference and `<N>` its length in decimal, so
+ *   a tag cut short anywhere is never a shorter valid link. Read back, it is
+ *   hostile input: checked against its length, decoded and re-parsed with
+ *   the full grammar and allowlist; anything wrong makes the link invalid.
  * - `resolve` looks a field up by exact label. `value` on an API Credential or
  *   Password item without a field labelled `value` falls back to the
  *   category's primary secret (`credential` / `password`).
@@ -17,9 +22,12 @@
  *   not a valid field name, so labels cannot collide).
  */
 import { Redacted, Result } from "effect"
+import { MAX_REFERENCE_LENGTH } from "../../domain/limits.ts"
 import { byName, FieldMetadata } from "../../domain/metadata.ts"
 import { DEFAULT_FIELD, type FieldName, parseFieldName } from "../../domain/names.ts"
-import type { PutField } from "../SecretProvider.ts"
+import type { LinkRefusal } from "../../domain/reference.ts"
+import type { PutField, PutLink } from "../SecretProvider.ts"
+import type { ParsedOpReference } from "./reference.ts"
 
 // ---------------------------------------------------------------------------
 // Sensitivity
@@ -56,7 +64,100 @@ const HINT_TAG_PATTERN = /^secrets\/field\/([a-z][a-z0-9_]{0,31})\/(concealed|te
 export const hintTag = (field: FieldName, sensitive: boolean): string =>
   `${HINT_TAG_PREFIX}${field}/${sensitive ? "concealed" : "text"}`
 
-const isHintTag = (tag: string) => tag.startsWith(HINT_TAG_PREFIX)
+export const LINK_TAG_PREFIX = "secrets/link/"
+const LINK_TAG_PATTERN = /^secrets\/link\/([a-z][a-z0-9_]{0,31})\/([\s\S]*)$/
+/** A link tag's payload: the hex's length (decimal, no leading zero), `x`, the hex. */
+const LINK_PAYLOAD_PATTERN = /^([1-9][0-9]{0,3})x((?:[0-9a-f]{2})+)$/
+
+/** Tags `put` manages: dropped and rewritten on every overwrite. */
+const isManagedTag = (tag: string) =>
+  tag.startsWith(HINT_TAG_PREFIX) || tag.startsWith(LINK_TAG_PREFIX)
+
+/** Whether an item carries any link tag (a link target that does is a chain, L4). */
+export const hasLinkTag = (tags: ReadonlyArray<string> | undefined): boolean =>
+  (tags ?? []).some((t) => t.startsWith(LINK_TAG_PREFIX))
+
+const toHex = (text: string): string =>
+  [...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, "0")).join("")
+
+/**
+ * The reference a link tag's payload carries, or `undefined` when the payload
+ * is malformed, its length does not match (a truncated tag), it is too long,
+ * or it is not UTF-8.
+ */
+const fromPayload = (payload: string): string | undefined => {
+  const m = LINK_PAYLOAD_PATTERN.exec(payload)
+  if (m === null) return undefined
+  const hex = m[2] as string
+  if (Number(m[1]) !== hex.length || hex.length > 2 * MAX_REFERENCE_LENGTH) return undefined
+  const bytes = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(hex.slice(2 * i, 2 * i + 2), 16)
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    return undefined
+  }
+}
+
+export const linkTag = (link: PutLink): string => {
+  const hex = toHex(link.reference)
+  return `${LINK_TAG_PREFIX}${link.name}/${hex.length}x${hex}`
+}
+
+/** A field's link as read back from tags: followable, or refused and why. */
+export type TagLink =
+  | { readonly _tag: "link"; readonly parsed: ParsedOpReference }
+  | { readonly _tag: "invalid"; readonly reason: "invalid" | "not-allowed" }
+
+/**
+ * The links an item's tags declare, by field (L3). Each tag is decoded and
+ * re-parsed with `parse` (the full grammar and the allowlist); the decoded
+ * text must already be canonical. A length that does not match the hex (a
+ * truncated tag), bad hex, too long, invalid UTF-8, a parse
+ * failure, two link tags for one field, or a link tag and a hint tag for one
+ * field: the link is invalid. A tag whose field part is not a field name
+ * cannot be bound by any run and is ignored.
+ */
+export const linksFromTags = (
+  tags: ReadonlyArray<string> | undefined,
+  parse: (text: string) => Result.Result<ParsedOpReference, LinkRefusal>,
+): ReadonlyMap<FieldName, TagLink> => {
+  const out = new Map<FieldName, TagLink>()
+  const count = new Map<FieldName, number>()
+  const hinted = new Set<string>()
+  for (const tag of tags ?? []) {
+    const hint = HINT_TAG_PATTERN.exec(tag)
+    if (hint !== null) hinted.add(hint[1] as string)
+  }
+  for (const tag of tags ?? []) {
+    const m = LINK_TAG_PATTERN.exec(tag)
+    if (m === null) continue
+    const name = parseFieldName(m[1])
+    if (Result.isFailure(name)) continue
+    const field = name.success
+    count.set(field, (count.get(field) ?? 0) + 1)
+    const text = fromPayload(m[2] as string)
+    const parsed = text === undefined ? undefined : parse(text)
+    out.set(
+      field,
+      parsed === undefined || Result.isFailure(parsed)
+        ? {
+            _tag: "invalid",
+            reason:
+              parsed !== undefined && parsed.failure === "link_not_allowed"
+                ? "not-allowed"
+                : "invalid",
+          }
+        : parsed.success.reference !== text
+          ? { _tag: "invalid", reason: "invalid" }
+          : { _tag: "link", parsed: parsed.success },
+    )
+  }
+  for (const [field, n] of count) {
+    if (n > 1 || hinted.has(field)) out.set(field, { _tag: "invalid", reason: "invalid" })
+  }
+  return out
+}
 
 /** Fields named by hint tags, or undefined if the item has none. */
 const hintsFromTags = (tags: ReadonlyArray<string>): Array<FieldMetadata> | undefined => {
@@ -161,13 +262,34 @@ export const labelsToTry = (
   return field === DEFAULT_FIELD && primary !== undefined ? [field, primary] : [field]
 }
 
-/** Field hints for listing, from metadata only (S8). Sorted by name; may be empty. */
-export const fieldHints = (item: {
-  readonly category?: string | undefined
-  readonly tags?: ReadonlyArray<string> | undefined
-}): ReadonlyArray<FieldMetadata> => {
-  const fromTags = hintsFromTags(item.tags ?? [])
-  if (fromTags !== undefined) return fromTags.sort(byName)
+/**
+ * Field hints for listing, from metadata only (S8). Sorted by name; may be
+ * empty. Linked fields are always sensitive (S5) and carry their reference,
+ * or `invalid`; a link wins over a hint for the same field. Any `secrets/`
+ * tag turns off the category fallback.
+ */
+export const fieldHints = (
+  item: {
+    readonly category?: string | undefined
+    readonly tags?: ReadonlyArray<string> | undefined
+  },
+  parse: (text: string) => Result.Result<ParsedOpReference, LinkRefusal>,
+): ReadonlyArray<FieldMetadata> => {
+  const tags = item.tags ?? []
+  const links = linksFromTags(tags, parse)
+  const fromTags = (hintsFromTags(tags) ?? []).filter((f) => !links.has(f.name))
+  for (const [name, link] of links) {
+    fromTags.push(
+      new FieldMetadata({
+        name,
+        sensitive: true,
+        link: link._tag === "link" ? { reference: link.parsed.reference } : { invalid: true },
+      }),
+    )
+  }
+  if (fromTags.length > 0 || tags.some((t) => t.startsWith("secrets/"))) {
+    return fromTags.sort(byName)
+  }
   const fromCategory = item.category === undefined ? undefined : CATEGORY_HINTS[item.category]
   return (fromCategory ?? [])
     .map(([name, sensitive]) => new FieldMetadata({ name: name as FieldName, sensitive }))
@@ -253,15 +375,18 @@ export const itemTemplate = (
   })
 
 /**
- * The `--tags` value: the hint tags for `fields`, plus the item's existing
- * non-hint tags (kept on overwrite). Tags containing a comma cannot be passed
- * through `--tags` and are dropped.
+ * The `--tags` value: the hint tags for `fields`, a link tag per link, plus
+ * the item's existing unmanaged tags (kept on overwrite). Old hint and link
+ * tags are always dropped, so an overwrite never keeps a stale link. Tags
+ * containing a comma cannot be passed through `--tags` and are dropped.
  */
 export const tagsFor = (
   fields: ReadonlyArray<PutField>,
+  links: ReadonlyArray<PutLink> = [],
   existing: ReadonlyArray<string> = [],
 ): string =>
   [
-    ...existing.filter((t) => !isHintTag(t) && !t.includes(",") && t.trim() !== ""),
+    ...existing.filter((t) => !isManagedTag(t) && !t.includes(",") && t.trim() !== ""),
     ...fields.map((f) => hintTag(f.name, f.sensitive)),
+    ...links.map(linkTag),
   ].join(",")

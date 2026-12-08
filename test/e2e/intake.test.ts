@@ -9,6 +9,7 @@
  * canary, and checks that every form-mode elicitation asked only for the
  * boolean `approve` (I8).
  */
+import { randomBytes } from "node:crypto"
 import { existsSync } from "node:fs"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
@@ -23,8 +24,14 @@ import {
   waitFor,
 } from "../support/e2e/harness.ts"
 import * as Page from "../support/e2e/intake-page.ts"
-import { APPROVE, itemOf, js, ok, sleep } from "../support/e2e/run-helpers.ts"
-import { isMetadataOnlyOpCall, type LogRecord, type SeedItem } from "../support/fake-op/index.ts"
+import { APPROVE, DECLINE, itemOf, js, linkTag, ok, sleep } from "../support/e2e/run-helpers.ts"
+import {
+  isMetadataOnlyOpCall,
+  type LogRecord,
+  type SeedItem,
+  type SeedState,
+  vaultOf,
+} from "../support/fake-op/index.ts"
 import { assertNoLeaks, scanForLeaks } from "../support/leak-scanner.ts"
 
 const META_KEY = "secrets/intake"
@@ -925,5 +932,402 @@ describe(`secret intake (${serverMode()})`, () => {
       expect(wins[0] ? s2 : s1).toBe('{"error":"gone"}')
       expect(itemOf(server, `RACE_${i}`) !== undefined).toBe(wins[0])
     }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// L1: links. The user links a field to an existing item; nothing is stored
+// until they approve the link prompt, which is asked only inside a tool call
+// the client has in flight.
+// ---------------------------------------------------------------------------
+
+describe(`secret links (${serverMode()})`, () => {
+  const LINK_VAULT = "Shared"
+  /** A unique item title: the reference must never reach a result or a log (L3). */
+  const uniqueItem = () => `lnk_${randomBytes(12).toString("hex")}`
+  const linkSeed = (item: string): SeedState => ({
+    vaults: {
+      Agents: [],
+      [LINK_VAULT]: [{ title: item, fields: { token: makeCanary("target") } }],
+    },
+  })
+
+  type Prompt = { message: string; requestedSchema: { properties: { approve: { title: string } } } }
+
+  /**
+   * A scripted user who answers the link prompt with `answer`, recording the
+   * prompt and a snapshot of the `op` calls made while it was open.
+   */
+  const linkUser = (answer: ElicitationAnswer) => {
+    const seen: { prompt?: Prompt; opWhileOpen?: ReadonlyArray<LogRecord> } = {}
+    const respond: ElicitationAnswer = async (params, context) => {
+      seen.prompt = params as unknown as Prompt
+      seen.opWhileOpen = context.opLog()
+      if (typeof answer === "function") return answer(params, context)
+      if (answer.action === "accept") return { action: "accept", content: answer.content }
+      if (answer.action === "decline" || answer.action === "cancel")
+        return { action: answer.action }
+      throw new Error("unsupported scripted answer")
+    }
+    return { respond, seen }
+  }
+
+  /** A URL-mode user who accepts the link to the form and hands over its URL. */
+  const formUser = () => {
+    let resolve: (url: string) => void = () => {}
+    const url = new Promise<string>((r) => {
+      resolve = r
+    })
+    const answer: ElicitationAnswer = (params) => {
+      resolve((params as { url?: string }).url ?? "")
+      return { action: "accept" }
+    }
+    return { answer, url }
+  }
+
+  /**
+   * I2, L3: where the reference text appears in what the server emitted:
+   * only in a form-mode elicitation's message (the link prompt) is allowed.
+   */
+  const referenceElsewhere = (server: E2EServer, needle: string): ReadonlyArray<string> => {
+    const problems: Array<string> = []
+    for (const line of server.transcript.stdout().split("\n")) {
+      if (line === "" || !line.includes(needle)) continue
+      const frame = JSON.parse(line) as FrameLike
+      const prompt =
+        frame.method === "elicitation/create" && frame.params?.mode !== "url"
+          ? { ...frame, params: { ...frame.params, message: "" } }
+          : undefined
+      if (prompt === undefined || JSON.stringify(prompt).includes(needle)) {
+        problems.push(`reference in a frame: ${frame.method ?? "result"}`)
+      }
+    }
+    if (server.transcript.bytes("stderr").includes(needle)) problems.push("reference on stderr")
+    for (const rec of server.opLog()) {
+      if (rec.argv.join(" ").includes(needle)) problems.push("item name in op argv")
+    }
+    return problems
+  }
+
+  const linkTags = (server: E2EServer, title: string) =>
+    (itemOf(server, title)?.tags ?? []).filter((t) => t.startsWith("secrets/link/"))
+
+  const linkVaultCalls = (records: ReadonlyArray<LogRecord>) =>
+    records.filter((r) => vaultOf(r.argv) === LINK_VAULT)
+
+  it("L1, I2, I8: App mode, approve: the prompt names everything, nothing touches the link vault while it is open, then the link is stored", async () => {
+    const item = uniqueItem()
+    const ref = `op://${LINK_VAULT}/${item}/token`
+    const user = linkUser(APPROVE)
+    const server = await startServer({
+      apps: true,
+      logLevel: "all",
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(item),
+      elicitation: { answers: [user.respond] },
+    })
+    const requested = ok(
+      await request(server, {
+        name: "NPM_LINK",
+        fields: ["username", "token"],
+        reason: "Publish.",
+      }),
+    )
+    const session = appSession(requested) as AppSession & { link?: unknown }
+    expect(session.link).toEqual({
+      label: "1Password secret reference",
+      prefix: "op://",
+      example: "op://Private/npm/token",
+    })
+    const username = makeCanary("linkuser")
+    const submitted = ok(
+      await submit(server, {
+        token: session.token,
+        fields: {
+          username: { value: username, sensitive: false },
+          token: { reference: `  ${ref} ` },
+        },
+      }),
+    )
+    expect(submitted.structuredContent).toEqual({ status: "stored" })
+
+    const prompt = user.seen.prompt as Prompt
+    const lines = prompt.message.split("\n")
+    expect(lines[0]).toBe("Link a secret to an existing item?")
+    expect(lines).toContain(" \u25B8 NPM_LINK")
+    expect(lines).toContain(' \u25B8 "Agents"')
+    expect(lines).toContain(` \u25B8 token -> "${ref}"`)
+    expect(lines).toContain(" \u25B8 username")
+    expect(prompt.message).toContain("receives the linked item's current value")
+    expect(prompt.requestedSchema.properties.approve.title).toBe("Link to these items")
+    // L1: nothing was written, and no call touched the link vault, before the answer.
+    const before = user.seen.opWhileOpen ?? []
+    expect(linkVaultCalls(before)).toEqual([])
+    expect(before.filter((r) => r.argv[1] === "create" || r.argv[1] === "edit")).toEqual([])
+    // After it: only metadata calls in the link vault (S8), then one create.
+    const after = server.opLog()
+    expect(linkVaultCalls(after).length).toBeGreaterThan(0)
+    for (const r of linkVaultCalls(after)) expect(isMetadataOnlyOpCall(r.argv)).toBe(true)
+    expect(writes(server)).toHaveLength(1)
+    expect(linkTags(server, "NPM_LINK")).toEqual([linkTag("token", ref)])
+    expect(fieldsOf(server, "NPM_LINK", { username })).toEqual({
+      username: { type: "STRING", matches: true },
+    })
+    // The token was spent by the submit.
+    const again = ok(
+      await submit(server, {
+        token: session.token,
+        fields: { username: { value: "x", sensitive: false }, token: { reference: ref } },
+      }),
+    )
+    expect(again.structuredContent).toEqual({ error: "gone" })
+
+    await server.close()
+    expect(referenceElsewhere(server, item)).toEqual([])
+  })
+
+  it("L1: App mode, a secret_request for the name while the link prompt is open neither takes nor ends the approval; the user's link is stored", async () => {
+    const item = uniqueItem()
+    const ref = `op://${LINK_VAULT}/${item}/token`
+    let release: () => void = () => {}
+    const held = new Promise<void>((r) => {
+      release = r
+    })
+    const server = await startServer({
+      apps: true,
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(item),
+      elicitation: {
+        answers: [
+          async () => {
+            await held
+            return { action: "accept", content: { approve: true } }
+          },
+        ],
+      },
+    })
+    const session = appSession(
+      ok(await request(server, { name: "HELD", fields: ["token"], reason: "t" })),
+    )
+    const submitting = submit(server, {
+      token: session.token,
+      fields: { token: { reference: ref } },
+    })
+    expect(await waitFor(() => server.elicitations.length === 1)).toBe(true)
+    // The agent asks for the same name while the user reads the prompt: it
+    // gets a form of its own, never the approval (it belongs to secret_submit).
+    const second = ok(await request(server, { name: "HELD", fields: ["token"], reason: "t" }))
+    expect(second.structuredContent).toMatchObject({ status: "pending" })
+    expect(resultText(second)).not.toContain("already being asked")
+    expect(appSession(second).token).not.toBe(session.token)
+    expect(server.elicitations).toHaveLength(1)
+    release()
+    expect(ok(await submitting).structuredContent).toEqual({ status: "stored" })
+    expect(linkTags(server, "HELD")).toEqual([linkTag("token", ref)])
+  })
+
+  it.each([
+    ["decline", DECLINE],
+    ["accept with approve: false", { action: "accept", content: { approve: false } }],
+    ["cancel", { action: "cancel" }],
+    ["a malformed reply", { action: "accept", content: { approve: "yes" } }],
+  ] as const)(
+    "L1: App mode, the user answers the link prompt with %s: declined, nothing stored, no call to the link vault",
+    async (_label, answer) => {
+      const item = uniqueItem()
+      const user = linkUser(answer as ElicitationAnswer)
+      const server = await startServer({
+        apps: true,
+        linkVaults: [LINK_VAULT],
+        seed: linkSeed(item),
+        elicitation: { answers: [user.respond] },
+      })
+      const session = appSession(
+        ok(await request(server, { name: "NOPE", fields: ["token"], reason: "t" })),
+      )
+      const r = ok(
+        await submit(server, {
+          token: session.token,
+          fields: { token: { reference: `op://${LINK_VAULT}/${item}/token` } },
+        }),
+      )
+      expect(r.structuredContent).toEqual({ status: "declined" })
+      expect(writes(server)).toEqual([])
+      expect(linkVaultCalls(server.opLog())).toEqual([])
+      expect(itemOf(server, "NOPE")).toBeUndefined()
+      await server.close()
+      expect(referenceElsewhere(server, item)).toEqual([])
+    },
+  )
+
+  it("L1: App mode, no answer before the approval timeout: declined, nothing stored", async () => {
+    const item = uniqueItem()
+    const server = await startServer({
+      apps: true,
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(item),
+      env: { SECRETS_APPROVAL_TIMEOUT_SECONDS: "1" },
+      elicitation: {
+        answers: [
+          (_params, { signal }) =>
+            new Promise((resolve) =>
+              signal.addEventListener("abort", () => resolve({ action: "cancel" })),
+            ),
+        ],
+      },
+    })
+    const session = appSession(
+      ok(await request(server, { name: "SLOWPOKE", fields: ["token"], reason: "t" })),
+    )
+    const r = ok(
+      await submit(server, {
+        token: session.token,
+        fields: { token: { reference: `op://${LINK_VAULT}/${item}/token` } },
+      }),
+    )
+    expect(r.structuredContent).toEqual({ status: "declined" })
+    expect(writes(server)).toEqual([])
+    expect(linkVaultCalls(server.opLog())).toEqual([])
+  })
+
+  it("L1: a client without form elicitation is not offered linking, and a link submit is link_not_allowed", async () => {
+    const item = uniqueItem()
+    const server = await startServer({
+      apps: true,
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(item),
+      elicitation: { supported: false },
+    })
+    const session = appSession(
+      ok(await request(server, { name: "NOFORM", fields: ["token"], reason: "t" })),
+    )
+    expect((session as { link?: unknown }).link).toBeUndefined()
+    const r = ok(
+      await submit(server, {
+        token: session.token,
+        fields: { token: { reference: `op://${LINK_VAULT}/${item}/token` } },
+      }),
+    )
+    expect(r.structuredContent).toEqual({ error: "invalid", fields: { token: "link_not_allowed" } })
+    expect(writes(server)).toEqual([])
+    expect(linkVaultCalls(server.opLog())).toEqual([])
+  })
+
+  it("L4: without SECRETS_LINK_VAULTS linking is off: no offer, and a link submit is link_not_allowed", async () => {
+    const server = await startServer({ apps: true })
+    const session = appSession(
+      ok(await request(server, { name: "NOLINKS", fields: ["token"], reason: "t" })),
+    )
+    expect((session as { link?: unknown }).link).toBeUndefined()
+    const r = ok(
+      await submit(server, {
+        token: session.token,
+        fields: { token: { reference: "op://Shared/npm/token" } },
+      }),
+    )
+    expect(r.structuredContent).toEqual({ error: "invalid", fields: { token: "link_not_allowed" } })
+  })
+
+  it("L1: App mode, an approved link whose target is missing fails: status failed, nothing stored, no reference in the result", async () => {
+    const item = uniqueItem()
+    const server = await startServer({
+      apps: true,
+      logLevel: "all",
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(item),
+      elicitation: { answers: [APPROVE] },
+    })
+    const session = appSession(
+      ok(await request(server, { name: "MISSING", fields: ["token"], reason: "t" })),
+    )
+    const r = ok(
+      await submit(server, {
+        token: session.token,
+        fields: { token: { reference: `op://${LINK_VAULT}/${item}_gone/token` } },
+      }),
+    )
+    expect(r.structuredContent).toEqual({ status: "failed" })
+    expect(writes(server)).toEqual([])
+    await server.close()
+    expect(referenceElsewhere(server, item)).toEqual([])
+  })
+
+  it("L1, I10: URL mode, the link approval is asked inside the secret_request call still waiting", async () => {
+    const item = uniqueItem()
+    const ref = `op://${LINK_VAULT}/${item}/token`
+    const form = formUser()
+    const user = linkUser(APPROVE)
+    const server = await startServer({
+      logLevel: "all",
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(item),
+      elicitation: { modes: ["form", "url"], answers: [form.answer, user.respond] },
+    })
+    const pending = request(server, { name: "URL_LINK", fields: ["token"], reason: "t" })
+    const page = await Page.loadPage(await form.url)
+    expect(page.session?.link).toMatchObject({ prefix: "op://" })
+    expect((await Page.hello(page)).proves("ready")).toBe(true)
+    const sent = await Page.submit(page, { token: { reference: ref } })
+    expect(sent.status).toBe(202)
+    expect(sent.body.status).toBe("confirming")
+    expect(sent.proves("confirming")).toBe(true)
+    expect(sent.raw.includes(item)).toBe(false)
+    const result = ok(await pending)
+    expect(status(result)).toBe("stored")
+    expect(user.seen.prompt?.message.split("\n")[0]).toBe("Link a secret to an existing item?")
+    expect(linkVaultCalls(user.seen.opWhileOpen ?? [])).toEqual([])
+    expect(linkTags(server, "URL_LINK")).toEqual([linkTag("token", ref)])
+    // I5: the spent token is gone, like any unknown one.
+    expect((await Page.loadPage(page.url)).status).toBe(404)
+    await server.close()
+    expect(referenceElsewhere(server, item)).toEqual([])
+  })
+
+  it("L1: URL mode, after the call returned pending, the next secret_request call asks the approval; a decline stores nothing", async () => {
+    const item = uniqueItem()
+    const form = formUser()
+    const user = linkUser(DECLINE)
+    const server = await startServer({
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(item),
+      env: { SECRETS_INTAKE_WAIT_SECONDS: "0" },
+      elicitation: { modes: ["form", "url"], answers: [form.answer, user.respond] },
+    })
+    const first = ok(await request(server, { name: "LATER", fields: ["token"], reason: "t" }))
+    expect(status(first)).toBe("pending")
+    expect(resultText(first)).toMatch(/call secret_request again with the same name/)
+    const page = await Page.loadPage(await form.url)
+    expect((await Page.hello(page)).proves("ready")).toBe(true)
+    const sent = await Page.submit(page, {
+      token: { reference: `op://${LINK_VAULT}/${item}/token` },
+    })
+    expect(sent.proves("confirming")).toBe(true)
+    // No elicitation was sent without a call in flight.
+    expect(server.elicitations).toHaveLength(1)
+    const second = ok(await request(server, { name: "LATER", fields: ["token"], reason: "t" }))
+    expect(status(second)).toBe("declined")
+    expect(resultText(second)).toMatch(/did not approve linking the secret LATER/)
+    expect(server.elicitations).toHaveLength(2)
+    expect(writes(server)).toEqual([])
+    expect(linkVaultCalls(server.opLog())).toEqual([])
+    await server.close()
+    expect(referenceElsewhere(server, item)).toEqual([])
+  })
+
+  it("L1: URL mode, a client that cannot show form elicitation is not offered linking", async () => {
+    const form = formUser()
+    const server = await startServer({
+      linkVaults: [LINK_VAULT],
+      seed: linkSeed(uniqueItem()),
+      env: { SECRETS_INTAKE_WAIT_SECONDS: "0" },
+      elicitation: { modes: ["url"], answers: [form.answer] },
+    })
+    ok(await request(server, { name: "URL_ONLY", fields: ["token"], reason: "t" }))
+    const page = await Page.loadPage(await form.url)
+    expect(page.session?.link).toBeUndefined()
+    expect((await Page.hello(page)).proves("ready")).toBe(true)
+    const sent = await Page.submit(page, { token: { reference: "op://Shared/npm/token" } })
+    expect(sent.status).toBe(400)
+    expect(sent.proves("invalid:token=link_not_allowed")).toBe(true)
   })
 })

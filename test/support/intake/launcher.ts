@@ -13,15 +13,20 @@
  * submitted value: stored values are reported as SHA-256 digests.
  *
  * Ops:
- * - create { name, fields: [name], reason, overwrite?, ttlMs? }
+ * - create { name, fields: [name], reason, overwrite?, ttlMs?, link? }
  *     -> { session, url, token, pageKey }   (starts the server; I7). `pageKey`
  *     (base64url) is what the real page would embed; tests use it to verify
  *     proofs (I10). Test-only: the shipped code never returns it.
+ *     `link: true` says the client can show the link approval (L1); the
+ *     session then offers linking if the sink does (`sink { linking: true }`).
  * - outcome { session } -> { outcome }   (waits)
+ * - settle { session, approved } -> { outcome }   (L1: the session must be
+ *     confirming; claims its link approval and settles it, as the MCP side
+ *     does once the user answers). Fails `NotConfirming` otherwise.
  * - cancel { session } -> {}
  * - status -> { running, port?, until? }
  * - pending -> { count }
- * - sink { mode?, existing? } -> {}
+ * - sink { mode?, existing?, linking? } -> {}
  * - stored -> { stored: StoredDigest[], calls }
  * - exit -> closes the runtime, then the process exits 0
  */
@@ -92,6 +97,7 @@ const handle = (cmd: Command) =>
           reason: cmd.reason as string,
           overwrite: cmd.overwrite === true,
           ttl: typeof cmd.ttlMs === "number" ? cmd.ttlMs : undefined,
+          linkApproval: cmd.link === true,
         })
         sessions.set(session.id, session)
         const url = yield* server.urlFor(session)
@@ -111,6 +117,17 @@ const handle = (cmd: Command) =>
         if (session === undefined) return yield* Effect.fail({ _tag: "NoSuchSession" })
         return { outcome: (yield* session.outcome)._tag }
       }
+      case "settle": {
+        const session = sessions.get(cmd.session as number)
+        if (session === undefined) return yield* Effect.fail({ _tag: "NoSuchSession" })
+        const next = yield* session.next.pipe(Effect.timeoutOption("1 second"))
+        if (Option.isNone(next) || next.value._tag !== "confirming") {
+          return yield* Effect.fail({ _tag: "NotConfirming" })
+        }
+        const claimed = yield* next.value.link.claim
+        if (Option.isNone(claimed)) return yield* Effect.fail({ _tag: "NotConfirming" })
+        return { outcome: (yield* claimed.value.settle(cmd.approved === true))._tag }
+      }
       case "cancel": {
         const session = sessions.get(cmd.session as number)
         if (session === undefined) return yield* Effect.fail({ _tag: "NoSuchSession" })
@@ -124,6 +141,7 @@ const handle = (cmd: Command) =>
       case "sink":
         if (typeof cmd.mode === "string") sink.setMode(cmd.mode as SinkMode)
         if (Array.isArray(cmd.existing)) sink.seedExisting(cmd.existing as Array<string>)
+        if (typeof cmd.linking === "boolean") sink.setLinking(cmd.linking)
         return {}
       case "stored":
         return { stored: sink.storedDigests(), calls: sink.calls() }

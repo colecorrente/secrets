@@ -4,7 +4,7 @@
  * of the URL elicitation the user sees (I2, I5, P2).
  *
  * Every text is fixed wording plus validated names (secret, fields, vault);
- * none quotes an argument, a value or a token. Every text says nothing was
+ * none quotes an argument, a value, a token or a link's reference (L3). Every text says nothing was
  * stored where that holds, and the pending and refusal texts tell the model
  * never to ask for a value in chat. Only `_meta` may carry the session token
  * (I5): `content` and `structuredContent` never do.
@@ -22,7 +22,14 @@ import type { RequestArgs } from "./args.ts"
 // Result builders
 // ---------------------------------------------------------------------------
 
-export type RequestStatus = "stored" | "pending" | "declined" | "cancelled" | "expired" | "exists"
+export type RequestStatus =
+  | "stored"
+  | "pending"
+  | "declined"
+  | "cancelled"
+  | "expired"
+  | "exists"
+  | "failed"
 
 export const textResult = (
   text: string,
@@ -86,19 +93,26 @@ const useIt = (args: RequestArgs) =>
 
 const NEVER_IN_CHAT = "Never ask the user to paste a secret value into the chat."
 
+/** L1, localhost: the link approval is asked inside a `secret_request` call. */
+const LINK_NEEDS_A_CALL =
+  "If the user says they linked a field to an existing item, call secret_request again with " +
+  "the same name and fields: that call asks them to approve the link, and nothing is stored " +
+  "until they do."
+
 export const messages = {
   invalidArguments: (problem: string) => `${problem} Nothing was stored.`,
   appPending: (args: RequestArgs, expiresAt: number) =>
     `A form to store the secret ${args.name} (fields: ${fieldList(args.fields)}) is now shown ` +
     "to the user in this chat. The user types the values there and they go straight to the " +
-    "password manager; you will not see them. Wait until the user says they stored it, or " +
+    "password manager; you will not see them. If the user links a field to an existing item " +
+    "instead, they approve that link in a separate prompt. Wait until the user says they stored it, or " +
     `check with secrets_list, before using ${args.name} in run. The form expires at ` +
     `${new Date(expiresAt).toISOString()}. ${NEVER_IN_CHAT}`,
   urlPending: (args: RequestArgs, expiresAt: number) =>
     `The user opened a local form to store the secret ${args.name} (fields: ` +
     `${fieldList(args.fields)}) and has not finished yet. It stays valid until ` +
     `${new Date(expiresAt).toISOString()}. Wait until the user says they stored it, or check ` +
-    `with secrets_list, before using ${args.name} in run. ${NEVER_IN_CHAT}`,
+    `with secrets_list, before using ${args.name} in run. ${LINK_NEEDS_A_CALL} ${NEVER_IN_CHAT}`,
   stored: (args: RequestArgs) =>
     `The user stored the secret ${args.name} (fields: ${fieldList(args.fields)}) in their ` +
     `password manager. ${useIt(args)}`,
@@ -109,6 +123,16 @@ export const messages = {
   expired: (args: RequestArgs) =>
     `The form for the secret ${args.name} expired before the user submitted it. Nothing was ` +
     "stored. Call secret_request again only if the user still wants to store it.",
+  linkDeclined: (args: RequestArgs) =>
+    `The user did not approve linking the secret ${args.name} to an existing item. Nothing was ` +
+    `stored. ${NEVER_IN_CHAT}`,
+  linkFailed: (args: RequestArgs) =>
+    `The user approved linking the secret ${args.name}, but it could not be stored: a linked ` +
+    "item could not be checked, or the password manager is unavailable. Nothing was stored. " +
+    "Call secret_request again only if the user still wants to store it.",
+  linkBusy: (args: RequestArgs) =>
+    `The user is already being asked to approve a link for the secret ${args.name} in another ` +
+    "call. Nothing was stored yet. Wait for that call to finish.",
   exists: (args: RequestArgs) =>
     `The secret ${args.name} already exists and was not changed. Use it as it is (see ` +
     "secrets_list), or ask the user whether they want to replace it.",
@@ -188,6 +212,10 @@ export const outcomeResult = (args: RequestArgs, outcome: IntakeOutcome) => {
       return statusResult(args, "expired", messages.expired(args))
     case "exists":
       return statusResult(args, "exists", messages.exists(args))
+    case "declined":
+      return statusResult(args, "declined", messages.linkDeclined(args))
+    case "failed":
+      return statusResult(args, "failed", messages.linkFailed(args))
   }
 }
 
@@ -198,10 +226,17 @@ export const outcomeResult = (args: RequestArgs, outcome: IntakeOutcome) => {
 /** Any malformed `secret_submit` arguments: one fixed answer (I5). */
 export const MALFORMED: SecretSubmitResult = { error: "invalid", fields: {} }
 
+/**
+ * The App's result for a submit. `confirming` is not expected here (the App
+ * path settles the link approval inside the same call), but is kept for
+ * completeness.
+ */
 export const submitBody = (result: SubmitResult): SecretSubmitResult => {
   switch (result._tag) {
     case "stored":
       return { status: "stored" }
+    case "confirming":
+      return { status: "confirming" }
     case "invalid":
       return { error: "invalid", fields: { ...result.fields } }
     case "gone":
@@ -213,8 +248,31 @@ export const submitBody = (result: SubmitResult): SecretSubmitResult => {
   }
 }
 
+/**
+ * L1: the App's result once a link approval is settled. The token is spent,
+ * so a failure is the final status `failed`, never the retryable
+ * `unavailable`; anything that is not an approval is `declined`.
+ */
+export const linkOutcomeBody = (outcome: IntakeOutcome): SecretSubmitResult => {
+  switch (outcome._tag) {
+    case "stored":
+      return { status: "stored" }
+    case "exists":
+      return { error: "exists" }
+    case "failed":
+      return { status: "failed" }
+    case "declined":
+    case "expired":
+    case "cancelled":
+      return { status: "declined" }
+  }
+}
+
 const SUBMIT_TEXT: Record<string, string> = {
   stored: "Stored.",
+  confirming: "Waiting for the user to approve the link. Nothing is stored until they do.",
+  declined: "The link was not approved. Nothing was stored.",
+  failed: "The link was approved, but storing failed. Nothing was stored.",
   cancelled: "Cancelled. Nothing was stored.",
   invalid: "Some fields were refused. Nothing was stored.",
   gone: "This form is no longer valid. Nothing was stored.",

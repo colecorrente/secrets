@@ -1,6 +1,6 @@
 /**
  * What `IntakeSessions.create` accepts, and its own check of it (I1, I6, S5,
- * P2). Pure: no state, no I/O.
+ * P2), and what a link submit proposes (L1). Pure: no state, no I/O.
  *
  * The MCP tool parses the agent's arguments first (`src/mcp/intake/args.ts`)
  * with model-facing messages. This second check is deliberate: the types are
@@ -23,6 +23,7 @@ import {
   SECRET_NAME_PATTERN,
   type SecretName,
 } from "../domain/names.ts"
+import type { LinkReference } from "../domain/reference.ts"
 import { InvalidIntakeRequest } from "./errors.ts"
 
 export const DEFAULT_TTL = Duration.seconds(INTAKE_TTL_DEFAULT_SECONDS)
@@ -51,6 +52,39 @@ export interface IntakeRequest {
   readonly removedFields?: ReadonlyArray<FieldName> | undefined
   /** Default 10 minutes; must be between 1 second and 30 minutes. */
   readonly ttl?: Duration.Input | undefined
+  /**
+   * L1: `true` only when the requesting client can show the link approval
+   * (form-mode elicitation). The session offers linking only then, and only
+   * when the sink has a reference syntax. Default `false`.
+   */
+  readonly linkApproval?: boolean | undefined
+  /**
+   * L1: `true` only on the localhost (URL) path, where the page's submit is
+   * not a tool call, so a `secret_request` call for the name asks the link
+   * approval (`IntakeSessions.claimLink`). On the MCP App path the approval
+   * belongs to the App's own `secret_submit` call, and no `secret_request`
+   * may claim it. Default `false`.
+   */
+  readonly linkClaimableByRequest?: boolean | undefined
+}
+
+/**
+ * L1: what a submit that carries a link proposes, for the link approval.
+ * Validated names and parsed references only; the typed values stay in the
+ * session and are never part of it.
+ */
+export interface LinkProposal {
+  readonly name: SecretName
+  /** The session's fields, in the order the agent asked for them. */
+  readonly fields: ReadonlyArray<FieldName>
+  /** The fields the user chose to link, with their parsed references (L3). */
+  readonly links: ReadonlyArray<{ readonly name: FieldName; readonly reference: LinkReference }>
+  /** The fields stored as the values the user typed. */
+  readonly values: ReadonlyArray<FieldName>
+  /** I6: whether the store replaces an existing secret (approved earlier). */
+  readonly overwrite: boolean
+  /** I6: the fields the overwrite is known to remove (empty unless `overwrite`). */
+  readonly removedFields: ReadonlyArray<FieldName>
 }
 
 /** The first problem with a request's name, fields, removed fields and reason, if any. */

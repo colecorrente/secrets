@@ -19,7 +19,7 @@ import {
   INTAKE_META_KEY,
   type IntakeAppSession,
 } from "./mcp/contract.ts"
-import type { FieldProblem } from "./session.ts"
+import type { FieldProblem, SubmitError, SubmitStatus } from "./session.ts"
 
 export {
   INTAKE_APP_MIME_TYPE,
@@ -88,11 +88,26 @@ export const secretRequestResultMeta = (
 /**
  * The `structuredContent` `secret_submit` returns; mirrors the localhost
  * responses without the proof (the App talks through the host, not HTTP).
+ * The single source of truth for what the App understands
+ * (`outcomeFromBody` in `session.ts` decodes exactly these):
+ *
+ * - `stored`: stored (for a submit with a link: after the user approved it);
+ * - `cancelled`: the answer to `{ token, cancel: true }`;
+ * - `declined`: a submit with a link whose approval was declined, cancelled,
+ *   not answered or refused; nothing stored (L1);
+ * - `failed`: the link was approved but the store failed (for example the
+ *   target could not be checked); nothing stored;
+ * - `confirming`: a submit with a link was accepted and the approval is not
+ *   settled by this call (the App shows the same final state as the
+ *   localhost page). Not expected on the App path, where the approval is
+ *   asked inside the same call;
+ * - the errors: `invalid` (with `fields`, which may now carry
+ *   `invalid_reference` and `link_not_allowed`), `gone`, `exists`,
+ *   `unavailable`.
  */
 export type SecretSubmitResult =
-  | { readonly status: "stored" }
-  | { readonly status: "cancelled" }
+  | { readonly status: SubmitStatus | "cancelled" }
   | {
-      readonly error: "invalid" | "gone" | "exists" | "unavailable"
+      readonly error: SubmitError
       readonly fields?: Readonly<Record<string, FieldProblem>>
     }

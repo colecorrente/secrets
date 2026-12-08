@@ -22,7 +22,7 @@ import {
   waitFor,
 } from "../support/e2e/harness.ts"
 import { PROMPT_ALPHABET, parsePrompt } from "../support/e2e/prompt.ts"
-import { APPROVE, js, NODE, output, seedOf, touch } from "../support/e2e/run-helpers.ts"
+import { APPROVE, js, linkedItem, NODE, output, seedOf, touch } from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall } from "../support/fake-op/index.ts"
 import { withoutOsInjected } from "../support/os-env.ts"
 
@@ -428,5 +428,31 @@ describe(`run execution (${serverMode()})`, () => {
     )
     expect(out.stdout).toBe("eof 0")
     expect(out.timedOut).toBe(false)
+  })
+
+  it("S5 S2: a linked field is always sensitive: its value is masked even when the target field is plain text", async () => {
+    const target = makeCanary("plaintarget")
+    const server = await startServer({
+      linkVaults: ["Personal"],
+      seed: {
+        vaults: {
+          Agents: [linkedItem("NPM", { value: "op://Personal/npm/username" })],
+          Personal: [
+            { title: "npm", fields: [{ label: "username", value: target, type: "STRING" }] },
+          ],
+        },
+      },
+      elicitation: { answers: [APPROVE] },
+    })
+    const out = output(
+      await server.callTool("run", {
+        command: js(
+          "const v = process.env.T ?? ''; process.stdout.write(v + ' ' + Buffer.from(v).toString('base64') + ' ' + Buffer.from(v).toString('hex'))",
+        ),
+        env: { T: "NPM" },
+      }),
+    )
+    expect(out.stdout).toBe("[secret:NPM] [secret:NPM] [secret:NPM]")
+    expect(out.secrets).toEqual([{ env: "T", secret: "NPM", masked: true }])
   })
 })

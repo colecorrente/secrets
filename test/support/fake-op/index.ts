@@ -28,6 +28,18 @@ export const isMetadataOnlyOpCall = (argv: ReadonlyArray<string>): boolean => {
   return false
 }
 
+/** The value of the one `--vault` in an `op` argv (P1 assertions); undefined if none or several. */
+export const vaultOf = (argv: ReadonlyArray<string>): string | undefined => {
+  const values: Array<string> = []
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string
+    if (a === "--") break
+    if (a === "--vault") values.push(argv[i + 1] ?? "")
+    else if (a.startsWith("--vault=")) values.push(a.slice("--vault=".length))
+  }
+  return values.length === 1 ? values[0] : undefined
+}
+
 export type FailMode = "not-signed-in" | "stderr-leak" | "malformed-json" | "wrong-shape" | "crash"
 
 export interface FakeOp {

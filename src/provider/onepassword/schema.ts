@@ -31,8 +31,37 @@ export const OpFieldValue = Schema.Struct({
   type: Schema.String,
   label: Schema.optional(Schema.String),
   value: Schema.optional(Schema.String),
+  /**
+   * The field's section, when it has one: matched by a link with a section
+   * (L4). Decoded loosely on purpose: this schema serves every field read,
+   * and a section shape we do not expect must not break plain resolves.
+   * `fieldSection` reads what it can; anything else is "no usable section".
+   */
+  section: Schema.optional(Schema.Unknown),
 })
 export type OpFieldValue = typeof OpFieldValue.Type
+
+/** A field's section as far as it can be used: its string `id` and `label`, if any. */
+export interface OpSection {
+  readonly id: string | undefined
+  readonly label: string | undefined
+}
+
+/**
+ * The usable part of a field's `section`, or `undefined` when there is none
+ * or it is not an object with a string `id` or `label` (fail closed: a link
+ * that names a section then matches nothing, L4).
+ */
+export const fieldSection = (field: OpFieldValue): OpSection | undefined => {
+  const s: unknown = field.section
+  if (typeof s !== "object" || s === null || Array.isArray(s)) return undefined
+  const { id, label } = s as { readonly id?: unknown; readonly label?: unknown }
+  const out: OpSection = {
+    id: typeof id === "string" && id !== "" ? id : undefined,
+    label: typeof label === "string" && label !== "" ? label : undefined,
+  }
+  return out.id === undefined && out.label === undefined ? undefined : out
+}
 
 export const OpFieldsOutput = Schema.Union([OpFieldValue, Schema.Array(OpFieldValue)])
 

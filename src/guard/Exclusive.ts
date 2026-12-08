@@ -193,10 +193,11 @@ export const layer = (
       return Context.make(
         SecretProvider,
         SecretProvider.of({
+          // `references` and `childEnvDenylist` pass through as they are: no provider call.
           ...provider,
           list: p(provider.list),
           exists: (name) => p(provider.exists(name)),
-          resolve: (ref) => p(provider.resolve(ref)),
+          resolve: (ref, expect) => p(provider.resolve(ref, expect)),
           put: (name, fields, putOptions) => p(provider.put(name, fields, putOptions)),
         }),
       ).pipe(

@@ -17,7 +17,9 @@ if (target === undefined || target === "") {
   process.stderr.write("op recorder: OP_RECORDER_TARGET is not set\n")
   process.exit(99)
 }
-const result = spawnSync(target, argv, { stdio: "inherit" })
+// The target does not inherit the log: a fake `op` would otherwise append to it too.
+const { FAKE_OP_LOG: _log, ...targetEnv } = process.env
+const result = spawnSync(target, argv, { stdio: "inherit", env: targetEnv })
 const exitCode = result.status ?? 98
 if (log !== undefined && log !== "") {
   const opEnv = Object.keys(process.env)

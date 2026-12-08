@@ -105,7 +105,9 @@ Dotted arrows carry plaintext values. Solid arrows carry none.
 Plaintext secret values exist only in these places:
 
 - the vault and the `op` process (while it runs);
-- the `secrets` process, held as `Redacted` (S6);
+- the `secrets` process, held as `Redacted` (S6); this includes values typed
+  in a submit that also carries a link, held until the user answers the link
+  approval or the session ends ([6.4](#64-the-session-state-machine));
 - the environment and memory of one approved command while it runs (X2);
 - the form's inputs, in the user's browser tab or the host's App iframe, and,
   for the in-chat form, the host's relay of the `secret_submit` call
@@ -114,7 +116,8 @@ Plaintext secret values exist only in these places:
 
 They never exist in: any byte the server writes to stdout or stderr (S1), any
 tool result or error (S7), any subprocess's argv (S6), any file the server
-writes (S6), the approval prompt (C3), or the model's context. The approved
+writes (S6), the approval prompts (C3, L1), or the model's context. A link's
+reference is not a value, but it is shown only in approval prompts (L3). The approved
 command's *output* is masked before it leaves the process (S2), which is a
 safety net for accidents and not a boundary: see
 [What this does not protect](security.md#what-this-does-not-protect).
@@ -174,10 +177,10 @@ structure:
 | Module | Owns | Public entry points |
 |---|---|---|
 | `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, numeric limits, tagged errors, secret metadata, Unicode checks. Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`isDeniedEnvVarName`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `limits.ts`, `errors.ts`, `unicode.ts` |
-| `provider` | The password-manager port and its implementations. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutFields`), `onepassword/OnePassword.ts` (`layer`), `InMemory.ts` (tests only, P4) |
+| `provider` | The password-manager port and its implementations. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutContent`), `onepassword/OnePassword.ts` (`layer`), `InMemory.ts` (tests only, P4) |
 | `masking` | Streaming redaction of values in command output, and the output cap. | `Masker.ts` (`make`, `Masker`, `MaskStream`), `cap.ts` (`OutputCap`) |
 | `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
-| `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation. | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
+| `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation. | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `linkPrompt.ts` (`renderLinkPrompt`, `LINK_APPROVAL`), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
 | `intake` | Intake sessions, their validation, and the localhost HTTP server. Knows nothing about the provider or the UI, only its ports. | `IntakeSessions.ts`, `IntakeServer.ts`, `http.ts` (`makeHandler`), `ports.ts` (`SecretSink`, `IntakePage`), `IntakeListener.ts` |
 | `ui` | The intake form (one Effect UI component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
 | `guard` | Mutual exclusion of provider calls and runs across all servers of one user, with the descendant sweep. A decorator over `SecretProvider` and `Runner`. | `Exclusive.ts` (`layer`, `makeGuard`) |
@@ -435,7 +438,7 @@ server must never register for them.
 
 The handler is `makeRunHandler` in `src/mcp/run.ts`. Each step either hands
 its output to the next or ends the call with fixed text ending in "Nothing
-was run." Nothing executes before step 6.
+was run." Nothing executes before step 7.
 
 ```mermaid
 sequenceDiagram
@@ -449,18 +452,20 @@ sequenceDiagram
   participant C as Command
 
   A->>H: run(command, env, cwd)
-  H->>H: freeze, render prompt
-  Note over H: C3, C4
+  H->>H: check request
   H->>H: stat cwd
   H->>G: list
   G->>P: op item list
-  P-->>G: metadata only
-  G-->>H: names
+  P-->>G: metadata only, link tags
+  G-->>H: names, link states
+  Note over H: missing secret or unusable link: refused, no prompt
+  H->>H: freeze with links, render prompt
+  Note over H: C3, C4
   H->>U: approval form
   Note over U: C1: approve true
   U-->>H: accept
   loop each reference
-    H->>G: resolve(ref)
+    H->>G: resolve(ref, frozen link)
     G->>P: op item get --reveal
     P-->>G: value
     G-->>H: Redacted value
@@ -480,7 +485,7 @@ sequenceDiagram
   H-->>A: masked output, notes
 ```
 
-1. **Freeze** (`freezeRunRequest`, `src/approval/request.ts`). Checks, in
+1. **Check** (`checkRunRequest`, `src/approval/request.ts`). Checks, in
    order: `command` (non-empty array of at most 64 strings, each without NUL
    or unpaired surrogate (S9), at most 4096 code units, non-empty
    executable); `env` (a plain object of at most 32 bindings; each name passes
@@ -488,31 +493,38 @@ sequenceDiagram
    case; each reference is `NAME` or `NAME.field`, P2); `cwd` (absolute, at
    most 1024, default the server's working directory); `timeoutSeconds`
    (whole seconds 1..1800, default 120). It then computes which
-   `SECRETS_PASS_ENV` names are set and not shadowed by a binding, renders the
-   prompt from the checked values, refuses a prompt longer than
-   `MAX_PROMPT_CHARS` (8000), and returns one `Object.freeze`d object holding
-   the values and the prompt text (C4). Errors are `InvalidRunInput` with a
-   fixed reason; the input is never quoted.
+   `SECRETS_PASS_ENV` names are set and not shadowed by a binding, and copies
+   everything. Errors are `InvalidRunInput` with a fixed reason; the input is
+   never quoted.
 2. **Working directory.** `fs.stat` before the prompt, so the user is never
    asked to approve a run that cannot start. The runner checks again at spawn
    time (`checkCwdAtSpawn`), because the directory can disappear while the
    prompt is open.
-3. **Existence.** One metadata-only `provider.list` (S8, C2); every
-   referenced secret name must be listed. Skipped when the request binds no
-   secret.
-4. **Approval** (`Approval.ask`, C1, C5). See [4.2](#42-the-approval-prompt).
-5. **Resolve.** Each distinct reference is resolved once, through the guard,
-   only now (C2). A value that is not a string, or that contains NUL or an
-   unpaired surrogate, ends the call (S9).
-6. **Execute.** `Runner.run` through the guard. See [4.4](#44-the-runner).
-7. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
+3. **List** (`listBindings`). One metadata-only `provider.list` (S8, C2);
+   every referenced secret name must be listed, and for each bound field it
+   records whether it is a link and the reference it reads. A missing secret,
+   or a bound field listed as an invalid link (L3, L4), refuses the run here,
+   before anyone is asked. Skipped when the request binds no secret.
+4. **Freeze** (`freezeRunRequest`). Adds each bound field's link state,
+   renders the prompt from the frozen values (each link shown with its
+   reference, C3), refuses a prompt longer than `MAX_PROMPT_CHARS` (8000),
+   and returns one `Object.freeze`d object holding the values and the prompt
+   text (C4).
+5. **Approval** (`Approval.ask`, C1, C5). See [4.2](#42-the-approval-prompt).
+6. **Resolve.** Each distinct reference is resolved once, through the guard,
+   only now (C2), passing the link state the prompt showed: a different one
+   ends the call (`SecretChanged`, C4), and a link that cannot be followed
+   ends it with the link's fixed text (L4). A value that is not a string, or
+   that contains NUL or an unpaired surrogate, ends the call (S9).
+7. **Execute.** `Runner.run` through the guard. See [4.4](#44-the-runner).
+8. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
    masked `stdout`/`stderr`, the bindings with whether each was masked, and
    `notes` (`runNotes`) in a fixed order.
 
 The lock is taken separately for the listing, for each resolve, and for the
 run; it is never held while the prompt is open. Between resolving and running,
 the values exist only in the hardened server process. Cancelling the MCP call
-(`notifications/cancelled`) interrupts the handler: before step 6 nothing has
+(`notifications/cancelled`) interrupts the handler: before step 7 nothing has
 run; during it, the runner's scope kills the process group.
 
 ### 4.1 Ways a request ends without running
@@ -524,11 +536,13 @@ flowchart TD
   f -- "yes" --> d{"cwd ok?"}
   d -- "no" --> e2["cwd error"]
   d -- "yes" --> l{"secrets listed?"}
-  l -- "no" --> e3["not found,<br/>provider error, busy"]
-  l -- "yes" --> a{"approved?"}
+  l -- "no" --> e3["not found, unusable link,<br/>provider error, busy"]
+  l -- "yes" --> fr{"prompt fits?"}
+  fr -- "no" --> e4["InvalidRunInput"]
+  fr -- "yes" --> a{"approved?"}
   a -- "no" --> e5["not approved:<br/>reason"]
   a -- "yes" --> r{"values ok?"}
-  r -- "no" --> e6["not found, ambiguous,<br/>NUL or surrogate"]
+  r -- "no" --> e6["not found, ambiguous, changed,<br/>link failed, NUL or surrogate"]
   r -- "yes" --> g{"lock and sweep?"}
   g -- "no" --> e7["busy or stuck"]
   g -- "yes" --> m{"maskable?"}
@@ -540,11 +554,12 @@ flowchart TD
 
 | Check | Fails when |
 |---|---|
-| valid? | `freezeRunRequest` refuses a field, or the prompt would exceed 8000 characters. |
+| valid? | `checkRunRequest` refuses a field. |
 | cwd ok? | The working directory does not exist or is not a directory. |
-| secrets listed? | A referenced secret is not in the listing, or the listing failed (provider unavailable, lock busy, sweep stuck). |
+| secrets listed? | A referenced secret is not in the listing, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), or the listing failed (provider unavailable, lock busy, sweep stuck). |
+| prompt fits? | `freezeRunRequest` refuses: the prompt, links included, would exceed 8000 characters. |
 | approved? | The client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
-| values ok? | Resolving fails (not found, field not found, ambiguous, unavailable) or a value contains NUL or an unpaired surrogate. |
+| values ok? | Resolving fails (not found, field not found, ambiguous, unavailable), a link differs from what the prompt showed (`SecretChanged`) or cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
 | lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
 | maskable? | A sensitive value is under 8 code points, a value is too large, or it collides with the mask token. |
 | spawned? | Command not found, permission denied, the cwd vanished, or another spawn failure. |
@@ -806,7 +821,20 @@ forms, chosen from the client's declared capabilities (`channelFor` in
   returns fixed instructions for adding the item in 1Password by hand.
 
 Form-mode elicitation is never used to collect a value (I8); it is used only
-for the yes/no overwrite approval.
+for the yes/no approvals: the overwrite approval and the link approval.
+
+**Links.** Instead of typing a value, the user can link a field to a field of
+an item that already exists in their password manager (1Password: a secret
+reference, `op://vault/item/field`), in a vault their configuration allows
+(`SECRETS_LINK_VAULTS`, L4). The form offers this only when the provider has
+a reference syntax and the client can show the link approval (form-mode
+elicitation); the user must choose "link" for a field whose text starts with
+the provider's prefix (L2). A submit that carries a link stores nothing: the
+session moves to `confirming`, the token is spent, and the user is asked a
+**link approval** (L1). The approval is always asked inside a tool call the
+client has in flight, never unprompted: the App's `secret_submit` call
+(6.2), or a `secret_request` call for the localhost form (6.3). How a link is
+stored and resolved is in [7.2](#72-how-1password-maps-onto-it).
 
 ### 6.1 The `secret_request` handler
 
@@ -814,10 +842,20 @@ for the yes/no overwrite approval.
 
 1. `parseRequestArgs` (`src/mcp/intake/args.ts`): `name`, `fields` (default
    `["value"]`, at most 16, distinct) and a non-empty `reason` (at most 1000).
-   Any other key, including any attempt to set sensitivity, is refused: the
-   user decides that in the form (S5). The arguments are parsed by hand,
-   never Schema-decoded, so no error can quote them.
+   Any other key, including any attempt to set sensitivity or to name a link,
+   is refused: the user decides those in the form (S5, L1). The arguments are
+   parsed by hand, never Schema-decoded, so no error can quote them.
 2. `chooseChannel`.
+   - `finishLink` (L1, localhost): if a localhost session of this name was
+     submitted with a link and is waiting for its approval, and no other call
+     is asking it, this call claims it (`IntakeSessions.claimLink`), asks the link
+     approval (`askLinkApproval`, `src/mcp/intake/link.ts`), settles the
+     session and returns its outcome. If another call is asking it, the
+     result is `pending` with fixed text. Otherwise the call goes on below.
+     Sessions of the MCP App channel are never claimed here (they are
+     created without `linkClaimableByRequest`): their approval belongs to
+     the App's own `secret_submit` call, so another `secret_request` can
+     neither take nor cancel it.
 3. The pending cap: at most 8 sessions (`MAX_PENDING_INTAKES`, I1).
 4. `checkOverwrite` (I6): a metadata-only `provider.exists`. If the secret
    exists, a metadata-only `provider.list` names the item's other known fields
@@ -825,12 +863,16 @@ for the yes/no overwrite approval.
    whether the form may replace the item (`renderOverwritePrompt`). Any answer
    but an explicit yes ends the call with the secret untouched.
 5. `createSession` (`IntakeSessions.create`), with `overwrite` only if
-   approved.
+   approved, and `linkApproval` only if the client declared form elicitation
+   (the session then offers linking if the provider has a syntax).
 6. Present the session: `presentApp` or `presentUrl` (below).
 
 The result's `status` is one of `stored`, `pending`, `declined`, `cancelled`,
-`expired` or `exists`, with the name and field names and, while pending,
-`expiresAt`. A refused overwrite (step 4) is a non-error result that creates
+`expired`, `exists` or `failed`, with the name and field names and, while
+pending, `expiresAt`. After a link approval, `declined` means the user did not
+approve it and `failed` means they did but the store failed (a link's target
+could not be checked); neither stores anything, and no result names a
+reference (I2, L3). A refused overwrite (step 4) is a non-error result that creates
 nothing: `declined` for a decline or `approve: false`, `cancelled`, `expired`
 for the approval timeout, and `exists` for an invalid reply or a failure; a
 client without form elicitation gets an error saying the secret exists and
@@ -865,7 +907,14 @@ sequenceDiagram
   Note over F: user types
   F->>H: secret_submit(token, fields)
   H->>S: secret_submit
-  S->>S: validate (S5, S9)
+  S->>S: validate (S5, S9, L2, L3)
+  opt a field is a link (L1)
+    S->>S: confirming, token spent
+    S->>H: link approval (form)
+    Note over H: the user reads<br/>each reference
+    H-->>S: approve
+    S->>P: op item list (link vault)
+  end
   S->>P: op item create (stdin)
   P-->>S: ok
   S-->>H: stored
@@ -883,12 +932,22 @@ sequenceDiagram
 - `secret_submit` is declared with `_meta.ui.visibility: ["app"]`, so hosts
   hide it from the model. It also requires the token, since a host might not
   enforce visibility. Its arguments are parsed by hand (`parseSubmitArgs`);
-  every malformed shape gets one fixed answer, and unknown, used, expired and
-  cancelled tokens are indistinguishable (I5). Its `structuredContent` is
-  `{status: "stored"}`, `{status: "cancelled"}`, `{error: "invalid", fields}`
-  or `{error: "gone" | "exists" | "unavailable"}`: the localhost answers
-  without a proof, since the App talks through the host, not HTTP. The form
-  shows anything else, and any transport error, as sent but not confirmed.
+  every malformed shape gets one fixed answer, and unknown, used, expired,
+  cancelled and confirming tokens are indistinguishable (I5). Its
+  `structuredContent` is `{status: "stored" | "declined" | "failed" |
+  "cancelled"}`, `{error: "invalid", fields}` or `{error: "gone" | "exists" |
+  "unavailable"}`: the localhost answers without a proof, since the App talks
+  through the host, not HTTP. The form shows anything else, and any transport
+  error, as sent but not confirmed.
+- **A submit with a link** (L1) is answered from the same call: the server
+  validates it, moves the session to `confirming` (the token is spent), asks
+  the link approval of the same client inside that call, settles the session,
+  and returns `stored`, `declined` (anything but an approval, including a
+  timeout, a client that cannot show it, and the session expiring first),
+  `failed` (approved, but the store failed) or the error `exists`. After the
+  token is spent a failure is always `failed`, never the retryable
+  `unavailable`. The App waits up to 65 minutes for such a call and shows
+  "Approve the link prompt in your client" meanwhile.
 - The App never makes requests of its own; everything goes through the host
   by `postMessage`. Its document carries a `<meta>` CSP that allows exactly
   its one script and one style by hash and `connect-src 'none'`
@@ -950,10 +1009,56 @@ sequenceDiagram
   way, and a background fiber sends `notifications/elicitation/complete` when
   it ends.
 
+**A submit with a link** (L1). The page's POST cannot wait for the approval
+(the listener's idle timeout is 30 seconds; the approval may take 10
+minutes), and the server must not elicit without a tool call in flight. So:
+
+1. The POST validates the submit, moves the session to `confirming` (the
+   token is spent, I1, I5) and answers HTTP 202
+   `{"status":"confirming","proof"}`, proven like any outcome (I10). The page
+   clears its inputs and says to approve the link in the MCP client.
+2. The approval is asked inside a `secret_request` call:
+   - the call still waiting on this session (`IntakeSession.next` reports
+     `confirming`), which claims it, asks it and returns the final outcome;
+   - otherwise the next `secret_request` call for the same name
+     (`finishLink`, 6.1). The `pending` text tells the agent to make that
+     call when the user says they linked a field.
+3. If no call comes, the session expires with its TTL and stores nothing.
+
+The agent therefore decides only when the prompt appears, never what it
+says or what the user answers.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant M as Model
+  participant C as MCP client
+  participant S as secrets mcp
+  participant B as Browser tab
+  participant P as 1Password (op)
+
+  B->>S: POST submit (c, link)
+  S->>S: confirming, token spent
+  S-->>B: 202 confirming + proof
+  alt the first call still waits
+    S->>C: link approval (form)
+  else it returned pending
+    M->>C: secret_request (same name)
+    C->>S: secret_request
+    S->>C: link approval (form)
+  end
+  C-->>S: approve
+  S->>P: op item list (link vault)
+  S->>P: op item create (stdin)
+  S-->>C: stored
+  C-->>M: stored
+```
+
 ### 6.4 The session state machine
 
-`src/intake/IntakeSessions.ts`. A session is created pending and ends in
-exactly one outcome.
+`src/intake/IntakeSessions.ts`. A session is created pending (`open`: the
+form is open and its token is live) and ends in exactly one outcome. A valid
+submit that carries a link moves it to `confirming` instead of storing.
 
 ```mermaid
 stateDiagram-v2
@@ -963,26 +1068,65 @@ stateDiagram-v2
   pending --> exists: already exists
   pending --> cancelled: cancel or shutdown
   pending --> expired: TTL elapsed
+  pending --> confirming: valid submit with a link
+  confirming --> stored: approved, store ok
+  confirming --> exists: approved, already exists
+  confirming --> failed: approved, store failed
+  confirming --> declined: not approved
+  confirming --> cancelled: cancel or shutdown
+  confirming --> expired: TTL elapsed
   stored --> [*]
   exists --> [*]
   cancelled --> [*]
   expired --> [*]
+  declined --> [*]
+  failed --> [*]
 ```
 
 `cancelled` covers the user's Cancel in either form, a URL elicitation that
 is declined, cancelled, times out or fails, a `secret_request` call
 interrupted while its URL prompt is open, and the server shutting down.
 
+Who moves a session:
+
+| Transition | Triggered by |
+|---|---|
+| `create` | `secret_request` (6.1) |
+| pending to stored, exists, pending, confirming | a submit: the page's POST or the App's `secret_submit` |
+| pending to cancelled | the page's Cancel (by token), `session.cancel` from `secret_request` (URL prompt refused or interrupted), shutdown |
+| confirming to stored, exists, failed | `LinkApproval.settle(true)`: the user's explicit approval, asked by `secret_submit` (App) or a `secret_request` call (localhost) |
+| confirming to declined | `settle(false)`: any other answer, a client that cannot show the approval, the asking call being cancelled |
+| confirming to cancelled | `session.cancel` or shutdown (the page's Cancel has only the spent token, so it gets `gone`) |
+| either to expired | the session's TTL |
+
 - **Identity.** The token is 32 bytes from the platform CSPRNG
   (`SecureRandom.layerWebCrypto`), unpadded base64url (43 characters).
   Sessions are indexed by SHA-256 of the token, so a lookup hashes the
   candidate first and compares digests with `timingSafeEqual`; candidates over
   256 characters hash a fixed dummy (`src/intake/token.ts`).
-- **Single use.** The first successful store ends the session.
+- **Single use.** The first successful store ends the session; a valid
+  submit that carries a link spends the token at once (I1).
 - **Retry without retention.** A submit that fails validation, or whose store
   is `unavailable` (a locked password manager, say), leaves the session
   pending so the user can correct or retry. The value is not kept; the page
   sends it again.
+- **Confirming (L1), a deliberate exception to "no retention".** A valid
+  submit with at least one link stores nothing. The session leaves the token
+  index (`open`) for a separate set (`confirming`), so its token answers like
+  an unknown one (I5), and it holds the validated fields until it is
+  settled: typed values as `Redacted`, references as parsed `LinkReference`.
+  This is the only place intake keeps what the user submitted beyond one
+  request: the user cannot resend it (the token is spent), and the approval
+  may take minutes. What it holds is dropped when the session ends, whatever
+  the outcome, and is never written anywhere. The session exposes it only as
+  a `LinkProposal` (names and references, never values) through
+  `PendingLink.claim` (the in-flight caller) and `claimLink(name)` (the next
+  `secret_request`, localhost sessions only). A claim is exclusive, so the user is asked at most once;
+  the claimed `LinkApproval.settle(approved)` stores under the session lock,
+  uninterruptibly, only for `true`. Confirming sessions count toward the cap
+  of 8 (I1). The approval is raced against the session's outcome, so expiry,
+  cancel or shutdown withdraws the open prompt; a settle after the session
+  ended returns that outcome and stores nothing.
 - **Serialized submits.** Each session has its own one-permit semaphore;
   `submit` re-checks `pending` and the expiry under it, so two concurrent
   submits can never both store. Expiry and cancellation take the same lock, so
@@ -993,16 +1137,23 @@ interrupted while its URL prompt is open, and the server shutting down.
   (a hash-indexed miss) and gets the same answer (I5).
 - **Validation** (`src/intake/validate.ts`, `validateSubmission`). The
   submitted keys must equal the session's fields; each entry is exactly
-  `{ value: string, sensitive: boolean }`; a value is non-empty, at most 16384
-  code units, without NUL or unpaired surrogate (S9), and at least 8 code
-  points when the user marked it sensitive (S5). Problems are fixed codes per
+  `{ value: string, sensitive: boolean }` or exactly `{ reference: string }`
+  (L2: never a mix, and a link is never inferred from a value); a value is
+  non-empty, at most 16384 code units, without NUL or unpaired surrogate
+  (S9), and at least 8 code points when the user marked it sensitive (S5). A
+  reference is handled as `Redacted` until the sink's syntax parses it
+  (trimming, the strict grammar and the allowlist, L3, L4); a session that
+  does not offer linking refuses every link. Problems are fixed codes per
   field name (`required`, `too_long`, `invalid_characters`, `too_short`,
-  `unexpected`); a key that is not even a valid field name is never echoed.
+  `unexpected`, `invalid_reference`, `link_not_allowed`); a key that is not
+  even a valid field name is never echoed.
 - **Store.** The sink is `sinkLayer` in `cli/layers.ts`: the guarded
   `SecretProvider.put`, so the store takes the per-user lock only once the
-  user has submitted, never while they type. `SecretAlreadyExists` becomes
-  `exists`; every other failure becomes `unavailable`, whose cause is never
-  logged.
+  user has submitted (or approved the link), never while they type or decide.
+  It exposes the provider's reference syntax (`references`) and passes links
+  to `put`. `SecretAlreadyExists` becomes `exists`; `LinkFailed` becomes
+  `LinkTargetFailed`; every other failure becomes `unavailable` (before the
+  token is spent) or `failed` (after it). Causes are never logged.
 
 **Listener lifetime** (`src/intake/IntakeServer.ts`, I7). The localhost
 server starts on the first `urlFor` and stays bound until the latest expiry
@@ -1087,8 +1238,9 @@ The protocol is in `src/intake/proof.ts` (server) and `src/ui/proof.ts` with
   `proof = base64url(HMAC-SHA-256(key, "secrets-intake/v1" LF purpose LF challenge LF result))`,
   where the purpose is `hello`, `submit` or `cancel`, the challenge is 32
   fresh random bytes the page chose for that request, and the result is
-  `ready`, `stored`, `exists`, `unavailable`, `cancelled` or `invalid:` with
-  the sorted `field=problem` pairs.
+  `ready`, `stored`, `confirming` (HTTP 202: a submit with a link, L1),
+  `exists`, `unavailable`, `cancelled` or `invalid:` with the sorted
+  `field=problem` pairs.
 - **Submit**: the page first posts `/hello` with a fresh challenge. Unless a
   200 `{status: "ready", proof}` verifies, it sends nothing: a network error
   or a wrong proof is `NotRunning`; a `gone` reply is `Gone`. Only then does
@@ -1157,12 +1309,14 @@ runtime guards (I9).
 |---|---|
 | `list` | Metadata only, sorted by name: names, fields with a sensitivity hint (may be empty), last change. Makes no call that returns a value (S8). |
 | `exists(name)` | Metadata only (S8). |
-| `resolve(ref)` | The value of one field, `Redacted`, and whether it is sensitive. The only value-returning operation; called only after approval (C2). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`. |
-| `put(name, fields, { overwrite })` | Store; values reach the backend over stdin, never argv (S6). Without `overwrite`, an existing name fails with `SecretAlreadyExists` (I6). |
+| `resolve(ref, { link })` | The value of one field, `Redacted`, and whether it is sensitive. The only value-returning operation; called only after approval (C2). `link` is what the prompt showed for the field (its reference, or `null`); a difference fails with `SecretChanged` before anything is read (C4). A linked field reads exactly one field of the item it links to and is always sensitive (L4, S5). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`. |
+| `put(name, fields, { overwrite, links? })` | Store; values reach the backend over stdin, never argv (S6). Without `overwrite`, an existing name fails with `SecretAlreadyExists` (I6). `links` stores fields as links (L1); each target is checked with metadata-only calls first (S8), failing with `LinkFailed`. |
+| `references` | The provider's reference syntax for links (`{ label, prefix, example, parse }`), or `undefined` when linking is off. `parse` trims, applies the strict grammar and the allowlist, and never quotes its input (L3, L4). Intake parses every submitted reference with it. |
 | `childEnvDenylist` | The provider's own environment variable names or `PREFIX_*` patterns; stripped from every child and refused as injection targets or pass-through names (X3). |
 
 Every provider re-validates its inputs at the boundary (`checkName`,
-`checkRef`, `checkPutFields`), because a branded type can be forged with a
+`checkRef`, `checkPutContent`, which re-parses each link's reference with the
+provider's own syntax), because a branded type can be forged with a
 cast (P2, P3), and fails with `InvalidInput` before touching its backend.
 `put` also refuses no fields, duplicate field names and empty values. It does
 not enforce S5's minimum length; intake and `run` do. Errors carry fixed text
@@ -1210,6 +1364,54 @@ hostile input is rejected before any call (P2, P3).
   type. Field types are `CONCEALED` when sensitive, else `STRING`. The item is
   sent as a JSON template on stdin to `op item create -`, with one hint tag
   per field in `--tags`.
+- **Links** (L1-L4). A linked field is stored as one tag on the item
+  titled `NAME` in the configured vault:
+  `secrets/link/<field>/<N>x<hex>`, where `<hex>` is the lowercase hex of
+  the UTF-8 reference and `<N>` the length of `<hex>` in decimal (no leading
+  zero). Hex because `/` nests tags, case folding is unknown and commas
+  cannot go through `--tags`; the length because a tag cut short (by a store
+  that limits tag length, say) would otherwise leave hex that may spell a
+  shorter, different, valid reference: a length that does not match makes
+  the link invalid. The tag is at most 450 characters. Tags ride on `op item
+  list`, so reading links is metadata-only (S8). The reference parser (`src/provider/onepassword/reference.ts`)
+  accepts `op://VAULT/ITEM/FIELD` and `op://VAULT/ITEM/SECTION/FIELD`, each
+  segment 1 to 100 characters of `[A-Za-z0-9 _.-]`, without edge spaces,
+  without two spaces in a row (they read as one in a prompt), not only dots
+  and not starting with `-`; the scheme in any case (stored
+  lowercase); at most 200 characters after trimming; the vault in
+  `SECRETS_LINK_VAULTS` (matched exactly) and never the configured vault. Only
+  the parser constructs a `LinkVault`, the only other vault `itemCommand`
+  accepts. Because `SECRETS_VAULT` may be a vault ID and a link vault its
+  name, every link-vault listing is also checked item by item: an item whose
+  own vault ID or name is `SECRETS_VAULT` (ignoring case), or whose vault ID
+  is the configured vault's ID when known, fails the link (`not-allowed`),
+  when storing and when resolving. A tag read back is hostile: it is decoded, re-parsed with the full
+  grammar and allowlist, and any failure makes the field an invalid link,
+  listed as such and refusing every run. A link tag wins over a stored field
+  of the same label; a link tag and a hint tag for one field, or two link
+  tags for one field, make the link invalid; any `secrets/` tag turns off the
+  category fallback for hints. Hint and link tags are both managed: an
+  overwrite drops the old ones and writes new ones. With no stored fields
+  the item is a Secure Note with `fields: []`.
+- **Storing a link** happens only after the user's link approval: under the
+  guard lock, `put` lists each target's vault (`op item list --vault <link
+  vault>`, metadata only) and requires exactly one item whose ID or title is
+  the reference's item segment and that carries no link tag itself (one hop);
+  the field is checked only when the link is resolved. Then it writes the
+  item as above. Failures are `LinkFailed` with a fixed reason naming the
+  secret and field, never the reference; a `vault-not-found` from a link
+  vault is `unreachable`, never the `SECRETS_VAULT` text.
+- **Resolving a link** never uses `op read`: the configured vault's listing
+  (to find the link), the target vault's listing (to find the one item by ID
+  or exact title), then `op item get --vault <link vault> --format json
+  --reveal --fields label=<field> -- <target id>`, filtered by exact label
+  and, when the reference has one, by section label or ID. A field's
+  `section` is decoded loosely (any JSON); only an object with a string `id`
+  or `label` can match, so section information in an unexpected shape makes
+  a sectioned link `field-not-found` and never breaks plain reads. Missing,
+  ambiguous (P5), unreachable, a target that is itself a link (`chain`) and
+  an `OTP` field (`unsupported-field`) fail with `LinkFailed`. The value is
+  always sensitive.
 - **Overwriting** (I6) edits the existing item in place
   (`op item edit <id>` with a full template on stdin), so the item keeps its
   ID and category and 1Password keeps the previous version in its history.
@@ -1226,10 +1428,15 @@ Which `op` calls are made:
 | `resolve` | the listing, then `op item get --vault V --format json --reveal --fields label=F -- ID` (once per label tried) | yes |
 | `put` (new) | the listing, then `op item create --vault V --tags=... -- -` | stdout may echo values: drained unread |
 | `put` (overwrite) | the listing, then `op item edit --vault V --tags=... -- ID` | stdout drained unread |
+| `put` with links | additionally, before writing: `op item list --vault L --format json` per link vault `L` | no |
+| `resolve` of a link | the listing, then `op item list --vault L --format json`, then `op item get --vault L --format json --reveal --fields label=F -- TARGET_ID` | yes, only after run approval |
 
 How argv is built so that values and agent strings cannot misbehave in it:
 there is exactly one place that builds `op item` argv (`itemCommand`). It
-always appends `--vault <configured vault>` (P1). Positional arguments are only
+always appends `--vault` with the configured vault or a `LinkVault` from the
+reference parser (P1, L4). A link's item segment never reaches argv (it is
+matched against the listing), its section never does either, and its field
+goes in only as one `label=<field>` element (P3). Positional arguments are only
 item IDs taken from `op`'s own output and checked against `OP_ITEM_ID_PATTERN`
 (26 lowercase alphanumerics), or `-`, and always follow `--` (P3).
 Agent-derived strings appear only as flag values, and only after validation
@@ -1305,6 +1512,21 @@ check first with the live run ([testing.md](testing.md#the-live-run-against-a-re
   (`isn't a field`, from user reports; older versions printed nothing, which
   is also handled).
 - The stderr wording `classifyStderr` relies on.
+- Links: a link tag of up to 450 characters of `[a-z0-9_/]` round-trips
+  through `--tags` and `op item list` unchanged (a tag cut short is refused
+  by its length, never misread); the error wording of `op item list --vault
+  <unreachable>` for a service account (the fake prints the missing-vault
+  error); `--fields label=X` with spaces and dots in the label, and the
+  `section` object in `op item get` output (read loosely: an unexpected
+  shape makes a sectioned link `field-not-found`); whether `--fields
+  label=X` returns every field with that label, as the fake does (if a real
+  `op` returns only the first, the rule that two fields with one label fail
+  as ambiguous, P5, silently does not hold); `op item create` with an empty
+  `fields` array; whether `op` matches vault names case-sensitively (the
+  allowlist matches exactly, so a vault renamed to an allowed name becomes
+  linkable); and whether `op` matches item titles and field labels ignoring
+  case, versus our exact matching (users should paste what "Copy Secret
+  Reference" gives).
 
 ## 8. Cross-cutting concerns
 

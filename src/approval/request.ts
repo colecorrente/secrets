@@ -1,11 +1,16 @@
 /**
  * Validating and freezing a `run` request (C3, C4, X4, X5, X7).
  *
- * Everything here is agent input and therefore hostile. `freezeRunRequest`
- * checks it against fixed limits and the domain types, renders the approval
- * prompt from the checked values, and returns one deeply frozen object. That
- * object is what the user is shown (its `prompt`) and what is executed: the
- * caller passes the same object on, never the raw input (C4).
+ * Two steps, with the provider's listing between them (`mcp/run.ts`):
+ *
+ * - `checkRunRequest`: everything the agent sent is hostile; it is checked
+ *   against fixed limits and the domain types, and copied.
+ * - `freezeRunRequest`: adds, per bound field, whether it is a link and the
+ *   reference it reads, as the listing found them (C3, L3); renders the
+ *   approval prompt from those values; and returns one deeply frozen object.
+ *   That object is what the user is shown (its `prompt`) and what is
+ *   executed, and its link states are what `resolve` must find (C4): the
+ *   caller passes the same object on, never the raw input.
  *
  * Errors are fixed text (`InvalidRunInput`) and never quote the input.
  */
@@ -25,6 +30,7 @@ import {
   refLabel,
   type SecretRef,
 } from "../domain/names.ts"
+import { isLinkReferenceText, type LinkReference } from "../domain/reference.ts"
 import { hasLoneSurrogate, hasUnsafeText } from "../domain/unicode.ts"
 import { MAX_PROMPT_CHARS, renderPrompt } from "./prompt.ts"
 
@@ -56,6 +62,7 @@ const REASONS = {
     "a secret reference is invalid (use NAME or NAME.field; names match ^[A-Za-z][A-Za-z0-9_-]{0,63}$, fields ^[a-z][a-z0-9_]{0,31}$)",
   "invalid-cwd": `cwd must be an absolute path (starting with /) of at most ${MAX_CWD_LENGTH} characters, without NUL or unpaired surrogates`,
   "invalid-timeout": `timeoutSeconds must be a whole number from ${RUN_TIMEOUT_MIN_SECONDS} to ${RUN_TIMEOUT_MAX_SECONDS}`,
+  "unknown-link-state": "whether a secret is a link could not be determined",
   "too-large-to-display": `the request is too large to show the user in full (the approval prompt may be at most ${MAX_PROMPT_CHARS} characters); split it or shorten the arguments`,
 } as const
 
@@ -72,23 +79,30 @@ export class InvalidRunInput extends Schema.TaggedError<InvalidRunInput>()("Inva
   }
 }
 
-/** One environment variable bound to one secret reference. */
-export interface EnvBinding {
+/** One environment variable bound to one secret reference, as checked. */
+export interface CheckedBinding {
   readonly env: EnvVarName
   readonly ref: SecretRef
   /** `NAME` or `NAME.field`; the label in `[secret:LABEL]` masks. */
   readonly label: string
 }
 
-/**
- * A validated, deeply frozen request. The same object is shown to the user
- * (`prompt`, rendered from the other fields at freeze time) and executed.
- */
-export interface FrozenRunRequest {
+/** A bound secret as frozen: with what the prompt shows about its link (C3, C4). */
+export interface EnvBinding extends CheckedBinding {
+  /**
+   * The reference the bound field links to, or `null` for a field that is
+   * not a link. Shown in the prompt and passed to `resolve`, which refuses
+   * any other state (C4).
+   */
+  readonly link: LinkReference | null
+}
+
+/** The agent's request, checked and copied, before the listing (`checkRunRequest`). */
+export interface CheckedRunRequest {
   readonly command: readonly [string, ...Array<string>]
   /** Absolute; the server's working directory when the agent gave none. */
   readonly cwd: string
-  readonly env: ReadonlyArray<EnvBinding>
+  readonly env: ReadonlyArray<CheckedBinding>
   readonly timeoutSeconds: number
   /**
    * X7: the extra variables passed through from the server's environment
@@ -97,9 +111,20 @@ export interface FrozenRunRequest {
    * defaults.
    */
   readonly passEnv: ReadonlyArray<string>
+}
+
+/**
+ * A validated, deeply frozen request. The same object is shown to the user
+ * (`prompt`, rendered from the other fields at freeze time) and executed.
+ */
+export interface FrozenRunRequest extends CheckedRunRequest {
+  readonly env: ReadonlyArray<EnvBinding>
   /** The exact approval prompt text. */
   readonly prompt: string
 }
+
+/** The key of a bound field in the link map `freezeRunRequest` takes. */
+export const linkKey = (ref: SecretRef): string => `${ref.name}.${ref.field}`
 
 /** The raw tool input. Every field is untrusted. */
 export interface RunInput {
@@ -173,12 +198,12 @@ const checkEnvName = (
 const checkEnv = (
   raw: unknown,
   providerEnvDenylist: ReadonlyArray<EnvNamePattern>,
-): Check<Array<EnvBinding>> =>
+): Check<Array<CheckedBinding>> =>
   Result.gen(function* () {
     if (!isPlainObject(raw)) return yield* fail("invalid-env")
     const entries = Object.entries(raw)
     if (entries.length > MAX_ENV) return yield* fail("too-many-env")
-    const env: Array<EnvBinding> = []
+    const env: Array<CheckedBinding> = []
     const seen = new Set<string>()
     for (const [rawName, rawRef] of entries) {
       const name = yield* checkEnvName(rawName, providerEnvDenylist)
@@ -214,7 +239,7 @@ const isValidTimeout = (t: unknown): t is number =>
  */
 const promptPassEnv = (
   passEnv: ReadonlyArray<string>,
-  bound: ReadonlyArray<EnvBinding>,
+  bound: ReadonlyArray<CheckedBinding>,
   providerEnvDenylist: ReadonlyArray<EnvNamePattern>,
 ): ReadonlyArray<string> => {
   const boundNames = new Set<string>(bound.map((b) => b.env))
@@ -229,15 +254,14 @@ const promptPassEnv = (
 }
 
 /**
- * Validate each part of the input (in this order: command, env, cwd,
- * timeout), render the prompt from the validated parts, refuse it if it is
- * too long to show in full (C3), then freeze everything into the one object
- * that is shown and run (C4).
+ * Validate each part of the input, in this order: command, env, cwd,
+ * timeout; then work out the pass-through names. Copies everything, so later
+ * changes to the input are moot.
  */
-export const freezeRunRequest = (
+export const checkRunRequest = (
   input: RunInput,
   options: FreezeOptions,
-): Result.Result<FrozenRunRequest, InvalidRunInput> =>
+): Result.Result<CheckedRunRequest, InvalidRunInput> =>
   Result.gen(function* () {
     const command = yield* checkCommand(input.command)
     const env = yield* checkEnv(input.env ?? {}, options.providerEnvDenylist)
@@ -245,8 +269,7 @@ export const freezeRunRequest = (
     if (!isValidCwd(cwd)) return yield* fail("invalid-cwd")
     const timeoutSeconds = input.timeoutSeconds ?? RUN_TIMEOUT_DEFAULT_SECONDS
     if (!isValidTimeout(timeoutSeconds)) return yield* fail("invalid-timeout")
-
-    const shown = {
+    return {
       command: Object.freeze(command),
       cwd,
       env: Object.freeze(env),
@@ -254,6 +277,36 @@ export const freezeRunRequest = (
       passEnv: Object.freeze(
         promptPassEnv(options.passEnv ?? [], env, options.providerEnvDenylist),
       ),
+    }
+  })
+
+/**
+ * Add each bound field's link state from `links` (keyed by `linkKey`, as the
+ * listing found it: a reference, or `null` for a field that is not a link),
+ * render the prompt from the result, refuse it if it is too long to show in
+ * full (C3), then freeze everything into the one object that is shown and
+ * run (C4). A bound field missing from `links`, or a value that is not a
+ * well-formed reference, is refused: the prompt never guesses.
+ */
+export const freezeRunRequest = (
+  checked: CheckedRunRequest,
+  links: ReadonlyMap<string, LinkReference | null>,
+): Result.Result<FrozenRunRequest, InvalidRunInput> =>
+  Result.gen(function* () {
+    const env: Array<EnvBinding> = []
+    for (const b of checked.env) {
+      const link = links.get(linkKey(b.ref))
+      if (link === undefined || (link !== null && !isLinkReferenceText(link))) {
+        return yield* fail("unknown-link-state")
+      }
+      env.push(Object.freeze({ env: b.env, ref: b.ref, label: b.label, link }))
+    }
+    const shown = {
+      command: Object.freeze([...checked.command] as [string, ...Array<string>]),
+      cwd: checked.cwd,
+      env: Object.freeze(env),
+      timeoutSeconds: checked.timeoutSeconds,
+      passEnv: Object.freeze([...checked.passEnv]),
     }
     const prompt = renderPrompt(shown)
     if (prompt.length > MAX_PROMPT_CHARS) return yield* fail("too-large-to-display")

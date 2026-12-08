@@ -1,0 +1,90 @@
+/**
+ * L1: the link approval. A valid intake submit that carries a link stores
+ * nothing until the user accepts this prompt (form-mode elicitation, the
+ * same one-boolean schema as the run and overwrite approvals, I8).
+ *
+ * Same construction as the other prompts (`prompt.ts`): fixed text, then a
+ * code fence whose every line starts with the U+25B8 marker. The secret's
+ * name and field names are validated identifiers (P2). Each reference was
+ * parsed by the provider's strict grammar (L3), but it is hostile display
+ * input all the same (it is what the token holder typed), so it is shown
+ * through `quoteForPrompt`, exactly like a command argument. A reference is
+ * shown here and in the run prompt only, never in a tool result or a log.
+ *
+ * The prompt says who could have submitted it (whoever holds the form's
+ * link), what is stored where, and what approving means for every later
+ * run: each approved command receives the linked item's current value.
+ */
+import type { LinkReference } from "../domain/reference.ts"
+import type { ApprovalKind } from "./Approval.ts"
+import { APPROVE_FIELD, fenced, item, plural, quoteForPrompt } from "./prompt.ts"
+
+/** The checkbox of the link approval: fixed text. */
+export const LINK_APPROVAL: ApprovalKind = {
+  title: "Link to these items",
+  description: "Set to true, then accept, to make the secret named above read the items listed.",
+}
+
+/** The first line: tells this prompt apart from the run and overwrite prompts. */
+export const LINK_PROMPT_TITLE = "Link a secret to an existing item?"
+
+export interface LinkPromptInput {
+  /** Validated (P2). */
+  readonly name: string
+  /** The configured vault: where the secret, and so the link, is stored. Quoted. */
+  readonly vault: string
+  /** The provider syntax's fixed label, e.g. "1Password secret reference". */
+  readonly label: string
+  /** Each linked field (validated name) and its parsed reference (L3). */
+  readonly links: ReadonlyArray<{ readonly field: string; readonly reference: LinkReference }>
+  /** The fields stored as the values the user typed (validated names). */
+  readonly values: ReadonlyArray<string>
+  /** I6: whether the store replaces an existing secret (approved earlier). */
+  readonly overwrite: boolean
+  /** I6: the fields the overwrite is known to remove (validated names). */
+  readonly removedFields: ReadonlyArray<string>
+}
+
+/** How to read a quoted reference. */
+const quotingLegend = (label: string) =>
+  `Each reference is a ${label}, in double quotes; \\" is a quote, \\\\ a backslash, and ` +
+  "\\u{...} any character outside printable ASCII."
+
+const replaces = (input: LinkPromptInput): ReadonlyArray<string> =>
+  input.overwrite
+    ? [
+        `REPLACES THE EXISTING SECRET (yes; ${input.removedFields.length} known fields removed, maybe more)`,
+        item(`yes: ${input.name}`),
+        ...input.removedFields.map((f) => item(`removed: ${f}`)),
+      ]
+    : ["REPLACES THE EXISTING SECRET", item("no")]
+
+/** L1: render the link approval. Pure; the input holds names and parsed references only. */
+export const renderLinkPrompt = (input: LinkPromptInput): string =>
+  [
+    LINK_PROMPT_TITLE,
+    "",
+    `The form for the secret ${input.name} was submitted with ` +
+      `${plural(input.links.length, "field", "fields")} linked to existing items in your ` +
+      "password manager instead of typed values. Whoever had the form's link could submit it: " +
+      "if you did not choose these links yourself, decline. Nothing is stored unless you approve.",
+    "",
+    quotingLegend(input.label),
+    "",
+    ...fenced([
+      "SECRET",
+      item(input.name),
+      "VAULT (where the secret and its links are stored)",
+      item(quoteForPrompt(input.vault)),
+      `LINKED FIELDS (${input.links.length}; field -> the item it reads)`,
+      ...input.links.map((l) => item(`${l.field} -> ${quoteForPrompt(l.reference)}`)),
+      `FIELDS STORED AS TYPED (${input.values.length})`,
+      ...(input.values.length === 0 ? [item("none")] : input.values.map(item)),
+      ...replaces(input),
+    ]),
+    "",
+    `If you approve, every command you approve with the secret ${input.name} receives the ` +
+      "linked item's current value, whatever that item holds when the command runs. Approve " +
+      "only if each reference names exactly the item you meant.",
+    `To link, tick "${APPROVE_FIELD}" and accept. Decline or cancel to store nothing.`,
+  ].join("\n")
