@@ -18,13 +18,19 @@ import { secretName } from "../../../test/support/provider-contract.ts"
 import { LOCAL_EXPIRY_POLICY } from "../../domain/storage.ts"
 import * as InMemory from "../../provider/InMemory.ts"
 import * as Registry from "../../provider/Registry.ts"
-import { addSecret, CANCELLED_TEXT, MORE_THAN_ONE_LINE_TEXT, parseAddArgs } from "./add.ts"
+import {
+  addSecret,
+  CANCELLED_TEXT,
+  MORE_THAN_ONE_LINE_TEXT,
+  MULTILINE_VALUE_TEXT,
+  parseAddArgs,
+} from "./add.ts"
 import {
   afterLineBreak,
   CONTROL_TEXT,
-  type HiddenAnswer,
   hiddenValue,
   LineBreakWindow,
+  type PromptAnswer,
   readHidden,
 } from "./hiddenPrompt.ts"
 import { removeSecret } from "./remove.ts"
@@ -47,7 +53,14 @@ const LF = key("enter", "\n")
 const BACKSPACE = key("backspace", "\x7f")
 const CTRL_U = key("u", "\x15", true)
 const CTRL_C = key("c", "\x03", true)
+const CTRL_D = key("d", "\x04", true)
+const ESC = key("escape", "\x1b")
+const TAB = key("tab", "\t")
 const UP = key("up")
+
+/** Like the real terminal layer: input ends on Ctrl-C, Ctrl-D or Esc (after that key). */
+const isQuitKey = (k: Key) =>
+  k.key.name === "escape" || (k.key.ctrl && (k.key.name === "c" || k.key.name === "d"))
 
 /** Keys for one prompt, then (like the real terminal) the input ends on a quit key. */
 const scriptedTerminal = (batches: Array<ReadonlyArray<Key>>) => {
@@ -61,11 +74,9 @@ const scriptedTerminal = (batches: Array<ReadonlyArray<Key>>) => {
       const batch = batches.shift() ?? []
       for (const k of batch) {
         Queue.offerUnsafe(queue, k)
-        if (k.key.ctrl && (k.key.name === "c" || k.key.name === "d")) break
+        if (isQuitKey(k)) break
       }
-      if (batch.length === 0 || batch.some((k) => k.key.ctrl && k.key.name === "c")) {
-        Queue.endUnsafe(queue)
-      }
+      if (batch.length === 0 || batch.some(isQuitKey)) Queue.endUnsafe(queue)
       return queue
     }),
     readLine: Effect.fail(new Terminal.QuitError({})),
@@ -115,7 +126,7 @@ const registryWith = (
   })
 
 /** The value a hidden prompt returned, if it returned one. */
-const valueOf = (exit: Exit.Exit<HiddenAnswer, unknown>) =>
+const valueOf = (exit: Exit.Exit<PromptAnswer, unknown>) =>
   Exit.isSuccess(exit) && exit.value._tag === "Value" ? Redacted.value(exit.value.value) : undefined
 
 const failureOf = <A>(exit: Exit.Exit<A, unknown>) =>
@@ -126,15 +137,43 @@ const failureOf = <A>(exit: Exit.Exit<A, unknown>) =>
 // ---------------------------------------------------------------------------
 
 describe("secrets add: arguments", () => {
-  const parse = (name: string, field: ReadonlyArray<string> = [], ttl?: string) =>
-    parseAddArgs({ name, field, ttl: Option.fromUndefinedOr(ttl) }, LOCAL_EXPIRY_POLICY)
+  const parse = (
+    name: string,
+    field: ReadonlyArray<string> = [],
+    ttl?: string,
+    multiline?: boolean,
+  ) =>
+    parseAddArgs(
+      {
+        name,
+        field,
+        ttl: Option.fromUndefinedOr(ttl),
+        multiline: Option.fromUndefinedOr(multiline),
+      },
+      LOCAL_EXPIRY_POLICY,
+    )
 
-  it("T9: NAME, repeated --field (default value) and --ttl (default the configured lifetime)", () => {
+  it("T9: NAME, repeated --field (default value), --ttl (default the configured lifetime) and --multiline", () => {
     expect(parse("NPM_TOKEN")).toEqual(
-      Result.succeed({ name: "NPM_TOKEN", fields: ["value"], ttlSeconds: 86_400 }),
+      Result.succeed({
+        name: "NPM_TOKEN",
+        fields: ["value"],
+        ttlSeconds: 86_400,
+        multiline: false,
+      }),
     )
     expect(parse("db", ["user", "password"], "30m")).toEqual(
-      Result.succeed({ name: "db", fields: ["user", "password"], ttlSeconds: 1800 }),
+      Result.succeed({
+        name: "db",
+        fields: ["user", "password"],
+        ttlSeconds: 1800,
+        multiline: false,
+      }),
+    )
+    expect(Result.getOrThrow(parse("PEM", [], undefined, true)).multiline).toBe(true)
+    // effect/cli reads `--multiline=false` (or no, 0, off) as false: a value given to the flag.
+    expect(parse("PEM", [], undefined, false)).toEqual(
+      Result.fail({ text: MULTILINE_VALUE_TEXT, code: 64 }),
     )
     expect(Result.getOrThrow(parse("A", [], "8h")).ttlSeconds).toBe(28_800)
     expect(Result.getOrThrow(parse("A", [], "1m")).ttlSeconds).toBe(60)
@@ -495,6 +534,159 @@ describe("secrets add: a value of more than one line", () => {
   )
 })
 
+describe("secrets add --multiline: the multi-line prompt", () => {
+  const MESSAGE = "Value for PEM (several lines; typing is not shown; finish with Ctrl-D)"
+  /** `readHidden` in multi-line mode; each batch is one run of the prompt (the terminal ends its input at Ctrl-D). */
+  const read = (
+    batches: Array<ReadonlyArray<Key>>,
+    check: (v: string) => string | undefined = (v) => valueProblem(v, true),
+  ) => {
+    const term = scriptedTerminal(batches)
+    return Effect.gen(function* () {
+      const exit = yield* Effect.exit(
+        readHidden({ message: MESSAGE, label: "PEM", check, multiline: true }),
+      )
+      return { exit, display: term.display.join(""), left: term.left() }
+    }).pipe(withTerminal(term))
+  }
+  const lines = () => [makeCanary(), makeCanary(), makeCanary()]
+
+  it.effect(
+    "T9: Enter (CR, LF, or a CR LF once) adds a line break, Ctrl-D ends the value, and it is stored canonical: LF line endings, one final LF",
+    () =>
+      Effect.gen(function* () {
+        for (const eol of [[ENTER], [LF], [ENTER, LF]]) {
+          const l = lines()
+          const keys = [...l.flatMap((x) => [...typed(x), ...eol]), ...eol, ...eol, CTRL_D]
+          const r = yield* read([keys])
+          expect(valueOf(r.exit)).toBe(`${l.join("\n")}\n`)
+        }
+        // No final line break typed: one is added. Inner blank lines and spaces stay.
+        const l = lines()
+        const r = yield* read([[...typed(` ${l[0]}`), ENTER, ENTER, ...typed(`${l[1]} `), CTRL_D]])
+        expect(valueOf(r.exit)).toBe(` ${l[0]}\n\n${l[1]} \n`)
+      }),
+  )
+
+  it.effect(
+    "T9: a tab is text in a multi-line value; Backspace removes the last character, a line break too; Ctrl-U clears",
+    () =>
+      Effect.gen(function* () {
+        const l = lines()
+        const r = yield* read([
+          [
+            ...typed("garbage"),
+            ENTER,
+            CTRL_U,
+            ...typed(l[0]!),
+            TAB,
+            ...typed(l[1]!),
+            ENTER,
+            ENTER,
+            BACKSPACE,
+            ...typed(`${l[2]}x`),
+            BACKSPACE,
+            CTRL_D,
+          ],
+        ])
+        expect(valueOf(r.exit)).toBe(`${l[0]}\t${l[1]}\n${l[2]}\n`)
+      }),
+  )
+
+  it.effect(
+    "T9: a multi-line value that turns out single-line is stored as a single-line value (no line break at all)",
+    () =>
+      Effect.gen(function* () {
+        const value = makeCanary()
+        const r = yield* read([[...typed(value), ENTER, ENTER, CTRL_D]])
+        expect(valueOf(r.exit)).toBe(value)
+        const joined = yield* read([
+          [...typed(value.slice(0, 10)), ENTER, BACKSPACE, ...typed(value.slice(10)), CTRL_D],
+        ])
+        expect(valueOf(joined.exit)).toBe(value)
+      }),
+  )
+
+  it.effect(
+    "T9: what the multi-line prompt writes does not depend on the value, not even on its number of lines: the prompt line once, then one line break",
+    () =>
+      Effect.gen(function* () {
+        const two = lines().slice(0, 2)
+        const many = [...lines(), ...lines()]
+        const a = yield* read([[...two.flatMap((x) => [...typed(x), ENTER]), CTRL_D]])
+        const b = yield* read([[...many.flatMap((x) => [...typed(x), LF]), TAB, CTRL_D]])
+        expect(a.display).toBe(b.display)
+        expect(a.display.split(`? ${MESSAGE} > `)).toHaveLength(2)
+        for (const x of [...two, ...many]) expect(a.display + b.display).not.toContain(x)
+        // The prompt line, then the line break at Ctrl-D (and the cursor shown again).
+        expect(a.display.startsWith(`? ${MESSAGE} > \r\n`)).toBe(true)
+      }),
+  )
+
+  it.effect(
+    "T9: the value is checked in canonical form; a control key or a refused value is reported at Ctrl-D with fixed text and the value starts again",
+    () =>
+      Effect.gen(function* () {
+        const seen: Array<string> = []
+        const l = lines()
+        const r = yield* read(
+          [
+            [...typed(l[0]!), UP, ENTER, ...typed(l[1]!), CTRL_D],
+            [...typed("ab"), ENTER, ...typed("c"), CTRL_D],
+            [CTRL_D],
+            [...typed(l[0]!), ENTER, LF, ...typed(l[1]!), ENTER, LF, CTRL_D],
+          ],
+          (v) => {
+            seen.push(v)
+            return valueProblem(v, true)
+          },
+        )
+        expect(valueOf(r.exit)).toBe(`${l[0]}\n${l[1]}\n`)
+        expect(r.left).toBe(0)
+        expect(seen).toEqual(["ab\nc\n", "", `${l[0]}\n${l[1]}\n`])
+        expect(r.display.split(CONTROL_TEXT)).toHaveLength(2)
+        expect(r.display).toContain("at least 8 characters")
+        expect(r.display).toContain("Type a value, or press Ctrl-C to cancel.")
+        expect(r.display.split(`? ${MESSAGE} > `)).toHaveLength(5)
+        for (const x of l) expect(r.display).not.toContain(x)
+      }),
+  )
+
+  it.effect("T9: Ctrl-C and Esc cancel the multi-line prompt; nothing is returned", () =>
+    Effect.gen(function* () {
+      for (const quit of [CTRL_C, ESC]) {
+        const l = lines()
+        const r = yield* read([[...typed(l[0]!), ENTER, ...typed(l[1]!), quit]])
+        expect(Exit.isSuccess(r.exit) && r.exit.value).toEqual({ _tag: "Quit" })
+        for (const x of l) expect(r.display).not.toContain(x)
+      }
+    }),
+  )
+
+  it.live(
+    "T9: the line-break timing check does not apply to a multi-line prompt: Enter never waits",
+    () =>
+      Effect.gen(function* () {
+        const term = scriptedTerminal([
+          [...typed(makeCanary()), ENTER, ...typed(makeCanary()), CTRL_D],
+        ])
+        const started = Date.now()
+        const answer = yield* readHidden({
+          message: MESSAGE,
+          label: "PEM",
+          check: () => undefined,
+          multiline: true,
+        }).pipe(
+          Effect.provideService(LineBreakWindow, Duration.seconds(30)),
+          Effect.provide(Layer.mergeAll(term.layer, recordingIo().layer)),
+          Effect.provide(NodeServices.layer),
+        )
+        expect(answer._tag).toBe("Value")
+        expect(Date.now() - started).toBeLessThan(5000)
+      }),
+  )
+})
+
 describe("secrets add and remove: the flow", () => {
   const NAME = secretName("NPM_TOKEN")
 
@@ -656,6 +848,58 @@ describe("secrets add and remove: the flow", () => {
         expect(Redacted.value(resolved.value)).toBe(old)
       }),
   )
+
+  it.effect(
+    "T9: add --multiline stores each field's value in canonical form, asks every field with the multi-line prompt, and prints the same success line (never a line count)",
+    () =>
+      Effect.gen(function* () {
+        const pem = [makeCanary(), makeCanary(), makeCanary()]
+        const user = makeCanary()
+        const registry = yield* registryWith([])
+        const io = recordingIo()
+        const term = scriptedTerminal([
+          [key("n", "n")],
+          [...typed(user), CTRL_D],
+          [ENTER],
+          [...pem.flatMap((l) => [...typed(l), ENTER, LF]), CTRL_D],
+        ])
+        yield* addSecret(registry, {
+          name: NAME,
+          fields: ["user", "key"] as never,
+          ttlSeconds: 3600,
+          multiline: true,
+        }).pipe(withTerminal(term, io))
+        expect(term.left()).toBe(0)
+        const listed = (yield* registry.list)[0]
+        const read = (field: string) =>
+          registry.resolve({ name: NAME, field } as never, {
+            link: null,
+            provider: "local",
+            revision: listed?.revision ?? null,
+          })
+        expect(Redacted.value((yield* read("key")).value)).toBe(`${pem.join("\n")}\n`)
+        expect(Redacted.value((yield* read("user")).value)).toBe(user)
+        expect(io.out).toHaveLength(1)
+        expect(io.out[0]).toMatch(
+          /^Stored NPM_TOKEN \(fields user, key\) in the local store until \d{4}-\d\d-\d\d \d\d:\d\d UTC \(in 1 hour\)\.$/,
+        )
+        const display = term.display.join("")
+        expect(display).toContain(
+          "? Value for NPM_TOKEN.key (several lines; typing is not shown; finish with Ctrl-D) > ",
+        )
+        expect(display).toContain(
+          "? Value for NPM_TOKEN.user (several lines; typing is not shown; finish with Ctrl-D) > ",
+        )
+        const everything = [...io.out, ...io.err, display].join("\n")
+        for (const x of [...pem, user]) expect(everything).not.toContain(x)
+      }),
+  )
+
+  it("T9: the refusal of a value of more than one line is fixed text that names --multiline, never the user's NAME", () => {
+    expect(MORE_THAN_ONE_LINE_TEXT).toBe(
+      "the value had more than one line, so nothing was stored; to store a value of several lines use: secrets add NAME --multiline",
+    )
+  })
 
   it.effect("T9: Ctrl-C at the value prompt stores nothing (exit 130)", () =>
     Effect.gen(function* () {
