@@ -131,7 +131,12 @@ export interface FormRun {
   readonly seen: string
 }
 
-/** Fill the form in `frame` (one field `value`), choose, submit, wait for Stored. */
+/**
+ * Fill the form in `frame` (one field `value`), choose, submit, wait for
+ * Stored. A value of several lines is pasted (Ctrl+V from the clipboard,
+ * written from the top page), as a user would: typing it into the
+ * single-line input would drop its line breaks (I9).
+ */
 const fillAndStore = async (frame: Frame | Page, value: string, choice: FormChoice) => {
   await frame.getByRole("heading", { level: 1 }).waitFor()
   if (choice.store !== undefined) {
@@ -140,7 +145,19 @@ const fillAndStore = async (frame: Frame | Page, value: string, choice: FormChoi
   if (choice.lifetime !== undefined) {
     await frame.getByRole("radio", { name: choice.lifetime, exact: true }).check()
   }
-  await frame.getByLabel("value", { exact: true }).fill(value)
+  const input = frame.getByLabel("value", { exact: true })
+  if (/[\r\n]/.test(value.replace(/[\r\n]+$/, ""))) {
+    const page = "mainFrame" in frame ? frame : frame.page()
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin: new URL(page.url()).origin,
+    })
+    await page.evaluate((text) => navigator.clipboard.writeText(text), value)
+    await input.focus()
+    await page.keyboard.press("ControlOrMeta+V")
+    await frame.locator(".multiline-summary").waitFor()
+  } else {
+    await input.fill(value)
+  }
   await frame.getByRole("button", { name: /^(Store|Replace) secret$/ }).click()
   await frame.getByRole("heading", { name: "Stored" }).waitFor()
   return (await frame.locator("main").textContent()) ?? ""

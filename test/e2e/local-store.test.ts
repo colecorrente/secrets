@@ -65,6 +65,7 @@ import {
   isLinux,
   itemOf,
   js,
+  NODE,
   ok,
   output,
   ranCount,
@@ -379,6 +380,113 @@ describe(`the command line and the server share the store (${serverMode()})`, ()
       expectHeldOnlyBy(value, roots, [])
       expectHeldOnlyBy(formValue, roots, [entryPath(server.storeDir, "FORM_KEY")])
       expect(server.opLog()).toEqual([])
+    },
+  )
+})
+
+// ===========================================================================
+// 2b. Values of several lines: the form and secrets add --multiline, then run
+// ===========================================================================
+
+/** argv printing sha256 of `$K`, its number of LFs and whether it has a CR: never the value. */
+const linesDigest = js(
+  `const v = process.env.K ?? ""; console.log(require("crypto").createHash("sha256").update(v).digest("hex"), v.split("\\n").length - 1, v.includes("\\r"))`,
+)
+
+describe(`values of several lines end to end (${serverMode()})`, { timeout: 90_000 }, () => {
+  it("I9 X2 S2 S6: a value of several lines pasted into the real localhost form is stored canonical; the child gets every line (its digest and line count, from the child); printed raw, with echo, unquoted echo, CRLF line endings, one line alone or JSON-escaped, every line of 16+ bytes is masked; a shorter line printed on its own is not (the documented limit)", async () => {
+    const opener = linkOpener()
+    const user = approver()
+    const server = await startServer({
+      providers: ["local"],
+      elicitation: {
+        modes: ["form", "url"],
+        answers: [opener.answer, user.answer, user.answer],
+      },
+    })
+    // One canary per line, then a line too short to be masked on its own.
+    const lines = [makeCanary(), makeCanary(), makeCanary()]
+    const SHORT = "end"
+    const pasted = `${lines.join("\r\n")}\r\n${SHORT}\r\n\r\n`
+    const canonical = `${lines.join("\n")}\n${SHORT}\n`
+
+    const pending = server.callTool("secret_request", { name: "PEM", reason: "Deploy key." })
+    const page = await storeThroughLocalPage(await opener.url, pasted)
+    expect(page.outcome).toContain("is now in the local store on this computer")
+    expect(scanForLeaks(page.seen)).toEqual([])
+    ok(await pending)
+    // secrets_list does not say the value has several lines.
+    const listed = await listSecrets(server)
+    expect(listed.map((x) => [x.name, x.fields])).toEqual([
+      ["PEM", [{ name: "value", sensitive: true }]],
+    ])
+
+    const got = output(await server.callTool("run", { command: linesDigest, env: { K: "PEM" } }))
+    expect(got.stdout).toBe(`${sha256(canonical)} 4 false\n`)
+
+    const script = [
+      `printf '%s' "$K"; printf '\\n--raw--\\n'`,
+      `echo "$K"; printf -- '--echo--\\n'`,
+      `echo $K; printf -- '--unquoted--\\n'`,
+      `printf '%s' "$K" | sed 's/$/\\r/'; printf -- '--crlf--\\n'`,
+      `printf '%s' "$K" | sed -n 2p; printf -- '--line2--\\n'`,
+      `${JSON.stringify(NODE)} -e 'process.stdout.write(JSON.stringify(process.env.K))'; printf -- '\\n--json--\\n'`,
+      `printf '%s' "$K" | sed -n 4p; printf -- '--short--\\n'`,
+    ].join("\n")
+    const printed = output(
+      await server.callTool("run", { command: ["/bin/sh", "-c", script], env: { K: "PEM" } }),
+    )
+    expect(printed.exitCode).toBe(0)
+    for (const line of lines) expect(printed.stdout).not.toContain(line)
+    expect(scanForLeaks(printed.stdout)).toEqual([])
+    // A mask can take the line break next to a line with it (a window of the value spans it).
+    const sections = printed.stdout.split(/\n?--[a-z0-9]+--\n?/)
+    expect(sections).toHaveLength(8)
+    // Every print but the short line's carries the mask, and no line in the clear.
+    for (const section of sections.slice(0, 6)) expect(section).toContain("[secret:PEM]")
+    // The documented limit: a line under 16 bytes, printed on its own, is not masked.
+    expect(sections[6]).toBe(SHORT)
+    expect(printed.secrets).toEqual([{ env: "K", secret: "PEM", masked: true }])
+
+    // S6: the lines are in the entry file and nowhere else on disk.
+    for (const line of lines) {
+      expectHeldOnlyBy(line, [server.dir], [entryPath(server.storeDir, "PEM")])
+    }
+  })
+
+  it.runIf(ptyOk)(
+    "T9 X2 S7: secrets add --multiline stores a pasted value of several lines where the running server runs it: the child gets it canonical; secrets list and secrets_list do not say it has several lines",
+    async () => {
+      const server = await startServer({ providers: "unset" })
+      const env = cliEnvFor(server)
+      const lines = [makeCanary(), makeCanary(), makeCanary()]
+      const added = runPty(["add", "PEM", "--multiline"], env, [
+        { expect: "secret" },
+        { send: "\r" },
+        { expect: "finish with Ctrl-D" },
+        { send: `${lines.join("\r")}\r` },
+        { send: "\x04" },
+        { expect: "Stored" },
+      ])
+      expect(added.status, added.text + added.stderr.toString()).toBe(0)
+      expect(leaksIn("terminal", added.output).concat(leaksIn("stderr", added.stderr))).toEqual([])
+
+      const listed = await listSecrets(server)
+      expect(listed.map((x) => [x.name, x.fields])).toEqual([
+        ["PEM", [{ name: "value", sensitive: true }]],
+      ])
+      const list = runCli(["list"], env)
+      expect(list.stdout).toMatch(/\nPEM\s+local store\s+.*\s+value \(secret\)\n$/)
+
+      const user = approver()
+      const runner = await startServer({
+        providers: "unset",
+        elicitation: { answers: [user.answer] },
+      })
+      const got = output(await runner.callTool("run", { command: linesDigest, env: { K: "PEM" } }))
+      expect(got.stdout).toBe(`${sha256(`${lines.join("\n")}\n`)} 3 false\n`)
+      // The run prompt names the secret, its store and expiry, as for any value.
+      expect(parsePrompt(user.prompts[0] ?? "").bindings[0]?.store).toBe("local store")
     },
   )
 })

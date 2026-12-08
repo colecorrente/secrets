@@ -1358,3 +1358,66 @@ describe("OnePassword provider: storage", () => {
     },
   )
 })
+
+describe("OnePassword provider: values of several lines", { timeout: 30_000 }, () => {
+  /** A link tag, written independently of `mapping.ts`. */
+  const linkTagOf = (field: string, reference: string) => {
+    const hex = Buffer.from(reference, "utf8").toString("hex")
+    return `secrets/link/${field}/${hex.length}x${hex}`
+  }
+
+  it.effect(
+    "S6 I9: a canonical value of several lines goes to op only on stdin, in the JSON template with its LF bytes, never in argv; resolve returns it byte for byte",
+    () => {
+      const fake = fakeOp([])
+      const value = `${makeCanary()}\n\n${makeCanary()}\t \n${makeCanary()}\n`
+      return Effect.gen(function* () {
+        const provider = yield* SecretProvider
+        yield* provider.put(secretName("PEM"), [pf("value", true, value)], { overwrite: false })
+        const create = fake.log().find((r) => r.argv[0] === "item" && r.argv[1] === "create")
+        expect(create?.stdin).toBeDefined()
+        // JSON escapes the LF; parsed, the field holds exactly the value.
+        expect(create?.stdin).not.toContain("\r")
+        const template = JSON.parse(create?.stdin ?? "") as {
+          fields: ReadonlyArray<{ value?: string }>
+        }
+        expect(template.fields.filter((f) => f.value === value)).toHaveLength(1)
+        scanLog(fake)
+        const r = yield* provider.resolve(ref("PEM"), NO_LINK)
+        expect(Buffer.from(Redacted.value(r.value)).equals(Buffer.from(value))).toBe(true)
+      }).pipe(Effect.provide(providerFor(fake)))
+    },
+  )
+
+  it.effect(
+    "L4 I9: an item made elsewhere, or the target of a link, whose field has CR LF line endings or no final line break is resolved as it is, never rewritten",
+    () => {
+      const crlf = `${makeCanary()}\r\n${makeCanary()}\r\n`
+      const bare = `${makeCanary()}\n${makeCanary()}`
+      const fake = fakeOp(
+        [
+          { title: "HAND", category: "SECURE_NOTE", fields: { value: crlf } },
+          {
+            title: "LINKED",
+            category: "SECURE_NOTE",
+            fields: [],
+            tags: [linkTagOf("value", "op://Linked/one/token")],
+          },
+        ],
+        { Linked: [{ title: "one", category: "SECURE_NOTE", fields: { token: bare } }] },
+      )
+      return Effect.gen(function* () {
+        const provider = yield* SecretProvider
+        const hand = yield* provider.resolve(ref("HAND"), NO_LINK)
+        expect(Redacted.value(hand.value)).toBe(crlf)
+        const linked = yield* provider.resolve(ref("LINKED"), {
+          link: "op://Linked/one/token" as LinkReference,
+        })
+        expect(Redacted.value(linked.value)).toBe(bare)
+        // Reading changed nothing.
+        expect(fake.log().some((r) => r.argv[1] === "edit" || r.argv[1] === "create")).toBe(false)
+        scanLog(fake)
+      }).pipe(Effect.provide(providerFor(fake, "Agents", ["Linked"])))
+    },
+  )
+})

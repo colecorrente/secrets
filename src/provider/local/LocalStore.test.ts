@@ -28,7 +28,7 @@ import { TestClock } from "effect/testing"
 import { makeCanary } from "../../../test/support/canary.ts"
 import { assertNoLeaks } from "../../../test/support/leak-scanner.ts"
 import { fieldName, secretName } from "../../../test/support/provider-contract.ts"
-import { LOCAL_MAX_ENTRY_BYTES } from "../../domain/limits.ts"
+import { LOCAL_MAX_ENTRY_BYTES, MAX_VALUE_LENGTH } from "../../domain/limits.ts"
 import { SecretRef } from "../../domain/names.ts"
 import { LOCAL_EXPIRY_POLICY } from "../../domain/storage.ts"
 import type { PutField, SecretProviderService } from "../SecretProvider.ts"
@@ -1068,5 +1068,51 @@ describe.runIf(isUnix)("local store: metadata only (S8, C2) and values (S6)", ()
       // On disk only in the entry file (S6): the listing carries no value.
       assertNoLeaks("list", JSON.stringify(yield* p.list))
     }),
+  )
+})
+
+describe.runIf(isUnix)("local store: values of several lines", () => {
+  /** A canonical multi-line value of exactly `length` UTF-16 units: one canary per line. */
+  const linesOf = (length: number) => {
+    const lines: Array<string> = []
+    let size = 0
+    while (length - size >= 60) {
+      const line = makeCanary()
+      lines.push(line)
+      size += line.length + 1
+    }
+    // The last line is padded so the value ends exactly at `length` with its final LF.
+    const last = `${makeCanary()}${"x".repeat(length - size - 30)}`
+    lines.push(last)
+    return `${lines.join("\n")}\n`
+  }
+
+  it.effect(
+    "S6 I9 T9: a canonical value of several lines goes in and out byte for byte (put, list, resolve), at the largest length the intake takes too; the listing carries none of it",
+    () =>
+      Effect.gen(function* () {
+        const s = setup()
+        const p = yield* s.make()
+        const small = `${makeCanary()}\n\n ${makeCanary()}\t\n${makeCanary()}\n`
+        const largest = linesOf(MAX_VALUE_LENGTH)
+        expect(largest.length).toBe(MAX_VALUE_LENGTH)
+        expect(largest.endsWith("\n") && !largest.endsWith("\n\n")).toBe(true)
+        for (const [name, value] of [
+          ["PEM", small],
+          ["BIG", largest],
+        ] as const) {
+          yield* putNew(p, name, value)
+          const listed = (yield* p.list).find((m) => m.name === name)
+          expect(listed?.fields.map((f) => [f.name, f.sensitive])).toEqual([["value", true]])
+          const r = yield* p.resolve(ref(name), {
+            link: null,
+            revision: yield* revisionOf(p, name),
+          })
+          expect(
+            Buffer.from(Redacted.value(r.value), "utf8").equals(Buffer.from(value, "utf8")),
+          ).toBe(true)
+        }
+        assertNoLeaks("list", JSON.stringify(yield* p.list))
+      }),
   )
 })
