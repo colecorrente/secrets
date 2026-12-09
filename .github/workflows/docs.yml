@@ -1,0 +1,59 @@
+# Builds the documentation site (docs/site) and checks that every internal
+# link and anchor in the built pages resolves. It does not deploy anything.
+#
+# The site is its own package: its dependencies come from docs/site/bun.lock,
+# under docs/site/bunfig.toml (exact versions, at least 14 days old).
+#
+# Actions are pinned by commit SHA (tag in the comment), the same ones as
+# ci.yml.
+name: Docs
+
+on:
+  pull_request:
+    paths:
+      - "docs/site/**"
+      - "README.md"
+      - ".github/workflows/docs.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docs/site/**"
+      - "README.md"
+      - ".github/workflows/docs.yml"
+
+permissions: {}
+
+jobs:
+  build:
+    name: build and check links
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Astro runs under Node (engines: node >= 22.23.4).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.22.2"
+          package-manager-cache: false
+
+      # Not oven-sh/setup-bun: it downloads Bun without checking a hash. This
+      # installs the pinned version verified against scripts/bun-runtimes.sha256.
+      - name: Install Bun (pinned, verified)
+        run: sh scripts/ci-install-bun.sh "$RUNNER_TEMP/bun"
+
+      - name: Install the site's dependencies
+        working-directory: docs/site
+        run: bun install --frozen-lockfile
+
+      - name: Build the site
+        working-directory: docs/site
+        run: bun run build
+
+      - name: Check internal links
+        working-directory: docs/site
+        run: bun run check-links

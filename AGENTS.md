@@ -100,7 +100,9 @@ src/
               value of more than one line, or takes one with
               --multiline)
 test/         support/ (harnesses, fakes), e2e/, redteam/, release/
-scripts/      UI, binary and release builds, signing, install.sh
+scripts/      UI, binary and release builds, signing, install.sh,
+              screenshots.ts (the intake form, for the docs)
+docs/site/    the user documentation (Starlight), a package of its own
 ```
 
 `src/layering.test.ts` (`ALLOWED`) enforces the dependency rule: `domain`
@@ -129,6 +131,7 @@ Times are for a small (2-core) Linux machine.
 | `bun run build` | `build:ui` (the UI bundle), then `dist/secrets` | seconds |
 | `bun run build:release` | the four release binaries in `dist/release/` | |
 | `bun run verify` | frozen install, check, build, all projects, binary pass (CI) | ~15 min |
+| `cd docs/site && bun run verify` | the documentation site: build, then check every internal link and anchor (CI: `docs.yml`) | ~15 s |
 
 One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
 <name>`. Calling Vitest directly, run `bun run build:ui` first after changing
@@ -186,14 +189,19 @@ between stores (P5 ambiguity, routing to the frozen store) lives in
 Run `providerContract` (`test/support/provider-contract.ts`) on it with a
 fake backend that records calls, or, for a file store, a fresh private temp
 directory (`src/provider/local/LocalStore.contract.test.ts`). Inject file
-failures through a seam like `LocalStore.makeWithIo`. See
+failures through a seam like `LocalStore.makeWithIo`. Document it for users
+in `docs/site/src/content/docs/` (a page of its own, its variables in
+`configuration.md`, its messages in `troubleshooting.md`, and the sidebar in
+`docs/site/astro.config.mjs`). See
 [design.md 7.5](docs/design.md#75-adding-another-store).
 
 **Add an MCP tool.** Arguments that never carry a value: a `Tool` in
 `src/mcp/tools.ts`, errors through `SecretsToolError`. Arguments that may, or
 a result that needs `_meta`: raw `McpServer.addTool` with hand-parsed
 arguments, like `src/mcp/intake/index.ts`. Update the tool-list test in
-`test/e2e/mcp.test.ts`, the README and design.md §1.
+`test/e2e/mcp.test.ts`, the tool table in
+`docs/site/src/content/docs/how-it-works.md` (and the README's "What it
+does" if the tool changes what it says) and design.md §1.
 
 **Add an `op` call.** Build argv only with `itemCommand`
 (`src/provider/onepassword/OnePassword.ts`). A metadata-only call goes on
@@ -205,7 +213,17 @@ run against a real `op`.
 
 ## Documents
 
-- [README.md](README.md): for users (install, setup, configuration, limits).
+- [README.md](README.md): what it is, getting started, contributing. Keep it
+  short; details belong in the site.
+- [docs/site/](docs/site/README.md): the user documentation (install, setup,
+  the stores, configuration, troubleshooting, limits), a Starlight site of
+  plain `.md` pages in `docs/site/src/content/docs/` that also read on
+  GitHub. Link pages with relative `.md` links. It is its own package
+  (`docs/site/package.json`, `bun.lock`, `bunfig.toml`: exact versions, 14
+  days old, no exceptions); nothing deploys it yet. A change a user can see
+  (a message, a variable, a default, a limit, a tool) updates the page that
+  documents it in the same change, and a fixed message quoted there stays
+  byte-identical to the code.
 - [docs/security.md](docs/security.md): what is promised, and the proofs.
 - [docs/design.md](docs/design.md): how it works, and why.
 - [docs/testing.md](docs/testing.md): running and writing tests.

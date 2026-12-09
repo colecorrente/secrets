@@ -6,7 +6,14 @@
     "suspicious": "error"
   },
   "env": { "builtin": true },
-  "ignorePatterns": ["dist/", "node_modules/", "coverage/", "src/ui/generated/"],
+  "ignorePatterns": [
+    "dist/",
+    "node_modules/",
+    "coverage/",
+    "src/ui/generated/",
+    // Astro's generated types in the documentation site (docs/site).
+    ".astro/"
+  ],
   "options": {
     // A disable comment that no longer suppresses anything is an error, so
     // each one keeps earning its place.

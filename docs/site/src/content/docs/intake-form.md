@@ -1,0 +1,65 @@
+---
+title: The intake form
+description: How you type a new secret into the form the agent opens, choose its store and lifetime, and paste a value of several lines.
+---
+
+When the agent needs a credential you have not stored, it calls
+`secret_request` with a name, the field names (`value` for a single token,
+`username` and `password` for a login) and a reason. You get a form in the
+chat or a link to a local page on `127.0.0.1`, depending on your client
+([what the client must support](./getting-started.md#add-the-server-to-your-mcp-client)).
+The value goes straight to the store you choose there; the agent learns only
+whether it was stored.
+
+![The intake form for NPM_TOKEN: the agent's reason, a hidden value marked Secret, and a choice of 1 hour, 24 hours or 7 days](../../assets/screenshots/intake-form.png)
+
+## Filling it in
+
+- **Type each value.** Every field starts as **Secret** (masked, at least 8
+  characters). You can untick it for something like a username; do not
+  untick it because the agent's text asks you to. The agent writes the name
+  and the reason you see.
+- **Choose where to keep it,** if more than one store is enabled. Your
+  default (`SECRETS_DEFAULT_PROVIDER`) is preselected.
+- **Choose how long to keep it,** for the local store: 1 hour, 24 hours or
+  7 days (and your `SECRETS_LOCAL_TTL_SECONDS` default if it is another
+  value).
+
+The agent cannot pick the store or the lifetime: you choose here, and the
+form says what each choice means.
+
+![The form with both stores enabled: where to keep it (local store or 1Password) and how long](../../assets/screenshots/intake-form-stores.png)
+
+Open intake links only from your client's own prompt, never from the agent's
+messages. A form stays valid for 10 minutes (`SECRETS_INTAKE_TTL_SECONDS`).
+
+## A value of several lines
+
+A private key, a JSON key file, a certificate chain: paste it into the
+field. The form keeps it hidden and shows only "Hidden value, N lines";
+**Show** lets you check or edit it, **Clear** starts over. It is stored with
+LF line endings and one line break at the end (OpenSSH refuses a key file
+without one); nothing else is changed. You cannot type such a value blind:
+paste it, or show the field and edit it. A reference to a 1Password item is
+always one line.
+
+![A pasted private key shown as "Hidden value, 12 lines", with Show and Clear](../../assets/screenshots/intake-form-multiline.png)
+
+How a command then gets such a value, and how masking treats it, is under
+[Values of several lines](./local-store.md#values-of-several-lines).
+
+## Replacing a secret
+
+If a secret with that name exists, you are asked first whether to replace
+it. The prompt names the store it is in and, for the local store, when it
+expires; the form then offers only that store. Replacing replaces the
+**whole secret**: afterwards it holds only the fields the form asked for.
+The local store keeps no copy of the old values, and the replacement gets a
+new lifetime, which you choose again. (1Password keeps the previous version
+in the item's history.)
+
+## Linking to a 1Password item
+
+With 1Password enabled and `SECRETS_LINK_VAULTS` set, the form can also link
+a 1Password secret to an item you already have instead of storing a copy:
+see [Linking to an existing item](./1password.md#linking-to-an-existing-item).

@@ -6,8 +6,9 @@ for a given request.
 
 It complements the other documents and does not repeat them:
 
-- [`README.md`](../README.md): install, setup, usage, configuration and the
-  user-facing limits.
+- [`README.md`](../README.md) and the documentation site's pages in
+  [`docs/site/src/content/docs/`](site/src/content/docs/index.md): install,
+  setup, usage, configuration and the user-facing limits.
 - [`docs/security.md`](security.md): the threat model, the non-goals and the
   numbered invariants (S\*, C\*, X\*, P\*, I\*, L\*, T\*) with their proofs. This
   document refers to invariants by ID where a design choice exists to uphold
@@ -805,7 +806,8 @@ plus validated names. A command that exits non-zero or dies by a signal is a
 ### 4.2 The approval prompt
 
 The prompt is built by `renderPrompt` in `src/approval/prompt.ts` (C3). The
-[README](../README.md#approving-a-command) shows a full example. Its
+[user documentation](site/src/content/docs/how-it-works.md#approving-a-command)
+shows a full example. Its
 construction is what makes it hard to forge from inside a request:
 
 - **Fixed frame, agent text inside a code fence.** The explanatory sentences
@@ -2047,7 +2049,9 @@ What a new provider needs, judging from the seams in the code:
 6. User-facing text per store: the form's sentence and outcome
    (`src/ui/form/text.ts`), the overwrite prompt's history sentence
    (`historyText` in `approval/prompt.ts`), the no-channel guidance
-   (`messages.noChannel`), the guard's refusal texts and the README.
+   (`messages.noChannel`), the guard's refusal texts and the user
+   documentation (`docs/site/src/content/docs/`: the store's own page,
+   `configuration.md`, `troubleshooting.md`).
 
 ## 8. Cross-cutting concerns
 

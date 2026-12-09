@@ -1,0 +1,7 @@
+/* The screenshots are of a narrow form: show them at about the size they
+   appear in a chat, not stretched to the full content width. */
+.sl-markdown-content img {
+  max-width: min(100%, 26rem);
+  height: auto;
+  border-radius: 0.5rem;
+}

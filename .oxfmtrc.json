@@ -23,6 +23,7 @@
     "node_modules/",
     "coverage/",
     "src/ui/generated/",
+    ".astro/",
     "bun.lock",
     "**/*.md",
     "**/*.yml",

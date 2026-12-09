@@ -1,0 +1,135 @@
+---
+title: 1Password
+description: Keep secrets in a 1Password vault instead of, or as well as, the local store; link to existing items; add items by hand.
+---
+
+1Password is opt-in. Use it **instead of** the local store or **as well**:
+
+| `SECRETS_PROVIDERS` | Stores | The form preselects |
+|---|---|---|
+| (unset) | local store only | local store |
+| `onepassword` | 1Password only | 1Password |
+| `local,onepassword` | both | local store (change with `SECRETS_DEFAULT_PROVIDER=onepassword`) |
+
+With both enabled, each secret lives in one store. A name cannot be saved
+into one store while the other holds it (letter case is ignored when
+comparing), and a name held by both is refused at every `run` until you
+remove one copy.
+
+The `op` integration has been tested only against a fake `op`, never a real
+1Password account: see [Status](./status.md).
+
+## Set it up
+
+**1. A vault for agents.** In 1Password, create a vault named **`Agents`**
+and put in it only the credentials agents may use. `secrets` never touches any
+other vault. To use a different one, set `SECRETS_VAULT`.
+
+**2. Let `op` reach 1Password.** Install the
+[1Password CLI](https://developer.1password.com/docs/cli/get-started/).
+`secrets` runs `op` from `PATH` with the environment the MCP client gives it.
+`op` can authenticate in two ways:
+
+- **A service account** (`OP_SERVICE_ACCOUNT_TOKEN`) with access to the
+  `Agents` vault only (read and write, if `secret_request` should store
+  items). Prefer this: a leaked token reaches that vault and nothing else. The
+  token sits in your MCP client's configuration file, which any program
+  running as you can read, including an agent's own shell tool and a command
+  you approve.
+- **The 1Password desktop app integration.** No token is stored, but `op`
+  acts with your whole account, and an agent with its own shell in the same
+  session could probably reuse that authorization for up to ten minutes
+  (inferred from 1Password's documentation, not tested).
+
+**3. Add the server**, here with a service account, both stores, and another
+vault:
+
+```sh
+claude mcp add secrets -e SECRETS_PROVIDERS=local,onepassword -e OP_SERVICE_ACCOUNT_TOKEN=ops_... -e SECRETS_VAULT=Work-Agents -- secrets mcp
+```
+
+In a JSON configuration: `"env": { "SECRETS_PROVIDERS": "onepassword" }`.
+
+## 1Password variables without a store choice
+
+The local store is the default. An environment that is set up for 1Password
+(`SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable such as
+`OP_SERVICE_ACCOUNT_TOKEN` or `OP_ACCOUNT` set) and has no
+`SECRETS_PROVIDERS` refuses to start, rather than guess which store you
+meant, with:
+
+```
+secrets: secrets keeps secrets in a local store by default, and this environment is set up for 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword
+```
+
+**Fix:** add `SECRETS_PROVIDERS` to the server's environment
+(`claude mcp add ... -e SECRETS_PROVIDERS=onepassword ...`, or the `env`
+block), with one of:
+
+- `onepassword`: use 1Password only;
+- `local`: use only the local store (your 1Password items are then not
+  used);
+- `local,onepassword`: both, with the local store preselected in the form.
+
+`secrets add`, `list` and `remove` read the same variables from your
+terminal, so set the same value there.
+
+If you used the 1Password desktop app with the default vault and set none of
+those variables, `secrets` cannot tell, and starts with the local store
+only: your 1Password secrets are then missing from `secrets_list`. Set
+`SECRETS_PROVIDERS` the same way.
+
+## Linking to an existing item
+
+If the credential is already in 1Password, in another vault, a 1Password
+secret can link to it instead of holding a copy. This needs that vault in
+`SECRETS_LINK_VAULTS` (see [Configuration](./configuration.md)); without the
+setting the form does not offer linking, and it never offers it for the
+local store. In the form, choose 1Password, paste the field's secret
+reference (in 1Password, **Copy Secret Reference** on the field, e.g.
+`op://Personal/npm/token`) and choose **Link to the existing item**. Your
+client then asks you to approve the link, showing the exact reference;
+nothing is stored unless you approve. From then on, every command you approve
+with that secret gets the field's current value, and every run prompt shows
+the reference next to the secret:
+`NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"`.
+The agent never sees the reference; `secrets_list` only says that a field is
+`linked`.
+
+A reference may hold letters, digits, spaces, `_`, `.` and `-`, but no two
+spaces in a row (they would read as one in the prompt). If an item's title
+or field label has them, name the item by its ID instead
+(`op://Personal/<item ID>/token`). Check the reference in the prompt
+character by character: look-alikes such as `l` and `1` are not flagged.
+
+A link reads whatever the item holds when the command runs: whoever can edit
+that vault, or rename another item into its place, decides what your approved
+commands get, and whoever can write your `SECRETS_VAULT` vault can create
+links, which is why every run prompt shows them. Links go one step only
+(never into `SECRETS_VAULT` under any of its names, never to an item that
+is itself a link) and
+cannot read one-time passwords. More in
+[docs/security.md](../../../../security.md#links).
+
+## Adding a secret to 1Password by hand
+
+`secrets add` works only on the local store. In 1Password, one item in the
+vault is one secret:
+
+- **The item's title is the secret's name**: a letter, then letters, digits,
+  `_` and `-`, at most 64 characters (`GITHUB`, `stripe-test`). Other items
+  are invisible to the agent; two items with one title make the name unusable.
+- **Each field's label is a field name**: a lowercase letter, then lowercase
+  letters, digits and `_`, at most 32 characters (`value`, `api_key`). For a
+  single token, use an **API Credential** item or a field labelled `value`.
+- **`NAME` alone** means the field `value`; for an **API Credential** item
+  without one, its credential; for a **Password** item, its password. A
+  **Login** has no default field: use `NAME.username` and `NAME.password`.
+- **Sensitivity comes from the field type.** Every type except plain text,
+  email, URL, phone, date, month/year, menu, address and reference is secret.
+  A secret field shorter than 8 characters cannot be used with `run`, because
+  it cannot be masked safely.
+
+For items it did not create, `secrets_list` guesses field names from the item
+type (Login and Database: `username`, `password`; API Credential and Password:
+`value`). The guess can be wrong; `run` checks the real item.

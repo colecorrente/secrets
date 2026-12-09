@@ -1,0 +1,5 @@
+[install]
+# Supply-chain caution, as at the repository root: exact versions only, and
+# refuse any package version published less than 14 days ago. No exceptions.
+exact = true
+minimumReleaseAge = 1209600

@@ -1,0 +1,47 @@
+---
+title: secrets
+description: Let AI agents use credentials without ever seeing them.
+---
+
+`secrets` lets an AI agent use credentials without ever seeing them. It is a
+CLI and MCP server: the agent names a secret, you approve the exact command,
+and the value goes only into that command's environment.
+
+![The form secrets opens to store a new secret: the agent's reason, a hidden value, and how long to keep it](../../assets/screenshots/intake-form.png)
+
+Secrets you type in are kept in a **local store** by default: files on this
+computer that only your user account can open, deleted after the time you
+choose (24 hours unless you pick another, at most 7 days). That keeps them
+out of the chat, your shell history and `.env` files, but not away from
+programs running as you: any command you approve, and an agent with its own
+shell, can read every secret in the local store, not only the ones it was
+given. For credentials that would do real harm if leaked, or that you want to
+keep longer, use [1Password](./1password.md) instead.
+
+> **Status: early, and not released yet.** There is no release to install:
+> [build from source](./getting-started.md#build-from-source) to try it. Not
+> yet used with a real 1Password account or a real MCP client, and tested
+> mainly on Linux. Read
+> [what it does not protect against](./what-it-protects.md) before you rely
+> on it. More under [Status](./status.md).
+
+## Pages
+
+- [Getting started](./getting-started.md): install or build, add the server
+  to your MCP client, store and use a first secret.
+- [How it works](./how-it-works.md): the agent's tools, the two stores, and
+  the approval prompt for every command.
+- [The local store](./local-store.md): where secrets are kept, expiry, and
+  `secrets add`, `list` and `remove` in a terminal.
+- [The intake form](./intake-form.md): typing a new secret into the form the
+  agent opens.
+- [1Password](./1password.md): enabling it, linking to existing items, and
+  adding items by hand.
+- [Configuration](./configuration.md): every environment variable.
+- [Troubleshooting](./troubleshooting.md): every message, and what to do.
+- [What it protects, and what it does not](./what-it-protects.md).
+- [Status](./status.md): what has and has not been tried.
+
+How it works inside is in
+[docs/design.md](../../../../design.md); what it promises, and the test
+behind each promise, in [docs/security.md](../../../../security.md).

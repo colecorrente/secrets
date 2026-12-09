@@ -20,8 +20,8 @@
 #
 # SHA256SUMS comes from the same release as the binary, so the check catches
 # corrupted and truncated downloads; authenticity rests on HTTPS to GitHub.
-# To also check who built the binary, see "Manual download" in the README
-# (`gh attestation verify`).
+# To also check who built the binary, see "Manual download" in
+# docs/site/src/content/docs/getting-started.md (`gh attestation verify`).
 #
 # Settings (environment):
 #   SECRETS_VERSION        release tag to install, e.g. v0.1.0 (default: latest)
@@ -315,19 +315,21 @@ main() {
 
   say ""
   say "Next steps:"
-  if command -v op >/dev/null 2>&1; then
-    say "  1. The 1Password CLI (op) is installed. Sign in (op signin) or use a service account."
-  else
-    say "  1. Install the 1Password CLI (op), which secrets requires:"
-    say "     https://developer.1password.com/docs/cli/get-started/"
-  fi
-  say "  2. In 1Password, create a vault named Agents holding only what agents may use"
-  say "     (or set SECRETS_VAULT to another vault name)."
-  say "  3. Add the server to Claude Code:"
+  say "  1. Add the server to Claude Code:"
   say "     claude mcp add secrets -- $cmd mcp"
+  say "  2. Ask your agent for something that needs a credential. Secrets are kept in a"
+  say "     local store on this computer by default; no password manager is needed."
+  if command -v op >/dev/null 2>&1; then
+    say "  3. The 1Password CLI (op) is installed. To keep secrets in 1Password instead,"
+    say "     or as well, see:"
+  else
+    say "  3. To keep secrets in 1Password instead, or as well, install the"
+    say "     1Password CLI (op) and see:"
+  fi
+  say "     https://github.com/$SECRETS_REPO/blob/main/docs/site/src/content/docs/1password.md"
   say ""
   say "Read what secrets protects and what it does not before relying on it:"
-  say "  https://github.com/$SECRETS_REPO#what-it-protects-and-what-it-does-not"
+  say "  https://github.com/$SECRETS_REPO/blob/main/docs/site/src/content/docs/what-it-protects.md"
 }
 
 { main "$@"; }

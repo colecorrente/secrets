@@ -1,0 +1,184 @@
+---
+title: Troubleshooting
+description: Every message secrets prints that needs you to act, and what to do about it.
+---
+
+Messages are quoted as `secrets` prints them; `...` stands for a part that
+varies or is left out. Settings are in [Configuration](./configuration.md).
+
+## Settings
+
+**`secrets keeps secrets in a local store by default, and this
+environment is set up for 1Password; set SECRETS_PROVIDERS to choose:
+onepassword, local, or local,onepassword`** (exit code 78). See
+[1Password variables without a store choice](./1password.md#1password-variables-without-a-store-choice).
+`secrets add`, `list` and `remove` say the same when any `OP_*` variable
+(`OP_SERVICE_ACCOUNT_TOKEN`, `OP_ACCOUNT`, ...) is set in your terminal: set
+`SECRETS_PROVIDERS` there to the value your MCP client uses.
+
+**`SECRETS_PROVIDERS: entry N is not a store`**, **`... is empty`**,
+**`... repeats an earlier entry`** or **`SECRETS_DEFAULT_PROVIDER must name
+one of the stores enabled in SECRETS_PROVIDERS`** (exit code 78). Use
+`local`, `onepassword` or `local,onepassword`, in lowercase.
+
+**`SECRETS_VAULT is set but 1Password is not enabled; add onepassword to
+SECRETS_PROVIDERS or unset SECRETS_VAULT`** (or the same for
+`SECRETS_LINK_VAULTS`; exit code 78). These settings only mean something for
+1Password.
+
+**`secrets: the local store is not enabled (SECRETS_PROVIDERS does not
+include local); secrets add and remove work only while it is`** (exit
+code 78). The terminal's `SECRETS_PROVIDERS` leaves out `local`.
+`secrets list` still works.
+
+**`a SECRETS_ variable in the environment has a value of the wrong type`**
+(exit code 78). One of the number settings
+([Configuration](./configuration.md)) is not a whole number.
+
+**`SECRETS_PASS_ENV: ...` or `SECRETS_PASS_ENV may list at most 32 names`
+(exit code 78).** List at most 32 variable names (letters, digits, `_`, not
+starting with a digit), comma-separated, without values or `OP_*` names.
+
+**`SECRETS_LINK_VAULTS: entry N ...` or `SECRETS_LINK_VAULTS may list at
+most 16 vaults` (exit code 78).** List at most 16 vault names, comma-separated
+and each once. A name may hold letters, digits, spaces, `_`, `.` and `-`, and
+may not start with `-` or a space or hold two spaces in a row (a vault named
+otherwise cannot be linked to). Leave out the vault in `SECRETS_VAULT`: entry N `is the configured vault
+(SECRETS_VAULT), which links may never point into`.
+
+## `secrets add`, `list` and `remove`
+
+**`secrets: this command reads its answers only from a terminal: stdin and
+stdout must both be a terminal ...`** (exit code 64). You piped a value into
+`secrets add`, or ran it where there is no terminal. Run it in a terminal and
+type the value at the prompt. A value given as an argument is refused too
+(exit code 64) and never printed back.
+
+**`The value contained a control character (an arrow key, a tab, an escape
+sequence)`** at the hidden prompt. What you typed was discarded; type it
+again without arrow keys (or tabs, without `--multiline`). With
+`--multiline` this shows when you press Ctrl-D.
+
+**`secrets: the value had more than one line, so nothing was stored; to
+store a value of several lines use: secrets add NAME --multiline`** (exit
+code 1). You pasted text with a line break in it, or typed something right
+after pressing Enter. Nothing was stored or changed, and the rest of what
+you pasted was discarded, not passed to your shell. Run it again with
+`--multiline` and finish the value with Ctrl-D.
+
+## The local store
+
+**`Secret NAME has expired; ask the user to store it again`**, or **`Secret
+NAME was not found (see secrets_list)`** for a local secret you stored
+earlier. Its lifetime ended, or the local store's directory was cleared (a
+memory-backed runtime directory is emptied when you log out or restart).
+Store it again.
+
+**``Secret NAME in the local store cannot be used: its file is damaged or has
+the wrong owner or permissions; remove it with `secrets remove NAME` ``**. In
+`secrets list` it shows as `unusable`. The file failed a check (for example
+its permissions are not 0600, or it was edited). `secrets` never repairs it:
+remove it with `secrets remove NAME` and store it again, or replace it
+through the form. If its permissions let other users read it, treat the
+value as exposed.
+
+**`Secret NAME is ambiguous: local store and 1Password each hold a secret of
+that name (letter case ignored), so neither is used`**. In `secrets list` the
+name is marked `[another store has this name: ...]`. Remove one copy: the
+local one with `secrets remove NAME`, the 1Password one in 1Password.
+
+**`Local store unavailable (store-unavailable): the local store's directory
+is missing or not private to you`**. `secrets mcp` then does not start
+(exit code 78); `secrets add`, `list` and `remove` exit with 1. The store's
+directory ([Where secrets are kept](./local-store.md#where-secrets-are-kept)) or the
+directory around it is not a real directory owned by you with mode 0700 (a
+symbolic link, or readable by others). `secrets` never repairs it, because a loose directory
+may already have been read. Delete the directory, treat what was in it as
+exposed if others could read it, and store the secrets again. **`... holds
+too many files`**: something filled the directory; delete it the same way.
+
+**`Local store unavailable (store-full): the local store already holds its
+maximum number of secrets`**. The limit is 256 secrets. Remove some with
+`secrets remove`.
+
+**`Local store unavailable (store-failed): the local store could not write
+the change; nothing was changed`**. The disk may be full or read-only.
+
+**`... (store-failed): the local store wrote the change but could not
+confirm that it is saved to disk; a crash now could undo it`** (or, for a
+removal, **`... removed the secret but could not confirm that the removal
+is saved to disk; a crash now could bring it back`**). The change was made;
+the disk did not confirm it. Check the disk, then run `secrets list` to see
+the current state.
+
+**A secret I added with `secrets add` is not listed for the agent.** The
+terminal and the MCP client must agree on two things: `SECRETS_PROVIDERS`
+(the commands read it from the terminal) and `XDG_RUNTIME_DIR` (the store is
+found through it). If your client starts the server with a different
+`XDG_RUNTIME_DIR` (or none) than your terminal has, they use different
+directories. Run `secrets list` with the client's settings, or add the
+secret through the form instead.
+
+## Starting the server
+
+**`refusing to start: process hardening failed` (exit code 78).** `secrets`
+could not make its memory unreadable to other processes (some containers and
+sandboxes block this), and will not run without it. Please report it.
+
+**`refusing to start: BUN_OPTIONS is set`** (or `BUN_INSPECT*`, `BUN_JSC_*`,
+`BUN_RUNTIME_TRANSPILER_CACHE_PATH`, `NODE_PATH`; several as `... are set`).
+They can load code into `secrets`. Unset them, or clear them in the client's
+server configuration: `"env": { "NODE_PATH": "" }`.
+
+**`refusing to start: no private per-user directory for the provider lock`.**
+`secrets` needs `$XDG_RUNTIME_DIR` or `/run/user/<uid>` owned by you with mode
+0700, or must be able to create `~/.local/state/secrets` (macOS:
+`~/Library/Application Support/secrets`). The local store lives there too.
+
+**`Another secrets server of this user ... for over 60 seconds`.** All your
+`secrets` servers, and the `secrets add`, `list` and `remove` commands, take
+turns. Wait for the other command, or restart that session's server if it is
+stuck.
+
+**``--wizard and --completions cannot be used with `secrets mcp` ``** (exit
+code 64). Those options use stdin and stdout, which carry the MCP connection.
+
+## Running commands
+
+**`This MCP client cannot show approval prompts (form elicitation)`.** Without
+form elicitation no command can be approved.
+
+**My command cannot find a program, profile or socket it finds in my
+terminal.** Approved commands get a minimal environment. Fix `PATH` in the
+client's configuration for the server; add other names to `SECRETS_PASS_ENV`
+(`-e SECRETS_PASS_ENV=AWS_PROFILE,KUBECONTEXT`). If the variable is a
+credential, store it as a secret instead, so it is masked. With
+`SSH_AUTH_SOCK`, every approved command can sign with your SSH keys.
+
+**`... is a sensitive value shorter than 8 characters; it cannot be masked`.**
+Store the field as not secret if it is not secret (a username), or use a
+longer value.
+
+## 1Password
+
+**`the 1Password CLI (op) was not found on PATH`.** Add `op`'s directory to
+the server's `PATH` in the client's configuration; clients started from a
+desktop launcher often have a shorter `PATH` than your terminal.
+
+**`the 1Password CLI is not signed in`.** Unlock the 1Password app or set
+`OP_SERVICE_ACCOUNT_TOKEN` for the server. Check with `op whoami` in the same
+environment.
+
+**`the configured vault (SECRETS_VAULT) does not exist or is not
+accessible`.** Create the `Agents` vault, set `SECRETS_VAULT`, or give the
+service account access to the vault.
+
+**`Secret NAME field FIELD is a link that cannot be used: its stored
+reference is not valid or its vault is not allowed`.** The link points into
+a vault `SECRETS_LINK_VAULTS` does not list, or its stored reference is
+damaged (for example cut short, or written by an older version of
+`secrets`). Add the vault to the setting, or store the secret again.
+
+**A 1Password secret is missing from `secrets_list`.** Check that
+`SECRETS_PROVIDERS` includes `onepassword`, that the item is in the
+configured vault, and that its title is a valid name.
