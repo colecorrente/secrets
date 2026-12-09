@@ -18,6 +18,7 @@
     "test:e2e": "bun run build:ui && vitest run --project e2e",
     "test:redteam": "bun run build:ui && vitest run --project 'redteam-*'",
     "test:release": "vitest run --project release",
+    "screenshots": "bun scripts/screenshots.ts",
     "test:all": "bun run build:ui && vitest run",
     "test:e2e:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e",
     "test:redteam:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project redteam-mcp --project redteam-process",
