@@ -36,6 +36,13 @@ export const DARWIN_FILES = TARGETS.filter((t) => t.name.startsWith("darwin-")).
 
 export const outDir = join(repoRoot, "dist", "release")
 
+/**
+ * Shipped beside the binaries: the copyright notices and the SIL Open Font
+ * License of the fonts the binaries embed (the intake form), which the
+ * license requires to accompany every copy.
+ */
+export const NOTICES_FILE = "THIRD_PARTY_NOTICES.md"
+
 /** Lowercase hex SHA-256. */
 export const sha256 = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex")
 
@@ -47,7 +54,7 @@ export const hostTarget = (): string | undefined => {
 }
 
 /**
- * Write SHA256SUMS for every target in `dir`, refusing (throws) unless every
+ * Write SHA256SUMS for every target in `dir` and for `NOTICES_FILE`, refusing (throws) unless every
  * darwin binary carries a signature that covers the whole file with
  * matching page hashes, and none is still the Bun runtime's (`bun`).
  */
@@ -58,7 +65,7 @@ export const writeSums = (dir: string): string => {
       throw new Error(`${file} is not validly signed; refusing to write SHA256SUMS`)
     }
   }
-  const lines = TARGETS.map((t) => `secrets-${t.name}`)
+  const lines = [...TARGETS.map((t) => `secrets-${t.name}`), NOTICES_FILE]
     .sort()
     .map((file) => `${sha256(readFileSync(join(dir, file)))}  ${file}\n`)
   writeFileSync(join(dir, "SHA256SUMS"), lines.join(""))

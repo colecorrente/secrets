@@ -57,7 +57,8 @@ curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/i
 ### Manual download
 
 Release assets are `secrets-linux-x64`, `secrets-linux-arm64`,
-`secrets-darwin-arm64`, `secrets-darwin-x64` and `SHA256SUMS`. Replace
+`secrets-darwin-arm64`, `secrets-darwin-x64`, `THIRD_PARTY_NOTICES.md` (the
+license of the fonts the intake form embeds) and `SHA256SUMS`. Replace
 `secrets-linux-x64` below with yours:
 
 ```sh

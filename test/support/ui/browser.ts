@@ -7,7 +7,14 @@
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { type Browser, type BrowserContext, chromium, type Frame, type Page } from "playwright-core"
+import {
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  chromium,
+  type Frame,
+  type Page,
+} from "playwright-core"
 
 let shared: Promise<Browser> | undefined
 
@@ -71,13 +78,7 @@ export interface Recorded {
  */
 export const openPage = async (): Promise<Recorded> => {
   const context = await (await browser()).newContext()
-  await context.addInitScript(() => {
-    const store: Array<string> = []
-    Object.defineProperty(window, "__cspViolations", { value: store })
-    document.addEventListener("securitypolicyviolation", (event) => {
-      store.push(`${event.effectiveDirective} ${event.blockedURI}`)
-    })
-  })
+  await context.addInitScript(recordViolations)
   await context.addInitScript(installGuards)
   const page = await context.newPage()
   const consoleMessages: Array<string> = []
@@ -93,17 +94,7 @@ export const openPage = async (): Promise<Recorded> => {
     context,
     violations: async () => {
       const all: Array<string> = []
-      for (const frame of page.frames()) {
-        try {
-          all.push(
-            ...(await frame.evaluate(() => [
-              ...((window as unknown as { __cspViolations?: Array<string> }).__cspViolations ?? []),
-            ])),
-          )
-        } catch {
-          all.push(`unreadable frame ${frame.url()}`)
-        }
-      }
+      for (const frame of page.frames()) all.push(...(await frameViolations(frame)))
       return all
     },
     touches: async (frame = page.mainFrame()) => {
@@ -119,6 +110,190 @@ export const openPage = async (): Promise<Recorded> => {
     },
     close: () => context.close(),
   }
+}
+
+/**
+ * An init script (`context.addInitScript(recordViolations)`): records every
+ * `securitypolicyviolation` of every frame as `directive blocked-uri` in
+ * `window.__cspViolations`, read by `frameViolations`.
+ */
+export const recordViolations = () => {
+  const store: Array<string> = []
+  Object.defineProperty(window, "__cspViolations", { value: store })
+  document.addEventListener("securitypolicyviolation", (event) => {
+    store.push(`${event.effectiveDirective} ${event.blockedURI}`)
+  })
+}
+
+/** The violations `recordViolations` saw in `frame`. */
+export const frameViolations = async (frame: Frame): Promise<Array<string>> => {
+  try {
+    return await frame.evaluate(() => [
+      ...((window as unknown as { __cspViolations?: Array<string> }).__cspViolations ?? [
+        "violation recorder missing",
+      ]),
+    ])
+  } catch {
+    return [`unreadable frame ${frame.url()}`]
+  }
+}
+
+/** Font families the localhost page embeds (`scripts/build-ui.ts`), as declared in CSS. */
+export const BUNDLED_FONT_FAMILIES = ["Roboto Variable", "Roboto Mono Variable"] as const
+
+/** One font Chromium drew some of an element's own text with. */
+export interface FontUse {
+  /** The element, as `tag.class` (its first class) or `tag`. */
+  readonly element: string
+  /** The family name inside the font file (`Roboto`, `Roboto Mono`, `DejaVu Sans`). */
+  readonly family: string
+  /** A web font (`@font-face`), not one installed on the machine. */
+  readonly custom: boolean
+  readonly glyphs: number
+}
+
+interface CdpNode {
+  readonly nodeId: number
+  readonly nodeType: number
+  readonly localName?: string
+  readonly attributes?: ReadonlyArray<string>
+  readonly children?: ReadonlyArray<CdpNode>
+  readonly shadowRoots?: ReadonlyArray<CdpNode>
+  readonly contentDocument?: CdpNode
+  readonly documentURL?: string
+}
+
+/** A DevTools session that reaches `frame`'s document: its own when it is out of process. */
+const sessionFor = async (frame: Frame): Promise<CDPSession> => {
+  const context = frame.page().context()
+  if (frame !== frame.page().mainFrame()) {
+    try {
+      return await context.newCDPSession(frame)
+    } catch {
+      // An in-process frame is part of its page's session.
+    }
+  }
+  return context.newCDPSession(frame.page())
+}
+
+/**
+ * The fonts Chromium actually drew the text of `selector` and every element
+ * under it with, including the text inside form controls (their user-agent
+ * shadow trees): `CSS.getPlatformFontsForNode` over the DevTools protocol,
+ * which reports what the text was rendered with, not what CSS declares. A
+ * face that is declared, or even loaded, but not used is not in it.
+ */
+export const renderedFonts = async (frame: Frame, selector: string): Promise<Array<FontUse>> => {
+  const session = await sessionFor(frame)
+  try {
+    await session.send("DOM.enable")
+    await session.send("CSS.enable")
+    const { root } = (await session.send("DOM.getDocument", { depth: -1, pierce: true })) as {
+      root: CdpNode
+    }
+    // The frame's document: the root, or an iframe's content document (pierce).
+    const documentOf = (node: CdpNode): CdpNode | undefined => {
+      if (node.nodeType === 9 && node.documentURL === frame.url()) return node
+      for (const child of [
+        ...(node.children ?? []),
+        ...(node.shadowRoots ?? []),
+        ...(node.contentDocument ? [node.contentDocument] : []),
+      ]) {
+        const found = documentOf(child)
+        if (found !== undefined) return found
+      }
+      return undefined
+    }
+    const doc = documentOf(root)
+    if (doc === undefined) throw new Error(`renderedFonts: no document for ${frame.url()}`)
+    const { nodeId } = await session.send("DOM.querySelector", { nodeId: doc.nodeId, selector })
+    if (nodeId === 0) throw new Error(`renderedFonts: no ${selector}`)
+    const find = (node: CdpNode): CdpNode | undefined => {
+      if (node.nodeId === nodeId) return node
+      for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
+        const found = find(child)
+        if (found !== undefined) return found
+      }
+      return undefined
+    }
+    const start = find(doc)
+    if (start === undefined) throw new Error(`renderedFonts: ${selector} not in the tree`)
+    const uses: Array<FontUse> = []
+    let host = "?"
+    const walk = async (node: CdpNode, owner: string): Promise<void> => {
+      let label = owner
+      if (node.nodeType === 1) {
+        const attrs = node.attributes ?? []
+        const attr = (name: string) => {
+          const at = attrs.indexOf(name)
+          return at >= 0 && at % 2 === 0 ? attrs[at + 1] : undefined
+        }
+        const cls = attr("class")?.split(/\s+/)[0]
+        label = `${node.localName ?? "?"}${cls ? `.${cls}` : ""}`
+        // Text inside a control's user-agent shadow tree belongs to the control.
+        if (owner.startsWith("shadow:")) label = owner.slice("shadow:".length)
+        const { fonts } = (await session.send("CSS.getPlatformFontsForNode", {
+          nodeId: node.nodeId,
+        })) as {
+          fonts: ReadonlyArray<{ familyName: string; isCustomFont: boolean; glyphCount: number }>
+        }
+        for (const font of fonts) {
+          uses.push({
+            element: label,
+            family: font.familyName,
+            custom: font.isCustomFont,
+            glyphs: font.glyphCount,
+          })
+        }
+        host = label
+      }
+      for (const child of node.children ?? []) await walk(child, label)
+      for (const shadow of node.shadowRoots ?? []) await walk(shadow, `shadow:${host}`)
+    }
+    await walk(start, "")
+    return uses
+  } finally {
+    await session.detach().catch(() => undefined)
+  }
+}
+
+/**
+ * Why the bundled fonts are not what the form was drawn with (empty when
+ * they are): body text must be drawn with the embedded Roboto, the
+ * `.secret-name` (`--mono`) with the embedded Roboto Mono, and no element
+ * under `selector` with any other font, since every text the callers render
+ * is Latin. Also checks that `document.fonts` has both families loaded.
+ */
+export const bundledFontProblems = async (frame: Frame, selector: string) => {
+  const problems: Array<string> = []
+  const uses = await renderedFonts(frame, selector)
+  if (uses.length === 0) problems.push(`no text drawn under ${selector}`)
+  for (const use of uses) {
+    if (!use.custom || !/^Roboto( Mono)?$/.test(use.family)) {
+      problems.push(
+        `${use.element}: ${use.glyphs} glyphs drawn with ${use.custom ? "web" : "local"} font "${use.family}"`,
+      )
+    }
+  }
+  const of = (element: string) => uses.filter((u) => u.element === element)
+  // getPlatformFontsForNode counts an element's inline descendants too: the h1 holds the name.
+  const h1 = of("h1")
+  if (!h1.some((u) => u.custom && u.family === "Roboto")) {
+    problems.push(`h1 not drawn with the embedded Roboto: ${JSON.stringify(h1)}`)
+  }
+  const mono = of("bdi.secret-name")
+  if (!mono.some((u) => u.custom && u.family === "Roboto Mono")) {
+    problems.push(`.secret-name not drawn with the embedded Roboto Mono: ${JSON.stringify(mono)}`)
+  }
+  const loaded = await frame.evaluate(() =>
+    [...document.fonts].filter((face) => face.status === "loaded").map((face) => face.family),
+  )
+  for (const family of BUNDLED_FONT_FAMILIES) {
+    if (!loaded.some((name) => name.replaceAll(/["']/g, "") === family)) {
+      problems.push(`document.fonts has no loaded ${family} face`)
+    }
+  }
+  return problems
 }
 
 /**

@@ -18,6 +18,7 @@ import {
 } from "../../test/support/intake/harness.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import {
+  bundledFontProblems,
   closeBrowser,
   frameSurfaces,
   openPage,
@@ -147,6 +148,14 @@ describe.each(["bun", "node"] as const)(
         expect(surfaces.html).not.toContain(s.pageKey)
         expect(surfaces.windowName).toBe("")
         expect(surfaces.historyState).toBe("null")
+      })
+    })
+
+    it("I4: under the real server's CSP (font-src data:) the embedded Roboto and Roboto Mono draw the page, with no request for a font", async () => {
+      await withSession(async ({ page }) => {
+        await field(page, "password").fill(makeCanary())
+        await page.evaluate(() => document.fonts.ready)
+        expect(await bundledFontProblems(page.mainFrame(), ".intake")).toEqual([])
       })
     })
 

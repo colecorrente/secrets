@@ -124,6 +124,38 @@ describe("pinned Bun runtimes (supply chain)", () => {
   })
 })
 
+describe("third-party notices (the embedded fonts)", () => {
+  const FONT_PACKAGES = ["@fontsource-variable/roboto", "@fontsource-variable/roboto-mono"]
+
+  it("release: THIRD_PARTY_NOTICES.md carries each embedded font's copyright line, pinned version and license text", () => {
+    const notices = read("THIRD_PARTY_NOTICES.md")
+    const pkg = JSON.parse(read("package.json")) as { devDependencies: Record<string, string> }
+    for (const name of FONT_PACKAGES) {
+      const license = read(`node_modules/${name}/LICENSE`)
+      const [copyright, ...body] = license.split("\n")
+      expect(notices, name).toContain(`\`${name}\` ${pkg.devDependencies[name]}`)
+      expect(notices, name).toContain(copyright)
+      // The OFL text itself, as the package ships it (from its first line of text).
+      expect(notices, name).toContain(body.join("\n").trim())
+    }
+  })
+
+  it("release: the notices ship beside the binaries, in SHA256SUMS, the attestation and the draft release", () => {
+    expect(read("scripts/release-build.ts")).toContain(
+      "copyFileSync(join(repoRoot, NOTICES_FILE), join(outDir, NOTICES_FILE))",
+    )
+    expect(read("scripts/release-targets.ts")).toMatch(
+      /const lines = \[\.\.\.TARGETS\.map\([^\n]*\), NOTICES_FILE\]/,
+    )
+    const release = read(".github/workflows/release.yml")
+    const attest = release.slice(release.indexOf("  attest:"), release.indexOf("  release:"))
+    expect(attest).toContain("release/THIRD_PARTY_NOTICES.md")
+    const publish = release.slice(release.indexOf("  release:"))
+    expect(publish).toContain("release/THIRD_PARTY_NOTICES.md \\")
+    expect(read("README.md")).toContain("[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)")
+  })
+})
+
 describe("Mach-O signatures (release signing)", () => {
   it("release: strips a code signature at the end of the file and fixes the headers", () => {
     // An empty SuperBlob (magic, length, zero blobs), padded.

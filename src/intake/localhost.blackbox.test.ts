@@ -55,7 +55,7 @@ const SECURITY_HEADERS = {
 }
 
 const CSP_PATTERN =
-  /^default-src 'none'; script-src 'nonce-([A-Za-z0-9_-]{22})'; style-src 'nonce-\1'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'$/
+  /^default-src 'none'; script-src 'nonce-([A-Za-z0-9_-]{22})'; style-src 'nonce-\1'; font-src data:; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'$/
 
 const expectSecurityHeaders = (r: RawResponse) => {
   for (const [k, v] of Object.entries(SECURITY_HEADERS)) expect(r.header(k), k).toBe(v)
@@ -1146,6 +1146,15 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       expect(page.text).toContain(`<script nonce="${nonce}">`)
       expect(page.text).toContain(`<style nonce="${nonce}">`)
       expect(page.text).not.toContain(nonceOf(page2))
+    })
+
+    it("I4: fonts only from data: (the ones the build embeds in the page's style element), no other font source", async () => {
+      const s = await create()
+      const page = await get(s)
+      const directives = (page.header("content-security-policy") ?? "").split("; ")
+      expect(directives.filter((d) => d.startsWith("font-src"))).toEqual(["font-src data:"])
+      expect(directives).toContain("default-src 'none'")
+      expect(directives.filter((d) => /\b(https?:|\*|'unsafe-inline')/.test(d))).toEqual([])
     })
 
     it("I4: the hostile reason is rendered as text", async () => {

@@ -467,6 +467,16 @@ and any console output, except Chrome's own "Failed to load resource" line for
 a status the test scripted. Chrome retries a POST once when a reused
 connection closes before any answer, so script a dropped reply twice.
 
+To prove which fonts drew the form, not which ones CSS declares, use
+`renderedFonts(frame, selector)`: Chromium's own record
+(`CSS.getPlatformFontsForNode` over the DevTools protocol) of the font
+family, web or local, behind the text of every element under `selector`,
+inside form controls too. `bundledFontProblems(frame, ".intake")` turns it
+into problems (empty when every element was drawn with the embedded Roboto
+or Roboto Mono and `document.fonts` has both loaded). The real-browser font
+tests and `scripts/screenshots.ts` use it; `document.fonts.check` alone is
+true for a face that is declared but unused, so it proves nothing.
+
 To paste as a user does, grant the page's origin `clipboard-read` and
 `clipboard-write` (`page.context().grantPermissions`), write the text with
 `navigator.clipboard.writeText` from the top page, focus the field and press

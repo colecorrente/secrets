@@ -1012,12 +1012,47 @@ request that is not addressed to it from its own origin.
 Intake responses carry `Cache-Control: no-store`, `Referrer-Policy:
 no-referrer`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
 same-origin COOP and CORP, and a CSP of `default-src 'none'` with script and
-style by per-response nonce, `connect-src 'self'`, `form-action 'none'`,
-`base-uri 'none'`, `frame-ancestors 'none'`.
+style by per-response nonce, `font-src data:`, `connect-src 'self'`,
+`form-action 'none'`, `base-uri 'none'`, `frame-ancestors 'none'`. The MCP
+App document's own `<meta>` CSP allows its one script and one style by hash
+and `'none'` for everything else, fonts included.
+
+- `font-src data:` is on the localhost page only, and there for one
+  purpose: the fonts the UI build embeds in its stylesheet (Roboto and
+  Roboto Mono, `data:font/woff2;base64,...` URLs in `@font-face` rules,
+  `scripts/build-ui.ts`). No request is ever made for a font, and no other
+  font source (`'self'`, a host, `https:`) is allowed.
+- It admits no other font: styles are still allowed only by nonce, with no
+  `'unsafe-inline'`, so nothing but the built stylesheet can declare an
+  `@font-face`. The build fails on any `url(` in that stylesheet other than
+  an embedded woff2 font, and on any other way for CSS to fetch (`@import`,
+  image functions, a CSS escape outside a string).
+- A `data:` font fetches nothing and is not script: it cannot reach the
+  network, read the page, or run code. The fonts' bytes are fixed at build
+  time from pinned packages and are hashed build inputs.
+- The MCP App embeds no font, and its stylesheet has no `url(` at all (the
+  build fails otherwise). A host following the MCP Apps default CSP for a
+  resource without `ui.csp` has no `font-src`, so it would block `data:`
+  fonts, and the specification has no way to ask for them alone (I5: the
+  resource declares no `ui.csp`). The App's font stacks name Roboto first
+  and fall through to the system fonts.
 
 **Proof:** integration, black-box HTTP on Node and Bun
-(`src/intake/localhost.blackbox.test.ts`); unit (`src/ui/page.test.ts`);
-redteam-intake (`test/redteam/intake/http.redteam.test.ts`).
+(`src/intake/localhost.blackbox.test.ts`: the exact policy, and "I4: fonts
+only from data: (the ones the build embeds in the page's style element), no
+other font source"); the built documents (`src/ui/assets.bun.test.ts`: the
+App's policy and stylesheet, "I4: the localhost page's stylesheet embeds
+exactly the bundled fonts as data: URLs, byte for byte, and the font files
+are hashed inputs"); real-browser tests that fail on any CSP violation or
+request: the localhost page under its real headers, asking Chromium which
+fonts drew every element (`CSS.getPlatformFontsForNode`,
+`bundledFontProblems` in `test/support/ui/browser.ts`;
+`src/ui/real-server.browser.test.ts`, `src/ui/local.browser.test.ts`),
+and the App under the specification's default host CSP ("I4: the App
+embeds no font: ...", `src/ui/mcp.browser.test.ts`); unit
+(`src/ui/page.test.ts`); redteam-intake
+(`test/redteam/intake/http.redteam.test.ts`; the build's stylesheet check,
+`test/redteam/intake/cli-build.redteam.test.ts`).
 
 #### I5 — The token is the only key, and ended tokens look alike
 

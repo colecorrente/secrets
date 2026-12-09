@@ -92,6 +92,8 @@ const contentSecurityPolicy = (nonce: string): string =>
     "default-src 'none'",
     `script-src 'nonce-${nonce}'`,
     `style-src 'nonce-${nonce}'`,
+    // The fonts embedded in the style element (scripts/build-ui.ts); nothing else.
+    "font-src data:",
     "connect-src 'self'",
     "form-action 'none'",
     "base-uri 'none'",

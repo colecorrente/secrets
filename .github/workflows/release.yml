@@ -182,6 +182,7 @@ jobs:
             release/secrets-linux-arm64
             release/secrets-darwin-arm64
             release/secrets-darwin-x64
+            release/THIRD_PARTY_NOTICES.md
             release/SHA256SUMS
 
   release:
@@ -215,4 +216,5 @@ jobs:
             release/secrets-linux-arm64 \
             release/secrets-darwin-arm64 \
             release/secrets-darwin-x64 \
+            release/THIRD_PARTY_NOTICES.md \
             release/SHA256SUMS

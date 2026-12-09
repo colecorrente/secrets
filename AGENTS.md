@@ -141,7 +141,7 @@ Times are for a small (2-core) Linux machine.
 | `bun run verify` | frozen install, check, build, all projects, binary pass (CI) | ~15 min |
 | `bun run docs:dev` | the documentation site with hot reload (Astro's dev server; run `bun install --frozen-lockfile` in `docs/` first) | |
 | `bun run docs:build` | the documentation site into `docs/dist/`, then every internal link and anchor checked (not part of `verify`; CI: `docs.yml`) | ~15 s |
-| `bun run docs:screenshots` | the intake form's screenshots for the README and the site; look at every image before committing | |
+| `bun run docs:screenshots` | the intake form's screenshots for the README and the site; fails unless the embedded fonts drew the form; look at every image before committing | |
 
 One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
 <name>`. Calling Vitest directly, run `bun run build:ui` first after changing
@@ -242,3 +242,7 @@ run against a real `op`.
 - [docs/design.md](docs/design.md): how it works, and why.
 - [docs/testing.md](docs/testing.md): running and writing tests.
 - [docs/effect-notes.md](docs/effect-notes.md): verified Effect and Bun facts.
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): the copyright notices
+  and license of the fonts the intake form embeds (Roboto, Roboto Mono),
+  shipped beside the release binaries. Upgrading a font package updates it
+  (`test/release/release-tools.test.ts` checks it against the packages).

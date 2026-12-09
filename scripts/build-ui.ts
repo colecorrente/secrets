@@ -7,7 +7,7 @@
  * `bun run build`, `check` and every `test*` script that runs against the
  * source run it first, so the compiled binary embeds the current documents
  * (it imports the module; there is no file read at runtime). The module also
- * records every file the bundler read, the Bun version and a hash over all of
+ * records every file the bundler read (and the font files), the Bun version and a hash over all of
  * it (see `ui-source-hash.ts`), which `src/ui/assets.bun.test.ts` checks, so
  * stale output fails the integration project.
  *
@@ -18,9 +18,21 @@
  * storage, cookies, history state, `window.name` writes, eval/Function or an
  * unexpected request, and the CSP forbids eval and foreign connections.
  *
+ * Fonts: the `@font-face` rules of `EMBEDDED_FONTS` are generated here from
+ * the fontsource packages' own CSS, each woff2 file embedded as a
+ * `data:font/woff2;base64,...` URL, and put in front of `styles.css` in the
+ * localhost page's stylesheet only. Its CSP allows `font-src data:` and no
+ * other font source (I4), so no request is ever made for a font. The MCP App
+ * embeds no font: a host following the MCP Apps default CSP (no `font-src`)
+ * would block them, so its stylesheet is `styles.css` alone and its stacks
+ * fall through to the system fonts. The font files are recorded with the
+ * bundler's inputs, so a changed font file changes the hash.
+ *
  * Output:
  * - LOCAL_SCRIPT / STYLES: inlined by `renderLocalPage` under the server's
- *   per-response nonce.
+ *   per-response nonce. STYLES is the generated `@font-face` rules followed
+ *   by `styles.css`.
+ * - MCP_APP_HTML inlines `styles.css` without the fonts.
  * - MCP_APP_HTML: the complete `ui://secrets/intake` document, with its own
  *   `<meta>` CSP that allows exactly its one script and one style by hash.
  */
@@ -104,6 +116,109 @@ const assertNoEval = (label: string, text: string) => {
   }
 }
 
+/**
+ * The only way a stylesheet may fetch anything is through its embedded fonts:
+ * with `allowFonts`, every `url(` must be `url(data:font/woff2;base64,...)`;
+ * without (the MCP App), no `url(` at all. Strings are removed
+ * first (a quoted string fetches nothing on its own; `url(` before it stays
+ * visible), then any other `url(`, `src(`, image function, `@import` or CSS
+ * escape outside a string (which could spell `url`) fails the build.
+ * Self-contained, plain JS in the body (the red-team suite extracts and runs it).
+ */
+const assertStylesSafe = (label: string, text: string, allowFonts: boolean) => {
+  const rest = (
+    allowFonts ? text.replace(/url\(data:font\/woff2;base64,[A-Za-z0-9+/]+={0,2}\)/g, "") : text
+  ).replace(/"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n])*'/g, '""')
+  const patterns = [
+    /url\s*\(/i,
+    /\bsrc\s*\(/i,
+    /image-set|\bimage\s*\(|cross-fade|\belement\s*\(/i,
+    /@import|@namespace/i,
+    /\\/,
+  ]
+  for (const pattern of patterns) {
+    if (pattern.test(rest)) throw new Error(`build-ui: ${label} contains ${pattern}`)
+  }
+}
+
+interface EmbeddedFont {
+  /** The fontsource package (a root devDependency, pinned exactly). */
+  readonly pkg: string
+  /** The face's name in the package's `wght.css` (its comment and file name). */
+  readonly face: string
+}
+
+/**
+ * The fonts the localhost page embeds: the weight axis only, normal style (the
+ * form's one `<em>` is slanted by the browser). Each face keeps the
+ * package's `unicode-range`, so text outside these subsets (the agent's
+ * reason can be any script) falls back to the system fonts of the stacks in
+ * `styles.css`.
+ */
+const EMBEDDED_FONTS: ReadonlyArray<EmbeddedFont> = [
+  // Roboto Variable (weights 100-900): all text but `--mono`.
+  { pkg: "@fontsource-variable/roboto", face: "roboto-latin-wght-normal" },
+  { pkg: "@fontsource-variable/roboto", face: "roboto-latin-ext-wght-normal" },
+  // --- Roboto Mono Variable (weights 100-700): `--mono` (names, commands,
+  // paths, values). To drop it: remove this entry, its family from `--mono`
+  // in styles.css, and the dependency. ---
+  { pkg: "@fontsource-variable/roboto-mono", face: "roboto-mono-latin-wght-normal" },
+]
+
+const FONT_FAMILIES = new Set(["Roboto Variable", "Roboto Mono Variable"])
+
+/** The `@font-face` rules of `EMBEDDED_FONTS`, and every file they were built from. */
+const embedFonts = () => {
+  const rules: Array<string> = []
+  const files = new Set<string>()
+  const sizes: Array<string> = []
+  for (const { pkg, face } of EMBEDDED_FONTS) {
+    const cssPath = join("node_modules", pkg, "wght.css")
+    const css = readFileSync(join(repoRoot, cssPath), "utf8")
+    const block = new RegExp(`/\\* ${face} \\*/\\s*@font-face \\{([^}]*)\\}`).exec(css)?.[1]
+    if (block === undefined) throw new Error(`build-ui: ${face} is not in ${cssPath}`)
+    const decls = new Map<string, string>()
+    for (const decl of block.split(";")) {
+      const at = decl.indexOf(":")
+      if (at > 0) decls.set(decl.slice(0, at).trim(), decl.slice(at + 1).trim())
+    }
+    const family = /^'([A-Za-z ]+)'$/.exec(decls.get("font-family") ?? "")?.[1]
+    const weight = decls.get("font-weight") ?? ""
+    const range = decls.get("unicode-range") ?? ""
+    if (
+      family === undefined ||
+      !FONT_FAMILIES.has(family) ||
+      decls.get("font-style") !== "normal" ||
+      !/^\d{3} \d{3}$/.test(weight) ||
+      !/^U\+[0-9A-F]+(-[0-9A-F]+)?(,U\+[0-9A-F]+(-[0-9A-F]+)?)*$/.test(range) ||
+      decls.get("src") !== `url(./files/${face}.woff2) format('woff2-variations')`
+    ) {
+      throw new Error(`build-ui: unexpected @font-face for ${face} in ${cssPath}`)
+    }
+    const fontPath = join("node_modules", pkg, "files", `${face}.woff2`)
+    const font = readFileSync(join(repoRoot, fontPath))
+    if (font.subarray(0, 4).toString("latin1") !== "wOF2") {
+      throw new Error(`build-ui: ${fontPath} is not a woff2 file`)
+    }
+    rules.push(
+      [
+        "@font-face{",
+        `font-family:"${family}";`,
+        "font-style:normal;",
+        "font-display:swap;",
+        `font-weight:${weight};`,
+        `src:url(data:font/woff2;base64,${font.toString("base64")}) format("woff2-variations");`,
+        `unicode-range:${range}`,
+        "}",
+      ].join(""),
+    )
+    files.add(cssPath)
+    files.add(fontPath)
+    sizes.push(`${face} ${(font.length / 1024).toFixed(1)} KiB`)
+  }
+  return { css: rules.join("\n"), files: [...files], sizes }
+}
+
 const sha256 = (text: string) => `'sha256-${createHash("sha256").update(text).digest("base64")}'`
 
 const escapeTextForHtml = (text: string) =>
@@ -111,10 +226,20 @@ const escapeTextForHtml = (text: string) =>
 
 const main = async () => {
   // Comments dropped (the stylesheet has no strings that could hold "/*").
-  const styles = readFileSync(join(repoRoot, "src/ui/styles.css"), "utf8")
+  const authored = readFileSync(join(repoRoot, "src/ui/styles.css"), "utf8")
     .replaceAll(/\/\*[\s\S]*?\*\//g, "")
     .trim()
-  assertInlineSafe("styles.css", styles, "style")
+  // Only the build declares fonts, and only the ones it embeds.
+  if (/@font-face/i.test(authored)) throw new Error("build-ui: styles.css declares a font")
+  const fonts = embedFonts()
+  // The localhost page's stylesheet: the embedded fonts, then styles.css.
+  const styles = `${fonts.css}\n${authored}`
+  assertInlineSafe("styles", styles, "style")
+  assertStylesSafe("styles", styles, true)
+  // The MCP App's: styles.css alone, no font and no url() at all.
+  const appStyles = authored
+  assertInlineSafe("App styles", appStyles, "style")
+  assertStylesSafe("App styles", appStyles, false)
 
   const localBundle = await bundle("src/ui/local/main.ts")
   const local = localBundle.code
@@ -133,7 +258,7 @@ const main = async () => {
   const appCsp = [
     "default-src 'none'",
     `script-src ${sha256(app)}`,
-    `style-src ${sha256(styles)}`,
+    `style-src ${sha256(appStyles)}`,
     "img-src 'none'",
     "font-src 'none'",
     "connect-src 'none'",
@@ -152,7 +277,7 @@ const main = async () => {
     '<meta name="referrer" content="no-referrer">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     "<title>Store a secret</title>",
-    `<style>${styles}</style>`,
+    `<style>${appStyles}</style>`,
     "</head>",
     "<body>",
     `<div id="${APP_ELEMENT_ID}"><main class="intake"><section class="outcome outcome-neutral" role="status">`,
@@ -165,7 +290,7 @@ const main = async () => {
     "",
   ].join("\n")
 
-  const bundled = [...new Set([...localBundle.inputs, ...appBundle.inputs])].sort()
+  const bundled = [...new Set([...localBundle.inputs, ...appBundle.inputs, ...fonts.files])].sort()
   const hash = uiSourceHash(bundled, Bun.version)
   const module = [
     "// GENERATED by scripts/build-ui.ts. Do not edit; do not commit.",
@@ -183,7 +308,9 @@ const main = async () => {
   writeFileSync(join(out, "assets.ts"), module)
   const kb = (n: number) => `${(n / 1024).toFixed(0)} KiB`
   console.error(
-    `build-ui: local ${kb(local.length)}, app ${kb(appHtml.length)}, styles ${kb(styles.length)}`,
+    `build-ui: local ${kb(local.length)} (page ${kb(local.length + styles.length)}),` +
+      ` app ${kb(appHtml.length)}, styles ${kb(styles.length)} (app ${kb(appStyles.length)})` +
+      ` (fonts ${kb(fonts.css.length)}: ${fonts.sizes.join(", ")})`,
   )
 }
 

@@ -167,6 +167,32 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
     )
   })
 
+  it("I4: the App embeds no font: under the spec's default host CSP it has no @font-face and no data: font, reports no CSP violation or console error, requests no font, and stores", async () => {
+    await withHost(
+      { toolInput: { name: "GITHUB_TOKEN" }, toolResult: toolResult(session()) },
+      async (page, frame) => {
+        const html = await frame.evaluate(() => document.documentElement.outerHTML)
+        expect(html).not.toMatch(/@font-face|data:font|woff2/i)
+        const styles = await frame.evaluate(() =>
+          [...document.querySelectorAll("style")].map((style) => style.textContent ?? ""),
+        )
+        expect(styles).toHaveLength(1)
+        expect(styles[0]).not.toMatch(/url\(/i)
+        await field(frame, "value").fill(makeCanary())
+        await frame.evaluate(() => document.fonts.ready)
+        // Nothing to load: no face is declared, so none can be blocked.
+        expect(await frame.evaluate(() => document.fonts.size)).toBe(0)
+        expect(
+          (await frameSurfaces(frame)).resources.filter((r) => /font|woff|^data:/.test(r)),
+        ).toEqual([])
+        await frame.getByRole("button", { name: "Store secret" }).click()
+        await frame.getByRole("heading", { name: "Stored" }).waitFor()
+        await waitForMethod(page, "ui/message")
+        // withHost then fails on any CSP violation, console output, guarded API or request.
+      },
+    )
+  })
+
   it("I5: forged messages from a sibling frame are ignored, before and after the handshake", async () => {
     const evil = session({ token: "evil_token_0123456789abcdef", name: "ATTACKER_NAME" })
     await withHost(

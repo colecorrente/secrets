@@ -6,7 +6,10 @@
  *
  * Output (dist/release/, emptied first so nothing stale is shipped):
  *   secrets-linux-x64  secrets-linux-arm64  secrets-darwin-arm64  secrets-darwin-x64
- *   SHA256SUMS         (`sha256sum` format: "<hex>  <file>", sorted by file name),
+ *   THIRD_PARTY_NOTICES.md  the embedded fonts' copyright notices and license,
+ *                      copied from the repository root
+ *   SHA256SUMS         (`sha256sum` format: "<hex>  <file>", sorted by file name;
+ *                      the binaries and THIRD_PARTY_NOTICES.md),
  *                      written only once every darwin binary is validly signed
  *   UNSIGNED           instead of SHA256SUMS when built where `codesign` is
  *                      not available (Linux): lists the darwin binaries to sign
@@ -37,7 +40,7 @@
  *    targets, must report the version.
  */
 import { spawnSync } from "node:child_process"
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { hostBunIsPinned, verifiedRuntime } from "./bun-runtimes.ts"
 import { codeSignature, stripCodeSignature } from "./macho.ts"
@@ -46,6 +49,7 @@ import {
   COMPILE_FLAGS,
   DARWIN_FILES,
   hostTarget,
+  NOTICES_FILE,
   outDir,
   TARGETS,
   writeSums,
@@ -106,6 +110,8 @@ const main = async () => {
 
   rmSync(outDir, { recursive: true, force: true })
   mkdirSync(outDir, { recursive: true })
+  // The fonts' license (OFL-1.1) must accompany every copy of the binaries.
+  copyFileSync(join(repoRoot, NOTICES_FILE), join(outDir, NOTICES_FILE))
 
   run(process.execPath, ["scripts/build-ui.ts"])
   await checkUiFresh("before compiling")

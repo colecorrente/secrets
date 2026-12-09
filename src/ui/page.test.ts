@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { STYLES } from "./generated/assets.ts"
 import { renderLocalPage } from "./index.ts"
 import { jsonForHtml, LocalPageError } from "./page.ts"
 import { decodeSession } from "./session.ts"
@@ -62,7 +63,11 @@ describe("renderLocalPage", () => {
 
   it("I5: the page holds no token and posts to its own URL", () => {
     const html = renderLocalPage(input)
-    expect(html).not.toMatch(/\/s\//)
+    // The style element is the build's fixed stylesheet (its base64 fonts may
+    // hold "/s/" by chance); it is the same bytes for every page.
+    const style = `<style nonce="${NONCE}">${STYLES}</style>`
+    expect(html.split(style)).toHaveLength(2)
+    expect(html.replace(style, "")).not.toMatch(/\/s\//)
   })
 
   it("I10: the page key is only in the JSON data block (which the script removes after reading)", () => {

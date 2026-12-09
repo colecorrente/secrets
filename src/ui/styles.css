@@ -1,6 +1,13 @@
 /*
  * Intake form styles. Inlined into both documents by scripts/build-ui.ts.
- * No external fonts, images or url() references: the CSP allows none.
+ * No images and no url() references: the CSP allows none. The only fonts
+ * are the ones scripts/build-ui.ts embeds as data: URLs in front of this
+ * file in the localhost page (Roboto Variable; Roboto Mono Variable for
+ * --mono), the only font source its CSP allows (font-src data:). The MCP
+ * App embeds none (its CSP has font-src 'none'): there the stacks fall
+ * through to a local Roboto or the system fonts. Declare no font here: the
+ * build fails on @font-face or url() in this file. Each stack ends in
+ * system fonts, also for scripts outside the embedded subsets.
  * No style attributes anywhere: the localhost CSP only allows nonce'd style elements.
  */
 :root {
@@ -22,7 +29,10 @@
   --success-bg: #e8f4ec;
   --quote-bg: #f0ede7;
   --radius: 10px;
-  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --sans: "Roboto Variable", ui-sans-serif, system-ui, sans-serif;
+  /* Roboto Mono: drop the first family here and its entry in build-ui.ts. */
+  --mono:
+    "Roboto Mono Variable", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -84,14 +94,9 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font:
-    16px / 1.5 system-ui,
-    -apple-system,
-    "Segoe UI",
-    Roboto,
-    "Helvetica Neue",
-    Arial,
-    sans-serif;
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.5;
 }
 
 body.embedded {

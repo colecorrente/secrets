@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { uiSourceHash } from "../../scripts/ui-source-hash.ts"
 import { bunExecutable } from "../../test/support/bun.ts"
@@ -54,21 +56,53 @@ describe("built UI documents", () => {
     for (const code of [LOCAL_SCRIPT, MCP_APP_HTML]) expect(code).not.toContain("KUBECONFIG")
   })
 
-  it("I4: the MCP App's own CSP allows exactly its one script and one style, and no network", () => {
+  it("I4: the MCP App's own CSP allows exactly its one script and one style, no font, and no network; its stylesheet embeds no font", () => {
     const csp = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(MCP_APP_HTML)
     expect(csp).not.toBeNull()
     const policy = csp![1]!.replaceAll("&#39;", "'")
     const script = /<script>([\s\S]*)<\/script>/.exec(MCP_APP_HTML)![1]!
     const style = /<style>([\s\S]*)<\/style>/.exec(MCP_APP_HTML)![1]!
-    expect(style).toBe(STYLES)
+    // The localhost stylesheet is the embedded fonts' rules followed by exactly this one.
+    expect(style).not.toMatch(/@font-face|url\(|data:/i)
+    expect(STYLES.endsWith(`\n${style}`)).toBe(true)
+    expect(STYLES.slice(0, -style.length - 1)).toMatch(/^(@font-face\{[^}]*\}\n?)+$/)
+    expect(MCP_APP_HTML).not.toMatch(/@font-face|data:font|woff2/i)
     expect(policy).toContain(`script-src ${sha256(script)}`)
     expect(policy).toContain(`style-src ${sha256(style)}`)
     expect(policy).toContain("connect-src 'none'")
     expect(policy).toContain("default-src 'none'")
+    const directives = policy.split("; ")
+    expect(directives.filter((d) => d.startsWith("font-src"))).toEqual(["font-src 'none'"])
     expect(
       MCP_APP_HTML.replaceAll(/http:\/\/www\.w3\.org\/(1999\/xhtml|2000\/svg)/g, ""),
     ).not.toMatch(/https?:\/\//)
     expect([...MCP_APP_HTML.matchAll(/<script\b/g)].length).toBe(1)
+  })
+
+  it("I4: the localhost page's stylesheet embeds exactly the bundled fonts as data: URLs, byte for byte, and the font files are hashed inputs", () => {
+    const fonts = [
+      "node_modules/@fontsource-variable/roboto/files/roboto-latin-wght-normal.woff2",
+      "node_modules/@fontsource-variable/roboto/files/roboto-latin-ext-wght-normal.woff2",
+      "node_modules/@fontsource-variable/roboto-mono/files/roboto-mono-latin-wght-normal.woff2",
+    ]
+    // Recorded with the bundler's inputs, so a changed font file changes SOURCE_HASH.
+    for (const file of fonts) expect(BUNDLED_FILES).toContain(file)
+    const faces = [...STYLES.matchAll(/@font-face\{([^}]*)\}/g)].map((m) => m[1]!)
+    expect(faces.map((face) => /font-family:"([^"]+)"/.exec(face)?.[1])).toEqual([
+      "Roboto Variable",
+      "Roboto Variable",
+      "Roboto Mono Variable",
+    ])
+    for (const face of faces) {
+      expect(face).toMatch(/unicode-range:U\+/)
+      expect(face).toContain("font-style:normal")
+    }
+    const urls = [...STYLES.matchAll(/url\(([^)]*)\)/g)].map((m) => m[1]!)
+    expect(urls).toHaveLength(fonts.length)
+    for (const [i, url] of urls.entries()) {
+      const bytes = readFileSync(join(import.meta.dirname, "..", "..", fonts[i]!))
+      expect(url).toBe(`data:font/woff2;base64,${bytes.toString("base64")}`)
+    }
   })
 
   it("I5: the resource is HTML with the MCP App MIME type and declares no csp (strictest host default)", () => {

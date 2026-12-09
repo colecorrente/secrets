@@ -13,7 +13,13 @@ import type { Page } from "playwright-core"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
-import { closeBrowser, frameSurfaces, openPage } from "../../test/support/ui/browser.ts"
+import {
+  bundledFontProblems,
+  closeBrowser,
+  frameSurfaces,
+  openPage,
+  renderedFonts,
+} from "../../test/support/ui/browser.ts"
 import {
   type LocalTestServer,
   type PageSpec,
@@ -171,6 +177,24 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       expect(after.inputValues).toEqual([])
       expect(after.html).not.toContain(server.keyOf("tok1"))
       expect(scanForLeaks(JSON.stringify(after))).toEqual([])
+    })
+  })
+
+  it("I4: the embedded Roboto and Roboto Mono draw the form's text under the page's real CSP (font-src data:), with no request for a font", async () => {
+    await withPage(tokenPage(), async (page) => {
+      await field(page, "value").fill(makeCanary())
+      await page.getByRole("button", { name: "Store secret" }).waitFor()
+      await page.evaluate(() => document.fonts.ready)
+      expect(await bundledFontProblems(page.mainFrame(), ".intake")).toEqual([])
+      // The input's own text (hidden: bullets) is drawn with Roboto Mono.
+      const inputFonts = (await renderedFonts(page.mainFrame(), ".intake")).filter(
+        (use) => use.element === "input",
+      )
+      expect([...new Set(inputFonts.map((use) => use.family))]).toEqual(["Roboto Mono"])
+      // Fonts never fetched: no resource entry (withPage also fails on any request).
+      expect(
+        (await frameSurfaces(page)).resources.filter((r) => /font|woff|^data:/.test(r)),
+      ).toEqual([])
     })
   })
 

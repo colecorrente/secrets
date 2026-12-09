@@ -31,6 +31,7 @@ export const LOCAL_CSP = (nonce: string) =>
     "default-src 'none'",
     `script-src 'nonce-${nonce}'`,
     `style-src 'nonce-${nonce}'`,
+    "font-src data:",
     "connect-src 'self'",
     "form-action 'none'",
     "base-uri 'none'",

@@ -1222,9 +1222,20 @@ sequenceDiagram
   "Approve the link prompt in your client" meanwhile.
 - The App never makes requests of its own; everything goes through the host
   by `postMessage`. Its document carries a `<meta>` CSP that allows exactly
-  its one script and one style by hash and `connect-src 'none'`
-  (`scripts/build-ui.ts`). The resource declares no `ui.csp`, so the host
-  applies its most restrictive default (`intakeAppResourceMeta`).
+  its one script and one style by hash, `font-src 'none'` and
+  `connect-src 'none'` (`scripts/build-ui.ts`). The resource declares no
+  `ui.csp`, so the host applies its most restrictive default
+  (`intakeAppResourceMeta`).
+- The App embeds no font. That default (SEP-1865) has no `font-src`, so a
+  host following it would block an embedded `data:` font, and the
+  specification has no way to ask for `data:` fonts alone:
+  `ui.csp.resourceDomains` lists origins and is applied to scripts,
+  styles, images and media as well as fonts, and declaring any `ui.csp`
+  turns the reference construction's `connect-src` from `'none'` into
+  `'self'`. Embedding them anyway would add 138 KiB to every resource read
+  and leave a CSP violation per font in the host's console. The App's font
+  stacks (shared `styles.css`) name Roboto first and fall through to a
+  locally installed Roboto or the system fonts.
 - The bridge (`src/ui/mcp/bridge.ts`) is a small hand-written implementation
   of the MCP Apps `postMessage` protocol. It accepts messages only from
   `window.parent`; after the `ui/initialize` handshake it pins the host's
@@ -1500,8 +1511,9 @@ Details worth knowing:
 - Every response, including errors, carries `Cache-Control: no-store`,
   `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, same-origin COOP and CORP, and a CSP with a fresh
-  per-response nonce, `connect-src 'self'`, `form-action 'none'` and
-  `frame-ancestors 'none'` (I4). No CORS headers, ever.
+  per-response nonce, `font-src data:` (the embedded fonts),
+  `connect-src 'self'`, `form-action 'none'` and `frame-ancestors 'none'`
+  (I4). No CORS headers, ever.
 - Platform bounds back the handler up (`LISTEN` in
   `src/intake/IntakeListener.ts`): 30-second idle timeout, 16 KiB of headers,
   a 2 MiB body backstop.
@@ -1555,6 +1567,7 @@ two hosts is only:
 | `hostLayer` cancel | `cancelWithProof` (`POST /cancel`) | `secret_submit` with `cancel: true` |
 | Server authentication | HMAC proofs (I10) | none (no HTTP; the host relays) |
 | CSP | response header with per-response nonce | `<meta>` with script and style hashes |
+| Fonts | embedded Roboto and Roboto Mono (`font-src data:`) | none embedded: local or system fonts |
 
 Shared behaviour (I9, S5): every typed value is `Redacted` in the Model, in
 messages and in Command arguments, and is unwrapped only to fill its own
@@ -1590,11 +1603,37 @@ in [6.8](#68-choosing-the-store-and-the-lifetime).
 inlines the stylesheet, and writes `src/ui/generated/assets.ts`
 (git-ignored) with three strings: `STYLES`, `LOCAL_SCRIPT` and
 `MCP_APP_HTML`. The server imports them through `src/ui/index.ts`, so the
-compiled binary embeds both documents and reads no file at runtime. The build
+compiled binary embeds both documents and reads no file at runtime.
+
+**Fonts.** The form is set in Roboto (`--sans`) and, for names, commands,
+paths and values (`--mono`), Roboto Mono, so it looks the same on every
+machine and in the documentation's screenshots. Both are embedded in the
+localhost page, never fetched (the MCP App embeds none: see
+[6.2](#62-mcp-app-channel)): the build reads the woff2 files of the pinned
+`@fontsource-variable/roboto` and `@fontsource-variable/roboto-mono`
+(root `devDependencies`, build inputs only), takes each face's rule from the
+package's own `wght.css`, and puts `@font-face` rules with
+`data:font/woff2;base64,...` URLs in front of `styles.css` in the page's
+stylesheet (`STYLES`; I4: `font-src data:`). The App's stylesheet is
+`styles.css` alone. Only the weight axis in normal style is embedded (the
+form's one `<em>` is slanted by the browser): Roboto's Latin and Latin
+Extended subsets (weights 100 to 900) and Roboto Mono's Latin subset (100
+to 700), about 103 KiB of woff2, 138 KiB as base64. Each
+face keeps its `unicode-range`, so text outside the subsets (an agent's
+reason may be in any script) falls back to the system fonts at the end of
+each stack. Roboto Mono is one entry in `EMBEDDED_FONTS` and the first
+family of `--mono`; dropping it is those two lines and the dependency. The
+fonts' notices and license are in `THIRD_PARTY_NOTICES.md`, which ships
+beside the release binaries.
+
+The build
 refuses bundles that could close their inline element early, that mention
 `eval`, storage, cookies, history state or `window.name` writes, or (for the
-App) that make requests of their own. It also records a hash over every input
-file and the Bun version (`scripts/ui-source-hash.ts`: every bundled file,
+App) that make requests of their own, and a stylesheet with an `@font-face`
+of its own, any `url(` in the page's stylesheet other than an embedded
+woff2 font, or any `url(` at all in the App's (`assertStylesSafe`). It also records a hash over every input
+file and the Bun version (`scripts/ui-source-hash.ts`: every bundled file
+and every font file,
 `node_modules` included, all of `src/ui` and `src/domain`, the build scripts,
 `package.json` and `bun.lock`); the integration test
 `src/ui/assets.bun.test.ts` and the release build fail on stale output. Every

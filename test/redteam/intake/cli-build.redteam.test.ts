@@ -66,6 +66,74 @@ const loadAssertNoEval = (): ((label: string, text: string) => void) => {
   return new Function(fn)() as (label: string, text: string) => void
 }
 
+/** Extracts `assertStylesSafe` from the build script without running the build. */
+const loadAssertStylesSafe = (): ((label: string, text: string, allowFonts: boolean) => void) => {
+  const source = readFileSync(join(ROOT, "scripts/build-ui.ts"), "utf8")
+  const start = source.indexOf("const assertStylesSafe")
+  const end = source.indexOf("\n}\n", start)
+  const fn = source
+    .slice(start, end + 2)
+    .replace(
+      "const assertStylesSafe = (label: string, text: string, allowFonts: boolean) =>",
+      "return (label, text, allowFonts) =>",
+    )
+  // oxlint-disable-next-line eslint/no-new-func -- test-only extraction of the build's own check
+  return new Function(fn)() as (label: string, text: string, allowFonts: boolean) => void
+}
+
+describe("red team: UI build stylesheet check (I4, I9)", () => {
+  const FONT = "url(data:font/woff2;base64,d09GMgABAAAAAKiA+/9=)"
+
+  it("I4: the build's stylesheet check admits the embedded fonts (localhost page only), quoted strings and the real stylesheet", () => {
+    const check = loadAssertStylesSafe()
+    const face = `@font-face{font-family:"A";src:${FONT} format("woff2-variations")}`
+    expect(() => check("t", face, true)).not.toThrow()
+    // The MCP App's stylesheet takes no url() at all, not even an embedded font.
+    expect(() => check("t", face, false)).toThrow()
+    for (const allowFonts of [true, false]) {
+      expect(() =>
+        check("t", '.a::before{content:"\\201C"} [type="checkbox"]{}', allowFonts),
+      ).not.toThrow()
+    }
+    const styles = readFileSync(join(ROOT, "src/ui/styles.css"), "utf8").replaceAll(
+      /\/\*[\s\S]*?\*\//g,
+      "",
+    )
+    expect(() => check("styles.css", styles, false)).not.toThrow()
+  })
+
+  it("I4: the build's stylesheet check refuses every other way to fetch from CSS, even where fonts are allowed", () => {
+    const check = loadAssertStylesSafe()
+    const fetches = [
+      "a{background:url(x.png)}",
+      "a{background:URL( https://evil.example/x )}",
+      'a{background:url("data:font/woff2;base64,AAAA")}',
+      "a{background:url(data:image/svg+xml;base64,AAAA)}",
+      "@font-face{src:url(data:font/woff;base64,AAAA)}",
+      `@font-face{src:${FONT.replace(")", "")} https://x)}`,
+      `@font-face{src:${FONT},url(https://evil.example/f.woff2)}`,
+      'a{background:src("https://evil.example/x")}',
+      'a{background:image-set("x.png" 1x)}',
+      'a{background:-webkit-image-set("x.png" 1x)}',
+      'a{background:image("x.png")}',
+      'a{background:cross-fade("a.png","b.png",50%)}',
+      '@import "https://evil.example/x.css";',
+      "@import url(x.css);",
+      "a{background:u\\72l(x.png)}",
+      "a{background:\\75rl(x.png)}",
+    ]
+    const missed = fetches.filter((css) => {
+      try {
+        check("t", css, true)
+        return true
+      } catch {
+        return false
+      }
+    })
+    expect(missed).toEqual([])
+  })
+})
+
 describe("red team: UI build safety assertions (I9)", () => {
   it("I9: the build's eval/storage check catches the plain spellings", () => {
     const check = loadAssertNoEval()
