@@ -26,9 +26,9 @@ import { isProviderId, type ProviderId } from "./storage.ts"
 
 const STORES = "use a comma-separated list of local and onepassword"
 
-/** The fixed text of the migration refusal (P6). */
+/** The fixed text refusing 1Password variables with no store choice (P6). */
 export const MIGRATION_TEXT =
-  "secrets now keeps secrets in a local store by default, and this environment is set up for " +
+  "secrets keeps secrets in a local store by default, and this environment is set up for " +
   "1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword"
 
 /** The store choice is invalid; the server refuses to start (exit 78). */

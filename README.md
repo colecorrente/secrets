@@ -13,8 +13,8 @@ shell, can read every secret in the local store, not only the ones it was
 given. For credentials that would do real harm if leaked, or that you want to
 keep longer, use [1Password](#using-1password) instead.
 
-> **Status: early, and this version is not released yet.** The installer
-> still installs v0.1.0, which needs 1Password and has no local store (see
+> **Status: early, and not released yet.** There is no release to install:
+> [build from source](#build-from-source) to try it (see
 > [Install](#install)). Not yet used with a real 1Password account or a real
 > MCP client, and tested mainly on Linux. Read
 > [what it does not protect against](#what-it-protects-and-what-it-does-not)
@@ -224,18 +224,16 @@ The full list is in
 
 ## Install
 
+**There is no release yet,** so the installer below has nothing to download
+and stops with an error. Until the first release is published,
+[build from source](#build-from-source). The rest of this section describes
+installing once there is one.
+
 Linux (x64, arm64; glibc, not musl/Alpine) and macOS (Apple Silicon, Intel).
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | sh
 ```
-
-**Until the next release is published,** this installs v0.1.0, the latest
-release. v0.1.0 has no local store and no `add`, `list` or `remove`
-commands: it needs 1Password, set up as the
-[v0.1.0 README](https://github.com/colecorrente/secrets/blob/v0.1.0/README.md)
-describes, and so does the installer's "Next steps" text. To use what this
-page describes before then, [build from source](#build-from-source).
 
 [Read the script first](scripts/install.sh); it is short. It downloads your
 platform's binary and `SHA256SUMS` from the latest GitHub release, refuses to
@@ -477,23 +475,23 @@ claude mcp add secrets -e SECRETS_PROVIDERS=local,onepassword -e OP_SERVICE_ACCO
 
 In a JSON configuration: `"env": { "SECRETS_PROVIDERS": "onepassword" }`.
 
-### Upgrading from 0.1.0
+### 1Password variables without a store choice
 
-v0.1.0 always used 1Password. Now the local store is the default, so an
-environment set up for 1Password (`SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or
-any `OP_*` variable such as `OP_SERVICE_ACCOUNT_TOKEN` or `OP_ACCOUNT` set,
-and no `SECRETS_PROVIDERS`) refuses to start, rather than quietly hide your
-1Password secrets, with:
+The local store is the default. An environment that is set up for 1Password
+(`SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable such as
+`OP_SERVICE_ACCOUNT_TOKEN` or `OP_ACCOUNT` set) and has no
+`SECRETS_PROVIDERS` refuses to start, rather than guess which store you
+meant, with:
 
 ```
-secrets: secrets now keeps secrets in a local store by default, and this environment is set up for 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword
+secrets: secrets keeps secrets in a local store by default, and this environment is set up for 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword
 ```
 
 **Fix:** add `SECRETS_PROVIDERS` to the server's environment
 (`claude mcp add ... -e SECRETS_PROVIDERS=onepassword ...`, or the `env`
 block), with one of:
 
-- `onepassword`: keep using 1Password only, as in v0.1.0;
+- `onepassword`: use 1Password only;
 - `local`: use only the local store (your 1Password items are then not
   used);
 - `local,onepassword`: both, with the local store preselected in the form.
@@ -575,7 +573,7 @@ whole number out of range is clamped.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SECRETS_PROVIDERS` | `local` | The stores to enable: `local`, `onepassword`, or both comma-separated (`local,onepassword`). Refuses an unknown, empty or repeated entry. Unset while `SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable is set refuses too ([Upgrading from 0.1.0](#upgrading-from-010)). |
+| `SECRETS_PROVIDERS` | `local` | The stores to enable: `local`, `onepassword`, or both comma-separated (`local,onepassword`). Refuses an unknown, empty or repeated entry. Unset while `SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable is set refuses too ([1Password variables without a store choice](#1password-variables-without-a-store-choice)). |
 | `SECRETS_DEFAULT_PROVIDER` | `local` if enabled, else the only store | The store the form preselects for a new secret. Must be one of `SECRETS_PROVIDERS` (refuses). |
 | `SECRETS_LOCAL_TTL_SECONDS` | `86400` (24 hours) | The lifetime the form preselects for the local store, and `secrets add`'s default. Clamped to 60 to 604800 (7 days). The bounds themselves cannot be changed. |
 | `SECRETS_VAULT` | `Agents` | The one 1Password vault `secrets` uses. Refuses when 1Password is not enabled. |
@@ -590,13 +588,13 @@ No setting moves the local store, and none takes or prints a secret value.
 
 ## Troubleshooting
 
-**`secrets now keeps secrets in a local store by default, and this
+**`secrets keeps secrets in a local store by default, and this
 environment is set up for 1Password; set SECRETS_PROVIDERS to choose:
 onepassword, local, or local,onepassword`** (exit code 78). See
-[Upgrading from 0.1.0](#upgrading-from-010). `secrets add`, `list` and
-`remove` say the same when any `OP_*` variable (`OP_SERVICE_ACCOUNT_TOKEN`,
-`OP_ACCOUNT`, ...) is set in your terminal: set `SECRETS_PROVIDERS` there to
-the value your MCP client uses.
+[1Password variables without a store choice](#1password-variables-without-a-store-choice).
+`secrets add`, `list` and `remove` say the same when any `OP_*` variable
+(`OP_SERVICE_ACCOUNT_TOKEN`, `OP_ACCOUNT`, ...) is set in your terminal: set
+`SECRETS_PROVIDERS` there to the value your MCP client uses.
 
 **`SECRETS_PROVIDERS: entry N is not a store`**, **`... is empty`**,
 **`... repeats an earlier entry`** or **`SECRETS_DEFAULT_PROVIDER must name
@@ -759,9 +757,8 @@ code 64). Those options use stdin and stdout, which carry the MCP connection.
 
 Early; do not rely on it for anything important yet.
 
-- **Not released.** The local store, the store choice in the form and the
-  `add`, `list` and `remove` commands are on the main branch and in no
-  release yet; the latest release, v0.1.0, has only 1Password.
+- **Not released.** There is no release yet; everything described here is
+  on the main branch only, to be [built from source](#build-from-source).
 - **Tested only by the test suite.** The local store has been run only by the
   automated tests: on Linux, and on macOS only in CI. Nobody has used it by
   hand on either.

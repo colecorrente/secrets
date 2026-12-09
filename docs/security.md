@@ -152,11 +152,11 @@ State each of these plainly in user documentation.
   no way to hand one over as a file: a command that needs a key file must
   write it itself (where any program of the user can read it), or read the
   key from its environment or stdin (`printf '%s' "$KEY" | ssh-add -`).
-- **A v0.1.0 user of the 1Password desktop app is not recognised** (P6).
-  With the default vault and no `OP_*` or `SECRETS_*` variable set, such a
-  user cannot be told apart from a new one: the server starts on the local
-  store instead of refusing, and their 1Password secrets are missing from
-  every listing until they set `SECRETS_PROVIDERS`.
+- **A user of the 1Password desktop app who sets no variable is not
+  recognised** (P6). With the default vault and no `OP_*` or `SECRETS_*`
+  variable set, nothing shows that 1Password was meant: the server starts
+  on the local store instead of refusing, and their 1Password secrets are
+  missing from every listing until they set `SECRETS_PROVIDERS`.
 - **The working directory is shown as requested.** The prompt shows the path
   the agent asked for, not where it resolves. A symbolic link, or a directory
   whose path contains one, is shown under its own name, and the command runs
@@ -926,8 +926,8 @@ The binary takes configuration only from its environment and arguments.
 - When `SECRETS_PROVIDERS` is unset (or empty) and `SECRETS_VAULT`,
   `SECRETS_LINK_VAULTS` or any `OP_*` variable is set to a non-empty value
   (the prefix X3 reserves, not only the credentials: `OP_ACCOUNT` counts),
-  the server refuses to start rather than switch an existing user to the
-  local store unasked, with exit 78 and the fixed text `secrets now keeps
+  the server refuses to start rather than put a user who meant 1Password on
+  the local store unasked, with exit 78 and the fixed text `secrets keeps
   secrets in a local store by default, and this environment is set up for
   1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or
   local,onepassword`. The store commands share these settings and refuse the
@@ -1728,12 +1728,14 @@ never the user's NAME").
   (first on run 47740331804). macOS is covered only there: nobody has used
   the tool on a Mac by hand, the Linux-only checks (the descendant sweep,
   `/proc`) are skipped on it, and its `ptrace` protection stays best effort.
-- The release workflow has run once, for v0.1.0: all four binaries were
-  built, the macOS ones signed ad hoc with the hardened runtime, and each one
-  smoke-tested on its own platform (it starts, answers an MCP handshake and
-  ignores `.env` and `bunfig.toml`, P6). `install.sh` has been run against
-  that published release on Linux x64 only; on macOS it has run only against
-  the test suite's fake release. The binaries are not notarized.
+- The release workflow has run once, for an early 1Password-only build
+  whose release was later withdrawn (there is no release now): all four
+  binaries were built, the macOS ones signed ad hoc with the hardened
+  runtime, and each one smoke-tested on its own platform (it starts, answers
+  an MCP handshake and ignores `.env` and `bunfig.toml`, P6). `install.sh`
+  was run against that release, while it was published, on Linux x64 only;
+  on macOS it has run only against the test suite's fake release. The
+  binaries are not notarized.
 - The leak scanner lags the masker for JSON escapes other than JavaScript's
   (Go, Python and PHP styles, every character escaped) and for line-wrapped
   base64 and hex; the masker's own tests cover those.

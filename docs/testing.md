@@ -82,7 +82,7 @@ The e2e files by area:
 
 | File | Area |
 |---|---|
-| `mcp.test.ts` | Handshake, tool list, `secrets_list`, malformed JSON-RPC, the store settings and the migration refusal (S1, S7, S8, P1, P4, P6). |
+| `mcp.test.ts` | Handshake, tool list, `secrets_list`, malformed JSON-RPC, the store settings and the refusal of 1Password variables with no store choice (S1, S7, S8, P1, P4, P6). |
 | `run-approval.test.ts` | Consent: every non-accept outcome, no value before approval, every run asks (C1, C2, C5). |
 | `run-prompt.test.ts` | The prompt parsed back and compared with what the child got (C3). |
 | `run-execution.test.ts` | Masking, cap, unmaskable values, no shell, minimal environment, timeout and cancellation (S2, S5, S9, X1, X3, X5, X7). |

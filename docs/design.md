@@ -410,8 +410,8 @@ and serves. If the stdout guard is not in place it refuses
 (`StdoutNotGuarded`). A variable of the wrong type (a number setting that is
 not a whole number) refuses with `InvalidConfigValue`, an invalid
 `SECRETS_PASS_ENV` with `InvalidPassEnv`, an invalid `SECRETS_LINK_VAULTS`
-with `InvalidLinkVaults`, an invalid store choice (including the v0.1.0
-migration case, [3.3](#33-configuration)) with `InvalidProviders`. An
+with `InvalidLinkVaults`, an invalid store choice (including 1Password
+variables with no store choice, [3.3](#33-configuration)) with `InvalidProviders`. An
 invalid `SECRETS_VAULT` name fails the 1Password provider's construction
 (`VAULT_NAME_PATTERN` in `OnePassword.ts`). The local store checks its
 directory when it is built (creating it 0700 if it is missing and its parent
@@ -470,7 +470,7 @@ or `package.json` from its working directory (see [10](#10-build-and-release)).
 
 | Variable | Default | Resolution |
 |---|---|---|
-| `SECRETS_PROVIDERS` | `local` | `parseProviderSettings` (`domain/providerSettings.ts`): a comma list of `local` and `onepassword`, exact ids, ASCII whitespace around entries ignored; an empty, unknown or repeated entry refuses to start. Unset (or empty) means `local`, unless `SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable is set: then the migration refusal below. |
+| `SECRETS_PROVIDERS` | `local` | `parseProviderSettings` (`domain/providerSettings.ts`): a comma list of `local` and `onepassword`, exact ids, ASCII whitespace around entries ignored; an empty, unknown or repeated entry refuses to start. Unset (or empty) means `local`, unless `SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable is set: then the refusal below. |
 | `SECRETS_DEFAULT_PROVIDER` | `local` if enabled, else the only store | Which store the form preselects. Must be enabled, or refuses. |
 | `SECRETS_LOCAL_TTL_SECONDS` | 86400 | The local store's default lifetime (`ServerSettings.localTtl.defaultSeconds`), clamped to 60..604800. The bounds are fixed. |
 | `SECRETS_VAULT` | `Agents` (with 1Password on) | The only vault (P1). Checked against `VAULT_NAME_PATTERN` before it goes into `op`'s argv. Set while 1Password is off: refuses. `ServerSettings.vault` is `undefined` with 1Password off. |
@@ -491,13 +491,13 @@ quotes it), because a silently dropped value would change what commands
 receive or which store is used without the user noticing.
 
 **The store choice** (P4, P6). Only the two shipped ids can be selected; the
-in-memory provider has no id of its own. **Migration:** v0.1.0 always used
-1Password. When `SECRETS_PROVIDERS` is unset (or empty) and `SECRETS_VAULT`,
+in-memory provider has no id of its own. **1Password variables with no store choice:** when `SECRETS_PROVIDERS` is unset (or empty) and `SECRETS_VAULT`,
 `SECRETS_LINK_VAULTS` or any `OP_*` variable is set to a non-empty value
 (`isOnePasswordVariable`, the prefix X3 reserves: `OP_ACCOUNT` shows
 1Password use as clearly as a credential), `resolveSettings` refuses with
-`MIGRATION_TEXT` rather than switch the user to the local store, where their
-1Password secrets would silently vanish from the listing: "secrets now keeps
+`MIGRATION_TEXT` rather than guess: on the local store, the 1Password
+secrets of a user who meant 1Password would be missing from the listing
+with no word of why: "secrets keeps
 secrets in a local store by default, and this environment is set up for
 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or
 local,onepassword". A desktop-app user with the default vault who set
@@ -2174,8 +2174,8 @@ the store choice and `_meta` is unverified; macOS is covered by CI only, and
 `secrets add`'s terminal handling there not at all (the pseudo-terminal
 tests are Linux only); the
 local store and the store commands have been run only by the test suite,
-never by hand; the release workflow has run once, for v0.1.0, which
-predates the local store.
+never by hand; the release workflow has run once, for an early 1Password-only build whose
+release was later withdrawn; there is no release now.
 
 ## 10. Build and release
 
@@ -2229,8 +2229,8 @@ flowchart TD
   `scripts/macho.ts`; only then is `SHA256SUMS` written over the final files
   (`writeSums` refuses unless every darwin binary is validly signed). The
   binaries are not notarized. Bun's JIT runs under the hardened runtime with
-  only these entitlements (the v0.1.0 smoke runs on both macOS targets
-  passed); if a later Bun crashes there, add the entitlement it needs (likely
+  only these entitlements (the smoke runs of the one release build so far
+  passed on both macOS targets); if a later Bun crashes there, add the entitlement it needs (likely
   `com.apple.security.cs.disable-executable-page-protection`), never
   `get-task-allow`.
 - **Release workflow** (`.github/workflows/release.yml`): `verify` (the CI
@@ -2291,7 +2291,7 @@ checked, security.md), GitHub's action pins, and npm packages through
 | One file per secret with a length-prefixed header. | A separate metadata file per secret. | Two files cannot be replaced atomically. The header gives the same metadata-only listing (S8) from one file. |
 | Refuse a loose directory or entry; never repair it. | `chmod` it back, as the lock directory's fallback does. | A loose file or directory may already have been read; repairing it would hide that. |
 | The store of each binding is frozen with the request; the registry routes by it. | A combined provider that looks a name up in each store. | With two stores holding one name, a lookup by name would pick one silently, and a secret saved in the other store after the prompt could take its place. Names held by both are refused instead (P5). |
-| Refuse to start when a v0.1.0 1Password configuration has no `SECRETS_PROVIDERS`. | Switch to the local store silently, or enable both. | Silently switching hides the user's 1Password secrets and puts new ones in the weaker store unasked. |
+| Refuse to start when 1Password variables are set and `SECRETS_PROVIDERS` is not. | Use the local store silently, or enable both. | The user most likely meant 1Password: the local store would hide their 1Password secrets and put new ones in the weaker store unasked. |
 | `secrets add` reads values only at a hidden prompt on a terminal. | A value argument, a variable, or stdin from a pipe. | Arguments and variables end up in shell history and process listings, and a pipe is what an agent's shell would use. The terminal check is not a barrier, and is documented as such. |
 | No links in the local store. | Local entries that point to 1Password items. | A link would expire with its entry and need a second entry kind; the gain (teammates cannot forge links) matters little for one user. |
 
