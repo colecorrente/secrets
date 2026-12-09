@@ -1,6 +1,6 @@
 /**
  * Screenshots of the localhost intake form for the README and the docs site,
- * written to docs/site/src/assets/screenshots/ (each in light and dark):
+ * written to docs/src/assets/screenshots/ (each in light and dark):
  *
  *   intake-form.png            the default setup (local store only): one
  *                              hidden value typed in, the lifetime choice
@@ -9,9 +9,9 @@
  *   intake-form-stores.png     both stores enabled (local,onepassword):
  *                              the store choice
  *
- * Run from the repository root with Bun:
+ * Run from the repository root:
  *
- *   bun scripts/screenshots.ts
+ *   bun run docs:screenshots   (or: bun scripts/screenshots.ts)
  *
  * Nothing needs to run first: the script builds the UI bundle itself
  * (`bun scripts/build-ui.ts`). It needs the headless Chromium the browser
@@ -44,7 +44,7 @@ import {
 import { browser, closeBrowser } from "../test/support/ui/browser.ts"
 import { repoRoot } from "./repo-root.ts"
 
-const OUT_DIR = join(repoRoot, "docs", "site", "src", "assets", "screenshots")
+const OUT_DIR = join(repoRoot, "docs", "src", "assets", "screenshots")
 
 /** CSS pixels; the form itself is 34rem wide, centred. */
 const VIEWPORT = { width: 820, height: 1400 } as const

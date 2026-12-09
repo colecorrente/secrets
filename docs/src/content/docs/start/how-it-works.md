@@ -22,16 +22,16 @@ clients hide it from the agent, and it needs the form's one-time token.
 ## Where secrets are kept
 
 There are two stores. You enable them with `SECRETS_PROVIDERS`
-([Configuration](./configuration.md)); with no setting, only the local store
+([Configuration](../reference/configuration.md)); with no setting, only the local store
 is on.
 
 - **The local store** (the default). One file per secret, readable and
   writable only by your user account, in a private directory of `secrets`'
   own. Files are not encrypted. **Every entry expires**: you choose 1 hour,
   24 hours or 7 days when you save it. Details, including where the
-  directory is, in [The local store](./local-store.md).
+  directory is, in [The local store](../guides/local-store.md).
 - **1Password**, opt-in. One item per secret, in one vault you choose. Items
-  do not expire. See [1Password](./1password.md).
+  do not expire. See [1Password](../guides/1password.md).
 
 **You choose, not the agent.** The agent cannot pick the store or the
 lifetime: the form shows the stores you enabled, with your default selected,
@@ -78,7 +78,7 @@ What to know:
   vault: `GH_TOKEN <- GITHUB from 1Password "Agents"`.
 - **The local-store sentence is on every prompt** while the local store is
   enabled, also for a command that gets no secret. It is true: see
-  [What it protects](./what-it-protects.md#the-local-store-is-the-weaker-store).
+  [What it protects](../what-it-protects.md#the-local-store-is-the-weaker-store).
 - **No shell.** For pipes or `$VARIABLES` the agent must ask for
   `sh -c "..."`, and you see the whole script. Invisible or look-alike
   characters are shown as escapes, an argument over 100 characters is named
@@ -86,7 +86,7 @@ What to know:
 - **Minimal environment.** The command gets the listed secrets and the
   variables the prompt names, nothing else from your shell (not
   `GITHUB_TOKEN`, not `SSH_AUTH_SOCK`), and never an `OP_*` variable. To pass
-  more, see `SECRETS_PASS_ENV` in [Configuration](./configuration.md).
+  more, see `SECRETS_PASS_ENV` in [Configuration](../reference/configuration.md).
 - **No answer is no.** Declining, cancelling, closing the prompt or not
   answering within 10 minutes means the command does not run.
 - **What you approved is what runs.** If a secret is replaced, or expires,

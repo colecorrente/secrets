@@ -7,7 +7,7 @@ The local store is the default store: files on this computer that only your
 user account can open, each deleted after the time you chose. It is not a
 vault: any command you approve, and an agent with its own shell, can read
 every secret in it. Read
-[what it protects, and what it does not](./what-it-protects.md#the-local-store-is-the-weaker-store)
+[what it protects, and what it does not](../what-it-protects.md#the-local-store-is-the-weaker-store)
 before you put anything valuable in it; for credentials that would do real
 harm if leaked, use [1Password](./1password.md).
 

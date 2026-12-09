@@ -5,7 +5,7 @@ description: The guarantees secrets makes to you, the limits of the local store,
 
 Security is this project's first priority, and this page says plainly where
 its protection ends. The full list of promises, each with the test that
-proves it, is in [docs/security.md](../../../../security.md).
+proves it, is in [docs/security.md](../../../security.md).
 
 ## What it protects against
 
@@ -79,4 +79,4 @@ And it is the default. Be clear about what it is:
   own prompt, never from the agent's messages.
 
 The full list is in
-[docs/security.md](../../../../security.md#what-this-does-not-protect).
+[docs/security.md](../../../security.md#what-this-does-not-protect).

@@ -7,11 +7,11 @@ When the agent needs a credential you have not stored, it calls
 `secret_request` with a name, the field names (`value` for a single token,
 `username` and `password` for a login) and a reason. You get a form in the
 chat or a link to a local page on `127.0.0.1`, depending on your client
-([what the client must support](./getting-started.md#add-the-server-to-your-mcp-client)).
+([what the client must support](../start/getting-started.md#add-the-server-to-your-mcp-client)).
 The value goes straight to the store you choose there; the agent learns only
 whether it was stored.
 
-![The intake form for NPM_TOKEN: the agent's reason, a hidden value marked Secret, and a choice of 1 hour, 24 hours or 7 days](../../assets/screenshots/intake-form.png)
+![The intake form for NPM_TOKEN: the agent's reason, a hidden value marked Secret, and a choice of 1 hour, 24 hours or 7 days](../../../assets/screenshots/intake-form.png)
 
 ## Filling it in
 
@@ -28,7 +28,7 @@ whether it was stored.
 The agent cannot pick the store or the lifetime: you choose here, and the
 form says what each choice means.
 
-![The form with both stores enabled: where to keep it (local store or 1Password) and how long](../../assets/screenshots/intake-form-stores.png)
+![The form with both stores enabled: where to keep it (local store or 1Password) and how long](../../../assets/screenshots/intake-form-stores.png)
 
 Open intake links only from your client's own prompt, never from the agent's
 messages. A form stays valid for 10 minutes (`SECRETS_INTAKE_TTL_SECONDS`).
@@ -43,7 +43,7 @@ without one); nothing else is changed. You cannot type such a value blind:
 paste it, or show the field and edit it. A reference to a 1Password item is
 always one line.
 
-![A pasted private key shown as "Hidden value, 12 lines", with Show and Clear](../../assets/screenshots/intake-form-multiline.png)
+![A pasted private key shown as "Hidden value, 12 lines", with Show and Clear](../../../assets/screenshots/intake-form-multiline.png)
 
 How a command then gets such a value, and how masking treats it, is under
 [Values of several lines](./local-store.md#values-of-several-lines).

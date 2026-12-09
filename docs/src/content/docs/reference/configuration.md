@@ -15,7 +15,7 @@ whole number out of range is clamped.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SECRETS_PROVIDERS` | `local` | The stores to enable: `local`, `onepassword`, or both comma-separated (`local,onepassword`). Refuses an unknown, empty or repeated entry. Unset while `SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable is set refuses too ([1Password variables without a store choice](./1password.md#1password-variables-without-a-store-choice)). |
+| `SECRETS_PROVIDERS` | `local` | The stores to enable: `local`, `onepassword`, or both comma-separated (`local,onepassword`). Refuses an unknown, empty or repeated entry. Unset while `SECRETS_VAULT`, `SECRETS_LINK_VAULTS` or any `OP_*` variable is set refuses too ([1Password variables without a store choice](../guides/1password.md#1password-variables-without-a-store-choice)). |
 | `SECRETS_DEFAULT_PROVIDER` | `local` if enabled, else the only store | The store the form preselects for a new secret. Must be one of `SECRETS_PROVIDERS` (refuses). |
 | `SECRETS_LOCAL_TTL_SECONDS` | `86400` (24 hours) | The lifetime the form preselects for the local store, and `secrets add`'s default. Clamped to 60 to 604800 (7 days). The bounds themselves cannot be changed. |
 | `SECRETS_VAULT` | `Agents` | The one 1Password vault `secrets` uses. Refuses when 1Password is not enabled. |

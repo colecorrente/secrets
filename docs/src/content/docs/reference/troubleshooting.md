@@ -11,7 +11,7 @@ varies or is left out. Settings are in [Configuration](./configuration.md).
 **`secrets keeps secrets in a local store by default, and this
 environment is set up for 1Password; set SECRETS_PROVIDERS to choose:
 onepassword, local, or local,onepassword`** (exit code 78). See
-[1Password variables without a store choice](./1password.md#1password-variables-without-a-store-choice).
+[1Password variables without a store choice](../guides/1password.md#1password-variables-without-a-store-choice).
 `secrets add`, `list` and `remove` say the same when any `OP_*` variable
 (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_ACCOUNT`, ...) is set in your terminal: set
 `SECRETS_PROVIDERS` there to the value your MCP client uses.
@@ -90,7 +90,7 @@ local one with `secrets remove NAME`, the 1Password one in 1Password.
 **`Local store unavailable (store-unavailable): the local store's directory
 is missing or not private to you`**. `secrets mcp` then does not start
 (exit code 78); `secrets add`, `list` and `remove` exit with 1. The store's
-directory ([Where secrets are kept](./local-store.md#where-secrets-are-kept)) or the
+directory ([Where secrets are kept](../guides/local-store.md#where-secrets-are-kept)) or the
 directory around it is not a real directory owned by you with mode 0700 (a
 symbolic link, or readable by others). `secrets` never repairs it, because a loose directory
 may already have been read. Delete the directory, treat what was in it as

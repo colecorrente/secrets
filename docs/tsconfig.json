@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": ["astro.config.ts", "src/md-links.ts", "src/md-links.test.ts"]
+}

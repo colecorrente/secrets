@@ -21,7 +21,7 @@
 # SHA256SUMS comes from the same release as the binary, so the check catches
 # corrupted and truncated downloads; authenticity rests on HTTPS to GitHub.
 # To also check who built the binary, see "Manual download" in
-# docs/site/src/content/docs/getting-started.md (`gh attestation verify`).
+# docs/src/content/docs/start/getting-started.md (`gh attestation verify`).
 #
 # Settings (environment):
 #   SECRETS_VERSION        release tag to install, e.g. v0.1.0 (default: latest)
@@ -326,10 +326,10 @@ main() {
     say "  3. To keep secrets in 1Password instead, or as well, install the"
     say "     1Password CLI (op) and see:"
   fi
-  say "     https://github.com/$SECRETS_REPO/blob/main/docs/site/src/content/docs/1password.md"
+  say "     https://github.com/$SECRETS_REPO/blob/main/docs/src/content/docs/guides/1password.md"
   say ""
   say "Read what secrets protects and what it does not before relying on it:"
-  say "  https://github.com/$SECRETS_REPO/blob/main/docs/site/src/content/docs/what-it-protects.md"
+  say "  https://github.com/$SECRETS_REPO/blob/main/docs/src/content/docs/what-it-protects.md"
 }
 
 { main "$@"; }

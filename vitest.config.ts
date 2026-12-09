@@ -55,7 +55,9 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["src/**/*.test.ts", "test/support/**/*.test.ts"],
+          // The docs site's link rewriting (docs/src/md-links.ts) imports
+          // nothing of the site's own dependencies, so it is tested here.
+          include: ["src/**/*.test.ts", "test/support/**/*.test.ts", "docs/src/md-links.test.ts"],
           exclude: excluding(INTEGRATION),
         },
       },

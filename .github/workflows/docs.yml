@@ -1,8 +1,12 @@
-# Builds the documentation site (docs/site) and checks that every internal
-# link and anchor in the built pages resolves. It does not deploy anything.
+# Builds the documentation site (docs/) and checks that every internal link
+# and anchor in the built pages resolves. It does not deploy anything. It also
+# runs when only a contributor document in docs/ (security.md, design.md, ...)
+# changes: the pages link to them.
 #
-# The site is its own package: its dependencies come from docs/site/bun.lock,
-# under docs/site/bunfig.toml (exact versions, at least 14 days old).
+# The site is its own package, not a workspace of the root: its dependencies
+# come from docs/bun.lock, under docs/bunfig.toml (exact versions, at least
+# 14 days old). Its link rewriting (docs/src/md-links.ts) is unit-tested by
+# the root's own CI.
 #
 # Actions are pinned by commit SHA (tag in the comment), the same ones as
 # ci.yml.
@@ -11,13 +15,13 @@ name: Docs
 on:
   pull_request:
     paths:
-      - "docs/site/**"
+      - "docs/**"
       - "README.md"
       - ".github/workflows/docs.yml"
   push:
     branches: [main]
     paths:
-      - "docs/site/**"
+      - "docs/**"
       - "README.md"
       - ".github/workflows/docs.yml"
 
@@ -47,13 +51,13 @@ jobs:
         run: sh scripts/ci-install-bun.sh "$RUNNER_TEMP/bun"
 
       - name: Install the site's dependencies
-        working-directory: docs/site
+        working-directory: docs
         run: bun install --frozen-lockfile
 
       - name: Build the site
-        working-directory: docs/site
+        working-directory: docs
         run: bun run build
 
       - name: Check internal links
-        working-directory: docs/site
+        working-directory: docs
         run: bun run check-links

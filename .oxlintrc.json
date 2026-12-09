@@ -11,7 +11,7 @@
     "node_modules/",
     "coverage/",
     "src/ui/generated/",
-    // Astro's generated types in the documentation site (docs/site).
+    // Astro's generated types in the documentation site (docs/).
     ".astro/"
   ],
   "options": {

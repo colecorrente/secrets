@@ -102,7 +102,15 @@ src/
 test/         support/ (harnesses, fakes), e2e/, redteam/, release/
 scripts/      UI, binary and release builds, signing, install.sh,
               screenshots.ts (the intake form, for the docs)
-docs/site/    the user documentation (Starlight), a package of its own
+docs/         security.md, design.md, testing.md and effect-notes.md stay
+              here; the rest is the documentation site (Starlight), a
+              package of its own (package.json, bun.lock, bunfig.toml), not
+              a workspace of the root: astro.config.ts (the sidebar);
+              src/content/docs/ the pages (start/, guides/, reference/,
+              project/, what-it-protects.md, index.md); src/md-links.ts the
+              link rewriting (tested in the root unit project);
+              src/assets/screenshots/ (made by scripts/screenshots.ts);
+              scripts/check-links.mjs; dist/ is ignored
 ```
 
 `src/layering.test.ts` (`ALLOWED`) enforces the dependency rule: `domain`
@@ -131,7 +139,9 @@ Times are for a small (2-core) Linux machine.
 | `bun run build` | `build:ui` (the UI bundle), then `dist/secrets` | seconds |
 | `bun run build:release` | the four release binaries in `dist/release/` | |
 | `bun run verify` | frozen install, check, build, all projects, binary pass (CI) | ~15 min |
-| `cd docs/site && bun run verify` | the documentation site: build, then check every internal link and anchor (CI: `docs.yml`) | ~15 s |
+| `bun run docs:dev` | the documentation site with hot reload (Astro's dev server; run `bun install --frozen-lockfile` in `docs/` first) | |
+| `bun run docs:build` | the documentation site into `docs/dist/`, then every internal link and anchor checked (not part of `verify`; CI: `docs.yml`) | ~15 s |
+| `bun run docs:screenshots` | the intake form's screenshots for the README and the site; look at every image before committing | |
 
 One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
 <name>`. Calling Vitest directly, run `bun run build:ui` first after changing
@@ -190,9 +200,10 @@ Run `providerContract` (`test/support/provider-contract.ts`) on it with a
 fake backend that records calls, or, for a file store, a fresh private temp
 directory (`src/provider/local/LocalStore.contract.test.ts`). Inject file
 failures through a seam like `LocalStore.makeWithIo`. Document it for users
-in `docs/site/src/content/docs/` (a page of its own, its variables in
-`configuration.md`, its messages in `troubleshooting.md`, and the sidebar in
-`docs/site/astro.config.mjs`). See
+in `docs/src/content/docs/` (a page of its own in `guides/`, its variables
+in `reference/configuration.md`, its messages in
+`reference/troubleshooting.md`, and the sidebar in `docs/astro.config.ts`).
+See
 [design.md 7.5](docs/design.md#75-adding-another-store).
 
 **Add an MCP tool.** Arguments that never carry a value: a `Tool` in
@@ -200,7 +211,7 @@ in `docs/site/src/content/docs/` (a page of its own, its variables in
 a result that needs `_meta`: raw `McpServer.addTool` with hand-parsed
 arguments, like `src/mcp/intake/index.ts`. Update the tool-list test in
 `test/e2e/mcp.test.ts`, the tool table in
-`docs/site/src/content/docs/how-it-works.md` (and the README's "What it
+`docs/src/content/docs/start/how-it-works.md` (and the README's "What it
 does" if the tool changes what it says) and design.md §1.
 
 **Add an `op` call.** Build argv only with `itemCommand`
@@ -215,12 +226,15 @@ run against a real `op`.
 
 - [README.md](README.md): what it is, getting started, contributing. Keep it
   short; details belong in the site.
-- [docs/site/](docs/site/README.md): the user documentation (install, setup,
-  the stores, configuration, troubleshooting, limits), a Starlight site of
-  plain `.md` pages in `docs/site/src/content/docs/` that also read on
-  GitHub. Link pages with relative `.md` links. It is its own package
-  (`docs/site/package.json`, `bun.lock`, `bunfig.toml`: exact versions, 14
-  days old, no exceptions); nothing deploys it yet. A change a user can see
+- [docs/src/content/docs/](docs/src/content/docs/index.md): the user
+  documentation (install, setup, the stores, configuration, troubleshooting,
+  limits), plain `.md` pages in folders that match the sidebar, which also
+  read on GitHub. Link pages with relative `.md` links. The rest of `docs/`
+  besides the four documents below is the Starlight site that builds them
+  ([docs/README.md](docs/README.md)): its own package, not a workspace of
+  the root (`docs/package.json`, `bun.lock`, `bunfig.toml`: exact versions,
+  14 days old, no exceptions), so the tool's lockfile never holds Astro's
+  packages; nothing deploys it yet. A change a user can see
   (a message, a variable, a default, a limit, a tool) updates the page that
   documents it in the same change, and a fixed message quoted there stays
   byte-identical to the code.

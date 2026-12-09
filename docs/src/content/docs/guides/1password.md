@@ -17,7 +17,7 @@ comparing), and a name held by both is refused at every `run` until you
 remove one copy.
 
 The `op` integration has been tested only against a fake `op`, never a real
-1Password account: see [Status](./status.md).
+1Password account: see [Status](../project/status.md).
 
 ## Set it up
 
@@ -83,7 +83,7 @@ only: your 1Password secrets are then missing from `secrets_list`. Set
 
 If the credential is already in 1Password, in another vault, a 1Password
 secret can link to it instead of holding a copy. This needs that vault in
-`SECRETS_LINK_VAULTS` (see [Configuration](./configuration.md)); without the
+`SECRETS_LINK_VAULTS` (see [Configuration](../reference/configuration.md)); without the
 setting the form does not offer linking, and it never offers it for the
 local store. In the form, choose 1Password, paste the field's secret
 reference (in 1Password, **Copy Secret Reference** on the field, e.g.

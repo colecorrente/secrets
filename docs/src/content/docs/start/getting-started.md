@@ -4,7 +4,7 @@ description: Build or install secrets, add it to your MCP client, and store and 
 ---
 
 No password manager or account is needed: by default `secrets` keeps what
-you give it in its [local store](./local-store.md).
+you give it in its [local store](../guides/local-store.md).
 
 ## Build from source
 
@@ -77,7 +77,7 @@ refuses it, because it is not notarized. After checking the checksum:
 
 Remove the server from your client (`claude mcp remove secrets`, or its
 configuration file), delete the binary, and delete the local store's
-directory ([Where secrets are kept](./local-store.md#where-secrets-are-kept)).
+directory ([Where secrets are kept](../guides/local-store.md#where-secrets-are-kept)).
 
 ## Add the server to your MCP client
 
@@ -89,7 +89,7 @@ claude mcp add secrets -- secrets mcp
 
 Settings go in the server's environment: `-e NAME=value` with `claude mcp
 add`, for example `-e SECRETS_LOCAL_TTL_SECONDS=3600` to preselect 1 hour in
-the form (every setting is in [Configuration](./configuration.md)). Clients
+the form (every setting is in [Configuration](../reference/configuration.md)). Clients
 that read a JSON configuration (use the full path if the client does not see
 your shell's `PATH`):
 
@@ -118,10 +118,10 @@ What the client must support:
 Ask your agent for something that needs a credential: "I need a Stripe test
 key for this; ask me for it." A form opens in the chat (or a link to a page
 on `127.0.0.1`). Type the key there, choose how long to keep it, and save.
-The [intake form](./intake-form.md) page has the details.
+The [intake form](../guides/intake-form.md) page has the details.
 
 Or store it yourself from a terminal (see
-[The local store](./local-store.md#managing-the-local-store-from-a-terminal)):
+[The local store](../guides/local-store.md#managing-the-local-store-from-a-terminal)):
 
 ```sh
 secrets add STRIPE_TEST_KEY      # asks for the value at a hidden prompt
@@ -143,7 +143,7 @@ field `value`; `NAME.field` means the field with exactly that name, e.g.
 `DATABASE.password`. In output, each injected value shows up as
 `[secret:NAME]` or `[secret:NAME.field]`. (For items in 1Password there are a
 few more rules: see
-[Adding a secret to 1Password by hand](./1password.md#adding-a-secret-to-1password-by-hand).)
+[Adding a secret to 1Password by hand](../guides/1password.md#adding-a-secret-to-1password-by-hand).)
 
 To keep secrets in 1Password instead of, or as well as, the local store, see
-[1Password](./1password.md).
+[1Password](../guides/1password.md).

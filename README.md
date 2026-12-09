@@ -6,13 +6,13 @@
 exact command, and the value goes only into that command's environment: never
 into the chat, the model, your shell history or a `.env` file.
 
-[Documentation](docs/site/src/content/docs/index.md) ·
-[What it protects](docs/site/src/content/docs/what-it-protects.md) ·
+[Documentation](docs/src/content/docs/index.md) ·
+[What it protects](docs/src/content/docs/what-it-protects.md) ·
 [Security model](docs/security.md) · [Status](#status)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/site/src/assets/screenshots/intake-form-dark.png">
-  <img alt="The form secrets opens when an agent needs a credential: the agent's reason, a hidden value, and how long to keep it" src="docs/site/src/assets/screenshots/intake-form.png" width="420">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/src/assets/screenshots/intake-form-dark.png">
+  <img alt="The form secrets opens when an agent needs a credential: the agent's reason, a hidden value, and how long to keep it" src="docs/src/assets/screenshots/intake-form.png" width="420">
 </picture>
 
 ## What it does
@@ -75,7 +75,7 @@ curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/i
 ```
 
 Other MCP clients, what a client must support, the manual download and
-uninstalling are in [Getting started](docs/site/src/content/docs/getting-started.md).
+uninstalling are in [Getting started](docs/src/content/docs/start/getting-started.md).
 
 ## What it does not protect
 
@@ -85,23 +85,23 @@ every secret in the local store, not only the ones it was given. Masking of
 output catches accidents, not a command written to leak a value, and an
 approved command can send its secrets anywhere. For credentials that would do
 real harm if leaked, use 1Password, and read
-[what it protects, and what it does not](docs/site/src/content/docs/what-it-protects.md)
+[what it protects, and what it does not](docs/src/content/docs/what-it-protects.md)
 before you rely on it.
 
 ## Learn more
 
-- [Getting started](docs/site/src/content/docs/getting-started.md): build,
+- [Getting started](docs/src/content/docs/start/getting-started.md): build,
   install, set up a client, first secret
-- [How it works](docs/site/src/content/docs/how-it-works.md): the tools, the
+- [How it works](docs/src/content/docs/start/how-it-works.md): the tools, the
   stores, and the approval prompt
-- [The local store](docs/site/src/content/docs/local-store.md): where secrets
+- [The local store](docs/src/content/docs/guides/local-store.md): where secrets
   are kept, expiry, `secrets add`, `list` and `remove`
-- [The intake form](docs/site/src/content/docs/intake-form.md): typing a new
+- [The intake form](docs/src/content/docs/guides/intake-form.md): typing a new
   secret, values of several lines
-- [1Password](docs/site/src/content/docs/1password.md): enabling it, linking
+- [1Password](docs/src/content/docs/guides/1password.md): enabling it, linking
   to existing items
-- [Configuration](docs/site/src/content/docs/configuration.md) and
-  [Troubleshooting](docs/site/src/content/docs/troubleshooting.md)
+- [Configuration](docs/src/content/docs/reference/configuration.md) and
+  [Troubleshooting](docs/src/content/docs/reference/troubleshooting.md)
 - [docs/security.md](docs/security.md): every promise, and the test that
   proves it
 
@@ -111,7 +111,7 @@ Early, and not released: everything here is on the main branch only, to be
 built from source. It has been tested only by its automated test suite
 (Linux, and macOS in CI), and has never been used with a real MCP client or
 a real 1Password account. Do not rely on it for anything important yet.
-[Details](docs/site/src/content/docs/status.md).
+[Details](docs/src/content/docs/project/status.md).
 
 ## Contributing
 
@@ -128,7 +128,8 @@ bun run test      # unit tests
 bun run verify    # everything CI runs
 ```
 
-The documentation site is in [docs/site](docs/site/README.md).
+The documentation site is in [docs/](docs/README.md) (`bun run docs:dev`,
+`bun run docs:build`).
 
 To report a security problem, use GitHub's private vulnerability reporting
 on this repository (**Security**, then **Report a vulnerability**), not a
