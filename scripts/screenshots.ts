@@ -28,6 +28,12 @@
  * canary on stdout, stderr or any `op` argv) runs after each picture, and
  * the temp directories are removed.
  *
+ * Before each picture the script proves the bundled fonts drew it (see
+ * `proveFonts`): every text under the form drawn with the embedded Roboto
+ * or Roboto Mono (asked of Chromium itself over the DevTools protocol), both
+ * families loaded, no CSP violation, nothing on the console, no request but
+ * the page's own. A picture in a fallback font is never written.
+ *
  * Exits non-zero on any failure.
  */
 import { spawnSync } from "node:child_process"
@@ -41,7 +47,13 @@ import {
   startServer,
   waitFor,
 } from "../test/support/e2e/harness.ts"
-import { browser, closeBrowser } from "../test/support/ui/browser.ts"
+import {
+  browser,
+  bundledFontProblems,
+  closeBrowser,
+  frameViolations,
+  recordViolations,
+} from "../test/support/ui/browser.ts"
 import { repoRoot } from "./repo-root.ts"
 
 const OUT_DIR = join(repoRoot, "docs", "src", "assets", "screenshots")
@@ -116,6 +128,29 @@ const enterValue = async (page: Page, value: string): Promise<void> => {
   })
 }
 
+/**
+ * Fails unless the bundled fonts drew the form: `bundledFontProblems`
+ * (Chromium's own record of the fonts it drew each element's text with, and
+ * `document.fonts`), no CSP violation, nothing on the console (a blocked
+ * font is reported there), and no request but the page's own.
+ */
+const proveFonts = async (
+  page: Page,
+  url: string,
+  messages: ReadonlyArray<string>,
+  requests: ReadonlyArray<string>,
+): Promise<void> => {
+  await page.evaluate(() => document.fonts.ready)
+  const problems = await bundledFontProblems(page.mainFrame(), ".intake")
+  problems.push(...(await frameViolations(page.mainFrame())).map((v) => `CSP violation: ${v}`))
+  problems.push(...messages.map((line) => `console: ${line.slice(0, 200)}`))
+  const own = new Set([`GET ${url}`, `POST ${url}/hello`, `GET ${new URL(url).origin}/favicon.ico`])
+  problems.push(...requests.filter((r) => !own.has(r)).map((r) => `request: ${r.slice(0, 200)}`))
+  if (problems.length > 0) {
+    fail(`the bundled fonts did not draw the form:\n  ${problems.join("\n  ")}`)
+  }
+}
+
 /** One picture per color scheme of the form at `url`. */
 const capture = async (url: string, shot: Shot): Promise<void> => {
   const value = shot.value()
@@ -131,7 +166,13 @@ const capture = async (url: string, shot: Shot): Promise<void> => {
       reducedMotion: "reduce",
     })
     try {
+      await context.addInitScript(recordViolations)
       const page = await context.newPage()
+      const messages: Array<string> = []
+      const requests: Array<string> = []
+      page.on("console", (message) => messages.push(`${message.type()}: ${message.text()}`))
+      page.on("pageerror", (error) => messages.push(`pageerror: ${error.message}`))
+      context.on("request", (request) => requests.push(`${request.method()} ${request.url()}`))
       await page.goto(url)
       await page.getByRole("heading", { level: 1 }).waitFor()
       await page.getByRole("button", { name: "Store secret" }).waitFor()
@@ -143,6 +184,7 @@ const capture = async (url: string, shot: Shot): Promise<void> => {
       if ((await page.getByRole("button", { name: /^Hide\b/ }).count()) !== 0) {
         fail("a value is shown")
       }
+      await proveFonts(page, url, messages, requests)
       const box = await page.locator(".intake").boundingBox()
       if (box === null) return fail("the form is not visible")
       if (box.y + box.height + PADDING > VIEWPORT.height)
