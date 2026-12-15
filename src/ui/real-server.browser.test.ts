@@ -151,7 +151,7 @@ describe.each(["bun", "node"] as const)(
       })
     })
 
-    it("I4: under the real server's CSP (font-src data:) the embedded Roboto and Roboto Mono draw the page, with no request for a font", async () => {
+    it("I4: under the real server's CSP (font-src data:) the embedded Public Sans and Roboto Mono draw the page, with no request for a font", async () => {
       await withSession(async ({ page }) => {
         await field(page, "password").fill(makeCanary())
         await page.evaluate(() => document.fonts.ready)

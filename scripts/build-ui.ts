@@ -156,16 +156,16 @@ interface EmbeddedFont {
  * `styles.css`.
  */
 const EMBEDDED_FONTS: ReadonlyArray<EmbeddedFont> = [
-  // Roboto Variable (weights 100-900): all text but `--mono`.
-  { pkg: "@fontsource-variable/roboto", face: "roboto-latin-wght-normal" },
-  { pkg: "@fontsource-variable/roboto", face: "roboto-latin-ext-wght-normal" },
+  // Public Sans Variable (weights 100-900): all text but `--mono`.
+  { pkg: "@fontsource-variable/public-sans", face: "public-sans-latin-wght-normal" },
+  { pkg: "@fontsource-variable/public-sans", face: "public-sans-latin-ext-wght-normal" },
   // --- Roboto Mono Variable (weights 100-700): `--mono` (names, commands,
   // paths, values). To drop it: remove this entry, its family from `--mono`
   // in styles.css, and the dependency. ---
   { pkg: "@fontsource-variable/roboto-mono", face: "roboto-mono-latin-wght-normal" },
 ]
 
-const FONT_FAMILIES = new Set(["Roboto Variable", "Roboto Mono Variable"])
+const FONT_FAMILIES = new Set(["Public Sans Variable", "Roboto Mono Variable"])
 
 /** The `@font-face` rules of `EMBEDDED_FONTS`, and every file they were built from. */
 const embedFonts = () => {

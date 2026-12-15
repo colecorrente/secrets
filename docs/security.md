@@ -1018,8 +1018,8 @@ App document's own `<meta>` CSP allows its one script and one style by hash
 and `'none'` for everything else, fonts included.
 
 - `font-src data:` is on the localhost page only, and there for one
-  purpose: the fonts the UI build embeds in its stylesheet (Roboto and
-  Roboto Mono, `data:font/woff2;base64,...` URLs in `@font-face` rules,
+  purpose: the fonts the UI build embeds in its stylesheet (Public Sans
+  and Roboto Mono, `data:font/woff2;base64,...` URLs in `@font-face` rules,
   `scripts/build-ui.ts`). No request is ever made for a font, and no other
   font source (`'self'`, a host, `https:`) is allowed.
 - It admits no other font: styles are still allowed only by nonce, with no
@@ -1034,8 +1034,8 @@ and `'none'` for everything else, fonts included.
   build fails otherwise). A host following the MCP Apps default CSP for a
   resource without `ui.csp` has no `font-src`, so it would block `data:`
   fonts, and the specification has no way to ask for them alone (I5: the
-  resource declares no `ui.csp`). The App's font stacks name Roboto first
-  and fall through to the system fonts.
+  resource declares no `ui.csp`). The App's font stacks name Public Sans
+  first and fall through to the system fonts.
 
 **Proof:** integration, black-box HTTP on Node and Bun
 (`src/intake/localhost.blackbox.test.ts`: the exact policy, and "I4: fonts

@@ -472,8 +472,8 @@ To prove which fonts drew the form, not which ones CSS declares, use
 (`CSS.getPlatformFontsForNode` over the DevTools protocol) of the font
 family, web or local, behind the text of every element under `selector`,
 inside form controls too. `bundledFontProblems(frame, ".intake")` turns it
-into problems (empty when every element was drawn with the embedded Roboto
-or Roboto Mono and `document.fonts` has both loaded). The real-browser font
+into problems (empty when every element was drawn with the embedded Public
+Sans or Roboto Mono and `document.fonts` has both loaded). The real-browser font
 tests and `scripts/screenshots.ts` use it; `document.fonts.check` alone is
 true for a face that is declared but unused, so it proves nothing.
 

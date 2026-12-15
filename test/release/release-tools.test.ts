@@ -125,7 +125,7 @@ describe("pinned Bun runtimes (supply chain)", () => {
 })
 
 describe("third-party notices (the embedded fonts)", () => {
-  const FONT_PACKAGES = ["@fontsource-variable/roboto", "@fontsource-variable/roboto-mono"]
+  const FONT_PACKAGES = ["@fontsource-variable/public-sans", "@fontsource-variable/roboto-mono"]
 
   it("release: THIRD_PARTY_NOTICES.md carries each embedded font's copyright line, pinned version and license text", () => {
     const notices = read("THIRD_PARTY_NOTICES.md")

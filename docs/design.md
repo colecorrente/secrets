@@ -1232,10 +1232,10 @@ sequenceDiagram
   `ui.csp.resourceDomains` lists origins and is applied to scripts,
   styles, images and media as well as fonts, and declaring any `ui.csp`
   turns the reference construction's `connect-src` from `'none'` into
-  `'self'`. Embedding them anyway would add 138 KiB to every resource read
+  `'self'`. Embedding them anyway would add 103 KiB to every resource read
   and leave a CSP violation per font in the host's console. The App's font
-  stacks (shared `styles.css`) name Roboto first and fall through to a
-  locally installed Roboto or the system fonts.
+  stacks (shared `styles.css`) name Public Sans first and fall through to
+  the system fonts.
 - The bridge (`src/ui/mcp/bridge.ts`) is a small hand-written implementation
   of the MCP Apps `postMessage` protocol. It accepts messages only from
   `window.parent`; after the `ui/initialize` handshake it pins the host's
@@ -1567,7 +1567,7 @@ two hosts is only:
 | `hostLayer` cancel | `cancelWithProof` (`POST /cancel`) | `secret_submit` with `cancel: true` |
 | Server authentication | HMAC proofs (I10) | none (no HTTP; the host relays) |
 | CSP | response header with per-response nonce | `<meta>` with script and style hashes |
-| Fonts | embedded Roboto and Roboto Mono (`font-src data:`) | none embedded: local or system fonts |
+| Fonts | embedded Public Sans and Roboto Mono (`font-src data:`) | none embedded: system fonts |
 
 Shared behaviour (I9, S5): every typed value is `Redacted` in the Model, in
 messages and in Command arguments, and is unwrapped only to fill its own
@@ -1605,20 +1605,20 @@ inlines the stylesheet, and writes `src/ui/generated/assets.ts`
 `MCP_APP_HTML`. The server imports them through `src/ui/index.ts`, so the
 compiled binary embeds both documents and reads no file at runtime.
 
-**Fonts.** The form is set in Roboto (`--sans`) and, for names, commands,
-paths and values (`--mono`), Roboto Mono, so it looks the same on every
-machine and in the documentation's screenshots. Both are embedded in the
+**Fonts.** The form is set in Public Sans (`--sans`) and, for names,
+commands, paths and values (`--mono`), Roboto Mono, so it looks the same
+on every machine and in the documentation's screenshots. Both are embedded in the
 localhost page, never fetched (the MCP App embeds none: see
 [6.2](#62-mcp-app-channel)): the build reads the woff2 files of the pinned
-`@fontsource-variable/roboto` and `@fontsource-variable/roboto-mono`
+`@fontsource-variable/public-sans` and `@fontsource-variable/roboto-mono`
 (root `devDependencies`, build inputs only), takes each face's rule from the
 package's own `wght.css`, and puts `@font-face` rules with
 `data:font/woff2;base64,...` URLs in front of `styles.css` in the page's
 stylesheet (`STYLES`; I4: `font-src data:`). The App's stylesheet is
 `styles.css` alone. Only the weight axis in normal style is embedded (the
-form's one `<em>` is slanted by the browser): Roboto's Latin and Latin
-Extended subsets (weights 100 to 900) and Roboto Mono's Latin subset (100
-to 700), about 103 KiB of woff2, 138 KiB as base64. Each
+form's one `<em>` is slanted by the browser): Public Sans's Latin and
+Latin Extended subsets (weights 100 to 900) and Roboto Mono's Latin subset
+(100 to 700), about 76 KiB of woff2, 103 KiB as base64. Each
 face keeps its `unicode-range`, so text outside the subsets (an agent's
 reason may be in any script) falls back to the system fonts at the end of
 each stack. Roboto Mono is one entry in `EMBEDDED_FONTS` and the first

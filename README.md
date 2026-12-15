@@ -148,6 +148,6 @@ also expires, and a credential that needs more protection can go to
 
 ## License
 
-[MIT](LICENSE). The intake form embeds the Roboto and Roboto Mono fonts,
+[MIT](LICENSE). The intake form embeds the Public Sans and Roboto Mono fonts,
 under the SIL Open Font License: see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

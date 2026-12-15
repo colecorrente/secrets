@@ -29,10 +29,10 @@
  * the temp directories are removed.
  *
  * Before each picture the script proves the bundled fonts drew it (see
- * `proveFonts`): every text under the form drawn with the embedded Roboto
- * or Roboto Mono (asked of Chromium itself over the DevTools protocol), both
- * families loaded, no CSP violation, nothing on the console, no request but
- * the page's own. A picture in a fallback font is never written.
+ * `proveFonts`): every text under the form drawn with the embedded Public
+ * Sans or Roboto Mono (asked of Chromium itself over the DevTools
+ * protocol), both families loaded, no CSP violation, nothing on the
+ * console, no request but the page's own. A picture in a fallback font is never written.
  *
  * Exits non-zero on any failure.
  */

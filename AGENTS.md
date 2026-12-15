@@ -243,6 +243,6 @@ run against a real `op`.
 - [docs/testing.md](docs/testing.md): running and writing tests.
 - [docs/effect-notes.md](docs/effect-notes.md): verified Effect and Bun facts.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): the copyright notices
-  and license of the fonts the intake form embeds (Roboto, Roboto Mono),
+  and license of the fonts the intake form embeds (Public Sans, Roboto Mono),
   shipped beside the release binaries. Upgrading a font package updates it
   (`test/release/release-tools.test.ts` checks it against the packages).

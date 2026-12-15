@@ -139,13 +139,22 @@ export const frameViolations = async (frame: Frame): Promise<Array<string>> => {
 }
 
 /** Font families the localhost page embeds (`scripts/build-ui.ts`), as declared in CSS. */
-export const BUNDLED_FONT_FAMILIES = ["Roboto Variable", "Roboto Mono Variable"] as const
+export const BUNDLED_FONT_FAMILIES = ["Public Sans Variable", "Roboto Mono Variable"] as const
+
+/**
+ * The family names inside the embedded font files, as Chromium reports what
+ * it drew with. The Public Sans file names its family after its default
+ * instance, "Public Sans Thin"; the weight axis still draws every weight the
+ * stylesheet asks for.
+ */
+export const TEXT_FONT = "Public Sans Thin"
+export const MONO_FONT = "Roboto Mono"
 
 /** One font Chromium drew some of an element's own text with. */
 export interface FontUse {
   /** The element, as `tag.class` (its first class) or `tag`. */
   readonly element: string
-  /** The family name inside the font file (`Roboto`, `Roboto Mono`, `DejaVu Sans`). */
+  /** The family name inside the font file (`Public Sans Thin`, `Roboto Mono`, `DejaVu Sans`). */
   readonly family: string
   /** A web font (`@font-face`), not one installed on the machine. */
   readonly custom: boolean
@@ -259,7 +268,7 @@ export const renderedFonts = async (frame: Frame, selector: string): Promise<Arr
 
 /**
  * Why the bundled fonts are not what the form was drawn with (empty when
- * they are): body text must be drawn with the embedded Roboto, the
+ * they are): body text must be drawn with the embedded Public Sans, the
  * `.secret-name` (`--mono`) with the embedded Roboto Mono, and no element
  * under `selector` with any other font, since every text the callers render
  * is Latin. Also checks that `document.fonts` has both families loaded.
@@ -269,7 +278,7 @@ export const bundledFontProblems = async (frame: Frame, selector: string) => {
   const uses = await renderedFonts(frame, selector)
   if (uses.length === 0) problems.push(`no text drawn under ${selector}`)
   for (const use of uses) {
-    if (!use.custom || !/^Roboto( Mono)?$/.test(use.family)) {
+    if (!use.custom || (use.family !== TEXT_FONT && use.family !== MONO_FONT)) {
       problems.push(
         `${use.element}: ${use.glyphs} glyphs drawn with ${use.custom ? "web" : "local"} font "${use.family}"`,
       )
@@ -278,12 +287,12 @@ export const bundledFontProblems = async (frame: Frame, selector: string) => {
   const of = (element: string) => uses.filter((u) => u.element === element)
   // getPlatformFontsForNode counts an element's inline descendants too: the h1 holds the name.
   const h1 = of("h1")
-  if (!h1.some((u) => u.custom && u.family === "Roboto")) {
-    problems.push(`h1 not drawn with the embedded Roboto: ${JSON.stringify(h1)}`)
+  if (!h1.some((u) => u.custom && u.family === TEXT_FONT)) {
+    problems.push(`h1 not drawn with the embedded ${TEXT_FONT}: ${JSON.stringify(h1)}`)
   }
   const mono = of("bdi.secret-name")
-  if (!mono.some((u) => u.custom && u.family === "Roboto Mono")) {
-    problems.push(`.secret-name not drawn with the embedded Roboto Mono: ${JSON.stringify(mono)}`)
+  if (!mono.some((u) => u.custom && u.family === MONO_FONT)) {
+    problems.push(`.secret-name not drawn with the embedded ${MONO_FONT}: ${JSON.stringify(mono)}`)
   }
   const loaded = await frame.evaluate(() =>
     [...document.fonts].filter((face) => face.status === "loaded").map((face) => face.family),

@@ -81,16 +81,16 @@ describe("built UI documents", () => {
 
   it("I4: the localhost page's stylesheet embeds exactly the bundled fonts as data: URLs, byte for byte, and the font files are hashed inputs", () => {
     const fonts = [
-      "node_modules/@fontsource-variable/roboto/files/roboto-latin-wght-normal.woff2",
-      "node_modules/@fontsource-variable/roboto/files/roboto-latin-ext-wght-normal.woff2",
+      "node_modules/@fontsource-variable/public-sans/files/public-sans-latin-wght-normal.woff2",
+      "node_modules/@fontsource-variable/public-sans/files/public-sans-latin-ext-wght-normal.woff2",
       "node_modules/@fontsource-variable/roboto-mono/files/roboto-mono-latin-wght-normal.woff2",
     ]
     // Recorded with the bundler's inputs, so a changed font file changes SOURCE_HASH.
     for (const file of fonts) expect(BUNDLED_FILES).toContain(file)
     const faces = [...STYLES.matchAll(/@font-face\{([^}]*)\}/g)].map((m) => m[1]!)
     expect(faces.map((face) => /font-family:"([^"]+)"/.exec(face)?.[1])).toEqual([
-      "Roboto Variable",
-      "Roboto Variable",
+      "Public Sans Variable",
+      "Public Sans Variable",
       "Roboto Mono Variable",
     ])
     for (const face of faces) {

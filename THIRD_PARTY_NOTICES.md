@@ -5,13 +5,13 @@ localhost page). They are not covered by the MIT
 license in [LICENSE](LICENSE). Each is licensed under the SIL Open Font
 License, Version 1.1, whose text follows.
 
-## Roboto
+## Public Sans
 
-Package `@fontsource-variable/roboto` 5.3.0 (the Latin and Latin Extended
-subsets, weight axis, normal style).
+Package `@fontsource-variable/public-sans` 5.3.0 (the Latin and Latin
+Extended subsets, weight axis, normal style).
 
 ```
-Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic) Roboto-Italic[wdth,wght].ttf: Copyright 2011 The Roboto Project Authors (https://github.com/googlefonts/roboto-classic)
+Copyright 2015 The Public Sans Project Authors (https://github.com/uswds/public-sans) PublicSans-Italic[wght].ttf: Copyright 2015 The Public Sans Project Authors (https://github.com/uswds/public-sans)
 ```
 
 ## Roboto Mono

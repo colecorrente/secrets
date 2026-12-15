@@ -180,7 +180,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
     })
   })
 
-  it("I4: the embedded Roboto and Roboto Mono draw the form's text under the page's real CSP (font-src data:), with no request for a font", async () => {
+  it("I4: the embedded Public Sans and Roboto Mono draw the form's text under the page's real CSP (font-src data:), with no request for a font", async () => {
     await withPage(tokenPage(), async (page) => {
       await field(page, "value").fill(makeCanary())
       await page.getByRole("button", { name: "Store secret" }).waitFor()
