@@ -146,6 +146,7 @@ also expires, and a credential that needs more protection can go to
 
 ## License
 
-[MIT](LICENSE). The intake form embeds the Public Sans and Roboto Mono fonts,
-under the SIL Open Font License: see
+[MIT](LICENSE). The intake form embeds open source packages (React, Base UI,
+shadcn/ui, Tailwind CSS, Lucide and others) and the Public Sans and Roboto
+Mono fonts, each under its own license: see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

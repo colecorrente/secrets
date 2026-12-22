@@ -17,6 +17,18 @@ import {
 } from "playwright-core"
 
 let shared: Promise<Browser> | undefined
+const launchArgs: Array<string> = []
+
+/**
+ * Gives every site a process of its own in this test file's browser, as
+ * desktop Chrome does (the headless shell does not): the MCP App's frame then
+ * has a JavaScript heap and a DevTools session of its own. Call it before the
+ * first `browser()`.
+ */
+export const isolateSites = (): void => {
+  if (shared !== undefined) throw new Error("isolateSites: the browser is already running")
+  launchArgs.push("--site-per-process")
+}
 
 /**
  * Launches (once per test file) headless Chromium.
@@ -29,7 +41,7 @@ let shared: Promise<Browser> | undefined
  * directory exists, its libraries and fontconfig file are used.
  */
 export const browser = (): Promise<Browser> => {
-  shared ??= chromium.launch({ headless: true, env: browserEnv() })
+  shared ??= chromium.launch({ headless: true, args: launchArgs, env: browserEnv() })
   return shared
 }
 
@@ -152,7 +164,7 @@ export const MONO_FONT = "Roboto Mono"
 
 /** One font Chromium drew some of an element's own text with. */
 export interface FontUse {
-  /** The element, as `tag.class` (its first class) or `tag`. */
+  /** The element's tag; a secret's name, which has a class for it, as `bdi.secret-name`. */
   readonly element: string
   /** The family name inside the font file (`Public Sans Thin`, `Roboto Mono`, `DejaVu Sans`). */
   readonly family: string
@@ -237,8 +249,8 @@ export const renderedFonts = async (frame: Frame, selector: string): Promise<Arr
           const at = attrs.indexOf(name)
           return at >= 0 && at % 2 === 0 ? attrs[at + 1] : undefined
         }
-        const cls = attr("class")?.split(/\s+/)[0]
-        label = `${node.localName ?? "?"}${cls ? `.${cls}` : ""}`
+        const named = attr("class")?.split(/\s+/).includes("secret-name") === true
+        label = `${node.localName ?? "?"}${named ? ".secret-name" : ""}`
         // Text inside a control's user-agent shadow tree belongs to the control.
         if (owner.startsWith("shadow:")) label = owner.slice("shadow:".length)
         const { fonts } = (await session.send("CSS.getPlatformFontsForNode", {
@@ -269,7 +281,7 @@ export const renderedFonts = async (frame: Frame, selector: string): Promise<Arr
 /**
  * Why the bundled fonts are not what the form was drawn with (empty when
  * they are): body text must be drawn with the embedded Public Sans, the
- * `.secret-name` (`--mono`) with the embedded Roboto Mono, and no element
+ * `.secret-name` (`--font-mono`) with the embedded Roboto Mono, and no element
  * under `selector` with any other font, since every text the callers render
  * is Latin. Also checks that `document.fonts` has both families loaded.
  */

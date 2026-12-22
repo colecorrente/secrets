@@ -22,6 +22,7 @@ import { deflateRawSync } from "node:zlib"
 import { describe, expect, it } from "vitest"
 import { assetFor, readPins, unzipEntry } from "../../scripts/bun-runtimes.ts"
 import { codeSignature, stripCodeSignature } from "../../scripts/macho.ts"
+import { BUNDLED_FILES } from "../../src/ui/generated/assets.ts"
 
 const ROOT = join(import.meta.dirname, "..", "..")
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8")
@@ -209,7 +210,7 @@ describe("workflows and the secret scan", () => {
   )
 })
 
-describe("third-party notices (the embedded fonts)", () => {
+describe("third-party notices (the packages and fonts in the intake form)", () => {
   const FONT_PACKAGES = ["@fontsource-variable/public-sans", "@fontsource-variable/roboto-mono"]
 
   it("release: THIRD_PARTY_NOTICES.md carries each embedded font's copyright line, pinned version and license text", () => {
@@ -223,6 +224,33 @@ describe("third-party notices (the embedded fonts)", () => {
       // The OFL text itself, as the package ships it (from its first line of text).
       expect(notices, name).toContain(body.join("\n").trim())
     }
+  })
+
+  it("release: THIRD_PARTY_NOTICES.md names every npm package the UI build bundled, at its installed version, with its license text", () => {
+    const notices = read("THIRD_PARTY_NOTICES.md")
+    // The innermost package of each file the build read (scripts, stylesheets and fonts).
+    const bundled = new Set(
+      BUNDLED_FILES.flatMap((file) => /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(file) ?? []),
+    )
+    const names = [...bundled].map((dir) => dir.replace(/^.*node_modules\//, "")).sort()
+    expect(names).toEqual(expect.arrayContaining(["effect", "react", "react-dom", "tailwindcss"]))
+    for (const dir of bundled) {
+      const { name, version } = JSON.parse(read(`${dir}/package.json`)) as Record<string, string>
+      expect(notices, name).toContain(`\`${name}\` ${version}`)
+      const files = readdirSync(join(ROOT, dir)).filter((f) => /^licen[cs]e(\.\w+)?$/i.test(f))
+      expect(files, name).toHaveLength(1)
+      // A font package's first line is its copyright; the license text is shared (the test above).
+      const license = read(`${dir}/${files[0]}`).trim()
+      if (!FONT_PACKAGES.includes(name!)) expect(notices, name).toContain(license)
+      // A NOTICE file (Apache License 2.0, section 4) would have to be passed on too.
+      expect(readdirSync(join(ROOT, dir)).filter((f) => /^notice/i.test(f))).toEqual([])
+    }
+    // Nothing is listed that the build does not embed (shadcn's components are copied sources).
+    const listed = [...notices.matchAll(/^Packages? (`[\s\S]*?)(?:, under|\n?\()/gm)].flatMap((m) =>
+      [...m[1]!.matchAll(/`([^`]+)`/g)].map((n) => n[1]!),
+    )
+    expect(listed.sort()).toEqual(names)
+    expect(notices).toContain("shadcn/ui registry")
   })
 
   it("release: the notices ship beside the binaries, in SHA256SUMS, the attestation and the draft release", () => {

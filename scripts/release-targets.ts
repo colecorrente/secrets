@@ -37,9 +37,9 @@ export const DARWIN_FILES = TARGETS.filter((t) => t.name.startsWith("darwin-")).
 export const outDir = join(repoRoot, "dist", "release")
 
 /**
- * Shipped beside the binaries: the copyright notices and the SIL Open Font
- * License of the fonts the binaries embed (the intake form), which the
- * license requires to accompany every copy.
+ * Shipped beside the binaries: the copyright notices and licenses of the
+ * packages and fonts the binaries embed in the intake form, which those
+ * licenses require to accompany every copy.
  */
 export const NOTICES_FILE = "THIRD_PARTY_NOTICES.md"
 

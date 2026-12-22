@@ -6,12 +6,16 @@
  * Node (Vitest): `node:` imports only.
  *
  * Inputs:
- * - every `.ts`/`.css` file under `src/ui` and `src/domain` (so a new import
+ * - every `.ts`/`.tsx`/`.css` file under `src/ui` and `src/domain` (so a new import
  *   from either changes the hash even before a rebuild records it);
- * - every file the bundler read for either bundle (`bundled`: the build's
- *   metafile inputs, including each `node_modules` file, so a patched or
- *   reinstalled dependency counts, not just a version bump);
- * - the build scripts, `package.json` and `bun.lock`;
+ * - every file the documents were made of (`bundled`: the build's metafile
+ *   inputs, including each `node_modules` file, so a patched or reinstalled
+ *   dependency counts, not just a version bump; Tailwind's own stylesheet;
+ *   the font files);
+ * - the `package.json` of each package that compiles or minifies the styles
+ *   (their code is not in the documents);
+ * - the build scripts, `tsconfig.json` (the bundler reads it), `package.json`
+ *   and `bun.lock`;
  * - the Bun version that bundled them (passed in; the test asks `bun`).
  */
 import { createHash } from "node:crypto"
@@ -22,16 +26,22 @@ import { repoRoot } from "./repo-root.ts"
 const INPUT_DIRS = ["src/ui", "src/domain"]
 const INPUT_FILES = [
   "scripts/build-ui.ts",
+  "scripts/ui-safety.ts",
   "scripts/ui-source-hash.ts",
   "scripts/repo-root.ts",
+  "tsconfig.json",
   "package.json",
   "bun.lock",
+  "node_modules/tailwindcss/package.json",
+  "node_modules/@tailwindcss/node/package.json",
+  "node_modules/@tailwindcss/oxide/package.json",
+  "node_modules/lightningcss/package.json",
 ]
 
 const isInput = (path: string) =>
   !path.includes(`${join("src", "ui", "generated")}`) &&
-  !path.endsWith(".test.ts") &&
-  /\.(ts|css)$/.test(path)
+  !/\.test\.tsx?$/.test(path) &&
+  /\.(tsx?|css)$/.test(path)
 
 const walk = (dir: string): Array<string> =>
   readdirSync(dir).flatMap((entry) => {

@@ -23,6 +23,7 @@ Bun is spawned as a separate Bun process from the tests
 - [The command-line tests](#the-command-line-tests)
 - [The live run against a real `op`](#the-live-run-against-a-real-op)
 - [The intake black-box harness](#the-intake-black-box-harness)
+- [Form tests](#form-tests)
 - [Browser tests](#browser-tests)
 - [Runner on Node and Bun](#runner-on-node-and-bun)
 - [Negative controls](#negative-controls)
@@ -37,7 +38,7 @@ Bun is spawned as a separate Bun process from the tests
 | `bun run test:integration` | UI build, then `integration`. |
 | `bun run test:e2e` | UI build, then `e2e` against the source entrypoint. |
 | `bun run test:redteam` | UI build, then every `redteam-*` project. |
-| `bun run test:release` | The `release` project. |
+| `bun run test:release` | UI build, then the `release` project. |
 | `bun run test:all` | UI build, then every project (`vitest run`). |
 | `bun run test:e2e:bin` | `bun run build`, then `e2e` against `dist/secrets`. |
 | `bun run test:redteam:bin` | `bun run build`, then `redteam-mcp` and `redteam-process` against `dist/secrets`. |
@@ -445,6 +446,23 @@ without our headers: Node 400 (no `Host` on HTTP/1.1, a bad method, duplicate
 16 KiB, or a closed connection. The suite accepts those statuses where it
 says so.
 
+## Form tests
+
+`test/support/ui/form.ts` has the sessions, the messages and the helpers for
+the first three:
+
+| What | Where | How |
+|---|---|---|
+| Behaviour: checks, secrecy, links, the store choice, outcomes | `src/ui/form/update.test.ts` | `drive(session)` runs the pure `update`; `send(...)` messages, then look at `model` and at the `effects` it asked for. |
+| The host's answers, failures and the expiry | `src/ui/form/store.test.ts` | `makeIntakeStore` with a fake host; Vitest's fake timers for the expiry. |
+| Markup: roles, names, ARIA, attributes, fixed text, hostile text | `src/ui/IntakeForm.test.ts` | `render(session, model)`: React's own static markup, parsed into a small tree. No DOM and no events. |
+| What React is given: no typed value | `src/ui/form/viewState.test.ts` | Walks the `ViewState` of every state of the form. |
+| Events, focus, what the controls hold, what the page adds | `src/ui/form.browser.test.ts` | Real Chromium (below). |
+| What the document's memory still holds at the end | `src/ui/memory.browser.test.ts` | Real Chromium, heap snapshots (below). |
+
+A typed value is never in the markup, so a test of what a control holds
+belongs in the browser.
+
 ## Browser tests
 
 `*.browser.test.ts` use `playwright-core` (pinned to the version whose
@@ -467,6 +485,27 @@ and any console output, except Chrome's own "Failed to load resource" line for
 a status the test scripted. Chrome retries a POST once when a reused
 connection closes before any answer, so script a dropped reply twice.
 
+`src/ui/form.browser.test.ts` and `src/ui/memory.browser.test.ts` run the form
+in both hosts (`onLocalPage`, `inTheApp` and `HOSTS` in
+`test/support/ui/hosts.ts`). `valueTraces`
+(`test/support/ui/traces.ts`) looks for typed canaries in every attribute,
+text node and the markup, and for canaries and any `Redacted` through the
+props, fibers and state React hangs on the elements (I9). `recordInsertions`, an init script, records
+every style or script element, inline style and CSS rule a document gets
+from its first byte on (I4); an element in the served HTML is in the record
+too, so a test compares it with what the document is served with.
+
+`test/support/ui/heap.ts` asks what a document's JavaScript memory holds (I9):
+a heap snapshot of the frame over the DevTools protocol, after a forced garbage
+collection. `heldInHeap(frame, texts)` gives the indexes of the texts found;
+use it while the form is being edited, since an empty snapshot would prove
+nothing. `holdersInHeap(frame, texts)` gives the path of property names to each
+text found, never the text, so a failure says what keeps the value and prints
+no canary; it is slower. A file that takes snapshots of the App calls
+`isolateSites()` (`browser.ts`) first: the App's frame then has its own process
+and memory, and what the test host keeps is not in it. Memory outside the
+JavaScript heap is not covered.
+
 To prove which fonts drew the form, not which ones CSS declares, use
 `renderedFonts(frame, selector)`: Chromium's own record
 (`CSS.getPlatformFontsForNode` over the DevTools protocol) of the font
@@ -483,8 +522,9 @@ To paste as a user does, grant the page's origin `clipboard-read` and
 `ControlOrMeta+V`: a trusted paste, which the browser really inserts unless
 the page cancels it (a synthetic `paste` event never inserts anything). In
 the MCP App the clipboard is written from the host page and the keys go to
-the App's frame. Component tests send a paste with `HtmlScene`'s
-`fire(locator, "paste", { text, files: [] })`. `fillAndStore`
+the App's frame. To see only whether the form takes a paste, and with exact
+line endings, dispatch a `ClipboardEvent` whose `clipboardData` you fill
+(`paste` in `test/support/ui/hosts.ts`). `fillAndStore`
 (`test/support/e2e/local-store.ts`) pastes a value of several lines this
 way and waits for the hidden summary row; `frameSurfaces` reads textarea
 values as well as inputs, so the leak scan sees a revealed multi-line value.

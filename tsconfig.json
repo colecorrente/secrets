@@ -5,6 +5,7 @@
     "module": "preserve",
     "moduleResolution": "bundler",
     "moduleDetection": "force",
+    "jsx": "react-jsx",
     "types": ["bun", "node"],
     "strict": true,
     "exactOptionalPropertyTypes": true,
@@ -26,6 +27,7 @@
   },
   "include": [
     "src",
+    "scripts",
     "test",
     "vitest.config.ts",
     "docs/src/md-links.ts",

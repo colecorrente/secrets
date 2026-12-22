@@ -884,7 +884,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       const dark = await colors()
       expect(light).not.toEqual(dark)
       expect(light.bg).toBe("rgb(255, 255, 255)")
-      expect(dark.fg).toBe("rgb(236, 235, 231)")
+      expect(dark.fg).toBe("oklch(0.985 0 0)")
     })
   })
 })

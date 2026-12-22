@@ -6,8 +6,8 @@
  *
  * Output (dist/release/, emptied first so nothing stale is shipped):
  *   secrets-linux-x64  secrets-linux-arm64  secrets-darwin-arm64  secrets-darwin-x64
- *   THIRD_PARTY_NOTICES.md  the embedded fonts' copyright notices and license,
- *                      copied from the repository root
+ *   THIRD_PARTY_NOTICES.md  the copyright notices and licenses of the packages
+ *                      and fonts the intake form embeds, copied from the repository root
  *   SHA256SUMS         (`sha256sum` format: "<hex>  <file>", sorted by file name;
  *                      the binaries and THIRD_PARTY_NOTICES.md),
  *                      written only once every darwin binary is validly signed

@@ -201,7 +201,7 @@ structure:
 | `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
 | `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation. | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `linkPrompt.ts` (`renderLinkPrompt`, `LINK_APPROVAL`), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
 | `intake` | Intake sessions, their validation, and the localhost HTTP server. Knows nothing about the provider or the UI, only its ports. | `IntakeSessions.ts`, `IntakeServer.ts`, `http.ts` (`makeHandler`), `ports.ts` (`SecretSink`, `IntakePage`), `IntakeListener.ts` |
-| `ui` | The intake form (one Effect UI component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
+| `ui` | The intake form (one React component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
 | `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
 | `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts` |
 | `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
@@ -299,9 +299,9 @@ SpawnFailed`).
   `IntakePage` (render the page) and `IntakeListener` (bind a loopback HTTP
   server); `cli/layers.ts` fills them in. Tests fill them with fakes and a
   Node listener.
-- **One form, two hosts.** The same Effect UI component (`src/ui/IntakeForm.ts`)
+- **One form, two hosts.** The same React component (`src/ui/IntakeForm.tsx`)
   runs in the MCP App iframe and on the localhost page. Only the submit/cancel
-  layer differs. See [6.7](#67-one-form-two-hosts).
+  Effects differ. See [6.7](#67-one-form-two-hosts).
 - **Process hardening, because children are the same user.** An approved
   command runs as the user and may have been written by the agent. Without
   hardening it could read the server's original environment block (holding
@@ -1234,8 +1234,8 @@ sequenceDiagram
   turns the reference construction's `connect-src` from `'none'` into
   `'self'`. Embedding them anyway would add 103 KiB to every resource read
   and leave a CSP violation per font in the host's console. The App's font
-  stacks (shared `styles.css`) name Public Sans first and fall through to
-  the system fonts.
+  stacks (from the shared `styles.css`) name Public Sans first and fall
+  through to the system fonts.
 - The bridge (`src/ui/mcp/bridge.ts`) is a small hand-written implementation
   of the MCP Apps `postMessage` protocol. It accepts messages only from
   `window.parent`; after the `ui/initialize` handshake it pins the host's
@@ -1554,92 +1554,183 @@ neither collect values nor make the page claim an outcome.
 
 ### 6.7 One form, two hosts
 
-The form is one Effect UI component, `IntakeForm` (`src/ui/IntakeForm.ts`,
-with its definition, checks and view in `src/ui/form/`). Both documents mount
-it with `mountIntake` (`src/ui/browser/mount.ts`). What differs between the
-two hosts is only:
+The form is one React component, `IntakeForm` (`src/ui/IntakeForm.tsx`).
+Both documents mount it with `mountIntake` (`src/ui/browser/mount.tsx`).
+React only draws it; what it does is decided outside React, in
+`src/ui/form/`:
+
+| File | Holds |
+|---|---|
+| `model.ts` | The Model, the messages, the host events and the effects, as plain data. |
+| `update.ts` | `update(props, model, message)`: pure; returns the next Model and the effects it asks for (submit, cancel, tell the host, move the focus). |
+| `store.ts` | Holds the Model, in one private variable, runs those effects and waits for the expiry. A submit that fails, throws or dies is `Unconfirmed`. |
+| `viewState.ts` | `viewState(session, model)`: what is drawn, derived from the Model with no typed value in it (I9). The component reads it from the store with `useSyncExternalStore`. |
+| `checks.ts`, `storage.ts`, `text.ts` | The checks on a field, the store choice, every fixed text and how agent text is made inert. |
+| `valueControl.tsx` | The input and the textarea a typed value goes through (I9). |
+| `fields.tsx`, `storageChoice.tsx`, `notices.tsx`, `result.tsx`, `parts.tsx` | The parts of the view: functions of the session, the `ViewState` and `send`. |
+
+What differs between the two hosts is only:
 
 | | Localhost page | MCP App |
 |---|---|---|
 | Entry | `src/ui/local/main.ts` | `src/ui/mcp/main.ts` |
 | Where the props come from | JSON data block written by `renderLocalPage` | `_meta["secrets/intake"]` of the relayed tool result |
-| `hostLayer` submit | `submitWithProof` over `fetch` to its own URL | `tools/call secret_submit` through the bridge |
-| `hostLayer` cancel | `cancelWithProof` (`POST /cancel`) | `secret_submit` with `cancel: true` |
+| Submit (`IntakeHost`) | `submitWithProof` over `fetch` to its own URL | `tools/call secret_submit` through the bridge |
+| Cancel (`IntakeHost`) | `cancelWithProof` (`POST /cancel`) | `secret_submit` with `cancel: true` |
 | Server authentication | HMAC proofs (I10) | none (no HTTP; the host relays) |
 | CSP | response header with per-response nonce | `<meta>` with script and style hashes |
 | Fonts | embedded Public Sans and Roboto Mono (`font-src data:`) | none embedded: system fonts |
 
-Shared behaviour (I9, S5): every typed value is `Redacted` in the Model, in
-messages and in Command arguments, and is unwrapped only to fill its own
-`<input>` and in the host's submit. Values are dropped after any final
-outcome and on `pagehide`, but kept on `visibilitychange` so the user can
-switch to their password manager to copy a value. Every field starts as
+**Text controls** (I9). Every typed value is `Redacted` in the Model, in
+messages and in effects, and is unwrapped only to fill its own control, to be
+checked, to count its lines, and in the host's submit. React is never given
+one, for two reasons:
+
+- It writes a controlled input's `value` into the DOM as an attribute (a
+  textarea's as its text). So `ValueInput` and `ValueTextarea` render
+  uncontrolled elements: the event handler turns the typed text into a
+  `Redacted` at once, and a layout effect writes the element's `.value`
+  property. Base UI's own `Input` keeps the raw text in React state, so the
+  form does not use it.
+- It keeps the props and hook state of an earlier render (each fiber's
+  `alternate`), so a Model it was given, `Redacted` values
+  included, would stay reachable after the form has dropped it. So the view
+  gets a `ViewState`, and the text controls get the store's `readValue`, which
+  they call in that layout effect and whose answer they do not keep.
+
+A control is written when it appears, when it is disabled or enabled, and when
+`written` changes: `update` counts there, per field, each change of the value
+that was not typed into the field's own control (a paste taken by the form,
+Clear, an outcome). Not when anything else is drawn: a password manager may set
+the text of several controls first and only then send each one's `input` event,
+and writing the Model's value to the others in between would undo it. And only
+when the text differs, so typing never moves the caret or breaks an input
+method's composition.
+
+Values are dropped after any final outcome and on `pagehide`, but kept on
+`visibilitychange` so the user can switch to their password manager to copy a
+value. `mountIntake` subscribes to the store and empties every text control in
+the same call, before React draws the change (a page that is going away may
+never get to). Then only a submit that is still under way holds what it sends. The engine
+itself remembers the text of the last regular expression that matched
+(`RegExp.input`), and the checks match values, so the store matches an empty
+text once it holds no value. `src/ui/memory.browser.test.ts` looks for typed
+values in heap snapshots of both documents.
+
+**Names as keys.** The agent chooses the field names, and `constructor` is a
+valid one. What the Model keeps per field is read with `own` (`model.ts`),
+never by plain indexing, which would find what every object inherits.
+
+**Behaviour.** Every field starts as
 "Secret" (masked, at least 8 characters); the user can untick it for a
 username. Agent-written text (name, field names, reason) is rendered only as
 text, with control and bidi characters replaced by U+FFFD (`src/ui/form/text.ts`).
 For an overwrite, the form repeats that the whole item is replaced and lists
 the fields known to be removed. A field is a single-line `<input>`, which
-would drop the line breaks of a pasted value without a word, so the view's
+would drop the line breaks of a pasted value without a word, so the field's
 `paste` handler cancels a paste whose text has a line break before its end
 (`isMultiline`) and sends its canonical form (`PastedLines`,
 `canonicalValue` from `src/domain/lines.ts`): the field becomes a
 multi-line field (`multiline`). While it is secret and hidden it renders no
-text control at all, only a focusable row (`FieldSummary`, "Hidden value,
-N lines") with Reveal and Clear that takes a paste too; revealed or not
-secret it is a `<textarea>` (`FieldArea`, at most 12 rows, `wrap=off`)
-whose Enter is a line break and whose paste is the browser's own (inserted
-at the caret). Clear (`ClearedField`) returns it to an empty
-single-line input. The submit sends `submittedValue`, the canonical form,
-and the checks run on it. In link mode the paste is cancelled and only the
-field's name is sent (`PastedLinesIntoReference`): the field keeps its
-reference and shows "A reference is one line." until it is edited. The MCP
+text control at all, only a focusable row (`.multiline-summary`, "Hidden
+value, N lines") with Reveal and Clear that takes a paste too; revealed or
+not secret it is a `<textarea>` (at most 12 rows, `wrap=off`) whose Enter is
+a line break and whose paste is the browser's own (inserted at the caret).
+Clear (`ClearedField`) returns it to an empty single-line input. The submit
+sends `submittedValue`, the canonical form, and the checks run on it. In link
+mode the paste is cancelled and only the field's name is sent
+(`PastedLinesIntoReference`): the field keeps its reference and shows "A reference is one line." until it is edited. The MCP
 App reports its height from the document's bounding box, so the frame
 follows the textarea when it appears and goes. The clipboard text goes no
 further than the paste handler and the field. The store and lifetime pickers are described
 in [6.8](#68-choosing-the-store-and-the-lifetime).
 
+**Look.** The components in `src/ui/components/ui/` are shadcn/ui's
+`base-mira` style on Base UI, as its registry ships them (`components.json`
+says which), reduced to the parts the form uses. Three differ on purpose:
+`input.tsx`, `checkbox.tsx` and `radio-group.tsx` are the registry's classes
+on native controls. Base UI draws a checkbox or radio as a `<span>` beside a
+hidden input, and native ones keep the keyboard behaviour, the labels and
+the roles in one element with no script. The lifetime is a radio group for
+the same reason, and because a popup would be clipped by the App's frame and
+Base UI's injects a `<style>`. The agent's reason is drawn as a quotation, with
+a bar at its left edge that no text or notice of the form's own has. Icons are
+lucide's, always hidden from assistive technology. `src/ui/styles.css` holds
+the colours of both schemes (the system's, or the one the App's host names in
+`data-theme`), the few rules no utility class can express, and the box of the
+outcome, which the documents' static messages draw without React.
+
 **The build step.** `scripts/build-ui.ts` bundles the two entries with
 `Bun.build` (browser target, `production` conditions, IIFE, minified),
-inlines the stylesheet, and writes `src/ui/generated/assets.ts`
+compiles the stylesheet, and writes `src/ui/generated/assets.ts`
 (git-ignored) with three strings: `STYLES`, `LOCAL_SCRIPT` and
 `MCP_APP_HTML`. The server imports them through `src/ui/index.ts`, so the
-compiled binary embeds both documents and reads no file at runtime.
+compiled binary embeds both documents and reads no file at runtime. React,
+Base UI, Tailwind and lucide are root `devDependencies`: `src/layering.test.ts`
+fails if the server can reach one of them.
 
-**Fonts.** The form is set in Public Sans (`--sans`) and, for names,
-commands, paths and values (`--mono`), Roboto Mono, so it looks the same
+**Styles.** Tailwind compiles `src/ui/styles.css` in that script, the way its
+Vite plugin does (`@tailwindcss/node` and the `Scanner` of
+`@tailwindcss/oxide`), for the class names in the `src/ui` files the bundler
+read and in nothing else, so a word in a test or a document adds no rule. Its
+output uses cascade layers, `@property` and `color-mix()`: the form needs
+Chrome 111, Safari 16.4 or Firefox 128, or later.
+
+**Fonts.** The form is set in Public Sans (`--font-sans`) and, for names,
+commands, paths and values (`--font-mono`), Roboto Mono, so it looks the same
 on every machine and in the documentation's screenshots. Both are embedded in the
 localhost page, never fetched (the MCP App embeds none: see
 [6.2](#62-mcp-app-channel)): the build reads the woff2 files of the pinned
 `@fontsource-variable/public-sans` and `@fontsource-variable/roboto-mono`
 (root `devDependencies`, build inputs only), takes each face's rule from the
 package's own `wght.css`, and puts `@font-face` rules with
-`data:font/woff2;base64,...` URLs in front of `styles.css` in the page's
-stylesheet (`STYLES`; I4: `font-src data:`). The App's stylesheet is
-`styles.css` alone. Only the weight axis in normal style is embedded (the
+`data:font/woff2;base64,...` URLs in front of the compiled styles in the
+page's stylesheet (`STYLES`; I4: `font-src data:`). The App's stylesheet is
+the compiled styles alone. Only the weight axis in normal style is embedded (the
 form's one `<em>` is slanted by the browser): Public Sans's Latin and
 Latin Extended subsets (weights 100 to 900) and Roboto Mono's Latin subset
 (100 to 700), about 76 KiB of woff2, 103 KiB as base64. Each
 face keeps its `unicode-range`, so text outside the subsets (an agent's
 reason may be in any script) falls back to the system fonts at the end of
 each stack. Roboto Mono is one entry in `EMBEDDED_FONTS` and the first
-family of `--mono`; dropping it is those two lines and the dependency. The
-fonts' notices and license are in `THIRD_PARTY_NOTICES.md`, which ships
-beside the release binaries.
+family of `--font-mono`; dropping it is those two lines and the dependency.
+The notices and licenses of the fonts and of every package in the bundles
+are in `THIRD_PARTY_NOTICES.md`, which ships beside the release binaries.
 
-The build
-refuses bundles that could close their inline element early, that mention
-`eval`, storage, cookies, history state or `window.name` writes, or (for the
-App) that make requests of their own, and a stylesheet with an `@font-face`
-of its own, any `url(` in the page's stylesheet other than an embedded
-woff2 font, or any `url(` at all in the App's (`assertStylesSafe`). It also records a hash over every input
-file and the Bun version (`scripts/ui-source-hash.ts`: every bundled file
-and every font file,
-`node_modules` included, all of `src/ui` and `src/domain`, the build scripts,
-`package.json` and `bun.lock`); the integration test
+**What the build refuses.**
+
+- A bundle or stylesheet that could close its inline element early. React DOM
+  holds the text of an empty script element in one string literal; its `<`
+  are written as `\x3C`, the same string without a tag
+  (`escapeEmptyScriptLiteral`). Any other `</script` fails the build.
+- A bundle that mentions `eval`, storage, cookies, history state, React's
+  devtools hook or `window.name` writes (`assertNoEval`), or, for the App,
+  that makes requests of its own.
+- A bundle that makes HTML or code from text, sets an inline handler or
+  style, or holds a URL (`scripts/ui-safety.ts`). Library code that contains
+  such text without the form ever reaching it is on a list: the exact code
+  around it, how often it occurs, and the reason. It is taken out before the
+  check, and one more or one fewer than counted fails the build. Our own
+  sources are checked without the list, and may not create a `<style>` or
+  `<script>` either.
+- A stylesheet with an `@font-face` of its own, any `url(` in the page's
+  stylesheet other than an embedded woff2 font, any `url(` at all in the
+  App's, or anything that could hide one (`assertStylesSafe`). Tailwind's
+  selectors need backslashes (`.sm\:p-5`): one before ASCII punctuation is
+  allowed, since it can spell no name; every other escape outside a string
+  fails the build. So does any control character but a tab and LF: a CR or a
+  form feed ends a string in CSS, so the check would read on in the wrong
+  place.
+
+It also records a hash over every input
+file and the Bun version (`scripts/ui-source-hash.ts`: every bundled file,
+every stylesheet and font file, `node_modules` included, all of `src/ui` and
+`src/domain`, the build scripts, Tailwind's own packages by version,
+`tsconfig.json`, `package.json` and `bun.lock`); the integration test
 `src/ui/assets.bun.test.ts` and the release build fail on stale output. Every
 package script that needs the documents runs `build:ui` first. The build's
 string checks are a cheap first line; the guarantee is the browser tests'
-runtime guards (I9).
+runtime guards (I9) and the CSP (I4).
 
 ### 6.8 Choosing the store and the lifetime
 
@@ -1674,7 +1765,7 @@ flowchart TD
   with its label, its location (1Password's vault), its expiry policy (the
   local store only) and whether it takes links, plus the default store. For
   an overwrite it holds only the store that has the secret.
-- **The form** (`src/ui/form/storage.ts`, `view.ts`) shows the store picker
+- **The form** (`src/ui/form/storage.ts`, `storageChoice.tsx`) shows the store picker
   only when two stores are offered, and the lifetime picker only while the
   selected store expires: the presets (1 hour, 24 hours, 7 days,
   `LOCAL_TTL_PRESETS_SECONDS`) within the policy, plus the configured
@@ -2338,8 +2429,13 @@ packages through `bun.lock` and the minimum release age.
 | Minimal child environment (X7). | Inheriting the server's environment. | MCP hosts often start servers with the user's whole shell environment (cloud keys, `SSH_AUTH_SOCK`); the prompt would not show those. Extra names are the user's explicit `SECRETS_PASS_ENV`. |
 | Overwrite replaces the whole item, edited in place (I6). | Merging the typed fields into the item. | `secret_request` stays metadata-only (S8), and metadata cannot list every field of a hand-made item, so a merge could not know what it keeps. A full template on stdin is one `op item edit`; the prompt and the form say that other fields are removed, and 1Password's history keeps the old version. |
 | Hand-written MCP Apps bridge (`src/ui/mcp/bridge.ts`). | `@modelcontextprotocol/ext-apps`. | Its transport logs every message with `console.debug`, which would put a `tools/call` carrying the values into the host's devtools console; it also pulls in the MCP SDK and a schema library. The form needs six methods. |
+| The form in React, shadcn/ui (`base-mira`) and Tailwind, without a router, a query library or a framework. | TanStack Start, Router and Query, which the owner's other web apps use. | There is one screen and no route. The router calls `history.replaceState` and keeps scroll positions in `sessionStorage`, both forbidden here (I9), and the MCP App must be one self-contained document. |
+| Uncontrolled text controls, filled through their `.value` property. | React's controlled inputs; Base UI's `Input`. | React writes a controlled input's value into the page's markup, and both keep the raw text in props or state (I9). |
+| React gets a `ViewState` without values. | Giving it the Model with its `Redacted` values; a second render after clearing, to push the old props out. | React keeps earlier props and state, so the values would outlive the form's own copy (I9). How many renders it takes to push them out is React's internal matter, and a page being hidden may get none. |
+| A pure `update` and a small store, outside React. | `useReducer` and effects in components. | Every rule about values, links and storage is tested as a function of messages, without a DOM, and clearing values does not wait for a render. |
+| Native checkboxes and radios with shadcn's look. | Base UI's `Checkbox`, `Radio` and `Select`. | A native control is one element with its own role, label and keys. Base UI's popups inject a `<style>`, which the CSP refuses. |
 | Intake tools registered with raw `McpServer.addTool`. | The Effect `Toolkit` used for `secrets_list` and `run`. | Toolkit arguments are Schema-decoded (a `SchemaError` can quote values), and Toolkit results cannot carry `_meta` (I5). |
-| A layering test (`src/layering.test.ts`). | A lint rule or path aliases. | It also checks two security closures (nothing but builtins before hardening; no server policy in the browser bundles), which a generic import rule cannot express. |
+| A layering test (`src/layering.test.ts`). | A lint rule or path aliases. | It also checks three security closures (nothing but builtins before hardening; no server policy in the browser bundles; none of the form's libraries in the server), which a generic import rule cannot express. |
 | Refuse to start when hardening, the lock or `SECRETS_PASS_ENV` is not right. | Warn and continue. | Without hardening or the lock, approved commands could read the provider token; a silently dropped `SECRETS_PASS_ENV` name would change what commands get without the user noticing. Only protections whose absence exposes nothing (macOS `PT_DENY_ATTACH`) are warnings. |
 | One per-user lock across all servers (X6). | Per-server locking. | Children are not covered by the non-dumpable flag, so a command approved in one chat could otherwise read the `op` token of another chat's server. Cost: commands from different sessions take turns (60-second bound). |
 | An approved command can stop its server (SIGSTOP) and outlive its timeout. | A watchdog process that enforces the timeout. | Nothing of the same user can enforce it: a command that can stop the server can stop or kill any watchdog too (`kill(-1, SIGSTOP)` stops every process of the user but the caller), and can SIGKILL the server outright. What holds: the stopped server keeps the per-user lock, so no `op` of any server overlaps the command; when the server runs again it kills the command at once and sweeps before releasing the lock. |

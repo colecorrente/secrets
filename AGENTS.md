@@ -48,6 +48,16 @@ How the system works is in [docs/design.md](docs/design.md).
   `node_modules/effect/ai-docs/` before using them: most of what is used here
   is unstable and newer than most training data. Verified facts:
   [docs/effect-notes.md](docs/effect-notes.md).
+- **No typed value reaches React** (I9). An input or textarea for a value is
+  `ValueInput` or `ValueTextarea` (`src/ui/form/valueControl.tsx`), never one
+  with a `value` or `defaultValue`, and never Base UI's: React would put the
+  text into the page's markup and its own props. Nor is React given the
+  Model or a `Redacted`, which it would keep after the form has dropped it:
+  the view draws a `ViewState` (`form/viewState.ts`), and what it needs to know
+  about a value is worked out there. What is kept per field is read with `own`
+  (`form/model.ts`), since the agent may name a field `constructor`. No
+  component may inject a style or script (I4): check what a new one from the
+  registry renders.
 - **Dependencies** are a supply-chain risk. Add one only when needed, pin the
   exact version, say why in the commit. `bunfig.toml` refuses versions younger
   than 14 days (`minimumReleaseAge`), with no exceptions. One that cannot
@@ -90,7 +100,12 @@ src/
   runner/     spawns one argv in a minimal env; masks, caps, kills its group
   approval/   freezes a run request, renders prompts, asks the user
   intake/     intake sessions, validation, proofs, localhost HTTP handler
-  ui/         the intake form (Effect UI): MCP App and localhost page
+  ui/         the intake form (React, shadcn/ui base-mira, Tailwind): MCP App
+              and localhost page. form/ (update.ts: pure behaviour;
+              store.ts: holds the values, runs its effects; viewState.ts:
+              what React is given, no value; valueControl.tsx: the only
+              controls a typed value goes through, I9), components/ui/ (from
+              the shadcn registry, components.json), browser/ (mounting)
   guard/      per-user lock around every store call and run, with the sweep
   mcp/        tools, resources, handlers, the stdio server
   process/    OS level: hardening, stdout guard, user lock, reaper,
@@ -103,7 +118,8 @@ src/
               value of more than one line, or takes one with
               --multiline)
 test/         support/ (harnesses, fakes), e2e/, redteam/, release/
-scripts/      UI, binary and release builds, signing, install.sh,
+scripts/      UI (build-ui.ts; ui-safety.ts: what its scripts may not
+              contain), binary and release builds, signing, install.sh,
               install-local.ts (this checkout through install.sh),
               the pinned Bun and gitleaks for CI (ci-install-*.sh),
               screenshots.ts (the intake form, for the docs)
@@ -123,8 +139,9 @@ imports nothing of ours; `provider`, `masking`, `intake`, `approval`, `ui`
 import only `domain`; `runner` adds `masking`; `guard` adds `provider` and
 `runner`; `mcp` adds `intake`, `approval`, `ui`, `provider`, `runner`; only
 `cli` imports `process` and `guard`. It also checks that `cli/startup.ts`
-loads only `node:`/`bun:` builtins and that the browser bundles take no server
-policy from `domain`. No DOM globals outside `src/ui`.
+loads only `node:`/`bun:` builtins, that the browser bundles take no server
+policy from `domain`, and that the server reaches no component and none of the
+form's libraries. No DOM globals outside `src/ui`.
 
 ## Commands
 
@@ -250,6 +267,7 @@ run against a real `op`.
 - [docs/testing.md](docs/testing.md): running and writing tests.
 - [docs/effect-notes.md](docs/effect-notes.md): verified Effect and Bun facts.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): the copyright notices
-  and license of the fonts the intake form embeds (Public Sans, Roboto Mono),
-  shipped beside the release binaries. Upgrading a font package updates it
-  (`test/release/release-tools.test.ts` checks it against the packages).
+  and licenses of every package and font the intake form embeds, shipped
+  beside the release binaries. Adding or upgrading one of them updates it
+  (`test/release/release-tools.test.ts` checks it against what the UI build
+  bundled).

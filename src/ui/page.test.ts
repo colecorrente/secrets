@@ -37,10 +37,7 @@ describe("renderLocalPage", () => {
     expect(html).not.toMatch(/<[^>]*\son[a-z]+=/i)
     expect(html).not.toMatch(/<[^>]*\sstyle=/i)
     expect(html).not.toMatch(/<(link|img|iframe|object|embed|base|form)\b/i)
-    // Only the XHTML/SVG namespace names (identifiers, never fetched) may appear.
-    expect(html.replaceAll(/http:\/\/www\.w3\.org\/(1999\/xhtml|2000\/svg)/g, "")).not.toMatch(
-      /https?:\/\//,
-    )
+    expect(html).not.toMatch(/https?:\/\//)
     expect(html.startsWith("<!doctype html>")).toBe(true)
   })
 

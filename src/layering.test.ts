@@ -15,7 +15,7 @@
  * version.ts        <- anyone; bin.ts imports cli only
  * ```
  *
- * Two closures are checked as well, because what they load matters for
+ * Three closures are checked as well, because what they load matters for
  * security, not only for structure:
  *
  * - `cli/startup.ts` runs before anything else is loaded (see "Process
@@ -26,6 +26,10 @@
  *   so server policy tables do not ship to the page. `storage` is there for
  *   the form's store and lifetime choice (I11): provider ids, their labels
  *   and the expiry policy shape.
+ * - The server (`bin.ts`) reaches no `.tsx` file and no package beside its
+ *   `dependencies`: React and the rest of the form's libraries are
+ *   devDependencies that run in the browser only, from the built documents
+ *   (`ui/generated/assets.ts`).
  *
  * Imports are read with a regular expression over the source (static,
  * side-effect, re-export, dynamic `import()` and `require()`), which is
@@ -82,7 +86,7 @@ const sourceFiles = (dir: string): Array<string> =>
   readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name)
     if (entry.isDirectory()) return entry.name === "generated" ? [] : sourceFiles(path)
-    return entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")
+    return /\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)
       ? [relative(SRC, path)]
       : []
   })
@@ -100,10 +104,10 @@ const importsOf = (file: string): { local: Array<string>; packages: Array<string
   return { local, packages }
 }
 
-/** `domain/env.ts` -> `domain`; `bin.ts` -> `bin`. */
+/** `ui/form/parts.tsx` -> `ui`; `bin.ts` -> `bin`. */
 const moduleOf = (file: string): string => {
   const parts = file.split("/")
-  return parts.length > 1 ? (parts[0] as string) : (parts[0] as string).replace(/\.ts$/, "")
+  return parts.length > 1 ? (parts[0] as string) : (parts[0] as string).replace(/\.tsx?$/, "")
 }
 
 const FILES = sourceFiles(SRC)
@@ -158,6 +162,34 @@ describe("module layering", () => {
         .map((p) => `${file} -> ${p}`),
     )
     expect(packages).toEqual([])
+  })
+
+  it("the server loads no component and no package beside its dependencies (the form's libraries run in the browser only)", () => {
+    const loaded = [...closure("bin.ts")]
+    expect(loaded).toContain("ui/page.ts")
+    expect(loaded.filter((file) => file.endsWith(".tsx"))).toEqual([])
+    const { dependencies, devDependencies } = JSON.parse(
+      readFileSync(join(SRC, "..", "package.json"), "utf8"),
+    ) as Record<"dependencies" | "devDependencies", Record<string, string>>
+    const allowed = Object.keys(dependencies)
+    const packages = loaded.flatMap((file) =>
+      importsOf(file)
+        .packages.filter((p) => !p.startsWith("node:") && !p.startsWith("bun:"))
+        .filter((p) => !allowed.some((name) => p === name || p.startsWith(`${name}/`)))
+        .map((p) => `${file} -> ${p}`),
+    )
+    expect(packages).toEqual([])
+    // Control: the form does load them, and they are not the server's dependencies.
+    const browser = BROWSER_ENTRIES.flatMap((entry) => [...closure(entry)])
+    for (const name of ["react", "react-dom", "@base-ui/react", "lucide-react"]) {
+      expect(devDependencies).toHaveProperty([name])
+      expect(
+        browser.some((file) =>
+          importsOf(file).packages.some((p) => p === name || p.startsWith(`${name}/`)),
+        ),
+        name,
+      ).toBe(true)
+    }
   })
 
   it("process/ imports nothing of the application", () => {

@@ -7,9 +7,10 @@
  * `bun run build`, `check` and every `test*` script that runs against the
  * source run it first, so the compiled binary embeds the current documents
  * (it imports the module; there is no file read at runtime). The module also
- * records every file the bundler read (and the font files), the Bun version and a hash over all of
- * it (see `ui-source-hash.ts`), which `src/ui/assets.bun.test.ts` checks, so
- * stale output fails the integration project.
+ * records every file the bundler read (and the stylesheets and font files),
+ * the Bun version and a hash over all of it (see `ui-source-hash.ts`), which
+ * `src/ui/assets.bun.test.ts` checks, so stale output fails the integration
+ * project.
  *
  * Safety checks here are string matching over the minified bundles: a cheap
  * first line that catches the obvious spellings (including string literals
@@ -18,29 +19,40 @@
  * storage, cookies, history state, `window.name` writes, eval/Function or an
  * unexpected request, and the CSP forbids eval and foreign connections.
  *
+ * What the libraries bring along (React DOM's `innerHTML`, a URL in an error
+ * text) is checked in `ui-safety.ts`, against a list of exact strings that
+ * may occur, each with its reason.
+ *
+ * Styles: `src/ui/styles.css` is compiled by Tailwind (`@tailwindcss/node`,
+ * the way its Vite plugin does it) for the class names in the sources of
+ * `src/ui` that the bundler read, and for nothing else in the repository.
+ *
  * Fonts: the `@font-face` rules of `EMBEDDED_FONTS` are generated here from
  * the fontsource packages' own CSS, each woff2 file embedded as a
- * `data:font/woff2;base64,...` URL, and put in front of `styles.css` in the
- * localhost page's stylesheet only. Its CSP allows `font-src data:` and no
+ * `data:font/woff2;base64,...` URL, and put in front of the compiled styles in
+ * the localhost page's stylesheet only. Its CSP allows `font-src data:` and no
  * other font source (I4), so no request is ever made for a font. The MCP App
  * embeds no font: a host following the MCP Apps default CSP (no `font-src`)
- * would block them, so its stylesheet is `styles.css` alone and its stacks
- * fall through to the system fonts. The font files are recorded with the
+ * would block them, so its stylesheet is the compiled styles alone and its
+ * stacks fall through to the system fonts. The font files are recorded with the
  * bundler's inputs, so a changed font file changes the hash.
  *
  * Output:
  * - LOCAL_SCRIPT / STYLES: inlined by `renderLocalPage` under the server's
  *   per-response nonce. STYLES is the generated `@font-face` rules followed
- *   by `styles.css`.
- * - MCP_APP_HTML inlines `styles.css` without the fonts.
- * - MCP_APP_HTML: the complete `ui://secrets/intake` document, with its own
- *   `<meta>` CSP that allows exactly its one script and one style by hash.
+ *   by the compiled styles.
+ * - MCP_APP_HTML: the complete `ui://secrets/intake` document, with the
+ *   compiled styles without the fonts, and its own `<meta>` CSP that allows
+ *   exactly its one script and one style by hash.
  */
 import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join, relative, resolve } from "node:path"
+import { extname, join, relative, resolve } from "node:path"
+import { compile, optimize } from "@tailwindcss/node"
+import { Scanner } from "@tailwindcss/oxide"
 import { APP_ELEMENT_ID } from "../src/ui/ids.ts"
 import { repoRoot } from "./repo-root.ts"
+import { bundleProblems, escapeEmptyScriptLiteral, sourceProblems } from "./ui-safety.ts"
 import { uiSourceHash } from "./ui-source-hash.ts"
 
 const out = join(repoRoot, "src/ui/generated")
@@ -55,14 +67,17 @@ const bundle = async (entry: string): Promise<Bundle> => {
   const result = await Bun.build({
     entrypoints: [join(repoRoot, entry)],
     target: "browser",
-    // "production" selects effect's `#ui/dev` and `#ui/hot` stubs. The default
-    // ones add hot reload (state in sessionStorage) and a devtools hook on
-    // `window[Symbol.for("effect/ui/devtools")]` that receives the message log.
     conditions: ["production"],
+    jsx: { runtime: "automatic", development: false },
     format: "iife",
     minify: true,
     sourcemap: "none",
-    define: { "process.env.NODE_ENV": '"production"' },
+    define: {
+      "process.env.NODE_ENV": '"production"',
+      // React's production build still reports every render to a devtools
+      // extension's global hook. Without the name, that code is dropped.
+      __REACT_DEVTOOLS_GLOBAL_HOOK__: "undefined",
+    },
     metafile: true,
   })
   if (!result.success || result.outputs.length !== 1) {
@@ -82,7 +97,35 @@ const bundle = async (entry: string): Promise<Bundle> => {
   if (inputs.length === 0 || inputs.some((path) => path.startsWith(".."))) {
     throw new Error(`build-ui: unexpected bundle inputs for ${entry}`)
   }
-  return { code: (await output.text()).trim(), inputs }
+  return { code: escapeEmptyScriptLiteral((await output.text()).trim()), inputs }
+}
+
+/**
+ * `src/ui/styles.css` compiled for the class names in `sources` (repo-relative
+ * paths), minified, without comments; and every stylesheet file it was built
+ * from. The candidates are sorted, so the output depends only on their set.
+ */
+const compileStyles = async (sources: ReadonlyArray<string>) => {
+  const entry = "src/ui/styles.css"
+  const authored = readFileSync(join(repoRoot, entry), "utf8")
+  // Only the build declares fonts, and only the ones it embeds.
+  if (/@font-face/i.test(authored.replaceAll(/\/\*[\s\S]*?\*\//g, ""))) {
+    throw new Error("build-ui: styles.css declares a font")
+  }
+  const files = new Set([entry])
+  const compiler = await compile(authored, {
+    base: join(repoRoot, "src/ui"),
+    onDependency: (path) => void files.add(relative(repoRoot, path)),
+  })
+  const candidates = new Scanner({}).scanFiles(
+    sources.map((path) => ({
+      content: readFileSync(join(repoRoot, path), "utf8"),
+      extension: extname(path).slice(1),
+    })),
+  )
+  const { code } = optimize(compiler.build(candidates.sort()), { minify: true })
+  // Tailwind's license banner: its notice is in THIRD_PARTY_NOTICES.md.
+  return { css: code.replace(/^\/\*! tailwindcss [^*]*\*\//, "").trim(), files: [...files] }
 }
 
 /** Inline `<script>`/`<style>` text must not be able to close its element early. */
@@ -109,7 +152,7 @@ const assertNoEval = (label: string, text: string) => {
     /\bnavigator\s*\.\s*storage\b/,
     /\b(pushState|replaceState)\b/,
     /\b(window|self|globalThis|top|parent|frames)\s*(\.\s*name|\[\s*["'`]name["'`]\s*\])\s*=(?!=)/,
-    /effect\/ui\/devtools|effect\/ui\/hot/,
+    /__REACT_DEVTOOLS/,
   ]
   for (const pattern of patterns) {
     if (pattern.test(joined)) throw new Error(`build-ui: ${label} contains ${pattern}`)
@@ -119,26 +162,48 @@ const assertNoEval = (label: string, text: string) => {
 /**
  * The only way a stylesheet may fetch anything is through its embedded fonts:
  * with `allowFonts`, every `url(` must be `url(data:font/woff2;base64,...)`;
- * without (the MCP App), no `url(` at all. Strings are removed
- * first (a quoted string fetches nothing on its own; `url(` before it stays
- * visible), then any other `url(`, `src(`, image function, `@import` or CSS
- * escape outside a string (which could spell `url`) fails the build.
- * Self-contained, plain JS in the body (the red-team suite extracts and runs it).
+ * without (the MCP App), no `url(` at all. The text is read from left to
+ * right as CSS does: a backslash with the ASCII punctuation after it (how a
+ * class such as `.sm\:p-5` is written) cannot spell a name and is replaced,
+ * and so is a string (a quoted string fetches nothing on its own; `url(`
+ * before it stays visible). In what is left, any `url(`, `src(`, image
+ * function or `@import` fails the build, and so does whatever could hide one:
+ * any other escape (`\75`, `\u` and a line break's could spell `url`), a
+ * comment, or a quote without its end. So does any control character but a
+ * tab and LF, wherever it is: CR and form feed are line breaks to CSS too, so
+ * a string would end there and not where this check thinks. Self-contained, plain JS in the body
+ * (the red-team suite extracts and runs it).
  */
 const assertStylesSafe = (label: string, text: string, allowFonts: boolean) => {
+  // oxlint-disable-next-line no-control-regex -- control characters are what it refuses
+  const control = /[\0-\x08\x0b-\x1f\x7f]/
+  if (control.test(text)) throw new Error(`build-ui: ${label} contains ${control}`)
   const rest = (
     allowFonts ? text.replace(/url\(data:font\/woff2;base64,[A-Za-z0-9+/]+={0,2}\)/g, "") : text
-  ).replace(/"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n])*'/g, '""')
+  ).replace(/\\[!-/:-@[-`{-~]|"(?:[^"\\\n]|\\[^\n])*"|'(?:[^'\\\n]|\\[^\n])*'/g, "_")
   const patterns = [
     /url\s*\(/i,
     /\bsrc\s*\(/i,
     /image-set|\bimage\s*\(|cross-fade|\belement\s*\(/i,
     /@import|@namespace/i,
     /\\/,
+    /\/\*/,
+    /["']/,
   ]
   for (const pattern of patterns) {
     if (pattern.test(rest)) throw new Error(`build-ui: ${label} contains ${pattern}`)
   }
+}
+
+/** Our own sources and the libraries' code, against `ui-safety.ts`. */
+const assertScriptsSafe = (label: string, { code, inputs }: Bundle) => {
+  const problems = inputs
+    .filter((path) => path.startsWith("src/"))
+    .flatMap((path) =>
+      sourceProblems(readFileSync(join(repoRoot, path), "utf8")).map((p) => `${path}: ${p}`),
+    )
+  problems.push(...bundleProblems(code))
+  if (problems.length > 0) throw new Error(`build-ui: ${label} contains ${problems.join("; ")}`)
 }
 
 interface EmbeddedFont {
@@ -156,11 +221,11 @@ interface EmbeddedFont {
  * `styles.css`.
  */
 const EMBEDDED_FONTS: ReadonlyArray<EmbeddedFont> = [
-  // Public Sans Variable (weights 100-900): all text but `--mono`.
+  // Public Sans Variable (weights 100-900): all text but `--font-mono`.
   { pkg: "@fontsource-variable/public-sans", face: "public-sans-latin-wght-normal" },
   { pkg: "@fontsource-variable/public-sans", face: "public-sans-latin-ext-wght-normal" },
-  // --- Roboto Mono Variable (weights 100-700): `--mono` (names, commands,
-  // paths, values). To drop it: remove this entry, its family from `--mono`
+  // --- Roboto Mono Variable (weights 100-700): `--font-mono` (names, commands,
+  // paths, values). To drop it: remove this entry, its family from `--font-mono`
   // in styles.css, and the dependency. ---
   { pkg: "@fontsource-variable/roboto-mono", face: "roboto-mono-latin-wght-normal" },
 ]
@@ -225,34 +290,34 @@ const escapeTextForHtml = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 
 const main = async () => {
-  // Comments dropped (the stylesheet has no strings that could hold "/*").
-  const authored = readFileSync(join(repoRoot, "src/ui/styles.css"), "utf8")
-    .replaceAll(/\/\*[\s\S]*?\*\//g, "")
-    .trim()
-  // Only the build declares fonts, and only the ones it embeds.
-  if (/@font-face/i.test(authored)) throw new Error("build-ui: styles.css declares a font")
-  const fonts = embedFonts()
-  // The localhost page's stylesheet: the embedded fonts, then styles.css.
-  const styles = `${fonts.css}\n${authored}`
-  assertInlineSafe("styles", styles, "style")
-  assertStylesSafe("styles", styles, true)
-  // The MCP App's: styles.css alone, no font and no url() at all.
-  const appStyles = authored
-  assertInlineSafe("App styles", appStyles, "style")
-  assertStylesSafe("App styles", appStyles, false)
-
   const localBundle = await bundle("src/ui/local/main.ts")
   const local = localBundle.code
   assertInlineSafe("local bundle", local, "script")
   assertNoEval("local bundle", local)
+  assertScriptsSafe("local bundle", localBundle)
 
   const appBundle = await bundle("src/ui/mcp/main.ts")
   const app = appBundle.code
   assertInlineSafe("MCP App bundle", app, "script")
   assertNoEval("MCP App bundle", app)
+  assertScriptsSafe("MCP App bundle", appBundle)
   if (/\bfetch\b|\bXMLHttpRequest\b|\bWebSocket\b|\bEventSource\b|\bsendBeacon\b/.test(app)) {
     throw new Error("build-ui: the MCP App bundle must not make requests of its own")
   }
+
+  const scripts = new Set([...localBundle.inputs, ...appBundle.inputs])
+  const compiled = await compileStyles(
+    [...scripts].filter((path) => path.startsWith("src/ui/")).sort(),
+  )
+  // The MCP App's stylesheet: no font and no url() at all.
+  const appStyles = compiled.css
+  assertInlineSafe("App styles", appStyles, "style")
+  assertStylesSafe("App styles", appStyles, false)
+  // The localhost page's: the embedded fonts, then the same styles.
+  const fonts = embedFonts()
+  const styles = `${fonts.css}\n${appStyles}`
+  assertInlineSafe("styles", styles, "style")
+  assertStylesSafe("styles", styles, true)
 
   // The host applies its own CSP (SEP-1865); this one only narrows it.
   const appCsp = [
@@ -290,7 +355,7 @@ const main = async () => {
     "",
   ].join("\n")
 
-  const bundled = [...new Set([...localBundle.inputs, ...appBundle.inputs, ...fonts.files])].sort()
+  const bundled = [...new Set([...scripts, ...compiled.files, ...fonts.files])].sort()
   const hash = uiSourceHash(bundled, Bun.version)
   const module = [
     "// GENERATED by scripts/build-ui.ts. Do not edit; do not commit.",

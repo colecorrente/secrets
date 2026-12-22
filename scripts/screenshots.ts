@@ -58,7 +58,7 @@ import { repoRoot } from "./repo-root.ts"
 
 const OUT_DIR = join(repoRoot, "docs", "src", "assets", "screenshots")
 
-/** CSS pixels; the form itself is 34rem wide, centred. */
+/** CSS pixels; the form itself is 32rem wide, centred. */
 const VIEWPORT = { width: 820, height: 1400 } as const
 /** Page background kept around the form, in CSS pixels. */
 const PADDING = 24

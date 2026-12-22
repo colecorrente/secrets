@@ -28,7 +28,7 @@ import {
 import { canonicalValue } from "../../domain/lines.ts"
 import { codePointLength, hasUnsafeText } from "../../domain/unicode.ts"
 import type { FieldProblem, LinkOffer } from "../session.ts"
-import { EMPTY_VALUE, type IntakeFormModel, isSecret } from "./model.ts"
+import { type IntakeFormModel, isSecret, own, valueIn } from "./model.ts"
 import { LINK_TEXT, MULTILINE_TEXT } from "./text.ts"
 
 /**
@@ -51,7 +51,7 @@ export const submittedValue = (
   model: IntakeFormModel,
   field: string,
 ): Redacted.Redacted<string> => {
-  const value = model.values[field] ?? EMPTY_VALUE
+  const value = valueIn(model, field)
   return isMultilineField(model, field)
     ? Redacted.make(canonicalValue(Redacted.value(value)))
     : value
@@ -127,8 +127,8 @@ export const fieldMode = (
 ): FieldMode => {
   // I9: a reference is one line, so a multi-line field is always a value.
   if (isMultilineField(model, field)) return "plain"
-  if (!matchesLinkPrefix(link, model.values[field] ?? EMPTY_VALUE)) return "plain"
-  return model.mode[field] ?? "undecided"
+  if (!matchesLinkPrefix(link, valueIn(model, field))) return "plain"
+  return own(model.mode, field) ?? "undecided"
 }
 
 /** Everything the form checks for one field before a submit. */
@@ -187,7 +187,7 @@ export const shownProblem = (
 ): ClientProblem | undefined => {
   // Shown at once: the user just pasted, and nothing visible changed.
   if (model.refusedPaste.includes(field)) return "reference_one_line"
-  const rejected = model.rejected[field]
+  const rejected = own(model.rejected, field)
   if (rejected !== undefined) return rejected
   if (!model.attempted && !model.touched.includes(field)) return undefined
   return checkEntry(link, model, field)

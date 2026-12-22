@@ -64,8 +64,8 @@ at the top of the script.
 
 Release assets are `secrets-linux-x64`, `secrets-linux-arm64`,
 `secrets-darwin-arm64`, `secrets-darwin-x64`, `THIRD_PARTY_NOTICES.md` (the
-license of the fonts the intake form embeds) and `SHA256SUMS`. Replace
-`secrets-linux-x64` below with yours:
+licenses of the packages and fonts the intake form embeds) and `SHA256SUMS`.
+Replace `secrets-linux-x64` below with yours:
 
 ```sh
 curl -fL -O https://github.com/colecorrente/secrets/releases/download/v0.1.0/secrets-linux-x64 -O https://github.com/colecorrente/secrets/releases/download/v0.1.0/SHA256SUMS

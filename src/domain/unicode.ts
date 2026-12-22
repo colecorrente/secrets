@@ -1,6 +1,6 @@
 /**
  * Unicode checks shared by layers that refuse text they cannot pass on
- * unchanged (S9, C3). The intake form (`src/ui/IntakeForm.ts`), the intake
+ * unchanged (S9, C3). The intake form (`src/ui/form/text.ts`), the intake
  * validator (`src/intake/validate.ts`), the `run` request freezer and the
  * runner all use these, so the browser and the server refuse the same values.
  */

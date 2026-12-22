@@ -1,587 +1,217 @@
 /*
- * Intake form styles. Inlined into both documents by scripts/build-ui.ts.
- * No images and no url() references: the CSP allows none. The only fonts
- * are the ones scripts/build-ui.ts embeds as data: URLs in front of this
- * file in the localhost page (Public Sans Variable; Roboto Mono Variable
- * for --mono), the only font source its CSP allows (font-src data:). The
- * MCP App embeds none (its CSP has font-src 'none'): there the stacks fall
- * through to the system fonts. Declare no font here: the build fails on
- * @font-face or url() in this file. Each stack ends in system fonts, also
- * for scripts outside the embedded subsets.
- * No style attributes anywhere: the localhost CSP only allows nonce'd style elements.
+ * The intake form's stylesheet, for both documents. scripts/build-ui.ts
+ * compiles it with Tailwind (scanning the sources the bundles are made of)
+ * and inlines the result.
+ *
+ * The look is shadcn/ui's base-mira (components.json) in its neutral palette.
+ * The components in components/ui and the form carry utility classes; the few
+ * classes below are for what is also drawn without React (the documents'
+ * static messages: .intake, .outcome), and for what utilities say poorly.
+ *
+ * No images and no url() references: the CSP allows none. The only fonts are
+ * the ones scripts/build-ui.ts embeds as data: URLs in front of this
+ * stylesheet in the localhost page (Public Sans Variable; Roboto Mono
+ * Variable for --font-mono), the only font source its CSP allows (font-src
+ * data:). The MCP App embeds none (its CSP has font-src 'none'): there the
+ * stacks fall through to the system fonts. Declare no font here: the build
+ * fails on @font-face or url() in this file. Each stack ends in system fonts,
+ * also for scripts outside the embedded subsets.
+ */
+@import "tailwindcss" source(none);
+
+/*
+ * Dark follows the system; in the MCP App the host's theme (data-theme on
+ * the root element, set by mcp/main.ts) overrides it both ways.
+ */
+@custom-variant dark {
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+}
+
+@theme inline {
+  --font-sans: "Public Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  /* Roboto Mono: drop the first family here and its entry in build-ui.ts. */
+  --font-mono:
+    "Roboto Mono Variable", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-text: var(--destructive-text);
+  --color-warning: var(--warning);
+  --color-warning-text: var(--warning-text);
+  --color-success: var(--success);
+  --color-success-text: var(--success-text);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+}
+
+/*
+ * shadcn's neutral palette. Beside it: --success and --warning, and a
+ * darker (in dark mode, the same) *-text tone of each state colour, for
+ * words and icons on a wash of it: 4.5:1 at least. --background is the page
+ * behind the card.
  */
 :root {
-  color-scheme: light dark;
-  --bg: #f4f2ee;
-  --surface: #ffffff;
-  --text: #1d1c1a;
-  --muted: #5f5b54;
-  --border: #d9d4cb;
-  --field: #fbfaf8;
-  --accent: #1f5f4a;
-  --accent-text: #ffffff;
-  --focus: #2b6cb0;
-  --danger: #a3261b;
-  --danger-bg: #fbeceb;
-  --warning: #7a4b00;
-  --warning-bg: #fdf3df;
-  --success: #1f6a3a;
-  --success-bg: #e8f4ec;
-  --quote-bg: #f0ede7;
-  /* Small corners (0.45rem); the card and the name chip step from it by 4px. */
-  --radius: 0.45rem;
-  --sans: "Public Sans Variable", ui-sans-serif, system-ui, sans-serif;
-  /* Roboto Mono: drop the first family here and its entry in build-ui.ts. */
-  --mono:
-    "Roboto Mono Variable", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #161614;
-    --surface: #1f1f1c;
-    --text: #ecebe7;
-    --muted: #a7a39b;
-    --border: #3a3934;
-    --field: #191917;
-    --accent: #5fbf98;
-    --accent-text: #0d1f18;
-    --focus: #8ab4f8;
-    --danger: #ff8a7a;
-    --danger-bg: #3a1d1a;
-    --warning: #f2c46b;
-    --warning-bg: #3a2e14;
-    --success: #7fd39b;
-    --success-bg: #17301f;
-    --quote-bg: #262622;
-  }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #161614;
-  --surface: #1f1f1c;
-  --text: #ecebe7;
-  --muted: #a7a39b;
-  --border: #3a3934;
-  --field: #191917;
-  --accent: #5fbf98;
-  --accent-text: #0d1f18;
-  --focus: #8ab4f8;
-  --danger: #ff8a7a;
-  --danger-bg: #3a1d1a;
-  --warning: #f2c46b;
-  --warning-bg: #3a2e14;
-  --success: #7fd39b;
-  --success-bg: #17301f;
-  --quote-bg: #262622;
-}
-
-:root[data-theme="light"] {
   color-scheme: light;
+  --radius: 0.45rem;
+  --background: #f5f5f5;
+  --foreground: oklch(0.145 0 0);
+  --card: #ffffff;
+  --card-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.52 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-text: oklch(0.5 0.2 27.325);
+  --warning: oklch(0.666 0.179 58.318);
+  --warning-text: oklch(0.5 0.13 58.318);
+  --success: oklch(0.596 0.145 163.225);
+  --success-text: oklch(0.47 0.11 163.225);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.87 0 0);
+  --ring: oklch(0.556 0 0);
+
+  @variant dark {
+    color-scheme: dark;
+    --background: oklch(0.145 0 0);
+    --foreground: oklch(0.985 0 0);
+    --card: oklch(0.205 0 0);
+    --card-foreground: oklch(0.985 0 0);
+    --primary: oklch(0.922 0 0);
+    --primary-foreground: oklch(0.205 0 0);
+    --secondary: oklch(0.269 0 0);
+    --secondary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.269 0 0);
+    --muted-foreground: oklch(0.708 0 0);
+    --destructive: oklch(0.704 0.191 22.216);
+    --destructive-text: var(--destructive);
+    --warning: oklch(0.769 0.188 70.08);
+    --warning-text: var(--warning);
+    --success: oklch(0.696 0.17 162.48);
+    --success-text: var(--success);
+    --border: oklch(1 0 0 / 10%);
+    --input: oklch(1 0 0 / 15%);
+    --ring: oklch(0.708 0 0);
+  }
 }
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-card font-sans text-foreground sm:bg-background;
+  }
+  /* A fieldset is otherwise as wide as its longest word. */
+  fieldset {
+    @apply min-w-0;
+  }
+  /* The components draw focus with a border and a shadow, which forced colours drop. */
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight !important;
+      outline-offset: 2px;
+    }
+  }
 }
 
-html {
-  -webkit-text-size-adjust: 100%;
-}
-
-body {
-  margin: 0;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--sans);
-  font-size: 16px;
-  line-height: 1.5;
-}
-
-body.embedded {
-  background: transparent;
-}
-
-#app {
-  padding: 2.5rem 1rem;
-}
-
-body.embedded #app {
-  padding: 0;
-}
-
-.intake {
-  max-width: 34rem;
-  margin: 0 auto;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: calc(var(--radius) + 4px);
-  padding: 1.75rem;
-  overflow-wrap: anywhere;
-}
-
-body.embedded .intake {
-  max-width: none;
-  border: 0;
-  border-radius: 0;
-  padding: 1.25rem;
-}
-
-.eyebrow {
-  margin: 0 0 0.35rem;
-  color: var(--muted);
-  font-size: 0.8rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-h1 {
-  margin: 0;
-  font-size: 1.35rem;
-  line-height: 1.3;
-  font-weight: 650;
-}
-
-h2 {
-  margin: 0 0 0.25rem;
-  font-size: 0.95rem;
-  font-weight: 600;
-}
-
-.lede {
-  margin: 0.5rem 0 0;
-  color: var(--muted);
-  font-size: 0.95rem;
-}
-
-.secret-name {
-  font-family: var(--mono);
-  font-size: 0.92em;
-  background: var(--quote-bg);
-  border-radius: calc(var(--radius) - 4px);
-  padding: 0.05em 0.35em;
-  unicode-bidi: isolate;
-  direction: ltr;
-}
-
-.reason {
-  margin-top: 1.5rem;
-}
-
-.reason-note {
-  margin: 0 0 0.5rem;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.reason-text {
-  margin: 0;
-  padding: 0.75rem 0.9rem;
-  background: var(--quote-bg);
-  border-left: 3px solid var(--border);
-  border-radius: 0 var(--radius) var(--radius) 0;
-  white-space: pre-wrap;
-  unicode-bidi: isolate;
-  max-height: 12rem;
-  overflow: auto;
-}
-
-.reason-text::before {
-  content: "\201C";
-  color: var(--muted);
-}
-
-.reason-text::after {
-  content: "\201D";
-  color: var(--muted);
-}
-
-.callout {
-  margin: 1.25rem 0 0;
-  padding: 0.75rem 0.9rem;
-  border-radius: var(--radius);
-  font-size: 0.95rem;
-}
-
-.callout-warning {
-  background: var(--warning-bg);
-  color: var(--text);
-  border: 1px solid var(--warning);
-}
-
-.callout-warning strong {
-  color: var(--warning);
-}
-
-.callout-error {
-  background: var(--danger-bg);
-  border: 1px solid var(--danger);
-}
-
-/* A submit with a link, waiting for the user's approval in their client. */
-.callout-info {
-  margin: 0;
-  background: var(--quote-bg);
-  border: 1px solid var(--focus);
-}
-
-.intake-form {
-  margin-top: 1.5rem;
-  display: grid;
-  gap: 1.1rem;
-}
-
-.field-head {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.35rem;
-}
-
-.field label {
-  font-weight: 600;
-}
-
-.field-name {
-  font-family: var(--mono);
-  font-size: 0.95rem;
-}
-
-.badge {
-  font-size: 0.72rem;
-  font-weight: 500;
-  color: var(--muted);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0 0.5rem;
-}
-
-.badge-secret {
-  color: var(--accent);
-  border-color: var(--accent);
-}
-
-/* Replaces the Secret switch on a field the user chose to link (L2). */
-.badge-link {
-  margin-left: auto;
-  padding: 0.1rem 0.55rem;
-  color: var(--focus);
-  border-color: var(--focus);
-}
-
-/* The user's per-field "Secret" switch (S5): a checkbox inside the badge. */
-.secret-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  margin-left: auto;
-  padding: 0.1rem 0.55rem;
-  cursor: pointer;
-}
-
-.input-row {
-  display: flex;
-  gap: 0.5rem;
-}
-
-input:not([type="checkbox"]):not([type="radio"]) {
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  font-family: var(--mono);
-  color: var(--text);
-  background: var(--field);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 0.6rem 0.75rem;
-}
-
-input[aria-invalid="true"] {
-  border-color: var(--danger);
-}
-
-/* I9: a multi-line field: a textarea (revealed or not secret), or while hidden a
-   summary row that holds no part of the value. Buttons sit at the top. */
-.input-row-multiline {
-  align-items: flex-start;
-}
-
-textarea.multiline-value,
-.multiline-summary {
-  flex: 1;
-  min-width: 0;
-  font: inherit;
-  font-family: var(--mono);
-  color: var(--text);
-  background: var(--field);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 0.6rem 0.75rem;
-}
-
-textarea.multiline-value {
-  resize: vertical;
-  white-space: pre;
-  overflow: auto;
-  font-size: 0.85rem;
-  line-height: 1.4;
-}
-
-.multiline-summary {
-  color: var(--muted);
-}
-
-textarea[aria-invalid="true"],
-.multiline-summary[aria-invalid="true"] {
-  border-color: var(--danger);
-}
-
-textarea:disabled {
-  opacity: 0.6;
-}
-
-input:disabled {
-  opacity: 0.6;
-}
-
-input[type="checkbox"],
-input[type="radio"] {
-  flex: none;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-/* L2: the required "link or value" choice, a radio group with a legend. */
-.mode-choice {
-  margin: 0.5rem 0 0;
-  padding: 0.6rem 0.75rem 0.7rem;
-  border: 1px solid var(--warning);
-  border-radius: var(--radius);
-  background: var(--warning-bg);
-  display: grid;
-  gap: 0.4rem;
-  min-width: 0;
-}
-
-.mode-choice[aria-invalid="true"] {
-  border-color: var(--danger);
-}
-
-.mode-choice legend {
-  padding: 0 0.25rem;
-  font-size: 0.9rem;
-  font-weight: 600;
-}
-
-.field .mode-option {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.link-label {
-  font-weight: 600;
-}
-
-.link-example code {
-  font-family: var(--mono);
-  overflow-wrap: anywhere;
-}
-
-/* I11: where and for how long. Radio groups with legends, and the sentence
-   saying what the selected store means (never hidden). */
-.storage {
-  display: grid;
-  gap: 0.6rem;
-  min-width: 0;
-}
-
-.choice {
-  margin: 0;
-  padding: 0.6rem 0.75rem 0.7rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 1.1rem;
-  min-width: 0;
-}
-
-.choice legend {
-  padding: 0 0.25rem;
-  font-size: 0.9rem;
-  font-weight: 600;
-}
-
-.choice-option {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  font-weight: 500;
-  cursor: pointer;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.store-note {
-  margin: 0;
-  padding: 0.6rem 0.75rem;
-  border-radius: var(--radius);
-  background: var(--quote-bg);
-  font-size: 0.92rem;
-  overflow-wrap: anywhere;
-}
-
-.store-note-local {
-  background: var(--warning-bg);
-  border: 1px solid var(--warning);
-}
-
-.store-location {
-  font-weight: 600;
-  unicode-bidi: isolate;
-}
-
-button {
-  font: inherit;
-  border-radius: var(--radius);
-  padding: 0.6rem 1rem;
-  cursor: pointer;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-}
-
-button:disabled {
-  cursor: progress;
-  opacity: 0.6;
-}
-
-button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-text);
-  font-weight: 600;
-}
-
-button.reveal,
-button.clear {
-  flex: none;
-  min-width: 4.5rem;
-  font-size: 0.9rem;
-}
-
+/*
+ * The components' focus ring is a pale halo; here focus has to be seen, also on
+ * the black button and on a field with a problem: 3:1 at least. Not in a layer,
+ * so it wins over the components' utilities.
+ */
 :focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
+  --tw-ring-color: color-mix(in oklab, var(--ring) 80%, transparent);
+
+  &[aria-invalid="true"] {
+    --tw-ring-color: color-mix(in oklab, var(--destructive) 80%, transparent);
+  }
 }
 
-[tabindex="-1"]:focus {
-  outline: none;
-}
-
-.hint {
-  margin: 0.35rem 0 0;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.hint-warning {
-  color: var(--warning);
-}
-
-.error {
-  margin: 0.35rem 0 0;
-  color: var(--danger);
-  font-size: 0.9rem;
-  font-weight: 500;
-}
-
-.meta {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.actions {
-  display: flex;
-  gap: 0.6rem;
-  flex-wrap: wrap;
-}
-
-.outcome {
-  margin-top: 1.5rem;
-  padding: 1rem 1.1rem;
-  border-radius: var(--radius);
-  border: 1px solid var(--border);
-}
-
-.outcome h2 {
-  font-size: 1.1rem;
-}
-
-.outcome p {
-  margin: 0.35rem 0 0;
-}
-
-.outcome-success {
-  background: var(--success-bg);
-  border-color: var(--success);
-}
-
-.outcome-success h2 {
-  color: var(--success);
-}
-
-.outcome-error {
-  background: var(--danger-bg);
-  border-color: var(--danger);
-}
-
-.outcome-error h2 {
-  color: var(--danger);
-}
-
-.close-hint {
-  color: var(--muted);
-  font-size: 0.9rem;
-}
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-@media (max-width: 30rem) {
+@layer components {
   #app {
-    padding: 0;
+    @apply sm:px-4 sm:py-10;
   }
-  .intake {
-    border-radius: 0;
-    border-width: 0;
-    padding: 1.25rem;
-  }
-}
 
-@media (forced-colors: active) {
-  .badge-secret,
-  .badge-link,
-  .mode-choice,
-  .choice,
-  .store-note,
-  .callout,
+  /* The card. On a narrow page, and in the App's frame, it is the page. */
+  .intake {
+    @apply mx-auto flex w-full max-w-lg flex-col gap-5 bg-card p-4 text-xs/relaxed wrap-anywhere text-card-foreground sm:rounded-lg sm:p-5 sm:ring-1 sm:ring-foreground/10;
+  }
+
+  body.embedded {
+    @apply bg-transparent;
+  }
+  body.embedded #app {
+    @apply p-0;
+  }
+  body.embedded .intake {
+    @apply max-w-none rounded-none ring-0;
+  }
+
+  /*
+   * I9: the agent's reason, quoted; its bidi controls end with the box. The bar
+   * says quotation: none of the form's own messages has one.
+   */
+  .reason-text {
+    unicode-bidi: isolate;
+    @apply max-h-48 overflow-auto rounded-r-md border-l-3 border-muted-foreground/60 bg-muted px-3 py-2 whitespace-pre-wrap;
+  }
+  .reason-text::before {
+    content: "\201C";
+  }
+  .reason-text::after {
+    content: "\201D";
+  }
+
+  /* I9: a hidden multi-line value: a row that looks like the input it stands for. */
+  .multiline-summary {
+    @apply min-h-7 min-w-0 grow basis-56 rounded-md border border-input bg-input/20 px-2 py-1 leading-snug text-muted-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40;
+  }
+
+  /* A result that replaces the form: with an icon in React, without in the static messages. */
   .outcome {
-    border: 1px solid CanvasText;
+    @apply grid gap-x-2 gap-y-1.5 rounded-lg border bg-muted/50 p-3 has-[>svg]:grid-cols-[auto_1fr];
+  }
+  .outcome > svg {
+    @apply row-start-1 size-4 translate-y-0.5;
+  }
+  .outcome:has(> svg) > :not(svg) {
+    @apply col-start-2;
+  }
+  .outcome h2 {
+    @apply text-sm font-semibold outline-none;
+  }
+  .outcome-success {
+    @apply border-success/50 bg-success/10;
+  }
+  .outcome-success > :is(svg, h2) {
+    @apply text-success-text;
+  }
+  .outcome-error {
+    @apply border-destructive/50 bg-destructive/8;
+  }
+  .outcome-error > :is(svg, h2) {
+    @apply text-destructive-text;
   }
 }

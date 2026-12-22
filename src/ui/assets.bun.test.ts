@@ -3,6 +3,7 @@ import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
+import { withoutAllowances } from "../../scripts/ui-safety.ts"
 import { uiSourceHash } from "../../scripts/ui-source-hash.ts"
 import { bunExecutable } from "../../test/support/bun.ts"
 import {
@@ -73,9 +74,8 @@ describe("built UI documents", () => {
     expect(policy).toContain("default-src 'none'")
     const directives = policy.split("; ")
     expect(directives.filter((d) => d.startsWith("font-src"))).toEqual(["font-src 'none'"])
-    expect(
-      MCP_APP_HTML.replaceAll(/http:\/\/www\.w3\.org\/(1999\/xhtml|2000\/svg)/g, ""),
-    ).not.toMatch(/https?:\/\//)
+    // No URL but the libraries' own, each listed with its reason (`scripts/ui-safety.ts`).
+    expect(withoutAllowances(MCP_APP_HTML)).not.toMatch(/https?:\/\//)
     expect([...MCP_APP_HTML.matchAll(/<script\b/g)].length).toBe(1)
   })
 

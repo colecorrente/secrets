@@ -26,11 +26,10 @@
  */
 import { Effect, Option } from "effect"
 import { APPROVAL_TIMEOUT_MAX_SECONDS } from "../../domain/limits.ts"
-import { mountIntake, showStatic } from "../browser/mount.ts"
+import { mountIntake, showStatic } from "../browser/mount.tsx"
 import { carriesReference, toWireFields, toWireStorage } from "../browser/wire.ts"
-import type { IntakeFormEvents, SubmitFields } from "../form/model.ts"
+import type { IntakeFormEvent, SubmitFields } from "../form/model.ts"
 import { APP_ELEMENT_ID } from "../ids.ts"
-import { hostLayer } from "../IntakeForm.ts"
 import { outcomeFromBody, SubmitOutcome, type SubmitStorage } from "../session.ts"
 import { type Bridge, connect } from "./bridge.ts"
 import { type IntakeAppSession, SUBMIT_TOOL_NAME, sessionFromToolResult } from "./contract.ts"
@@ -88,7 +87,7 @@ const cancelVia = (bridge: Bridge, token: string) => () =>
  * mentioned. With a store choice (I11) the text does not say where: the
  * `secret_request` result tells the agent that.
  */
-const conversationText = (name: string, event: IntakeFormEvents, choice: boolean) => {
+const conversationText = (name: string, event: IntakeFormEvent, choice: boolean) => {
   switch (event._tag) {
     case "Stored":
       return {
@@ -113,7 +112,7 @@ const conversationText = (name: string, event: IntakeFormEvents, choice: boolean
 const tellConversation = (
   bridge: Bridge,
   name: string,
-  event: IntakeFormEvents,
+  event: IntakeFormEvent,
   choice: boolean,
 ) => {
   const { status, text } = conversationText(name, event, choice)
@@ -167,14 +166,13 @@ const main = async () => {
 
   const start = (bridge: Bridge, value: IntakeAppSession) => {
     const { token, ...form } = value
-    void mountIntake({
+    const mounted = mountIntake({
       container,
       session: form,
-      host: hostLayer({ submit: submitVia(bridge, token), cancel: cancelVia(bridge, token) }),
+      host: { submit: submitVia(bridge, token), cancel: cancelVia(bridge, token) },
       onEmit: (event) => tellConversation(bridge, form.name, event, form.storage !== undefined),
-    }).then((mounted) => {
-      clear = mounted.clear
     })
+    clear = mounted.clear
   }
 
   const onNotification = (method: string, params: unknown) => {

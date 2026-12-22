@@ -369,7 +369,8 @@ mask safely is never used.
 
 **Proof:** unit (`src/masking/Masker.test.ts`, `src/runner/Runner.test.ts`,
 `src/provider/onepassword/OnePassword.test.ts`, the provider contract
-`test/support/provider-contract.ts`, `src/intake/validate.test.ts`, `src/ui/IntakeForm.test.ts`,
+`test/support/provider-contract.ts`, `src/intake/validate.test.ts`,
+`src/ui/form/update.test.ts`, `src/ui/IntakeForm.test.ts`,
 `src/mcp/intake/intake.test.ts`, and `secrets add`'s prompt,
 `src/cli/commands/add.test.ts`); integration, in a real browser
 (`src/ui/local.browser.test.ts`, `src/ui/real-server.browser.test.ts`) and
@@ -473,7 +474,7 @@ A value containing U+0000 or an unpaired surrogate is refused at intake and at
   accepted.
 
 **Proof:** unit (`src/domain/unicode.test.ts`, `src/intake/validate.test.ts`,
-`src/runner/Runner.test.ts`, `src/ui/IntakeForm.test.ts`,
+`src/runner/Runner.test.ts`, `src/ui/form/update.test.ts`,
 `src/cli/commands/add.test.ts`); e2e
 (`test/e2e/run-execution.test.ts`); redteam-intake over HTTP
 (`test/redteam/intake/http.redteam.test.ts`); redteam-core
@@ -968,7 +969,8 @@ TTL, and is bound to one secret name and list of field names.
   and ends stored, declined, failed, expired or cancelled.
 - Submits to one session are serialized, so concurrent submits store once.
 
-**Proof:** unit, with `TestClock` (`src/intake/IntakeSessions.test.ts`);
+**Proof:** unit, with `TestClock` (`src/intake/IntakeSessions.test.ts`), and
+the form's own end at the expiry (`src/ui/form/store.test.ts`);
 integration over HTTP (`src/intake/localhost.blackbox.test.ts`); e2e
 (`test/e2e/intake.test.ts`); redteam-mcp
 (`test/redteam/mcp/intake.redteam.test.ts`).
@@ -981,9 +983,11 @@ and, for a store that expires, the time it is kept until (`storedUntil`)
 only; it never contains a reference.
 
 **Proof:** e2e canary scan (`test/e2e/intake.test.ts`,
-`test/e2e/intake.browser.test.ts`); unit (`src/ui/IntakeForm.test.ts`,
+`test/e2e/intake.browser.test.ts`); unit (`src/ui/form/update.test.ts`,
+`src/ui/form/store.test.ts`: "I2: typed values are absent from every message
+and state, however they are printed"; `src/ui/IntakeForm.test.ts`,
 `src/intake/validate.test.ts`); integration (`src/intake/localhost.blackbox.test.ts`,
-`src/ui/local.browser.test.ts`); redteam-intake
+`src/ui/local.browser.test.ts`, `src/ui/form.browser.test.ts`); redteam-intake
 (`test/redteam/intake/http.redteam.test.ts`).
 
 #### I3 — The localhost page accepts only its own requests
@@ -1026,7 +1030,18 @@ and `'none'` for everything else, fonts included.
   `'unsafe-inline'`, so nothing but the built stylesheet can declare an
   `@font-face`. The build fails on any `url(` in that stylesheet other than
   an embedded woff2 font, and on any other way for CSS to fetch (`@import`,
-  image functions, a CSS escape outside a string).
+  image functions, and outside a string any CSS escape but a backslash
+  before ASCII punctuation, which can spell no function's name). It fails on
+  any control character but a tab and LF, too: to CSS a CR or a form feed is
+  a line break, which ends a string and would leave the rest of it active.
+- Nothing adds a `<style>` or `<script>` element, an inline `style` attribute
+  or a CSS rule while a document runs: the form uses no component that
+  injects styles, and no library is given the nonce. The build refuses
+  scripts that make HTML or code from text, set an inline handler or style,
+  or hold a URL (`scripts/ui-safety.ts`). What React DOM and Base UI bring of
+  that kind, without the form ever reaching it, is allowed by the exact code
+  around it and by how often it occurs, each with its reason, so one more of
+  the same kind fails the build; our own sources get no allowance.
 - A `data:` font fetches nothing and is not script: it cannot reach the
   network, read the page, or run code. The fonts' bytes are fixed at build
   time from pinned packages and are hashed build inputs.
@@ -1043,13 +1058,21 @@ only from data: (the ones the build embeds in the page's style element), no
 other font source"); the built documents (`src/ui/assets.bun.test.ts`: the
 App's policy and stylesheet, "I4: the localhost page's stylesheet embeds
 exactly the bundled fonts as data: URLs, byte for byte, and the font files
-are hashed inputs"); real-browser tests that fail on any CSP violation or
+are hashed inputs"; `src/ui/ui-safety.bun.test.ts`: each check on the scripts
+refuses, "I4: a sink beside the ones React DOM has is refused, also one
+spelled exactly like them: each allowance is counted", and "I4: every
+allowance has a reason, still occurs in both bundles, and is needed");
+real-browser tests that fail on any CSP violation or
 request: the localhost page under its real headers, asking Chromium which
 fonts drew every element (`CSS.getPlatformFontsForNode`,
 `bundledFontProblems` in `test/support/ui/browser.ts`;
 `src/ui/real-server.browser.test.ts`, `src/ui/local.browser.test.ts`),
-and the App under the specification's default host CSP ("I4: the App
-embeds no font: ...", `src/ui/mcp.browser.test.ts`); unit
+the App under the specification's default host CSP ("I4: the App
+embeds no font: ...", `src/ui/mcp.browser.test.ts`), and both, watched from
+before the document is parsed ("I4: in the localhost page the form adds no
+style or script element, no inline style and no CSS rule, whatever it shows,
+and violates no CSP", and the same in the MCP App,
+`src/ui/form.browser.test.ts`); unit
 (`src/ui/page.test.ts`); redteam-intake
 (`test/redteam/intake/http.redteam.test.ts`; the build's stylesheet check,
 `test/redteam/intake/cli-build.redteam.test.ts`).
@@ -1095,7 +1118,8 @@ that says so.
   1Password's history sentence. The overwrite sets a new lifetime (T4).
 
 **Proof:** unit (`src/approval/prompt.test.ts`,
-`src/intake/IntakeSessions.test.ts`, `src/ui/IntakeForm.test.ts`,
+`src/intake/IntakeSessions.test.ts`, `src/ui/form/update.test.ts`,
+`src/ui/IntakeForm.test.ts`,
 `src/provider/onepassword/OnePassword.test.ts`; `secrets add`'s own
 confirmation, `src/cli/commands/add.test.ts`); e2e
 (`test/e2e/intake.test.ts`, `test/e2e/local-store.test.ts`,
@@ -1136,11 +1160,39 @@ The intake documents make no third-party requests and run under a strict CSP.
 
 - Typed values exist only in the inputs and in `Redacted` state: never in the
   URL, storage, cookies, `history.state`, `window.name` or the console.
+- In an input or textarea, a value is only the control's own text (its
+  `value` property): never an attribute, a text node or part of the page's
+  markup. React copies a controlled input's value into all of those, so the
+  text controls are uncontrolled: typed text becomes a `Redacted` in the event
+  handler, and the form writes a value to its control itself
+  (`src/ui/form/valueControl.tsx`, the only place that does).
+- React is given no value, not even a `Redacted` one: it keeps props and
+  state of earlier renders, so what it was given stays reachable after the
+  form has dropped it. The Model, which holds the values, is private to
+  the store (`src/ui/form/store.ts`); what is drawn is a `ViewState`
+  (`src/ui/form/viewState.ts`), which says of a value only what the form shows
+  (its line count, its problem, whether it is a reference). A control reads
+  its own field's value from the store when it has to be written. React DOM's
+  change tracking still holds a copy of a control's current text in a closure
+  on the control, which emptying the control empties.
+- A control is written only when its field's value changed in another way than
+  by typing into it, and when it appears, is disabled or is enabled. So text
+  that a password manager puts into several controls before it tells the page
+  of any is kept in all of them.
 - A reference the user types is handled like a value (inputs and `Redacted`
   state only) until it is submitted.
 - They are cleared after a final outcome and on `pagehide`; they are kept
   while the tab is merely in the background, so the user can copy a value
-  from their password manager.
+  from their password manager. Clearing empties every input and textarea in
+  the same call, before the page draws the change, and a control that is
+  removed from the page is emptied too.
+- Once they are cleared, no JavaScript object of the document holds a typed
+  value any more: after its next garbage collection it is gone from the
+  JavaScript heap. The one exception is a submit that is still under way when
+  the page is hidden: it keeps the values it sends until it is answered or
+  has failed. Not covered: when the engine collects, and copies outside the
+  JavaScript heap (the browser's own memory for a control's text, its undo
+  history or a request body; the clipboard), which no script can clear.
 - The in-chat form acts only on messages from its parent window.
 - Agent-supplied text (the reason, the name, field names) is rendered as inert
   text with control and bidi characters neutralized.
@@ -1168,7 +1220,35 @@ The intake documents make no third-party requests and run under a strict CSP.
   (`aria-invalid`, `aria-describedby`), and the form does not submit until
   the field is edited.
 
-**Proof:** real-browser tests whose runtime guards fail on any use of storage,
+**Proof:** heap snapshots of the real document in both hosts, taken after a
+forced garbage collection (`test/support/ui/heap.ts`): canaries typed into a
+secret, a plain, a link-mode and a revealed multi-line field are all found
+while the form is being edited, and none of them after it: integration
+(`src/ui/memory.browser.test.ts`: "I9: after "Stored" no typed value is left
+in it" and the same for Cancel, the expiry and every other final outcome the
+host can show;
+"I9: after pagehide no typed value is left in it, though the form is still
+there"; "I9: after pagehide during a submit no typed value is left in it once
+the submit is answered"); that no state of the form gives React a value: unit
+(`src/ui/form/viewState.test.ts`: "I9: no state of the form puts a typed value
+into it, as text or as a Redacted"; `src/ui/form/store.test.ts`: "I9: the
+engine's record of the last match (RegExp.input) holds no value once the form
+holds none");
+real-browser tests in both hosts that look for typed canaries in
+every attribute, text node and the markup, and for canaries and any
+`Redacted` through the props and state React keeps on the elements
+(`valueTraces`, `test/support/ui/traces.ts`), and at the
+controls themselves after the form has ended: integration
+(`src/ui/form.browser.test.ts`: "I9: in the localhost page a typed value is
+only in its control's own text: in no attribute, text node or markup, and
+React's props and state hold neither it nor a Redacted, for a secret, a
+revealed, a plain, a link-mode and a multi-line field", "I9: in the localhost
+page, pagehide empties every input and textarea at once, and the form shows
+none of it again", "I9: in the localhost page filling every field first and
+only then telling the page of each keeps them all", all also in the MCP App;
+"I9: "Stored" leaves every input and textarea empty" and the same for every
+other final outcome);
+real-browser tests whose runtime guards fail on any use of storage,
 cookies, history state, `window.name`, eval, or any request but the page's own:
 integration (`src/ui/local.browser.test.ts`; for values of several lines,
 a real Ctrl+V in Chromium: "I9: a real paste of several lines (Ctrl+V) into
@@ -1184,17 +1264,20 @@ frame reports its new height when the textarea appears and goes, and the
 submit sends the canonical value"), unit (`src/domain/lines.test.ts`;
 `src/intake/validate.test.ts`: "S9: a value with a CR LF line ending (I9:
 the form sends LF only) is refused as invalid_characters";
-`src/ui/IntakeForm.test.ts`: "I9: while a multi-line secret is hidden the
-DOM has no text control and no part of the value: a focusable summary row
-with the line count, Reveal and Clear, the fixed helper text, and the
-announcement", "I9: a paste of several lines makes a multi-line field
-holding the canonical value; it stays one while edited and is submitted
-canonical, as a single-line value if edited down to one line", "I9 L2: in
-link mode a paste of several lines is cancelled: the input keeps its
-reference and shows the fixed problem (aria-invalid, described by it), and
-the text is nowhere", "I9 S5: the checks run on the canonical value and
-show as today: too short, too long, a NUL", "I9: a single-line paste, with
-or without a trailing line break, is the browser's own"), e2e
+`src/ui/form/update.test.ts`: "I9: a paste of several lines makes a
+multi-line field holding the canonical value; it stays one while edited and
+is submitted canonical, as a single-line value if edited down to one line";
+the markup, `src/ui/IntakeForm.test.ts`; that listeners hear of a cleared
+value at once, `src/ui/form/store.test.ts`), integration for the paste
+handler (`src/ui/form.browser.test.ts`: "I9: while a multi-line secret is
+hidden the DOM has no text control and no part of the value: a focusable
+summary row with the line count, Reveal and Clear, the fixed helper text,
+and the announcement", "I9 L2: in link mode a paste of several lines is
+cancelled: the input keeps its reference and shows the fixed problem
+(aria-invalid, described by it), and the text is nowhere", "I9 S5: the
+checks run on the canonical value of a paste: too short, too long, a NUL",
+"I9: a single-line paste, with or without a trailing line break, is the
+browser's own"), e2e
 (`test/e2e/intake.browser.test.ts`; `test/e2e/local-store.test.ts`: the
 pasted value of several lines stored through the real localhost page and
 run), redteam-intake
@@ -1216,7 +1299,8 @@ The localhost page authenticates the server before it sends any value.
 - When values were sent but no authenticated answer came back, the page says
   it could not confirm the store and never later claims nothing was stored.
 
-**Proof:** unit (`src/ui/proof.test.ts`, `src/ui/IntakeForm.test.ts`);
+**Proof:** unit (`src/ui/proof.test.ts`, `src/ui/form/update.test.ts`,
+`src/ui/form/store.test.ts`, `src/ui/IntakeForm.test.ts`);
 integration in a real browser against the real server on Bun and Node, with an
 echoing listener taking the freed port (`src/ui/real-server.browser.test.ts`,
 `src/ui/local.browser.test.ts`) and over HTTP
@@ -1239,7 +1323,8 @@ No tool argument sets or suggests the store or the lifetime.
 
 **Proof:** unit (`src/mcp/intake/args.test.ts`, `src/intake/validate.test.ts`,
 `src/intake/IntakeSessions.test.ts`, `src/mcp/intake/intake.test.ts`,
-`src/ui/IntakeForm.test.ts`, `src/ui/session.test.ts`, `src/ui/page.test.ts`,
+`src/ui/form/update.test.ts`, `src/ui/IntakeForm.test.ts`,
+`src/ui/session.test.ts`, `src/ui/page.test.ts`,
 `src/ui/browser/wire.test.ts`); integration in a real browser
 (`src/ui/local.browser.test.ts`, `src/ui/mcp.browser.test.ts`) and over HTTP
 (`src/intake/localhost.blackbox.test.ts`); e2e (`test/e2e/intake.test.ts`,
@@ -1298,8 +1383,8 @@ value. The form marks no field as a link without the user's choice, and
 requires a choice when a field's text starts with the provider's reference
 prefix.
 
-**Proof:** unit (`src/intake/validate.test.ts`, `src/ui/IntakeForm.test.ts`,
-`src/ui/session.test.ts`, `src/ui/page.test.ts`,
+**Proof:** unit (`src/intake/validate.test.ts`, `src/ui/form/update.test.ts`,
+`src/ui/IntakeForm.test.ts`, `src/ui/session.test.ts`, `src/ui/page.test.ts`,
 `src/ui/browser/wire.test.ts`); integration over HTTP
 (`src/intake/localhost.blackbox.test.ts`) and in a real browser
 (`src/ui/local.browser.test.ts`, `src/ui/mcp.browser.test.ts`,

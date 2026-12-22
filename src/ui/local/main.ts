@@ -11,13 +11,11 @@
  * authenticates the server before it sends any value (I10).
  */
 import { Effect } from "effect"
-import { mountIntake, showStatic } from "../browser/mount.ts"
+import { mountIntake, showStatic } from "../browser/mount.tsx"
 import { toWireFields, toWireStorage } from "../browser/wire.ts"
-import type { SubmitFields } from "../form/model.ts"
+import type { IntakeHost } from "../form/store.ts"
 import { APP_ELEMENT_ID, SESSION_ELEMENT_ID } from "../ids.ts"
-import { type CancelSecretFn, hostLayer } from "../IntakeForm.ts"
 import { canVerify, importPageKey } from "../proof.ts"
-import type { SubmitStorage } from "../session.ts"
 import { decodeSession } from "../session.ts"
 import { cancelWithProof, type Post, submitWithProof } from "./protocol.ts"
 
@@ -79,23 +77,20 @@ const main = async () => {
     )
     return
   }
-  // The values are unwrapped only once the server has proved itself.
-  const submit = (fields: SubmitFields, storage?: SubmitStorage) =>
-    Effect.promise(() =>
-      submitWithProof(
-        key,
-        post,
-        () => toWireFields(fields),
-        storage === undefined ? undefined : toWireStorage(storage),
+  const host: IntakeHost = {
+    // The values are unwrapped only once the server has proved itself.
+    submit: (fields, storage) =>
+      Effect.promise(() =>
+        submitWithProof(
+          key,
+          post,
+          () => toWireFields(fields),
+          storage === undefined ? undefined : toWireStorage(storage),
+        ),
       ),
-    )
-  const cancel: CancelSecretFn = () =>
-    Effect.promise(() => cancelWithProof(key, post)).pipe(Effect.asVoid)
-  void mountIntake({
-    container,
-    session: session.value,
-    host: hostLayer({ submit, cancel }),
-  })
+    cancel: () => Effect.promise(() => cancelWithProof(key, post)).pipe(Effect.asVoid),
+  }
+  mountIntake({ container, session: session.value, host })
 }
 
 void main()

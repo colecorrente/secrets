@@ -10,6 +10,7 @@ import { Redacted } from "effect"
 import { describe, expect, it } from "vitest"
 import type { FieldName } from "../../../src/domain/names.ts"
 import { validateSubmission } from "../../../src/intake/validate.ts"
+import { MCP_APP_HTML, STYLES } from "../../../src/ui/generated/assets.ts"
 import { bunExecutable } from "../../support/bun.ts"
 
 const ROOT = join(import.meta.dirname, "..", "..", "..")
@@ -95,11 +96,14 @@ describe("red team: UI build stylesheet check (I4, I9)", () => {
         check("t", '.a::before{content:"\\201C"} [type="checkbox"]{}', allowFonts),
       ).not.toThrow()
     }
-    const styles = readFileSync(join(ROOT, "src/ui/styles.css"), "utf8").replaceAll(
-      /\/\*[\s\S]*?\*\//g,
-      "",
-    )
-    expect(() => check("styles.css", styles, false)).not.toThrow()
+    // A backslash before ASCII punctuation, as in a utility class's selector, spells no name.
+    expect(() => check("t", ".sm\\:p-1\\.5,.w-\\[2px\\]{padding:6px}", false)).not.toThrow()
+    // The stylesheets the build wrote: the App's (no font), and the page's with its fonts.
+    const app = /<style>([\s\S]*)<\/style>/.exec(MCP_APP_HTML)?.[1] ?? ""
+    expect(app).toContain(".intake")
+    expect(() => check("App styles", app, false)).not.toThrow()
+    expect(() => check("page styles", STYLES, true)).not.toThrow()
+    expect(() => check("page styles", STYLES, false)).toThrow()
   })
 
   it("I4: the build's stylesheet check refuses every other way to fetch from CSS, even where fonts are allowed", () => {
@@ -121,6 +125,38 @@ describe("red team: UI build stylesheet check (I4, I9)", () => {
       "@import url(x.css);",
       "a{background:u\\72l(x.png)}",
       "a{background:\\75rl(x.png)}",
+      // Any letter or digit after a backslash is an escape that can spell `url`, `src` or `import`.
+      "a{background:\\url(x.png)}",
+      "a{background:u\\rl(x.png)}",
+      "a{background:ur\\l(x.png)}",
+      "a{background:\\000075rl(x.png)}",
+      "a{background:\\55 RL(x.png)}",
+      "a{background:u\\\nrl(x.png)}",
+      '@\\69mport "x.css";',
+      "@\\import 'x.css';",
+      'a{background:\\src("x.png")}',
+      // An escaped quote opens no string, so what follows it is still read.
+      'a{b:\\"}c{background:url(x.png);d:\\"}',
+      "a{b:\\'}c{background:url(x.png);d:\\'}",
+      // An escaped quote ends no string, and an escaped backslash does not escape one.
+      'a{content:"\\\"";background:url(x.png);content:"\\\""}',
+      'a{content:"\\\\";background:url(x.png);content:"\\\\"}',
+      // Nothing that only looks closed: an unended string or a comment.
+      'a{content:"x;background:url(x.png)}',
+      'a{content:"\n";background:url(x.png);content:"\n"}',
+      "a{background:/**/url(x.png)}",
+      'a{color:red/*"*/;background:url(x.png);/*"*/}',
+      "@namespace svg 'x';",
+      // To CSS, CR and form feed end a string like LF does; what this check would take for the
+      // inside of a string is then read as rules.
+      ...["\r", "\f", "\r\n"].flatMap((eol) => [
+        `a{b:"${eol}}#x{background:url(/evil)}a{b:"}`,
+        `a{b:'${eol}}#x{background:url(/evil)}a{b:'}`,
+        `a{b:"\\${eol}";background:url(/evil);c:"\\${eol}"}`,
+      ]),
+      // CSS reads U+0000 as another character, and no other control character belongs in it.
+      "a{background:u\0rl(x.png)}",
+      ...["\0", "\u0001", "\v", "\u001B", "\u007F"].map((c) => `a{color:red${c}}`),
     ]
     const missed = fetches.filter((css) => {
       try {

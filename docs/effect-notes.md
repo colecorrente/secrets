@@ -2,7 +2,7 @@
 
 Non-obvious facts about the Effect 4.2 and Bun APIs this project uses, each
 checked against the installed packages or by running it. Most of what is used
-here (`effect/ai`, `effect/ui`, `effect/cli`, `effect/process`, `effect/http`)
+here (`effect/ai`, `effect/cli`, `effect/process`, `effect/http`)
 is marked unstable and is newer than most training data: check
 `node_modules/effect/dist/*.d.ts` and `node_modules/effect/ai-docs/` before
 relying on anything not listed.
@@ -15,9 +15,9 @@ page collects them so they are not rediscovered.
 - Imports: `effect` (core), `effect/ai` (`McpServer`, `McpProtocol`,
   `McpSchema`, `McpTest`, `Tool`, `Toolkit`), `effect/cli` (`Command`,
   `Flag`, `Argument`), `effect/process` (`ChildProcess`,
-  `ChildProcessSpawner`), `effect/http`, `effect/ui` and `effect/ui/html`
-  (the intake form), `@effect/platform-bun` (`BunRuntime`, `BunServices`,
-  `BunHttpServer`), `@effect/platform-node` (`NodeServices`, tests only).
+  `ChildProcessSpawner`), `effect/http`, `@effect/platform-bun`
+  (`BunRuntime`, `BunServices`, `BunHttpServer`), `@effect/platform-node`
+  (`NodeServices`, tests only).
 - The shipped code imports `@effect/platform-bun` only in `src/cli/`;
   everything below the CLI depends on platform-neutral services
   (`ChildProcessSpawner`, `FileSystem`, `Stdio`, `IntakeListener`). Tests run
@@ -177,17 +177,26 @@ sets both. Bun has no per-server header limit: its process-wide
 black-box suite asserts the 431 above it. How Node and Bun differ in what the
 handler sees is described at `rawFacts` in `src/intake/http.ts`.
 
-## Effect UI in the browser bundles
+## Effect in the browser bundles
 
-- `scripts/build-ui.ts` must keep `conditions: ["production"]`. Without it,
-  effect's default `#ui/dev` and `#ui/hot` modules add hot reload (state in
-  `sessionStorage`) and a devtools hook on
-  `window[Symbol.for("effect/ui/devtools")]` that receives the message log,
-  typed values included.
+- The intake form's scripts use Effect for data and effects only (`Redacted`,
+  `Data`, `Schema`, `Option`, `Clock`, `Effect.runFork`); React draws the form.
+  Nothing imports `effect/ui`.
+- `scripts/build-ui.ts` keeps `conditions: ["production"]` and defines
+  `process.env.NODE_ENV` as `"production"`, so React's, React DOM's and Base
+  UI's development builds (warnings on the console, devtools support) stay
+  out of the bundles.
+- React DOM's production build looks for the devtools extension's global hook
+  (`__REACT_DEVTOOLS_GLOBAL_HOOK__`) and would hand it every render. The
+  build defines the name as `undefined`, which drops that code, and fails if
+  the name is still there.
+- `Redacted` prints as `<redacted>` in `JSON.stringify`, `String` and Node's
+  `inspect`, and holds its value in a registry, not in a property: a walk
+  over React's props and state does not find it (`test/support/ui/traces.ts`).
 - Submit is the button's `click` and Enter in a field, never only the form's
   `submit` event: a sandboxed iframe without `allow-forms` (MCP Apps hosts
   grant only `allow-scripts allow-same-origin`) blocks form submission before
-  the event fires (`src/ui/form/view.ts`). Do not change it back to
+  the event fires (`src/ui/IntakeForm.tsx`). Do not change it back to
   `type="submit"`.
 - The browser entries use `/// <reference lib="dom" />`, which adds DOM types
   to the whole `tsc` program (the root `tsconfig.json` has no DOM lib). Do not

@@ -11,6 +11,8 @@ chat or a link to a local page on `127.0.0.1`, depending on your client
 The value goes straight to the store you choose there; the agent learns only
 whether it was stored.
 
+The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.
+
 ![The intake form for NPM_TOKEN: the agent's reason, a hidden value marked Secret, and a choice of 1 hour, 24 hours or 7 days](../../../assets/screenshots/intake-form.png)
 
 ## Filling it in

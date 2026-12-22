@@ -5,3 +5,5 @@ coverage/
 .env
 .env.*
 .astro/
+# Checkouts of this repository that agents make inside it.
+.claude/worktrees/
