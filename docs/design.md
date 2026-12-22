@@ -2297,9 +2297,9 @@ flowchart TD
   The repository is the `SECRETS_REPO` constant at its top.
 
 Supply-chain measures: exact dependency versions and a 14-day minimum
-release age for packages (`bunfig.toml`, with a dated, per-version exception
-list for Effect 4.2.0, its platform packages, `ws` and `undici`, which a
-red-team test turns into a failure after it expires); GitHub Actions pinned by commit SHA; Bun
+release age for packages (`bunfig.toml`, with no exceptions; a red-team test
+refuses one that is not a single exact version with a date, and fails once
+that date has passed); GitHub Actions pinned by commit SHA; Bun
 installed in CI from a pinned, hash-verified download
 (`scripts/ci-install-bun.sh`) rather than `oven-sh/setup-bun`; least-privilege
 job permissions; untrusted values (the tag name) passed through `env`, never

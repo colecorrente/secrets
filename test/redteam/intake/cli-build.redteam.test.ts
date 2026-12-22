@@ -193,36 +193,91 @@ describe("red team: supply chain", () => {
     expect(entries.every((l) => /"sha512-[A-Za-z0-9+/=]+"\],?$/.test(l))).toBe(true)
   })
 
-  // A transitive dependency may need an exclusion (Effect 4.2.0 requires ws
-  // and undici releases, by caret range, younger than 14 days). Bun 1.4
-  // accepts `name@version` exclusions and matches the version exactly
-  // (checked: `ws@8.23.0` does not admit 8.23.1), so the strongest check is
-  // that every exclusion names one exact version, that version is the one
-  // locked (and pinned, for a direct dependency), and the list carries an
-  // expiry that has not passed.
-  it("release: minimumReleaseAge exclusions each admit one exact, locked version (no name-wide exclusion lets future releases skip the quarantine)", () => {
-    const bunfig = readFileSync(join(ROOT, "bunfig.toml"), "utf8")
-    const list = /minimumReleaseAgeExcludes\s*=\s*\[([^\]]*)\]/.exec(bunfig)?.[1] ?? ""
-    const excluded = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? "")
-    for (const entry of excluded) {
-      const m = /^((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@(\d+\.\d+\.\d+)$/.exec(entry)
-      expect(m, `${entry} is not name@exact-version`).not.toBeNull()
-      const name = m?.[1] ?? ""
-      const version = m?.[2] ?? ""
-      if (direct[name] !== undefined) expect(direct[name], entry).toBe(version)
-      const locked = new RegExp(
-        `^\\s{4}"${name.replace("/", "\\/")}": \\["${name.replace("/", "\\/")}@${version.replaceAll(".", "\\.")}"`,
-        "m",
-      )
-      expect(lock, `${entry} is not the locked version`).toMatch(locked)
+  // Bun matches a `name@version` exclusion exactly (checked: `ws@8.23.0` does
+  // not admit 8.23.1), so the strongest check is that every exclusion names
+  // one exact version, that version is the one locked (and pinned, for a
+  // direct dependency), and the list carries an expiry that has not passed
+  // and is no further off than the 14 days any version can still need.
+  const AGE_DAYS = 14
+  const DAY_MS = 86_400_000
+
+  /** What is wrong with a bunfig.toml's release-age settings (`[]`: nothing). */
+  const releaseAgeProblems = (bunfig: string, now: Date): ReadonlyArray<string> => {
+    const problems: Array<string> = []
+    const settings = bunfig.replaceAll(/^\s*#.*$/gm, "")
+    if (!new RegExp(`^minimumReleaseAge = ${AGE_DAYS * 86_400}$`, "m").test(settings)) {
+      problems.push("minimumReleaseAge is not 14 days")
     }
-    if (excluded.length > 0) {
-      const expiry = /^# exclusions-expire: (\d{4}-\d{2}-\d{2})$/m.exec(bunfig)?.[1]
-      expect(expiry, "bunfig.toml needs an `# exclusions-expire: YYYY-MM-DD` line").toBeDefined()
-      // Past the expiry every excluded version is older than 14 days: empty the list.
-      expect(new Date() < new Date(`${expiry}T00:00:00Z`), "remove the expired exclusions").toBe(
-        true,
-      )
+    const mentions = settings.match(/minimumReleaseAgeExcludes/g)?.length ?? 0
+    if (mentions === 0) return problems
+    const list = /^minimumReleaseAgeExcludes = \[([^\]]*)\]$/m.exec(settings)?.[1]
+    if (mentions > 1 || list === undefined) return [...problems, "not one plain list of exclusions"]
+    const entries = list
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry !== "")
+    for (const entry of entries) {
+      const m = /^"((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@(\d+\.\d+\.\d+)"$/.exec(entry)
+      const name = m?.[1]
+      const version = m?.[2]
+      if (name === undefined || version === undefined) {
+        problems.push(`${entry} is not "name@exact-version"`)
+        continue
+      }
+      if (direct[name] !== undefined && direct[name] !== version) {
+        problems.push(`${entry} is not the pinned version`)
+      }
+      if (!lock.includes(`\n    "${name}": ["${name}@${version}"`)) {
+        problems.push(`${entry} is not the locked version`)
+      }
     }
+    if (entries.length > 0) {
+      const line = /^# exclusions-expire: (\d{4}-\d{2}-\d{2})$/m.exec(bunfig)?.[1]
+      const expiry = Date.parse(`${line}T00:00:00Z`)
+      if (Number.isNaN(expiry)) {
+        problems.push("no `# exclusions-expire: YYYY-MM-DD` line")
+      } else if (now.getTime() >= expiry) {
+        problems.push("the exclusions have expired: remove them")
+      } else if (expiry > now.getTime() + (AGE_DAYS + 1) * DAY_MS) {
+        problems.push("the exclusions expire later than any version can need")
+      }
+    }
+    return problems
+  }
+
+  it.each(["bunfig.toml", "docs/bunfig.toml"])(
+    "release: %s refuses packages younger than 14 days, and each exclusion admits one exact, locked version until a date (no name-wide exclusion lets future releases skip the quarantine)",
+    (file) => {
+      expect(releaseAgeProblems(readFileSync(join(ROOT, file), "utf8"), new Date())).toEqual([])
+    },
+  )
+
+  it("release: the release-age check refuses a name-wide, unlocked, undated, expired or far-dated exclusion", () => {
+    const now = new Date("2030-01-10T12:00:00Z")
+    const effect = `effect@${direct.effect}`
+    const bunfig = (list: string, expiry = "# exclusions-expire: 2030-01-20\n", age = "1209600") =>
+      `[install]\n${expiry}minimumReleaseAge = ${age}\nminimumReleaseAgeExcludes = ${list}\n`
+    const problems = (...args: Parameters<typeof bunfig>) =>
+      releaseAgeProblems(bunfig(...args), now).join("; ")
+
+    // What is fine: no exclusion (dated or not), one exact and dated.
+    expect(problems("[]")).toBe("")
+    expect(problems("[]", "")).toBe("")
+    expect(problems(`[\n  "${effect}",\n]`)).toBe("")
+
+    expect(problems('["effect"]')).toContain("is not")
+    expect(problems(`['effect']`)).toContain("is not")
+    expect(problems('["effect@^4.2.0"]')).toContain("is not")
+    expect(problems('["@effect/*"]')).toContain("is not")
+    expect(problems('["effect@0.0.1"]')).toContain("not the pinned version")
+    expect(problems('["left-pad@1.3.0"]')).toContain("not the locked version")
+    expect(problems(`["${effect}"]`, "")).toContain("no `# exclusions-expire")
+    expect(problems(`["${effect}"]`, "# exclusions-expire: soon\n")).toContain("no `# exclusions")
+    expect(problems(`["${effect}"]`, "# exclusions-expire: 2030-01-10\n")).toContain("expired")
+    expect(problems(`["${effect}"]`, "# exclusions-expire: 2099-01-01\n")).toContain("later than")
+    expect(problems("[]", "", "0")).toContain("not 14 days")
+    expect(
+      releaseAgeProblems(`${bunfig("[]")}minimumReleaseAgeExcludes = ["effect"]\n`, now).join(),
+    ).toContain("not one plain list")
   })
 })

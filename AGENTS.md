@@ -50,10 +50,11 @@ How the system works is in [docs/design.md](docs/design.md).
   [docs/effect-notes.md](docs/effect-notes.md).
 - **Dependencies** are a supply-chain risk. Add one only when needed, pin the
   exact version, say why in the commit. `bunfig.toml` refuses versions younger
-  than 14 days (`minimumReleaseAge`); its exceptions are exact `name@version`
-  entries (never a bare name) that expire on 2026-12-16, after which
+  than 14 days (`minimumReleaseAge`), with no exceptions. One that cannot
+  wait is an exact `name@version` entry (never a bare name) with an
+  `# exclusions-expire:` date, after which
   `test/redteam/intake/cli-build.redteam.test.ts` fails on purpose: empty the
-  list and remove its comment. When upgrading Bun, update
+  list and remove the date. When upgrading Bun, update
   `scripts/bun-runtimes.sha256` and recheck the refused variables in
   `src/process/runtimeEnv.ts` against the new binary.
 - **Nothing but MCP frames on stdout** in `secrets mcp`. Logs go to stderr
