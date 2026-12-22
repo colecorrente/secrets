@@ -19,10 +19,14 @@ import {
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import {
   bundledFontProblems,
+  chosen,
   closeBrowser,
   frameSurfaces,
+  lifetimeSelect,
+  offered,
   openPage,
   type Recorded,
+  storeSelect,
 } from "../../test/support/ui/browser.ts"
 
 afterAll(closeBrowser)
@@ -258,18 +262,18 @@ describe.each(["bun", "node"] as const)(
       })
     })
 
-    const storeRadio = (page: Page, name: "Local store, on this computer" | "1Password") =>
-      page.getByRole("radio", { name, exact: true })
-    const lifetimeRadio = (page: Page, name: string) =>
-      page.getByRole("radio", { name, exact: true })
-
     it("I11/I2: both stores: the real server's offer preselects the local store and 24 hours; the user picks 7 days and the server stores exactly that choice", async () => {
       await withSession(
         async ({ t, s, page }) => {
           expect(s.storage.defaultProvider).toBe("local")
-          expect(await storeRadio(page, "Local store, on this computer").isChecked()).toBe(true)
-          expect(await lifetimeRadio(page, "24 hours").isChecked()).toBe(true)
-          await lifetimeRadio(page, "7 days").check()
+          expect(await offered(storeSelect(page))).toEqual([
+            "Local store, on this computer",
+            "1Password",
+          ])
+          expect(await chosen(storeSelect(page))).toBe("Local store, on this computer")
+          expect(await offered(lifetimeSelect(page))).toEqual(["1 hour", "24 hours", "7 days"])
+          expect(await chosen(lifetimeSelect(page))).toBe("24 hours")
+          await lifetimeSelect(page).selectOption({ label: "7 days" })
           await page.getByRole("checkbox", { name: "Secret (username)" }).click()
           await field(page, "username").fill("me")
           const pass = makeCanary()
@@ -292,11 +296,12 @@ describe.each(["bun", "node"] as const)(
     it("I11: both stores with 1Password preselected: no lifetime is offered or sent; switching to the local store offers it with its default", async () => {
       await withSession(
         async ({ t, s, page }) => {
-          expect(await storeRadio(page, "1Password").isChecked()).toBe(true)
-          expect(await page.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
-          await storeRadio(page, "Local store, on this computer").check()
-          expect(await lifetimeRadio(page, "24 hours").isChecked()).toBe(true)
-          await storeRadio(page, "1Password").check()
+          expect(await chosen(storeSelect(page))).toBe("1Password")
+          expect(await lifetimeSelect(page).count()).toBe(0)
+          expect(await page.getByRole("combobox").count()).toBe(1)
+          await storeSelect(page).selectOption({ label: "Local store, on this computer" })
+          expect(await chosen(lifetimeSelect(page))).toBe("24 hours")
+          await storeSelect(page).selectOption({ label: "1Password" })
           await page.getByRole("checkbox", { name: "Secret (username)" }).click()
           await field(page, "username").fill("me")
           await field(page, "password").fill(makeCanary())

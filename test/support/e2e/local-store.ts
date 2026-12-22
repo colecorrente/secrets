@@ -16,7 +16,13 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import type { Frame, Page } from "playwright-core"
 import { expect } from "vitest"
 import { scanForLeaks } from "../leak-scanner.ts"
-import { frameSurfaces, openPage, type Recorded } from "../ui/browser.ts"
+import {
+  frameSurfaces,
+  lifetimeSelect,
+  openPage,
+  type Recorded,
+  storeSelect,
+} from "../ui/browser.ts"
 import { startMcpHost } from "../ui/mcp-host.ts"
 import { type E2EServer, noTranspilerCacheEnv } from "./harness.ts"
 
@@ -117,9 +123,9 @@ export const resultLeaks = (r: CallToolResult) => scanForLeaks(JSON.stringify(r)
 // ---------------------------------------------------------------------------
 
 export interface FormChoice {
-  /** The store radio to pick when two are offered; the preselection otherwise. */
+  /** The store to pick when two are offered; the preselection otherwise. */
   readonly store?: "Local store, on this computer" | "1Password"
-  /** The lifetime radio to pick ("1 hour", "24 hours", "7 days"); the preselection otherwise. */
+  /** The lifetime to pick ("1 hour", "24 hours", "7 days"); the preselection otherwise. */
   readonly lifetime?: string
 }
 
@@ -140,10 +146,10 @@ export interface FormRun {
 const fillAndStore = async (frame: Frame | Page, value: string, choice: FormChoice) => {
   await frame.getByRole("heading", { level: 1 }).waitFor()
   if (choice.store !== undefined) {
-    await frame.getByRole("radio", { name: choice.store, exact: true }).check()
+    await storeSelect(frame).selectOption({ label: choice.store })
   }
   if (choice.lifetime !== undefined) {
-    await frame.getByRole("radio", { name: choice.lifetime, exact: true }).check()
+    await lifetimeSelect(frame).selectOption({ label: choice.lifetime })
   }
   const input = frame.getByLabel("value", { exact: true })
   if (/[\r\n]/.test(value.replace(/[\r\n]+$/, ""))) {

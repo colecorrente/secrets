@@ -23,7 +23,15 @@ import {
 } from "../support/e2e/local-store.ts"
 import { APPROVE, itemOf, linkTag, NODE, ok } from "../support/e2e/run-helpers.ts"
 import { scanForLeaks } from "../support/leak-scanner.ts"
-import { closeBrowser, frameSurfaces, openPage } from "../support/ui/browser.ts"
+import {
+  chosen,
+  closeBrowser,
+  frameSurfaces,
+  lifetimeSelect,
+  offered,
+  openPage,
+  storeSelect,
+} from "../support/ui/browser.ts"
 
 afterAll(closeBrowser)
 
@@ -188,6 +196,8 @@ describe(`secret intake in a real browser (${serverMode()})`, { timeout: 60_000 
   // -------------------------------------------------------------------------
 
   const BOTH = ["local", "onepassword"] as const
+  /** How the form names them. */
+  const STORES = ["Local store, on this computer", "1Password"]
 
   it("I11 I9 I10: both stores, URL mode: the real page preselects the local store and 24 hours; the user picks 1Password, which hides the lifetime; the item is in the vault and the local store is untouched", async () => {
     let url = ""
@@ -207,14 +217,13 @@ describe(`secret intake in a real browser (${serverMode()})`, { timeout: 60_000 
     const pending = server.callTool("secret_request", { name: "PICKED_OP", reason: "t" })
     expect(await waitFor(() => url !== "", 10_000)).toBe(true)
     const run = await storeThroughLocalPage(url, value, { store: "1Password" }, async (page) => {
-      expect(
-        await page.getByRole("radio", { name: "Local store, on this computer" }).isChecked(),
-      ).toBe(true)
-      expect(await page.getByRole("radio", { name: "24 hours", exact: true }).isChecked()).toBe(
-        true,
-      )
-      await page.getByRole("radio", { name: "1Password", exact: true }).check()
-      expect(await page.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
+      expect(await offered(storeSelect(page))).toEqual(STORES)
+      expect(await chosen(storeSelect(page))).toBe("Local store, on this computer")
+      expect(await offered(lifetimeSelect(page))).toEqual(["1 hour", "24 hours", "7 days"])
+      expect(await chosen(lifetimeSelect(page))).toBe("24 hours")
+      await storeSelect(page).selectOption({ label: "1Password" })
+      expect(await lifetimeSelect(page).count()).toBe(0)
+      expect(await page.getByRole("combobox").count()).toBe(1)
       expect(await page.locator(".store-note").textContent()).toBe(
         "Kept in 1Password, in the vault \u201CAgents\u201D, until you delete it.",
       )
@@ -248,12 +257,8 @@ describe(`secret intake in a real browser (${serverMode()})`, { timeout: 60_000 
       value,
       { lifetime: "1 hour" },
       async (frame) => {
-        expect(
-          await frame.getByRole("radio", { name: "Local store, on this computer" }).isChecked(),
-        ).toBe(true)
-        expect(await frame.getByRole("radio", { name: "1Password", exact: true }).isChecked()).toBe(
-          false,
-        )
+        expect(await offered(storeSelect(frame))).toEqual(STORES)
+        expect(await chosen(storeSelect(frame))).toBe("Local store, on this computer")
         expect(await frame.locator(".store-note").textContent()).toContain(
           "For a credential that would do real harm if leaked, choose 1Password.",
         )

@@ -13,6 +13,7 @@ import {
   type CDPSession,
   chromium,
   type Frame,
+  type Locator,
   type Page,
 } from "playwright-core"
 
@@ -459,6 +460,20 @@ const installGuards = () => {
     })
   }
 }
+
+/** The form's select for the store and the one for the lifetime (I11), by their labels. */
+export const storeSelect = (form: Frame | Page): Locator =>
+  form.getByLabel("Where to keep it", { exact: true })
+export const lifetimeSelect = (form: Frame | Page): Locator =>
+  form.getByLabel("How long to keep it", { exact: true })
+
+/** The texts of a select's options, in order. */
+export const offered = (select: Locator): Promise<Array<string>> =>
+  select.evaluate((el) => [...(el as HTMLSelectElement).options].map((option) => option.text))
+
+/** The text of a select's selected option, which is what the closed select shows. */
+export const chosen = (select: Locator): Promise<string | undefined> =>
+  select.evaluate((el) => (el as HTMLSelectElement).selectedOptions[0]?.text)
 
 /**
  * Everything a frame stores or shows that a value could leak into after

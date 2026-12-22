@@ -52,7 +52,9 @@ import {
   bundledFontProblems,
   closeBrowser,
   frameViolations,
+  offered,
   recordViolations,
+  storeSelect,
 } from "../test/support/ui/browser.ts"
 import { repoRoot } from "./repo-root.ts"
 
@@ -178,7 +180,7 @@ const capture = async (url: string, shot: Shot): Promise<void> => {
       await page.getByRole("button", { name: "Store secret" }).waitFor()
       await enterValue(page, value)
       if (shot.providers.includes("onepassword")) {
-        await page.getByRole("radio", { name: "1Password", exact: true }).waitFor()
+        if (!(await offered(storeSelect(page))).includes("1Password")) fail("no store choice")
       }
       // Never a revealed value: every secret field is still hidden.
       if ((await page.getByRole("button", { name: /^Hide\b/ }).count()) !== 0) {

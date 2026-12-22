@@ -1,16 +1,15 @@
 /**
- * I11, only with a `storage` offer: a store picker (a radio group with a
- * legend) when two stores are offered, a lifetime picker for a store that
- * expires, and always one fixed sentence saying what the selected store
+ * I11, only with a `storage` offer: a store picker when two stores are
+ * offered, a lifetime picker for a store that expires (each a labelled
+ * select), and always one fixed sentence saying what the selected store
  * means, visible without any interaction. The offer's location goes through
  * `text.ts`. Browser code; pure functions of their props.
  */
 import { cn } from "cn"
 import { ClockAlertIcon, InfoIcon } from "lucide-react"
 import { Alert, AlertDescription } from "../components/ui/alert.tsx"
-import { FieldLegend, FieldSet } from "../components/ui/field.tsx"
-import { Label } from "../components/ui/label.tsx"
-import { RadioGroup, RadioGroupItem } from "../components/ui/radio-group.tsx"
+import { Field, FieldLabel } from "../components/ui/field.tsx"
+import { NativeSelect, NativeSelectOption } from "../components/ui/native-select.tsx"
 import type { StorageOfferEntry } from "../session.ts"
 import { IntakeFormMessage } from "./model.ts"
 import { IDS, type PartProps, shownLocation, StoreLocation } from "./parts.tsx"
@@ -20,44 +19,50 @@ import { formatLifetime, STORE_TEXT } from "./text.ts"
 interface Choice {
   readonly value: string
   readonly text: string
-  readonly checked: boolean
   readonly message: IntakeFormMessage
 }
 
-/** One picker: native radios with a shared `name`, so arrow keys move between them. */
+/**
+ * One picker. The DOM's string only finds the choice it stands for: what is
+ * sent is that choice's own message, and nothing for a string not offered.
+ * Without a `name`, so a browser form payload holds nothing (I9).
+ */
 const Picker = ({
-  legend,
-  group,
+  id,
+  label,
   choices,
-  inline = false,
+  selected,
   disabled,
   send,
 }: Pick<PartProps, "send"> & {
-  readonly legend: string
-  readonly group: string
+  readonly id: string
+  readonly label: string
   readonly choices: ReadonlyArray<Choice>
-  readonly inline?: boolean
+  /** The `value` of the selected choice. */
+  readonly selected: string
   readonly disabled: boolean
 }) => (
-  <FieldSet aria-describedby={IDS.storeNote}>
-    <FieldLegend variant="label">{legend}</FieldLegend>
-    <RadioGroup className={cn("gap-2", inline && "flex flex-wrap gap-x-5")}>
-      {choices.map(({ value, text, checked, message }) => (
-        <Label key={value} className="cursor-pointer font-normal">
-          <RadioGroupItem
-            name={group}
-            value={value}
-            checked={checked}
-            disabled={disabled}
-            onChange={(event) => {
-              if (event.currentTarget.checked) send(message)
-            }}
-          />
+  <Field role={undefined}>
+    <FieldLabel htmlFor={id}>{label}</FieldLabel>
+    <NativeSelect
+      id={id}
+      aria-describedby={IDS.storeNote}
+      autoComplete="off"
+      value={selected}
+      disabled={disabled}
+      onChange={(event) => {
+        const { value } = event.currentTarget
+        const choice = choices.find((offered) => offered.value === value)
+        if (choice !== undefined) send(choice.message)
+      }}
+    >
+      {choices.map(({ value, text }) => (
+        <NativeSelectOption key={value} value={value}>
           {text}
-        </Label>
+        </NativeSelectOption>
       ))}
-    </RadioGroup>
-  </FieldSet>
+    </NativeSelect>
+  </Field>
 )
 
 const StoreNoteText = ({
@@ -102,35 +107,41 @@ export const StorageChoice = ({
   const lifetime = selectedLifetime(session, view)
   return (
     <div className="flex flex-col gap-4">
-      {offer.providers.length > 1 && (
-        <Picker
-          legend={STORE_TEXT.storeLegend}
-          group="intake-store"
-          disabled={submitting}
-          send={send}
-          choices={offer.providers.map(({ id }) => ({
-            value: id,
-            text: STORE_TEXT.option[id],
-            checked: id === store.id,
-            message: IntakeFormMessage.ChoseStore({ provider: id }),
-          }))}
-        />
-      )}
-      {store.expiry !== undefined && (
-        <Picker
-          legend={STORE_TEXT.lifetimeLegend}
-          group="intake-lifetime"
-          inline
-          disabled={submitting}
-          send={send}
-          choices={lifetimeChoices(store.expiry).map((seconds) => ({
-            value: String(seconds),
-            text: formatLifetime(seconds),
-            checked: seconds === lifetime,
-            message: IntakeFormMessage.ChoseLifetime({ seconds }),
-          }))}
-        />
-      )}
+      {/*
+       * Two are halves of a row where the longest option fits in one, else
+       * stacked: below `md` the text is larger (`native-select.tsx`) and needs
+       * a wider form. One alone is as wide as the form.
+       */}
+      <div className="flex flex-col gap-4 empty:hidden @lg/field-group:flex-row md:@md/field-group:flex-row">
+        {offer.providers.length > 1 && (
+          <Picker
+            id={IDS.store}
+            label={STORE_TEXT.storeLabel}
+            selected={store.id}
+            disabled={submitting}
+            send={send}
+            choices={offer.providers.map(({ id }) => ({
+              value: id,
+              text: STORE_TEXT.option[id],
+              message: IntakeFormMessage.ChoseStore({ provider: id }),
+            }))}
+          />
+        )}
+        {store.expiry !== undefined && (
+          <Picker
+            id={IDS.lifetime}
+            label={STORE_TEXT.lifetimeLabel}
+            selected={String(lifetime)}
+            disabled={submitting}
+            send={send}
+            choices={lifetimeChoices(store.expiry).map((seconds) => ({
+              value: String(seconds),
+              text: formatLifetime(seconds),
+              message: IntakeFormMessage.ChoseLifetime({ seconds }),
+            }))}
+          />
+        )}
+      </div>
       <Alert
         role={undefined}
         id={IDS.storeNote}

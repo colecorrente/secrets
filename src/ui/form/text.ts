@@ -166,11 +166,11 @@ export const formatDateTime = (ms: number): string | undefined => {
 }
 
 export const STORE_TEXT = {
-  /** The picker's legend (only when two stores are offered). */
-  storeLegend: "Where to keep it",
-  /** The lifetime picker's legend (only for a store that expires). */
-  lifetimeLegend: "How long to keep it",
-  /** Radio labels. */
+  /** The store picker's label (only when two stores are offered). */
+  storeLabel: "Where to keep it",
+  /** The lifetime picker's label (only for a store that expires). */
+  lifetimeLabel: "How long to keep it",
+  /** The store picker's options. */
   option: { local: "Local store, on this computer", onepassword: "1Password" },
   /** How the outcome and notices name a store. */
   name: { local: "the local store", onepassword: "1Password" },

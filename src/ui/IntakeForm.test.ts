@@ -65,6 +65,7 @@ const checked = (view: Rendered, name: string): boolean | undefined => {
   return control === undefined ? undefined : "checked" in control.attrs
 }
 const radios = (view: Rendered) => view.all((el) => el.attrs.type === "radio")
+const selects = (view: Rendered) => view.all("select")
 const fieldsets = (view: Rendered) => view.all("fieldset")
 const headings = (view: Rendered) => view.all("h2").map(textOf)
 const note = (view: Rendered) => textOf(view.one(".store-note"))
@@ -451,38 +452,43 @@ describe("links", () => {
 })
 
 describe("where and for how long", () => {
-  const ON_THIS_COMPUTER = "Local store, on this computer"
+  const STORE = "Where to keep it"
+  const LIFETIME = "How long to keep it"
+  const STORES = ["Local store, on this computer", "1Password"]
+  const LIFETIMES = ["1 hour", "24 hours", "7 days"]
+  /** What the picker labelled `name` offers, and what is selected in it. */
+  const picker = (view: Rendered, name: string) => {
+    const { offered, selected } = view.select(name)
+    return { offered, selected }
+  }
 
-  it("I11: two stores: a store picker and a lifetime picker, each a radio group with a legend", () => {
+  it("I11: two stores: a store picker and a lifetime picker, each a labelled select with the default selected", () => {
     const s = show(bothStores)
     const first = s.now
-    expect(first.all("legend").map(textOf)).toEqual(["Where to keep it", "How long to keep it"])
-    for (const [name, on] of [
-      [ON_THIS_COMPUTER, true],
-      ["1Password", false],
-      ["1 hour", false],
-      ["24 hours", true],
-      ["7 days", false],
-    ] as const) {
-      expect(checked(first, name), name).toBe(on)
+    expect(selects(first)).toEqual([first.select(STORE).el, first.select(LIFETIME).el])
+    expect(picker(first, STORE)).toEqual({ offered: STORES, selected: [STORES[0]] })
+    expect(picker(first, LIFETIME)).toEqual({ offered: LIFETIMES, selected: ["24 hours"] })
+    const noteId = first.one(".store-note").attrs.id
+    expect(noteId).toMatch(/./)
+    for (const { attrs } of selects(first)) {
+      expect(attrs["aria-describedby"]).toBe(noteId)
+      expect(attrs.autoComplete).toBe("off")
+      // I9: a browser form payload holds nothing.
+      expect(attrs).not.toHaveProperty("name")
+      expect(attrs).not.toHaveProperty("disabled")
     }
-    const names = radios(first).map((el) => el.attrs.name)
-    expect(names).toHaveLength(5)
-    expect(new Set(names.slice(0, 2)).size).toBe(1)
-    expect(new Set(names.slice(2)).size).toBe(1)
-    expect(names[0]).not.toBe(names[2])
     // I11: what the local store means is on screen without any interaction.
     expect(note(first)).toBe(
       "Kept on this computer for up to 24 hours. Any program running as you can read it, including every command you approve and an AI agent with its own shell. For a credential that would do real harm if leaked, choose 1Password.",
     )
     expect(note(s.send(choseLifetime(7 * DAY)))).toContain("for up to 7 days.")
     const op = s.send(choseStore("onepassword"))
-    expect(radios(op)).toHaveLength(2)
-    expect(fieldsets(op)).toHaveLength(1)
+    expect(selects(op)).toEqual([op.select(STORE).el])
+    expect(picker(op, STORE)).toEqual({ offered: STORES, selected: ["1Password"] })
     expect(note(op)).toBe(
       "Kept in 1Password, in the vault \u201CAgents\u201D, until you delete it.",
     )
-    expect(checked(s.send(choseStore("local")), "7 days")).toBe(true)
+    expect(picker(s.send(choseStore("local")), LIFETIME).selected).toEqual(["7 days"])
     s.send(changed("value", LONG_ENOUGH), SUBMIT)
     expect(submission(s.driver).storage).toEqual({ provider: "local", ttlSeconds: 7 * DAY })
     expect(outcome(s.send(came(cases.Stored.make({}))))).toContain(
@@ -492,13 +498,12 @@ describe("where and for how long", () => {
 
   it("I11: one store: no store picker; the lifetime picker only for a store that expires", () => {
     const local = show(localOnly).now
-    expect(fieldsets(local)).toHaveLength(1)
-    expect(radios(local)).toHaveLength(3)
-    expect(local.choice("1Password")).toBeUndefined()
-    expect(textOf(local.one("legend"))).toBe("How long to keep it")
+    expect(selects(local)).toEqual([local.select(LIFETIME).el])
+    expect(picker(local, LIFETIME)).toEqual({ offered: LIFETIMES, selected: ["24 hours"] })
     expect(note(local)).toContain("Kept on this computer for up to 24 hours.")
     expect(note(local)).not.toContain("1Password")
     const op = show(onePasswordOnly).now
+    expect(selects(op)).toEqual([])
     expect(fieldsets(op)).toEqual([])
     expect(radios(op)).toEqual([])
     expect(note(op)).toBe(
@@ -524,15 +529,22 @@ describe("where and for how long", () => {
         defaultProvider: "local",
       },
     }).now
-    expect(radios(view)).toHaveLength(3)
-    expect(checked(view, "3 hours")).toBe(true)
-    expect(checked(view, "1 hour")).toBe(false)
-    expect(checked(view, "24 hours")).toBe(false)
-    expect(view.choice("7 days")).toBeUndefined()
+    expect(picker(view, LIFETIME)).toEqual({
+      offered: ["1 hour", "3 hours", "24 hours"],
+      selected: ["3 hours"],
+    })
+  })
+
+  it("I11: while the form is being submitted neither picker can be changed; after a refusal both can", () => {
+    const s = show(bothStores)
+    const disabled = (view: Rendered) => selects(view).map((el) => "disabled" in el.attrs)
+    expect(disabled(s.send(changed("value", LONG_ENOUGH), SUBMIT))).toEqual([true, true])
+    expect(disabled(s.send(came(cases.Unavailable.make({}))))).toEqual([false, false])
   })
 
   it("I11: without a storage offer the form shows nothing about stores", () => {
     const view = show(token).now
+    expect(selects(view)).toEqual([])
     expect(fieldsets(view)).toEqual([])
     expect(view.all(".store-note")).toEqual([])
     expect(textOf(view.one("h1"))).toMatch(/in your password manager/)

@@ -99,6 +99,17 @@ export const HOSTS = [
   ]
 >
 
+/** Gives the form a window `width` pixels wide: the page's, or the App's frame in its host. */
+export const setWidth = async (form: Frame, page: Page, width: number): Promise<void> => {
+  if (form === page.mainFrame()) await page.setViewportSize({ width, height: 900 })
+  else {
+    await page.locator("iframe#app").evaluate((frame, pixels) => {
+      ;(frame as HTMLIFrameElement).width = String(pixels)
+    }, width)
+  }
+  await expect.poll(() => form.evaluate(() => window.innerWidth)).toBe(width)
+}
+
 export const control = (form: Frame, name: string) => form.getByLabel(name, { exact: true })
 export const press = (form: Frame, name: string) =>
   form.getByRole("button", { name, exact: true }).click()

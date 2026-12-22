@@ -207,6 +207,12 @@ export interface Rendered {
   readonly control: (name: string) => El
   /** The checkbox or radio in the label that says exactly `text`; `undefined` when there is none. */
   readonly choice: (text: string) => El | undefined
+  /** The select labelled exactly `name`: itself, its options' texts and the selected ones'. */
+  readonly select: (name: string) => {
+    readonly el: El
+    readonly offered: Array<string>
+    readonly selected: Array<string>
+  }
   /** The button that says exactly `text`; `undefined` when there is none. */
   readonly button: (text: string) => El | undefined
 }
@@ -243,6 +249,13 @@ const parse = (html: string): Rendered => {
       return "for" in label.attrs
         ? one((el) => el.attrs.id === label.attrs.for)
         : one((el) => idsIn(el, "aria-labelledby").includes(label.attrs.id!))
+    },
+    select: (name) => {
+      const label = one((el) => el.tag === "label" && textOf(el) === name)
+      const el = one((e) => e.tag === "select" && e.attrs.id === label.attrs.for)
+      const options = descendants(el).filter((e) => e.tag === "option")
+      const selected = options.filter((option) => "selected" in option.attrs)
+      return { el, offered: options.map(textOf), selected: selected.map(textOf) }
     },
     choice: (text) =>
       all("label")

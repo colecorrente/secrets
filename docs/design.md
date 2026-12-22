@@ -1651,14 +1651,18 @@ says which), reduced to the parts the form uses. Three differ on purpose:
 `input.tsx`, `checkbox.tsx` and `radio-group.tsx` are the registry's classes
 on native controls. Base UI draws a checkbox or radio as a `<span>` beside a
 hidden input, and native ones keep the keyboard behaviour, the labels and
-the roles in one element with no script. The lifetime is a radio group for
-the same reason, and because a popup would be clipped by the App's frame and
-Base UI's injects a `<style>`. The agent's reason is drawn as a quotation, with
-a bar at its left edge that no text or notice of the form's own has. Icons are
-lucide's, always hidden from assistive technology. `src/ui/styles.css` holds
-the colours of both schemes (the system's, or the one the App's host names in
-`data-theme`), the few rules no utility class can express, and the box of the
-outcome, which the documents' static messages draw without React.
+the roles in one element with no script. The store and the lifetime are
+native selects (`native-select.tsx`, the registry's own), whose list the
+browser opens above the page: Base UI's `Select` draws its list inside the
+document, where the App's frame would clip it, and injects a `<style>`. The
+link choice is a radio group, not a select: it is required, nothing is
+preselected (L2), and both answers have to be readable without opening
+anything. The agent's reason is drawn as a quotation, with a bar at its left
+edge that no text or notice of the form's own has. Icons are lucide's, always
+hidden from assistive technology. `src/ui/styles.css` holds the colours of
+both schemes (the system's, or the one the App's host names in `data-theme`),
+the few rules no utility class can express, and the box of the outcome, which
+the documents' static messages draw without React.
 
 **The build step.** `scripts/build-ui.ts` bundles the two entries with
 `Bun.build` (browser target, `production` conditions, IIFE, minified),
@@ -1765,19 +1769,20 @@ flowchart TD
   with its label, its location (1Password's vault), its expiry policy (the
   local store only) and whether it takes links, plus the default store. For
   an overwrite it holds only the store that has the secret.
-- **The form** (`src/ui/form/storage.ts`, `storageChoice.tsx`) shows the store picker
-  only when two stores are offered, and the lifetime picker only while the
-  selected store expires: the presets (1 hour, 24 hours, 7 days,
-  `LOCAL_TTL_PRESETS_SECONDS`) within the policy, plus the configured
-  default, which is selected (`lifetimeChoices`). There is no free-form
-  duration. Each store has a fixed sentence (`src/ui/form/text.ts`): the
-  local store is "Kept on this computer for up to 24 hours. Any program
-  running as you can read it, including every command you approve and an AI
-  agent with its own shell.", plus "For a credential that would do real harm
-  if leaked, choose 1Password." when 1Password is offered too; 1Password is
-  "Kept in 1Password, in the vault ... until you delete it." The form names
-  stores by fixed text per id, never by the offer's label, and refuses a
-  session whose expiry policy is outside T4's bounds.
+- **The form** (`src/ui/form/storage.ts`, `storageChoice.tsx`) shows the store
+  picker only when two stores are offered, and the lifetime picker only while
+  the selected store expires: the presets (1 hour, 24 hours, 7 days,
+  `LOCAL_TTL_PRESETS_SECONDS`) within the policy, plus the configured default,
+  which is selected (`lifetimeChoices`). There is no free-form duration. Each
+  picker is a select: it looks the page's value up among the choices it offers
+  and sends that choice, or nothing. Each store has a fixed sentence
+  (`src/ui/form/text.ts`): the local store is "Kept on this computer for up to
+  24 hours. Any program running as you can read it, including every command
+  you approve and an AI agent with its own shell.", plus "For a credential
+  that would do real harm if leaked, choose 1Password." when 1Password is
+  offered too; 1Password is "Kept in 1Password, in the vault ... until you
+  delete it." The form names stores by fixed text per id, never by the offer's
+  label, and refuses a session whose expiry policy is outside T4's bounds.
 - **The submit** carries `storage: {provider}` or `{provider, ttlSeconds}`;
   the server checks it against the session's offer (`checkStorage`,
   [6.4](#64-the-session-state-machine)) and the sink stores into that store
@@ -2433,7 +2438,7 @@ packages through `bun.lock` and the minimum release age.
 | Uncontrolled text controls, filled through their `.value` property. | React's controlled inputs; Base UI's `Input`. | React writes a controlled input's value into the page's markup, and both keep the raw text in props or state (I9). |
 | React gets a `ViewState` without values. | Giving it the Model with its `Redacted` values; a second render after clearing, to push the old props out. | React keeps earlier props and state, so the values would outlive the form's own copy (I9). How many renders it takes to push them out is React's internal matter, and a page being hidden may get none. |
 | A pure `update` and a small store, outside React. | `useReducer` and effects in components. | Every rule about values, links and storage is tested as a function of messages, without a DOM, and clearing values does not wait for a render. |
-| Native checkboxes and radios with shadcn's look. | Base UI's `Checkbox`, `Radio` and `Select`. | A native control is one element with its own role, label and keys. Base UI's popups inject a `<style>`, which the CSP refuses. |
+| Native checkboxes, radios and selects with shadcn's look. | Base UI's `Checkbox`, `Radio` and `Select`. | A native control is one element with its own role, label and keys. Base UI's popups inject a `<style>`, which the CSP refuses, and are clipped by the App's frame. |
 | Intake tools registered with raw `McpServer.addTool`. | The Effect `Toolkit` used for `secrets_list` and `run`. | Toolkit arguments are Schema-decoded (a `SchemaError` can quote values), and Toolkit results cannot carry `_meta` (I5). |
 | A layering test (`src/layering.test.ts`). | A lint rule or path aliases. | It also checks three security closures (nothing but builtins before hardening; no server policy in the browser bundles; none of the form's libraries in the server), which a generic import rule cannot express. |
 | Refuse to start when hardening, the lock or `SECRETS_PASS_ENV` is not right. | Warn and continue. | Without hardening or the lock, approved commands could read the provider token; a silently dropped `SECRETS_PASS_ENV` name would change what commands get without the user noticing. Only protections whose absence exposes nothing (macOS `PT_DENY_ATTACH`) are warnings. |

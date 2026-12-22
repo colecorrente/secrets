@@ -13,7 +13,7 @@ whether it was stored.
 
 The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.
 
-![The intake form for NPM_TOKEN: the agent's reason, a hidden value marked Secret, and a choice of 1 hour, 24 hours or 7 days](../../../assets/screenshots/intake-form.png)
+![The intake form for NPM_TOKEN: the agent's reason, a hidden value marked Secret, and how long to keep it, set to 24 hours](../../../assets/screenshots/intake-form.png)
 
 ## Filling it in
 
@@ -30,7 +30,7 @@ The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.
 The agent cannot pick the store or the lifetime: you choose here, and the
 form says what each choice means.
 
-![The form with both stores enabled: where to keep it (local store or 1Password) and how long](../../../assets/screenshots/intake-form-stores.png)
+![The form with both stores enabled: where to keep it, set to the local store, and how long, set to 24 hours](../../../assets/screenshots/intake-form-stores.png)
 
 Open intake links only from your client's own prompt, never from the agent's
 messages. A form stays valid for 10 minutes (`SECRETS_INTAKE_TTL_SECONDS`).

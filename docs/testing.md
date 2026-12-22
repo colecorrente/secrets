@@ -495,6 +495,12 @@ every style or script element, inline style and CSS rule a document gets
 from its first byte on (I4); an element in the served HTML is in the record
 too, so a test compares it with what the document is served with.
 
+`storeSelect` and `lifetimeSelect` (`test/support/ui/browser.ts`) find the
+form's two selects by their labels in the page or the App's frame. Set one with
+Playwright's `selectOption({ label })`; `offered` gives its options' texts and
+`chosen` the one it shows (I11). The list the browser opens is not part of the
+page, so no test sees it drawn: `textContrasts` checks each option's colours.
+
 `test/support/ui/heap.ts` asks what a document's JavaScript memory holds (I9):
 a heap snapshot of the frame over the DevTools protocol, after a forced garbage
 collection. `heldInHeap(frame, texts)` gives the indexes of the texts found;

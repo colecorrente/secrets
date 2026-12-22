@@ -13,7 +13,12 @@ import type { ElementHandle, Frame } from "playwright-core"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
-import { closeBrowser, frameSurfaces } from "../../test/support/ui/browser.ts"
+import {
+  closeBrowser,
+  frameSurfaces,
+  lifetimeSelect,
+  storeSelect,
+} from "../../test/support/ui/browser.ts"
 import { bothStores, linkable, login, token } from "../../test/support/ui/form.ts"
 import {
   control,
@@ -24,6 +29,7 @@ import {
   onLocalPage,
   paste,
   press,
+  setWidth,
   summary,
 } from "../../test/support/ui/hosts.ts"
 import type { LocalTestServer } from "../../test/support/ui/local-server.ts"
@@ -540,8 +546,8 @@ describe("styles and scripts", { timeout: 60_000 }, () => {
         // Through what the form can show: errors, both pickers, a link, a textarea, a result.
         await press(form, "Replace secret")
         await form.locator(".error").first().waitFor()
-        await form.getByRole("radio", { name: "7 days", exact: true }).click()
-        await form.getByRole("radio", { name: "1Password", exact: true }).click()
+        await lifetimeSelect(form).selectOption({ label: "7 days" })
+        await storeSelect(form).selectOption({ label: "1Password" })
         await control(form, "username").fill(`op://Private/${makeCanary()}/username`)
         await linkRadio(form, "username").click()
         await form.getByRole("button", { name: "Show password" }).hover()
@@ -579,7 +585,7 @@ describe("the look", { timeout: 60_000 }, () => {
         await press(form, "Replace secret")
         await form.locator(".error").first().waitFor()
         expect(await tooFaint(form)).toEqual([])
-        await form.getByRole("radio", { name: "1Password", exact: true }).click()
+        await storeSelect(form).selectOption({ label: "1Password" })
         await form.getByRole("checkbox", { name: "Secret (username)" }).click()
         await control(form, "username").fill("op://Private/npm/token")
         expect(await tooFaint(form)).toEqual([])
@@ -640,6 +646,57 @@ describe("the look", { timeout: 60_000 }, () => {
       expect(seen["dark in a light system"]).toBe(dark)
     })
   })
+
+  for (const [where, open] of HOSTS) {
+    it(`in ${where} the two pickers share a row or are stacked, one alone is as wide as the form, and no choice is cut off at any width`, async () => {
+      await open(bothStores, async (form, page) => {
+        const layout = () =>
+          form.evaluate(() => {
+            const context = document.createElement("canvas").getContext("2d")!
+            const whole = document.querySelector("form")!.getBoundingClientRect().width
+            const input = document.querySelector('input[type="password"]')!
+            const boxes = [...document.querySelectorAll("select")].map((select) => {
+              const style = getComputedStyle(select)
+              context.font = style.font
+              const texts = [...select.options].map((o) => context.measureText(o.text).width)
+              const padding =
+                Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.paddingRight)
+              return {
+                top: select.getBoundingClientRect().top,
+                width: select.getBoundingClientRect().width,
+                fits: Math.max(...texts) <= select.clientWidth - padding,
+                likeInput:
+                  style.fontSize === getComputedStyle(input).fontSize &&
+                  select.offsetHeight === (input as HTMLElement).offsetHeight,
+              }
+            })
+            const [first, second] = boxes
+            return {
+              fits: boxes.every((box) => box.fits),
+              likeInput: boxes.every((box) => box.likeInput),
+              layout: boxes.every((box) => box.width === whole)
+                ? "full width"
+                : first!.top === second!.top && first!.width === second!.width
+                  ? "halves"
+                  : "neither",
+            }
+          })
+        const good = { fits: true, likeInput: true }
+        const seen: Array<string> = []
+        for (const width of [320, 480, 512, 560, 640, 767, 768, 1000]) {
+          await setWidth(form, page, width)
+          const now = await layout()
+          expect(now, `${width} px`).toMatchObject(good)
+          seen.push(now.layout)
+        }
+        expect(seen[0]).toBe("full width")
+        expect(seen.at(-1)).toBe("halves")
+        expect(seen).not.toContain("neither")
+        await storeSelect(form).selectOption({ label: "1Password" })
+        expect(await layout()).toEqual({ ...good, layout: "full width" })
+      })
+    })
+  }
 
   it("nothing scrolls sideways at 320 px, with long unbroken names, a warning, both pickers and errors", async () => {
     const long = "L".repeat(64)

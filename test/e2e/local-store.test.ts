@@ -74,7 +74,7 @@ import {
   writeLocal,
 } from "../support/e2e/run-helpers.ts"
 import { scanForLeaks } from "../support/leak-scanner.ts"
-import { closeBrowser } from "../support/ui/browser.ts"
+import { chosen, closeBrowser, lifetimeSelect, offered } from "../support/ui/browser.ts"
 
 afterAll(closeBrowser)
 
@@ -180,8 +180,9 @@ describe(`the default configuration (${serverMode()})`, { timeout: 90_000 }, () 
       urlValue,
       { lifetime: "1 hour" },
       async (p) => {
-        expect(await p.getByRole("group", { name: "Where to keep it" }).count()).toBe(0)
-        expect(await p.getByRole("radio", { name: "24 hours", exact: true }).isChecked()).toBe(true)
+        expect(await p.getByRole("combobox").count()).toBe(1)
+        expect(await offered(lifetimeSelect(p))).toEqual(["1 hour", "24 hours", "7 days"])
+        expect(await chosen(lifetimeSelect(p))).toBe("24 hours")
         expect(await p.locator(".store-note").textContent()).toContain(
           "Kept on this computer for up to 24 hours. Any program running as you can read it",
         )
@@ -208,9 +209,8 @@ describe(`the default configuration (${serverMode()})`, { timeout: 90_000 }, () 
       appValue,
       { lifetime: "7 days" },
       async (frame) => {
-        expect(await frame.getByRole("radio", { name: "24 hours", exact: true }).isChecked()).toBe(
-          true,
-        )
+        expect(await frame.getByRole("combobox").count()).toBe(1)
+        expect(await chosen(lifetimeSelect(frame))).toBe("24 hours")
       },
     )
     expect(app.outcome).toContain("is now in the local store on this computer, until")

@@ -9,16 +9,20 @@
  * The real intake server is covered in real browsers by
  * `src/ui/real-server.browser.test.ts` (Node and Bun).
  */
-import type { Page } from "playwright-core"
+import type { Locator, Page } from "playwright-core"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import {
   bundledFontProblems,
+  chosen,
   closeBrowser,
   frameSurfaces,
+  lifetimeSelect,
+  offered,
   openPage,
   renderedFonts,
+  storeSelect,
 } from "../../test/support/ui/browser.ts"
 import {
   type LocalTestServer,
@@ -126,9 +130,10 @@ const BOTH = {
   storage: { providers: [LOCAL, ONEPASSWORD], defaultProvider: "local" },
 } as const
 
-const storeRadio = (page: Page, name: "Local store, on this computer" | "1Password") =>
-  page.getByRole("radio", { name, exact: true })
-const lifetimeRadio = (page: Page, name: string) => page.getByRole("radio", { name, exact: true })
+/** How the form names the stores, and the lifetimes it offers for the local one. */
+const ON_THIS_COMPUTER = "Local store, on this computer"
+const STORES = [ON_THIS_COMPUTER, "1Password"]
+const LIFETIMES = ["1 hour", "24 hours", "7 days"]
 const storeNote = (page: Page) => page.locator(".store-note")
 const sentBody = (server: LocalTestServer, i = 0) =>
   JSON.parse(server.posts[i]!.body) as Record<string, unknown>
@@ -695,6 +700,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
     await withPage(tokenPage(), async (page, server) => {
       await field(page, "value").fill(ref)
       expect(await page.getByRole("radio").count()).toBe(0)
+      expect(await page.getByRole("combobox").count()).toBe(0)
       expect(await page.locator("fieldset").count()).toBe(0)
       expect((await page.locator("main").textContent()) ?? "").not.toContain("approval prompt")
       await store(page).click()
@@ -720,17 +726,19 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
   it("I11: the offer's default store and lifetime start selected; the submit carries exactly the choice", async () => {
     const canary = makeCanary()
     await withPage(tokenPage(BOTH), async (page, server) => {
-      expect(await page.getByRole("group", { name: "Where to keep it" }).isVisible()).toBe(true)
-      expect(await page.getByRole("group", { name: "How long to keep it" }).isVisible()).toBe(true)
-      expect(await storeRadio(page, "Local store, on this computer").isChecked()).toBe(true)
-      expect(await storeRadio(page, "1Password").isChecked()).toBe(false)
-      expect(await lifetimeRadio(page, "24 hours").isChecked()).toBe(true)
+      expect(await storeSelect(page).isVisible()).toBe(true)
+      expect(await lifetimeSelect(page).isVisible()).toBe(true)
+      expect(await offered(storeSelect(page))).toEqual(STORES)
+      expect(await chosen(storeSelect(page))).toBe(ON_THIS_COMPUTER)
+      expect(await offered(lifetimeSelect(page))).toEqual(LIFETIMES)
+      expect(await chosen(lifetimeSelect(page))).toBe("24 hours")
       // I11: what the local store means is visible without any interaction.
       expect(await storeNote(page).isVisible()).toBe(true)
       expect(await storeNote(page).textContent()).toContain(
         "Kept on this computer for up to 24 hours. Any program running as you can read it",
       )
-      await lifetimeRadio(page, "1 hour").check()
+      await lifetimeSelect(page).selectOption({ label: "1 hour" })
+      expect(await chosen(lifetimeSelect(page))).toBe("1 hour")
       expect(await storeNote(page).textContent()).toContain("for up to 1 hour.")
       await field(page, "value").fill(canary)
       // I9: the choice adds nothing that holds the value.
@@ -753,8 +761,10 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
 
   it("I11: picking 1Password hides the lifetime picker and sends no lifetime", async () => {
     await withPage(tokenPage(BOTH), async (page, server) => {
-      await storeRadio(page, "1Password").check()
-      expect(await page.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
+      await storeSelect(page).selectOption({ label: "1Password" })
+      expect(await chosen(storeSelect(page))).toBe("1Password")
+      expect(await lifetimeSelect(page).count()).toBe(0)
+      expect(await page.getByRole("combobox").count()).toBe(1)
       expect(await storeNote(page).textContent()).toBe(
         "Kept in 1Password, in the vault \u201CAgents\u201D, until you delete it.",
       )
@@ -766,12 +776,33 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
     })
   })
 
+  it("I11: an option that something else put into the page is no choice: nothing changes and the submit carries the last choice offered", async () => {
+    await withPage(tokenPage(BOTH), async (page, server) => {
+      await lifetimeSelect(page).selectOption({ label: "7 days" })
+      for (const select of [storeSelect(page), lifetimeSelect(page)]) {
+        const before = await chosen(select)
+        await select.evaluate((el) => {
+          el.append(new Option("Forever", "999999999"))
+          ;(el as HTMLSelectElement).value = "999999999"
+          el.dispatchEvent(new Event("change", { bubbles: true }))
+        })
+        expect(await chosen(select)).toBe(before)
+      }
+      expect(await storeNote(page).textContent()).toContain("for up to 7 days.")
+      await field(page, "value").fill("long enough value")
+      await store(page).click()
+      await page.getByRole("heading", { name: "Stored" }).waitFor()
+      expect(sentBody(server).storage).toStrictEqual({ provider: "local", ttlSeconds: 7 * DAY })
+    })
+  })
+
   it("I11: one store: no store picker; a store without expiry has no lifetime picker either", async () => {
     await withPage(
       tokenPage({ storage: { providers: [LOCAL], defaultProvider: "local" } }),
       async (page, server) => {
-        expect(await page.getByRole("group", { name: "Where to keep it" }).count()).toBe(0)
-        expect(await page.getByRole("radio").count()).toBe(3)
+        expect(await storeSelect(page).count()).toBe(0)
+        expect(await page.getByRole("combobox").count()).toBe(1)
+        expect(await offered(lifetimeSelect(page))).toEqual(LIFETIMES)
         expect(await storeNote(page).isVisible()).toBe(true)
         await field(page, "value").fill("long enough value")
         await store(page).click()
@@ -782,6 +813,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
     await withPage(
       tokenPage({ storage: { providers: [ONEPASSWORD], defaultProvider: "onepassword" } }),
       async (page, server) => {
+        expect(await page.getByRole("combobox").count()).toBe(0)
         expect(await page.getByRole("radio").count()).toBe(0)
         expect(await page.locator("fieldset").count()).toBe(0)
         expect(await storeNote(page).textContent()).toContain("until you delete it")
@@ -802,23 +834,25 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       expect(await page.getByRole("radio", { name: /Link to the existing item/ }).count()).toBe(0)
       await page.keyboard.press("Tab")
       expect(await page.evaluate(() => document.activeElement?.textContent)).toContain("Show")
+      const focused = (select: Locator) => select.evaluate((el) => el === document.activeElement)
       await page.keyboard.press("Tab")
-      expect(await page.evaluate(() => (document.activeElement as HTMLInputElement).value)).toBe(
-        "local",
-      )
+      expect(await focused(storeSelect(page))).toBe(true)
       await page.keyboard.press("ArrowDown")
-      expect(await storeRadio(page, "1Password").isChecked()).toBe(true)
+      expect(await chosen(storeSelect(page))).toBe("1Password")
+      expect(await storeNote(page).textContent()).toContain("Kept in 1Password")
       expect(await radio(page, "Link to the existing item", "value").isChecked()).toBe(false)
-      expect(await page.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
+      expect(await lifetimeSelect(page).count()).toBe(0)
+      expect(await focused(storeSelect(page))).toBe(true)
       await page.keyboard.press("ArrowUp")
-      expect(await storeRadio(page, "Local store, on this computer").isChecked()).toBe(true)
+      expect(await chosen(storeSelect(page))).toBe(ON_THIS_COMPUTER)
+      expect(await storeNote(page).textContent()).toContain("for up to 24 hours.")
       expect(await page.getByRole("radio", { name: /Link to the existing item/ }).count()).toBe(0)
       await page.keyboard.press("Tab")
-      expect(await page.evaluate(() => (document.activeElement as HTMLInputElement).value)).toBe(
-        String(DAY),
-      )
+      expect(await focused(lifetimeSelect(page))).toBe(true)
+      expect(await chosen(lifetimeSelect(page))).toBe("24 hours")
       await page.keyboard.press("ArrowDown")
-      expect(await lifetimeRadio(page, "7 days").isChecked()).toBe(true)
+      expect(await chosen(lifetimeSelect(page))).toBe("7 days")
+      expect(await storeNote(page).textContent()).toContain("for up to 7 days.")
       await page.keyboard.press("Tab")
       expect(await page.evaluate(() => document.activeElement?.textContent)).toBe("Store secret")
       await page.keyboard.press("Enter")
@@ -831,13 +865,13 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
   it("L2: a link chosen for 1Password is dropped when the user switches to the local store", async () => {
     const ref = `op://Private/${makeCanary()}/password`
     await withPage(tokenPage(BOTH), async (page, server) => {
-      await storeRadio(page, "1Password").check()
+      await storeSelect(page).selectOption({ label: "1Password" })
       await field(page, "value").fill(ref)
       await radio(page, "Link to the existing item", "value").check()
-      await storeRadio(page, "Local store, on this computer").check()
+      await storeSelect(page).selectOption({ label: ON_THIS_COMPUTER })
       expect(await page.getByRole("radio", { name: /Link to the existing item/ }).count()).toBe(0)
       expect(await secretBox(page, "value").isChecked()).toBe(true)
-      await storeRadio(page, "1Password").check()
+      await storeSelect(page).selectOption({ label: "1Password" })
       expect(await radio(page, "Link to the existing item", "value").isChecked()).toBe(false)
       server.respondWith({ status: 202, body: { status: "confirming" } })
       await radio(page, "Link to the existing item", "value").check()
@@ -864,7 +898,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
         const fits = () =>
           page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
         expect(await fits()).toBe(true)
-        await storeRadio(page, "1Password").check()
+        await storeSelect(page).selectOption({ label: "1Password" })
         expect(await fits()).toBe(true)
         expect(await storeNote(page).isVisible()).toBe(true)
       },

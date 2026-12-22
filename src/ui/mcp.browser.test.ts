@@ -11,7 +11,15 @@ import type { Frame, Page } from "playwright-core"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
-import { closeBrowser, frameSurfaces, openPage } from "../../test/support/ui/browser.ts"
+import {
+  chosen,
+  closeBrowser,
+  frameSurfaces,
+  lifetimeSelect,
+  offered,
+  openPage,
+  storeSelect,
+} from "../../test/support/ui/browser.ts"
 import { type McpHostConfig, startMcpHost } from "../../test/support/ui/mcp-host.ts"
 import { INTAKE_META_KEY } from "./index.ts"
 
@@ -531,11 +539,15 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         toolCallResults: [submitted({ status: "stored", provider: "local", storedUntil: until })],
       },
       async (page, frame) => {
-        expect(await frame.getByRole("radio", { name: "24 hours", exact: true }).isChecked()).toBe(
-          true,
-        )
+        expect(await offered(storeSelect(frame))).toEqual([
+          "Local store, on this computer",
+          "1Password",
+        ])
+        expect(await chosen(storeSelect(frame))).toBe("Local store, on this computer")
+        expect(await offered(lifetimeSelect(frame))).toEqual(["1 hour", "24 hours", "7 days"])
+        expect(await chosen(lifetimeSelect(frame))).toBe("24 hours")
         expect(await frame.locator(".store-note").isVisible()).toBe(true)
-        await frame.getByRole("radio", { name: "7 days", exact: true }).check()
+        await lifetimeSelect(frame).selectOption({ label: "7 days" })
         await field(frame, "value").fill(canary)
         await frame.getByRole("button", { name: "Store secret" }).click()
         await frame.getByRole("heading", { name: "Stored" }).waitFor()
@@ -603,8 +615,9 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         expect(await frame.getByRole("radio", { name: /Link to the existing item/ }).count()).toBe(
           0,
         )
-        await frame.getByRole("radio", { name: "1Password", exact: true }).check()
-        expect(await frame.getByRole("group", { name: "How long to keep it" }).count()).toBe(0)
+        await storeSelect(frame).selectOption({ label: "1Password" })
+        expect(await lifetimeSelect(frame).count()).toBe(0)
+        expect(await frame.getByRole("combobox").count()).toBe(1)
         await frame.getByRole("radio", { name: "Store this text as the value (value)" }).check()
         await frame.getByRole("button", { name: "Store secret" }).click()
         await frame.getByRole("heading", { name: "Stored" }).waitFor()

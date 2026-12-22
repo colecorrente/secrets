@@ -181,8 +181,10 @@ export interface Contrast {
 /**
  * The contrast of every visible text in `frame`, lowest first. What is behind a text
  * is every ancestor's background colour painted over the last; the colours
- * are read back from a canvas, so any CSS colour syntax counts as drawn. Text
- * of disabled controls (which WCAG exempts) and text only for assistive
+ * are read back from a canvas, so any CSS colour syntax counts as drawn. A
+ * select counts with the text it shows when closed, in its own colours, and
+ * with every option in the option's, as the open list is drawn. Text of
+ * disabled controls (which WCAG exempts) and text only for assistive
  * technology is left out.
  */
 export const textContrasts = (frame: Frame): Promise<Array<Contrast>> =>
@@ -203,22 +205,34 @@ export const textContrasts = (frame: Frame): Promise<Array<Contrast>> =>
       context.fillRect(0, 0, 1, 1)
     }
     const all: Array<{ text: string; ratio: number }> = []
+    const measure = (text: string, element: Element, backgrounds: ReadonlyArray<Element>) => {
+      // The canvas behind a page: white or, with a dark colour scheme, near black.
+      paint(getComputedStyle(document.documentElement).colorScheme === "dark" ? "#121212" : "white")
+      for (const each of backgrounds) paint(getComputedStyle(each).backgroundColor)
+      const behind = luminance()
+      paint(getComputedStyle(element).color)
+      const front = luminance()
+      const ratio = (Math.max(front, behind) + 0.05) / (Math.min(front, behind) + 0.05)
+      all.push({ text, ratio })
+    }
+    /** `element` and everything it is in, outermost first. */
+    const chain = (element: Element) => {
+      const found: Array<Element> = []
+      for (let at: Element | null = element; at !== null; at = at.parentElement) found.unshift(at)
+      return found
+    }
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       const element = node.parentElement
       const text = (node.nodeValue ?? "").trim()
       if (element === null || text === "" || element.matches("script, style, :disabled")) continue
       if (element.closest(".sr-only, :disabled") !== null || !element.checkVisibility()) continue
-      const chain: Array<Element> = []
-      for (let at: Element | null = element; at !== null; at = at.parentElement) chain.unshift(at)
-      // The canvas behind a page: white or, with a dark colour scheme, near black.
-      paint(getComputedStyle(document.documentElement).colorScheme === "dark" ? "#121212" : "white")
-      for (const ancestor of chain) paint(getComputedStyle(ancestor).backgroundColor)
-      const behind = luminance()
-      paint(getComputedStyle(element).color)
-      const front = luminance()
-      const ratio = (Math.max(front, behind) + 0.05) / (Math.min(front, behind) + 0.05)
-      all.push({ text, ratio })
+      measure(text, element, chain(element))
+    }
+    for (const select of document.querySelectorAll<HTMLSelectElement>("select:enabled")) {
+      if (!select.checkVisibility()) continue
+      measure(select.selectedOptions[0]?.text ?? "", select, chain(select))
+      for (const option of select.options) measure(option.text, option, [option])
     }
     return all.sort((a, b) => a.ratio - b.ratio)
   })

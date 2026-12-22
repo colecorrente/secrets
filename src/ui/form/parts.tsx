@@ -23,6 +23,8 @@ export const IDS = {
   title: "intake-title",
   reason: "intake-reason",
   overwrite: "intake-overwrite",
+  store: "intake-store",
+  lifetime: "intake-lifetime",
   storeNote: "intake-store-note",
   notice: "intake-notice",
   outcome: "intake-outcome",
