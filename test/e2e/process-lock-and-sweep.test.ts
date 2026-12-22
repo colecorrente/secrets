@@ -24,7 +24,15 @@ import {
   startServer,
   waitFor,
 } from "../support/e2e/harness.ts"
-import { APPROVE, credentials, hasPython, isLinux, js, output } from "../support/e2e/run-helpers.ts"
+import {
+  APPROVE,
+  credentials,
+  hasPython,
+  isLinux,
+  js,
+  output,
+  sleep,
+} from "../support/e2e/run-helpers.ts"
 
 const isUnix = process.platform === "linux" || process.platform === "darwin"
 
@@ -165,18 +173,24 @@ describe(`provider/run lock (${serverMode()})`, () => {
         [
           "-I",
           "-c",
-          "import fcntl, os, sys, time\nfd = os.open(sys.argv[1], os.O_RDONLY)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(2)\n",
+          "import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDONLY)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
           runtime,
         ],
-        { stdio: ["ignore", "pipe", "inherit"] },
+        { stdio: ["pipe", "pipe", "inherit"] },
       )
       cleanup.push(() => holder.kill("SIGKILL"))
       await new Promise((r) => holder.stdout.once("data", r))
       const server = await startServer({ env: { XDG_RUNTIME_DIR: runtime } })
-      const t0 = Date.now()
-      const r = await server.callTool("secrets_list")
+      let answered = false
+      const call = server.callTool("secrets_list").finally(() => {
+        answered = true
+      })
+      await sleep(1000)
+      expect(answered).toBe(false)
+      // The holder keeps the lock until its stdin closes.
+      holder.stdin.end()
+      const r = await call
       expect(r.isError ?? false, resultText(r)).toBe(false)
-      expect(Date.now() - t0).toBeGreaterThanOrEqual(1000)
     },
   )
 })
