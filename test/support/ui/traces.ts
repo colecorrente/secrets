@@ -189,8 +189,10 @@ export interface Contrast {
  */
 export const textContrasts = (frame: Frame): Promise<Array<Contrast>> =>
   frame.evaluate(async () => {
-    // A colour on its way to another one is neither.
-    await Promise.all(document.getAnimations().map((animation) => animation.finished))
+    // A colour on its way to another one is neither. An animation the browser
+    // cancels rejects, and another may have taken its place: look again.
+    const running = () => document.getAnimations().filter((a) => a.playState === "running")
+    while (running().length > 0) await Promise.allSettled(running().map((a) => a.finished))
     const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true })
     if (context === null) throw new Error("no canvas")
     const luminance = () => {
