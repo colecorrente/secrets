@@ -71,7 +71,7 @@ on a small (2-core) Linux machine; expect less on a faster one.
 | `redteam-intake` | `test/redteam/intake/` | Attacks on the localhost server, the page in a real browser, the UI build checks, the CLI's stdout and the supply-chain configuration. | ~40 s |
 | `redteam-mcp` | `test/redteam/mcp/` | The hostile agent's view through the real server: the result channel, the prompt, elicitation abuse, intake, robustness, the store choice and two stores (`storage.redteam.test.ts`). | ~1 min |
 | `redteam-process` | `test/redteam/process/` | Process hardening, the lock, the stdout guard, shutdown, configuration, the install script and the release binaries; the local store from the process side: an approved command reading it, the store commands on a pseudo-terminal, the store settings (`localstore.redteam.test.ts`). Runs one file at a time, after every other project. | ~1.5 min |
-| `release` | `test/release/` | `scripts/install.sh` run for real against a local release server, the pinned Bun runtimes, Mach-O signature handling, the workflows. | ~5 s |
+| `release` | `test/release/` | `scripts/install.sh` run for real against a local release server and a local build's folder, the pinned Bun runtimes and gitleaks, Mach-O signature handling, the workflows. | ~5 s |
 
 `e2e`, `redteam-mcp` and `redteam-process` load `test/support/e2e/setup.ts`
 (the automatic checks below). Files whose outcome does not depend on

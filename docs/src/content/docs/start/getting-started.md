@@ -15,12 +15,15 @@ you give it in its [local store](../guides/local-store.md).
 git clone https://github.com/colecorrente/secrets.git
 cd secrets
 bun install --frozen-lockfile
-bun run build
+bun run install:local
 ```
 
-This builds the binary `dist/secrets` for your machine; copy it to a
-directory on your `PATH`, for example `~/.local/bin`. How the code is
-organised is in [docs/design.md](../../../../design.md).
+This builds the binary for your machine and installs it as
+`~/.local/bin/secrets`, without sudo, with the same installer and checks as a
+release. If that directory is not on your `PATH`, it prints the line to add.
+To install elsewhere, put `SECRETS_INSTALL_DIR=/another/dir` before the last
+command. To upgrade, run `git pull` and the last two commands again. How the
+code is organised is in [docs/design.md](../../../../design.md).
 
 ## Install a release
 
@@ -53,6 +56,9 @@ curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/i
 curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | SECRETS_INSTALL_DIR="$HOME/bin" sh
 curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | SECRETS_OVERWRITE=1 sh
 ```
+
+The variables for downloading from a mirror or a local folder are described
+at the top of the script.
 
 ### Manual download
 

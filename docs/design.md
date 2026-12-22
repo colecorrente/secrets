@@ -2248,7 +2248,11 @@ flowchart TD
   Without those flags a compiled Bun executable loads `.env` and `bunfig.toml`
   from its working directory at startup: a `.env` could switch the vault and
   a `bunfig.toml` `preload` would run code inside the server before hardening
-  (P6).
+  (P6). `bun run install:local` (`scripts/install-local.ts`) installs that
+  build the way a release is installed: it copies it to `dist/local/` under
+  its release name, signs the copy on macOS as a release binary is signed
+  (`signFile`; CI runs this on a Mac), writes `SHA256SUMS`, and runs
+  `scripts/install.sh` on that folder.
 - **Release build** (`scripts/release-build.ts`). Reads the version from
   `src/version.ts` and requires `package.json` and the tag to agree; rebuilds
   the UI and checks its source hash before and after compiling; requires the
@@ -2291,10 +2295,20 @@ flowchart TD
   destination is refused even then, and after the final move the destination
   must be a regular file). The script body is one function called on the
   last line as `{ main "$@"; }`, so a truncated download runs nothing.
-  `SECRETS_DOWNLOAD_BASE`, its only test hook, is parsed strictly
-  (characters `[A-Za-z0-9._~/:%-]` only, so no userinfo, query or fragment;
-  a digits-only port; `http` only to exactly `127.0.0.1` or `localhost`).
-  The repository is the `SECRETS_REPO` constant at its top.
+  `SECRETS_DOWNLOAD_BASE` (a mirror of the releases, and what the tests use)
+  is parsed strictly (characters `[A-Za-z0-9._~/:%-]` only, so no userinfo,
+  query or fragment; a digits-only port; `http` only to exactly `127.0.0.1`
+  or `localhost`). `SECRETS_DOWNLOAD_URL` names the one folder that holds the
+  binaries and `SHA256SUMS` instead: a URL under the same rules, or `file://`
+  and an absolute path, which is refused with a host, a `.`, `..` or empty
+  part, or a control character, and otherwise used literally. Setting both is
+  refused, since either could be the wrong one. A local folder skips no check:
+  the files are copied into the script's private temporary directory first
+  (regular files only), and the copy is what is verified, run and installed,
+  so links in the folder and later changes to it do not matter. A release
+  download cannot reach a local file: `curl` is held to the URL's own scheme,
+  also across redirects, and `wget` does not read `file:` URLs. The repository
+  is the `SECRETS_REPO` constant at its top.
 
 Supply-chain measures: exact dependency versions and a 14-day minimum
 release age for packages (`bunfig.toml`, with no exceptions; a red-team test

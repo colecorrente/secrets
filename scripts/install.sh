@@ -30,9 +30,19 @@
 #   SECRETS_DOWNLOAD_BASE  release URL base (default below); for mirrors and
 #                          tests. Must be https, or http to 127.0.0.1/localhost.
 #                          The checksum is verified the same way either way.
+#   SECRETS_DOWNLOAD_URL   the folder that holds the binaries and SHA256SUMS,
+#                          used as it is (no release path is added); for local
+#                          builds (`bun run install:local`) and mirrors. A URL
+#                          under the same rules as SECRETS_DOWNLOAD_BASE, or
+#                          file:// and the absolute path of a local folder,
+#                          taken literally (no %-escapes; no `.`, `..` or empty
+#                          parts). Only step 2 changes: the files are copied
+#                          from there, and that copy goes through steps 3 to 5.
+#                          A version, if given, is what the binary must report.
+#                          Setting SECRETS_DOWNLOAD_BASE as well is an error.
 #
-# Tools used: curl or wget, uname, sha256sum or shasum, mktemp, mkdir, chmod,
-# mv, rm. Everything else is POSIX sh built-ins.
+# Tools used: curl or wget (cp for file://), uname, sha256sum or shasum,
+# mktemp, mkdir, chmod, mv, rm. Everything else is POSIX sh built-ins.
 #
 # The whole script is one function, called on the last line inside braces:
 # `{ main "$@"; }`. A download cut short anywhere, including right after
@@ -88,35 +98,64 @@ main() {
     *) die "install directory '$dir' is not an absolute path" ;;
   esac
 
-  base="${SECRETS_DOWNLOAD_BASE:-https://github.com/$SECRETS_REPO/releases}"
+  # Where to download from: a release (the default, or SECRETS_DOWNLOAD_BASE)
+  # or one folder (SECRETS_DOWNLOAD_URL). With both, either choice could be the
+  # wrong one.
+  if [ -n "${SECRETS_DOWNLOAD_URL:-}" ]; then
+    if [ -n "${SECRETS_DOWNLOAD_BASE:-}" ]; then
+      die "set SECRETS_DOWNLOAD_URL or SECRETS_DOWNLOAD_BASE, not both"
+    fi
+    setting=SECRETS_DOWNLOAD_URL
+    allowed="an https URL, or http to 127.0.0.1/localhost, or file:// and an absolute path"
+    base=$SECRETS_DOWNLOAD_URL
+  else
+    setting=SECRETS_DOWNLOAD_BASE
+    allowed="an https URL, or http to 127.0.0.1/localhost"
+    base="${SECRETS_DOWNLOAD_BASE:-https://github.com/$SECRETS_REPO/releases}"
+  fi
   base=${base%/}
-  # Parsed strictly: scheme, then an authority with no userinfo ('@' is
-  # refused anywhere) and a digits-only port, then a plain path. Only
-  # [A-Za-z0-9._~/:%-] are allowed at all (no '?', '#', '@', spaces, quotes).
-  bad_base() { die "SECRETS_DOWNLOAD_BASE must be an https URL, or http to 127.0.0.1/localhost, without user info, query or fragment (got '$base')"; }
-  case $base in
-    *[!A-Za-z0-9._~/:%-]*) bad_base ;;
-    https://*) proto="https" rest=${base#https://} ;;
-    http://*) proto="http" rest=${base#http://} ;;
-    *) bad_base ;;
+  bad_base() { die "$setting must be $allowed, without user info, query or fragment (got '$base')"; }
+  # Does not repeat the value: it may hold control characters.
+  bad_folder() { die "SECRETS_DOWNLOAD_URL with file:// must be followed by the absolute path of a folder (file:///home/you/dist), without '.', '..' or empty parts or control characters"; }
+  case $setting:$base in
+    SECRETS_DOWNLOAD_URL:file:*)
+      # An absolute path right after file://, so there is no host in it; then
+      # used literally, always quoted, and only to copy from.
+      proto=file
+      case $base in file:///?*) ;; *) bad_folder ;; esac
+      case ${base#file://}/ in
+        *[[:cntrl:]]* | *//* | */./* | */../*) bad_folder ;;
+      esac
+      ;;
+    *)
+      # Parsed strictly: scheme, then an authority with no userinfo ('@' is
+      # refused anywhere) and a digits-only port, then a plain path. Only
+      # [A-Za-z0-9._~/:%-] are allowed at all (no '?', '#', '@', spaces, quotes).
+      case $base in
+        *[!A-Za-z0-9._~/:%-]*) bad_base ;;
+        https://*) proto="https" rest=${base#https://} ;;
+        http://*) proto="http" rest=${base#http://} ;;
+        *) bad_base ;;
+      esac
+      authority=${rest%%/*}
+      host=${authority%%:*}
+      port=""
+      case $authority in *:*) port=${authority#*:} ;; esac
+      case $authority in *:*:*) bad_base ;; esac
+      if [ -z "$host" ]; then bad_base; fi
+      case $host in *[!A-Za-z0-9.-]* | .* | -*) bad_base ;; esac
+      case $authority in
+        *:) bad_base ;;
+      esac
+      if [ -n "$port" ]; then
+        case $port in *[!0-9]*) bad_base ;; esac
+      fi
+      if [ "$proto" = http ]; then
+        case $host in 127.0.0.1 | localhost) ;; *) bad_base ;; esac
+      fi
+      ;;
   esac
-  authority=${rest%%/*}
-  host=${authority%%:*}
-  port=""
-  case $authority in *:*) port=${authority#*:} ;; esac
-  case $authority in *:*:*) bad_base ;; esac
-  if [ -z "$host" ]; then bad_base; fi
-  case $host in *[!A-Za-z0-9.-]* | .* | -*) bad_base ;; esac
-  case $authority in
-    *:) bad_base ;;
-  esac
-  if [ -n "$port" ]; then
-    case $port in *[!0-9]*) bad_base ;; esac
-  fi
-  if [ "$proto" = http ]; then
-    case $host in 127.0.0.1 | localhost) ;; *) bad_base ;; esac
-  fi
-  if [ -z "${SECRETS_DOWNLOAD_BASE:-}" ] && [ "${SECRETS_REPO%%/*}" = OWNER ]; then
+  if [ -z "${SECRETS_DOWNLOAD_BASE:-}${SECRETS_DOWNLOAD_URL:-}" ] && [ "${SECRETS_REPO%%/*}" = OWNER ]; then
     die "this copy of install.sh has no repository set (SECRETS_REPO is a placeholder)"
   fi
 
@@ -143,7 +182,9 @@ main() {
   fi
 
   # ---- tools ---------------------------------------------------------------------
-  if command -v curl >/dev/null 2>&1; then
+  if [ "$proto" = file ]; then
+    fetcher=cp
+  elif command -v curl >/dev/null 2>&1; then
     fetcher=curl
   elif command -v wget >/dev/null 2>&1; then
     fetcher=wget
@@ -160,9 +201,13 @@ main() {
     die "neither sha256sum nor shasum is installed: cannot verify the download, refusing to install"
   fi
 
-  # fetch URL FILE: fails on any HTTP error, network error or empty body.
+  # fetch URL FILE: fails on any HTTP error, network error or empty body, and
+  # for file:// on anything but a regular file (a pipe would hang).
   fetch() {
-    if [ "$fetcher" = curl ]; then
+    if [ "$fetcher" = cp ]; then
+      [ -f "${1#file://}" ] || return 1
+      cp "${1#file://}" "$2" || return 1
+    elif [ "$fetcher" = curl ]; then
       curl --fail --silent --show-error --location \
         --proto "=$proto" --proto-redir "=$proto" \
         --connect-timeout 20 --output "$2" "$1" || return 1
@@ -194,12 +239,21 @@ main() {
   }
 
   # ---- download ----------------------------------------------------------------
-  if [ -n "$version" ]; then
+  if [ "$setting" = SECRETS_DOWNLOAD_URL ]; then
+    url=$base
+    what="${version:-the build in SECRETS_DOWNLOAD_URL}"
+    no_sums="is it the folder that holds the binaries and SHA256SUMS?"
+    no_asset="no build for this platform in that folder?"
+  elif [ -n "$version" ]; then
     url="$base/download/$version"
     what="$version"
+    no_sums="is $what published?"
+    no_asset="no build for this platform in $what?"
   else
     url="$base/latest/download"
     what="the latest release"
+    no_sums="is $what published?"
+    no_asset="no build for this platform in $what?"
   fi
 
   tmp=$(mktemp -d 2>/dev/null || mktemp -d -t secrets-install) || die "mktemp failed"
@@ -208,9 +262,9 @@ main() {
   say "Installing secrets ($asset, $what)"
   say "  from $url/"
   fetch "$url/SHA256SUMS" "$tmp/SHA256SUMS" ||
-    die "could not download SHA256SUMS from $url/ (is $what published?)"
+    die "could not download SHA256SUMS from $url/ ($no_sums)"
   fetch "$url/$asset" "$tmp/$asset" ||
-    die "could not download $asset from $url/ (no build for this platform in $what?)"
+    die "could not download $asset from $url/ ($no_asset)"
 
   # ---- verify ------------------------------------------------------------------
   expected=""
@@ -301,7 +355,7 @@ main() {
     say "Installed $reported to $dest"
   fi
 
-  # ---- next steps --------------------------------------------------------------
+  # ---- next step ---------------------------------------------------------------
   cmd="secrets"
   case ":${PATH:-}:" in
     *":$dir:"*) ;;
@@ -314,19 +368,8 @@ main() {
   esac
 
   say ""
-  say "Next steps:"
-  say "  1. Add the server to Claude Code:"
-  say "     claude mcp add secrets -- $cmd mcp"
-  say "  2. Ask your agent for something that needs a credential. Secrets are kept in a"
-  say "     local store on this computer by default; no password manager is needed."
-  if command -v op >/dev/null 2>&1; then
-    say "  3. The 1Password CLI (op) is installed. To keep secrets in 1Password instead,"
-    say "     or as well, see:"
-  else
-    say "  3. To keep secrets in 1Password instead, or as well, install the"
-    say "     1Password CLI (op) and see:"
-  fi
-  say "     https://github.com/$SECRETS_REPO/blob/main/docs/src/content/docs/guides/1password.md"
+  say "Next, add the server to Claude Code:"
+  say "  claude mcp add secrets -- $cmd mcp"
   say ""
   say "Read what secrets protects and what it does not before relying on it:"
   say "  https://github.com/$SECRETS_REPO/blob/main/docs/src/content/docs/what-it-protects.md"

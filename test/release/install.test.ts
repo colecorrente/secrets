@@ -1,8 +1,10 @@
 /**
  * scripts/install.sh, run for real against a local HTTP server that serves
  * fake release assets (shell scripts that print a version, with real
- * SHA256SUMS). The only test hook is SECRETS_DOWNLOAD_BASE, which replaces
- * the URL base and nothing else: verification runs exactly as for GitHub.
+ * SHA256SUMS). SECRETS_DOWNLOAD_BASE replaces the URL base and nothing else:
+ * verification runs exactly as for GitHub. SECRETS_DOWNLOAD_URL (one folder,
+ * local or not) is tested on its own, with the folder `bun run install:local`
+ * makes (scripts/install-local.ts).
  *
  * Each run gets a sandbox PATH holding only the tools the script may use
  * (symlinks to the host's), so a dependency on anything else fails here.
@@ -23,6 +25,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { stage } from "../../scripts/install-local.ts"
 import {
   type Exited,
   type FakeRelease,
@@ -47,6 +50,7 @@ const ALLOWED = [
   "shasum",
   "mktemp",
   "mkdir",
+  "cp",
   "chmod",
   "mv",
   "rm",
@@ -275,8 +279,10 @@ describe("install.sh", () => {
         `/releases/latest/download/${HOST_ASSET}`,
       ])
       expect(r.stdout).toContain(`Installed secrets v0.1.0 to ${dest()}`)
-      expect(r.stdout).toContain("claude mcp add secrets --")
-      expect(r.stdout).toContain("1Password CLI (op)")
+      // One next step, and what to read before relying on it.
+      expect(r.stdout.slice(r.stdout.lastIndexOf("\nNext, "))).toMatch(
+        /^\nNext, add the server to Claude Code:\n {2}claude mcp add secrets -- \S+ mcp\n\nRead what .*:\n {2}https:\/\/\S+\/what-it-protects\.md\n$/,
+      )
       expectClean()
     })
 
@@ -497,6 +503,132 @@ describe("install.sh", () => {
     })
   })
 
+  describe("SECRETS_DOWNLOAD_URL (one folder, used as it is)", () => {
+    const HOST = `${process.platform}-${process.arch}`
+    const from = (url: string) => ({ SECRETS_DOWNLOAD_BASE: "", SECRETS_DOWNLOAD_URL: url })
+    const without = (...names: Array<string>) =>
+      [...HOST_TOOLS.keys()].filter((t) => !names.includes(t))
+
+    /** `dist/local/` as `bun run install:local` makes it, holding a fake binary. */
+    const localBuild = (version: string, name = "local", sign?: (path: string) => void) => {
+      const built = join(work, "built")
+      writeFileSync(built, fakeBinary(version))
+      const folder = join(work, name)
+      stage(built, folder, HOST, sign)
+      return folder
+    }
+
+    it.each(SHELLS)(
+      "install: under %s, a local folder with an odd name installs without any network tool",
+      async (_label, shell) => {
+        const folder = localBuild(
+          "0.1.0",
+          "my builds; $(touch pwned) `x` 'q' \"q\" %20 * caf\u00E9",
+        )
+        const r = await install({
+          shell,
+          env: from(`file://${folder}/`),
+          tools: without("curl", "wget"),
+        })
+        expect(r.stderr).toBe("")
+        expect(r.code).toBe(0)
+        expect(r.stdout).toContain(`from file://${folder}/`)
+        expect(installedVersion()).toBe("secrets v0.1.0")
+        expect(lstatSync(dest()).mode & 0o777).toBe(0o755)
+        expect(release.requests).toEqual([])
+        expect(existsSync(join(work, "pwned"))).toBe(false)
+        expect(readdirSync(folder).sort()).toEqual(["SHA256SUMS", HOST_ASSET])
+        expectClean()
+      },
+    )
+
+    it("install: a URL is used as it is: no release path is added, with or without a version", async () => {
+      const body = fakeBinary("0.2.0")
+      release.serve(`/mirror/${HOST_ASSET}`, body)
+      release.serve("/mirror/SHA256SUMS", Buffer.from(`${sha256(body)}  ${HOST_ASSET}\n`))
+      const env = from(release.base.replace(/releases$/, "mirror"))
+      const paths = ["/mirror/SHA256SUMS", `/mirror/${HOST_ASSET}`]
+      expect((await install({ env })).code).toBe(0)
+      expect((await install({ env, args: ["v0.2.0"] })).code).toBe(0)
+      expect(release.requests).toEqual([...paths, ...paths])
+      expect(installedVersion()).toBe("secrets v0.2.0")
+    })
+
+    it("install: a version given with a folder is the one the binary must report", async () => {
+      const env = from(`file://${localBuild("0.1.0")}`)
+      const other = await install({ env: { ...env, SECRETS_VERSION: "v0.2.0" } })
+      expect(other.code).toBe(1)
+      expect(other.stderr).toContain("asked for v0.2.0 but the binary reports 'secrets v0.1.0'")
+      expectNothingInstalled()
+      expect((await install({ env, args: ["0.1.0"] })).code).toBe(0)
+    })
+
+    it("install: refuses SECRETS_DOWNLOAD_URL together with SECRETS_DOWNLOAD_BASE, before any download", async () => {
+      publish("latest", "0.1.0")
+      const url = `file://${localBuild("0.1.0")}`
+      const r = await install({
+        env: { SECRETS_DOWNLOAD_BASE: release.base, SECRETS_DOWNLOAD_URL: url },
+      })
+      expect(r.code).toBe(1)
+      expect(r.stderr).toContain("set SECRETS_DOWNLOAD_URL or SECRETS_DOWNLOAD_BASE, not both")
+      expect(release.requests).toEqual([])
+      expectNothingInstalled()
+    })
+
+    it("install: an empty SECRETS_DOWNLOAD_URL is unset, and a release install never needs cp", async () => {
+      publish("latest", "0.1.0")
+      const r = await install({ env: { SECRETS_DOWNLOAD_URL: "" }, tools: without("cp") })
+      expect(r.stderr).toBe("")
+      expect(r.code).toBe(0)
+      expect(release.requests[0]).toBe("/releases/latest/download/SHA256SUMS")
+    })
+
+    it("install: a local folder still needs a checksum tool, SHA256SUMS and a build for this platform", async () => {
+      const folder = localBuild("0.1.0")
+      const env = from(`file://${folder}`)
+      const noTool = await install({ env, tools: without("sha256sum", "shasum") })
+      expect(noTool.stderr).toContain("cannot verify the download, refusing to install")
+      const noBuild = await install({ env, uname: ["Linux", "riscv64"] })
+      expect(noBuild.stderr).toContain("unsupported CPU architecture")
+      rmSync(join(folder, HOST_ASSET))
+      const noAsset = await install({ env })
+      expect(noAsset.stderr).toContain("no build for this platform in that folder?")
+      rmSync(join(folder, "SHA256SUMS"))
+      const noSums = await install({ env })
+      expect(noSums.stderr).toContain("could not download SHA256SUMS")
+      expect([noTool, noBuild, noAsset, noSums].map((r) => r.code)).toEqual([1, 1, 1, 1])
+      expectNothingInstalled()
+    })
+
+    it("install: a local build replaces a previous secrets, never another program", async () => {
+      mkdirSync(installDir, { recursive: true })
+      writeFileSync(dest(), "#!/bin/sh\necho 'other tool 1.0'\n", { mode: 0o755 })
+      const env = from(`file://${localBuild("0.2.0")}`)
+      const refused = await install({ env })
+      expect(refused.code).toBe(1)
+      expect(refused.stderr).toContain("is not a secrets binary")
+      expect(readFileSync(dest(), "utf8")).toContain("other tool")
+      writeFileSync(dest(), fakeBinary("0.1.0"))
+      const replaced = await install({ env })
+      expect(replaced.code).toBe(0)
+      expect(replaced.stdout).toContain("Replaced secrets v0.1.0 with secrets v0.2.0")
+      expectClean()
+    })
+
+    it("install: the folder install:local makes holds only this build, summed after signing", async () => {
+      const folder = join(work, "local")
+      mkdirSync(folder)
+      writeFileSync(join(folder, "secrets-stale-asset"), "old")
+      localBuild("0.1.0", "local", (path) => writeFileSync(path, fakeBinary("0.1.0", "# signed\n")))
+      expect(readdirSync(folder).sort()).toEqual(["SHA256SUMS", HOST_ASSET])
+      expect(readFileSync(join(folder, "SHA256SUMS"), "utf8")).toBe(
+        `${sha256(fakeBinary("0.1.0", "# signed\n"))}  ${HOST_ASSET}\n`,
+      )
+      expect((await install({ env: from(`file://${folder}`) })).code).toBe(0)
+      expect(readFileSync(dest(), "utf8")).toContain("# signed")
+    })
+  })
+
   describe("platform detection", () => {
     it.each([
       [["Linux", "x86_64"], "secrets-linux-x64"],
@@ -568,16 +700,6 @@ describe("install.sh", () => {
       expect(r.code).toBe(1)
       expect(r.stderr).toContain("neither curl nor wget")
       expectNothingInstalled()
-    })
-
-    it("install: says op is installed when it is on PATH", async () => {
-      publish("latest", "0.1.0")
-      const extra = join(work, "op-bin")
-      mkdirSync(extra)
-      writeFileSync(join(extra, "op"), "#!/bin/sh\nexit 0\n", { mode: 0o755 })
-      const r = await install({ extraPath: [extra] })
-      expect(r.code).toBe(0)
-      expect(r.stdout).toContain("The 1Password CLI (op) is installed")
     })
   })
 

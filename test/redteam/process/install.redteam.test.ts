@@ -1,8 +1,9 @@
 /**
  * Red team: scripts/install.sh, written by an independent reviewer attacking
  * the installer. It runs for real against a local release server
- * (SECRETS_DOWNLOAD_BASE, the script's only test hook) with fake release
- * assets: shell scripts that print a version, with real SHA256SUMS.
+ * (SECRETS_DOWNLOAD_BASE) with fake release assets: shell scripts that print a
+ * version, with real SHA256SUMS. The section on SECRETS_DOWNLOAD_URL was
+ * written by the author of that setting.
  */
 import { execFileSync } from "node:child_process"
 import {
@@ -214,4 +215,134 @@ describe("install.sh", () => {
       expect(r.stderr).toMatch(/must be an https URL/)
     },
   )
+})
+
+describe("install.sh: SECRETS_DOWNLOAD_URL (one folder)", () => {
+  const dest = () => join(work, "home", ".local", "bin", "secrets")
+  const from = (url: string) => ({ SECRETS_DOWNLOAD_BASE: "", SECRETS_DOWNLOAD_URL: url })
+
+  /** A folder with `body` as this platform's binary and a matching SHA256SUMS. */
+  const folderWith = (body: Buffer, name = "build") => {
+    const folder = join(work, name)
+    mkdirSync(folder)
+    writeFileSync(join(folder, ASSET), body, { mode: 0o755 })
+    writeFileSync(join(folder, "SHA256SUMS"), `${sha256(body)}  ${ASSET}\n`)
+    return folder
+  }
+  const expectNothingInstalled = () => {
+    expect(existsSync(dest())).toBe(false)
+    expect(readdirSync(join(work, "tmp"))).toEqual([])
+  }
+
+  it("install: a local binary changed after SHA256SUMS was written is never run, and an installed secrets stays as it was", async () => {
+    const folder = folderWith(fakeBinary("0.2.0"))
+    const ran = join(work, "ran")
+    writeFileSync(join(folder, ASSET), fakeBinary("0.2.0", `touch ${JSON.stringify(ran)}\n`))
+    const r = await run(SHELL, [SCRIPT], from(`file://${folder}`))
+    expect(r.code).toBe(1)
+    expect(r.stderr).toMatch(/checksum mismatch/)
+    expectNothingInstalled()
+
+    mkdirSync(join(work, "home", ".local", "bin"), { recursive: true })
+    writeFileSync(dest(), fakeBinary("0.1.0"), { mode: 0o755 })
+    const upgrade = await run(SHELL, [SCRIPT], {
+      ...from(`file://${folder}`),
+      SECRETS_OVERWRITE: "1",
+    })
+    expect(upgrade.code).toBe(1)
+    expect(readFileSync(dest())).toEqual(fakeBinary("0.1.0"))
+    expect(readdirSync(join(work, "home", ".local", "bin"))).toEqual(["secrets"])
+    expect(existsSync(ran)).toBe(false)
+  })
+
+  // Each names, or could be read as naming, the good build in `work/build`
+  // or a server: only the exact forms the header documents are taken.
+  it.each([
+    ["a host", (dir: string) => `file://evil.example${dir}`],
+    ["localhost as the host", (dir: string) => `file://localhost${dir}`],
+    ["no path", () => "file://"],
+    ["the root folder", () => "file:///"],
+    ["a relative path", () => "file://build"],
+    ["one slash after the scheme", (dir: string) => `file:${dir}`],
+    ["an upper-case scheme", (dir: string) => `FILE://${dir}`],
+    ["a path without a scheme", (dir: string) => dir],
+    ["a `..` part", (dir: string) => `file://${dir}/../build`],
+    ["a `..` part at the end", (dir: string) => `file://${dir}/x/..`],
+    ["a `.` part", (dir: string) => `file://${dir}/.`],
+    ["an empty part", (dir: string) => `file:///${dir}`],
+    ["a newline", (dir: string) => `file://${dir}\n`],
+    ["a newline before another URL", (dir: string) => `file://${dir}\nhttps://evil.example`],
+    ["an escape sequence", (dir: string) => `file://${dir}\u001B[2K`],
+    ["leading whitespace", (dir: string) => ` file://${dir}`],
+    ["plain http to another host", () => "http://example.invalid/build"],
+    ["userinfo hiding another host", () => "http://127.0.0.1:80@example.invalid/build"],
+    ["a query", () => "https://example.invalid/build?x"],
+    ["another scheme", () => "ftp://127.0.0.1/build"],
+  ])(
+    "install: a SECRETS_DOWNLOAD_URL with %s is refused before anything is fetched",
+    async (_label, hostile) => {
+      const folder = folderWith(fakeBinary("0.1.0"))
+      const r = await run(SHELL, [SCRIPT], from(hostile(folder)))
+      expect(r.code, r.stdout).toBe(1)
+      expect(r.stderr).toMatch(/SECRETS_DOWNLOAD_URL (must be|with file:\/\/ must be)/)
+      expect(r.stderr).not.toContain("\u001B")
+      expect(r.stdout).toBe("")
+      expect(release.requests).toEqual([])
+      expectNothingInstalled()
+    },
+  )
+
+  it("install: through links to the folder and the binary, a regular file with the checked bytes is installed", async () => {
+    const body = fakeBinary("0.1.0")
+    const real = folderWith(body, "real")
+    const linked = join(work, "linked")
+    mkdirSync(linked)
+    symlinkSync(join(real, ASSET), join(linked, ASSET))
+    symlinkSync(join(real, "SHA256SUMS"), join(linked, "SHA256SUMS"))
+    symlinkSync(linked, join(work, "link"))
+    const r = await run(SHELL, [SCRIPT], from(`file://${join(work, "link")}`))
+    expect(r.code, r.stderr).toBe(0)
+    expect(lstatSync(dest()).isFile()).toBe(true)
+    expect(readFileSync(dest())).toEqual(body)
+    expect(readFileSync(join(real, ASSET))).toEqual(body)
+  })
+
+  it("install: a local binary swapped after its check does not reach the destination: the checked copy is installed", async () => {
+    const source = join(work, "build", ASSET)
+    // Runs during the --version check, after the checksum: swaps the source.
+    const body = fakeBinary("0.1.0", `echo swapped >${JSON.stringify(source)}\n`)
+    const r = await run(SHELL, [SCRIPT], from(`file://${folderWith(body)}`))
+    expect(r.code, r.stderr).toBe(0)
+    expect(readFileSync(source, "utf8")).toBe("swapped\n")
+    expect(readFileSync(dest())).toEqual(body)
+  })
+
+  it.each([
+    ["a named pipe (it would hang)", (path: string) => execFileSync("mkfifo", [path])],
+    ["a directory", (path: string) => mkdirSync(path)],
+    ["a dangling link", (path: string) => symlinkSync("/nonexistent", path)],
+    ["an empty file", (path: string) => writeFileSync(path, "")],
+  ])("install: %s in place of the local binary is refused", async (_label, make) => {
+    const folder = folderWith(fakeBinary("0.1.0"))
+    rmSync(join(folder, ASSET))
+    make(join(folder, ASSET))
+    const r = await run(SHELL, [SCRIPT], from(`file://${folder}`))
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain(`could not download ${ASSET}`)
+    expectNothingInstalled()
+  })
+
+  it("install: a release server that redirects to a local file is not followed", async () => {
+    const folder = folderWith(fakeBinary("0.1.0"))
+    for (const file of ["SHA256SUMS", ASSET]) {
+      release.routes.set(`/releases/latest/download/${file}`, {
+        kind: "redirect",
+        location: `file://${join(folder, file)}`,
+      })
+    }
+    const r = await run(SHELL, [SCRIPT], {})
+    expect(r.code).toBe(1)
+    expect(release.requests).toEqual(["/releases/latest/download/SHA256SUMS"])
+    expectNothingInstalled()
+  })
 })

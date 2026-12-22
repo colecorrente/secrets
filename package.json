@@ -8,11 +8,13 @@
     "secrets": "dist/secrets"
   },
   "scripts": {
+    "dev": "bun scripts/build-ui.ts >&2 && bun src/bin.ts",
     "check": "bun run build:ui && tsc -p . && oxlint --deny-warnings && oxfmt --check",
     "format": "oxfmt && oxlint --fix",
     "build:ui": "bun scripts/build-ui.ts",
     "build": "bun scripts/build.ts",
     "build:release": "bun scripts/release-build.ts",
+    "install:local": "bun scripts/install-local.ts",
     "test": "bun run build:ui && vitest run --project unit",
     "test:integration": "bun run build:ui && vitest run --project integration",
     "test:e2e": "bun run build:ui && vitest run --project e2e",

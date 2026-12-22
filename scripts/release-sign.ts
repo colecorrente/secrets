@@ -18,10 +18,13 @@
  * 3. `codesign --verify --strict`, and our own check (scripts/macho.ts) that
  *    the signature covers the whole file with matching page hashes.
  * Then SHA256SUMS is written over the final files (never before signing).
+ *
+ * `bun run install:local` (scripts/install-local.ts) signs a local build on
+ * macOS the same way, with `signFile`.
  */
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { codeSignature } from "./macho.ts"
 import { DARWIN_FILES, outDir, writeSums } from "./release-targets.ts"
 import { repoRoot } from "./repo-root.ts"
@@ -34,30 +37,32 @@ const codesign = (args: ReadonlyArray<string>): void => {
     throw new Error(`codesign ${args.join(" ")} exited with ${r.status ?? r.signal}`)
 }
 
+/** Sign one darwin binary and verify it (throws on failure). */
+export const signFile = (path: string): void => {
+  if (process.platform !== "darwin") throw new Error("signing needs macOS (codesign)")
+  spawnSync("codesign", ["--remove-signature", path], { stdio: "ignore" })
+  codesign([
+    "--force",
+    "--sign",
+    "-",
+    "--identifier",
+    "secrets",
+    "--options",
+    "runtime",
+    "--entitlements",
+    ENTITLEMENTS,
+    path,
+  ])
+  codesign(["--verify", "--strict", "--verbose=2", path])
+  const sig = codeSignature(readFileSync(path))
+  if (!sig.signed || !sig.valid || sig.ident === "bun") {
+    throw new Error(`${basename(path)}: the signature does not cover the file`)
+  }
+}
+
 /** Sign every darwin binary in `dir` and verify it (throws on failure). */
 export const signDarwin = (dir: string): void => {
-  if (process.platform !== "darwin") throw new Error("signing needs macOS (codesign)")
-  for (const file of DARWIN_FILES) {
-    const path = join(dir, file)
-    spawnSync("codesign", ["--remove-signature", path], { stdio: "ignore" })
-    codesign([
-      "--force",
-      "--sign",
-      "-",
-      "--identifier",
-      "secrets",
-      "--options",
-      "runtime",
-      "--entitlements",
-      ENTITLEMENTS,
-      path,
-    ])
-    codesign(["--verify", "--strict", "--verbose=2", path])
-    const sig = codeSignature(readFileSync(path))
-    if (!sig.signed || !sig.valid || sig.ident === "bun") {
-      throw new Error(`${file}: the signature does not cover the file`)
-    }
-  }
+  for (const file of DARWIN_FILES) signFile(join(dir, file))
 }
 
 if (import.meta.main) {

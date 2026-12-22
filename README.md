@@ -37,15 +37,14 @@ into the chat, the model, your shell history or a `.env` file.
 
 ## Get started
 
-**There is no release yet**, so build it from source. You need
-[Bun](https://bun.sh) 1.4.4.
+**There is no release yet**, so install it from source (Linux and macOS).
+You need [Bun](https://bun.sh) 1.4.4.
 
 ```sh
 git clone https://github.com/colecorrente/secrets.git
 cd secrets
 bun install --frozen-lockfile
-bun run build
-cp dist/secrets ~/.local/bin/    # or any directory on your PATH
+bun run install:local    # builds it and installs ~/.local/bin/secrets
 ```
 
 Add it to your MCP client. With Claude Code:
@@ -67,8 +66,7 @@ secrets list                     # names, stores, expiry and fields; never value
 secrets remove STRIPE_TEST_KEY
 ```
 
-Once the first release is published, this will install it instead of
-building (Linux and macOS):
+Once the first release is published, this will install it instead:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | sh

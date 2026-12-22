@@ -1,5 +1,5 @@
-# Runs the full `bun run verify` on Linux and macOS, and scans every commit
-# for secrets (gitleaks).
+# Runs the full `bun run verify` on Linux and macOS, then installs the build
+# with `bun run install:local`; and scans every commit for secrets (gitleaks).
 #
 # The macOS job is the first real run of the macOS process-hardening and
 # stdout guard code paths (docs/security.md, "Known gaps in the proof").
@@ -62,6 +62,15 @@ jobs:
 
       - name: bun run verify
         run: bun run verify
+
+      # The one place the macOS signing of a local build (scripts/install-local.ts)
+      # runs for real.
+      - name: bun run install:local
+        env:
+          SECRETS_INSTALL_DIR: ${{ runner.temp }}/install-local
+        run: |
+          bun run install:local
+          "$SECRETS_INSTALL_DIR/secrets" --version
 
   gitleaks:
     name: gitleaks (every commit)

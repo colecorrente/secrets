@@ -104,6 +104,7 @@ src/
               --multiline)
 test/         support/ (harnesses, fakes), e2e/, redteam/, release/
 scripts/      UI, binary and release builds, signing, install.sh,
+              install-local.ts (this checkout through install.sh),
               the pinned Bun and gitleaks for CI (ci-install-*.sh),
               screenshots.ts (the intake form, for the docs)
 docs/         security.md, design.md, testing.md and effect-notes.md stay
@@ -131,6 +132,7 @@ Times are for a small (2-core) Linux machine.
 
 | Command | What it does | Time |
 |---|---|---|
+| `bun run dev -- <args>` | UI build, then `secrets <args>` from source, on your real stores (only the tool itself writes to stdout, so `dev -- mcp` works) | ~1 s |
 | `bun run check` | UI build, `tsc`, oxlint, oxfmt check | ~5 s |
 | `bun run format` | oxfmt, then `oxlint --fix` | seconds |
 | `bun run test` | UI build, `unit` project: the inner loop | ~1 min |
@@ -142,6 +144,7 @@ Times are for a small (2-core) Linux machine.
 | `bun run test:bin` | build, then e2e, `redteam-mcp`, `redteam-process` on `dist/secrets` (also `test:e2e:bin`, `test:redteam:bin`) | ~6 min |
 | `bun run build` | `build:ui` (the UI bundle), then `dist/secrets` | seconds |
 | `bun run build:release` | the four release binaries in `dist/release/` | |
+| `bun run install:local` | build, then `scripts/install.sh` on that build (`dist/local/`): installs to `~/.local/bin` or `SECRETS_INSTALL_DIR` | seconds |
 | `bun run verify` | frozen install, check, build, all projects, binary pass (CI) | ~15 min |
 | `bun run docs:dev` | the documentation site with hot reload (Astro's dev server; run `bun install --frozen-lockfile` in `docs/` first) | |
 | `bun run docs:build` | the documentation site into `docs/dist/`, then every internal link and anchor checked (not part of `verify`; CI: `docs.yml`) | ~15 s |

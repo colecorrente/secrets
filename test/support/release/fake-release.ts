@@ -1,7 +1,7 @@
 /**
  * Helpers for running `scripts/install.sh` for real: a local HTTP server that
- * stands in for GitHub's release downloads (the script's only test hook,
- * SECRETS_DOWNLOAD_BASE, points at it), a process runner, and `which`.
+ * stands in for GitHub's release downloads (SECRETS_DOWNLOAD_BASE points at
+ * it), a process runner, and `which`.
  * Shared by test/release/install.test.ts and
  * test/redteam/process/install.redteam.test.ts.
  */
@@ -31,6 +31,7 @@ export const fakeBinary = (version: string, extra = "") =>
 export type Route =
   | { readonly kind: "body"; readonly body: Buffer }
   | { readonly kind: "status"; readonly status: number }
+  | { readonly kind: "redirect"; readonly location: string }
   /** Announces the full length, sends half, then drops the connection. */
   | { readonly kind: "cut"; readonly body: Buffer }
   /** Never answers (until `reset` or `close`). */
@@ -68,6 +69,8 @@ export const startFakeRelease = async (): Promise<FakeRelease> => {
       res.writeHead(404, { "content-type": "text/html" }).end("<html>Not Found</html>")
     } else if (route.kind === "status") {
       res.writeHead(route.status).end()
+    } else if (route.kind === "redirect") {
+      res.writeHead(302, { location: route.location }).end()
     } else if (route.kind === "hang") {
       hanging.add(res)
     } else if (route.kind === "cut") {
