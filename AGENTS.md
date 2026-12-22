@@ -70,7 +70,9 @@ How the system works is in [docs/design.md](docs/design.md).
   by hand. Suppress with `// oxlint-disable-next-line <rule> -- <reason>`.
   oxfmt sorts imports around a side-effect import, so one that must run first
   (`./cli/startup.ts` in `src/bin.ts`) goes at the very top.
-- **Commit** with the `commit` skill (`.agents/skills/commit/SKILL.md`).
+- **Commit** with the `commit` skill (`.agents/skills/commit/SKILL.md`). Run
+  `gitleaks git --no-banner --redact` before a push (CI does, over the full
+  history); only a finding that is not a secret goes in `.gitleaksignore`.
 
 ## Code map
 
@@ -102,6 +104,7 @@ src/
               --multiline)
 test/         support/ (harnesses, fakes), e2e/, redteam/, release/
 scripts/      UI, binary and release builds, signing, install.sh,
+              the pinned Bun and gitleaks for CI (ci-install-*.sh),
               screenshots.ts (the intake form, for the docs)
 docs/         security.md, design.md, testing.md and effect-notes.md stay
               here; the rest is the documentation site (Starlight), a

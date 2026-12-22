@@ -1,6 +1,7 @@
 # Release on a version tag (vX.Y.Z, which must equal src/version.ts):
 #
-#   verify   the full CI (ci.yml) on Linux and macOS
+#   verify   the full CI (ci.yml): the tests on Linux and macOS, and the
+#            gitleaks scan of every commit
 #   build    all four binaries, cross-compiled on one Linux runner
 #            (scripts/release-build.ts: rebuilds the UI, checks it is fresh,
 #            checks the tag against the version, checks the running Bun and

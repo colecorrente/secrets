@@ -2299,15 +2299,19 @@ flowchart TD
 Supply-chain measures: exact dependency versions and a 14-day minimum
 release age for packages (`bunfig.toml`, with no exceptions; a red-team test
 refuses one that is not a single exact version with a date, and fails once
-that date has passed); GitHub Actions pinned by commit SHA; Bun
-installed in CI from a pinned, hash-verified download
-(`scripts/ci-install-bun.sh`) rather than `oven-sh/setup-bun`; least-privilege
-job permissions; untrusted values (the tag name) passed through `env`, never
+that date has passed); GitHub Actions pinned by commit SHA; Bun and gitleaks
+installed in CI from pinned, hash-verified downloads
+(`scripts/ci-install-bun.sh`, `scripts/ci-install-gitleaks.sh`) rather than
+with `oven-sh/setup-bun` or a gitleaks action; a gitleaks scan of every commit
+in CI, and so before every release (`.gitleaksignore` lists the findings that
+are not secrets, each with its reason); least-privilege job permissions;
+untrusted values (the tag name) passed through `env`, never
 interpolated into `run:`; the generated UI documents tied to their sources by
 hash. The trust roots are the hashes in `scripts/bun-runtimes.sha256` (taken
 from the oven-sh/bun release's `SHASUMS256.txt`; its GPG signature was not
-checked, security.md), GitHub's action pins, and npm packages through
-`bun.lock` and the minimum release age.
+checked, security.md) and `scripts/gitleaks.sha256` (from the gitleaks
+release's checksums file, which is not signed), GitHub's action pins, and npm
+packages through `bun.lock` and the minimum release age.
 
 ## 11. Decisions and trade-offs
 

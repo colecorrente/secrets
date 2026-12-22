@@ -1,11 +1,22 @@
 /**
  * The release build's supply-chain and signing helpers: pinned Bun runtimes
  * (scripts/bun-runtimes.ts, scripts/bun-runtimes.sha256,
- * scripts/ci-install-bun.sh), Mach-O signature handling (scripts/macho.ts)
- * and the workflows that use them.
+ * scripts/ci-install-bun.sh), Mach-O signature handling (scripts/macho.ts),
+ * the pinned gitleaks (scripts/ci-install-gitleaks.sh) and the workflows that
+ * use them.
  */
+import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readdirSync, readFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { deflateRawSync } from "node:zlib"
 import { describe, expect, it } from "vitest"
@@ -14,6 +25,10 @@ import { codeSignature, stripCodeSignature } from "../../scripts/macho.ts"
 
 const ROOT = join(import.meta.dirname, "..", "..")
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8")
+
+const WORKFLOWS = readdirSync(join(ROOT, ".github", "workflows")).map(
+  (file) => [file, read(`.github/workflows/${file}`)] as const,
+)
 
 /** A zip with one entry, stored or deflated (what the extractor must read). */
 const makeZip = (name: string, data: Buffer, deflate: boolean): Buffer => {
@@ -98,8 +113,7 @@ describe("pinned Bun runtimes (supply chain)", () => {
   })
 
   it("release: no workflow downloads Bun unverified (no setup-bun; ci-install-bun.sh everywhere)", () => {
-    for (const wf of ["ci.yml", "release.yml"]) {
-      const text = read(`.github/workflows/${wf}`)
+    for (const [wf, text] of WORKFLOWS) {
       expect(text, wf).not.toMatch(/uses:\s*oven-sh\/setup-bun/)
       expect(text, wf).toMatch(/sh scripts\/ci-install-bun\.sh/)
     }
@@ -122,6 +136,77 @@ describe("pinned Bun runtimes (supply chain)", () => {
     expect(sign).toContain("codesign --verify --strict")
     expect(release).toMatch(/smoke:\n\s+needs: sign/)
   })
+})
+
+describe("workflows and the secret scan", () => {
+  it("release: every action is pinned by commit SHA with its tag, and no checkout keeps its credentials", () => {
+    expect(WORKFLOWS.length).toBeGreaterThan(0)
+    for (const [wf, text] of WORKFLOWS) {
+      const uses = text.split("\n").filter((line) => /^\s*(- )?uses:/.test(line))
+      expect(uses, wf).not.toEqual([])
+      for (const line of uses) {
+        expect(line, wf).toMatch(
+          /uses: (\.\/\.github\/workflows\/[a-z-]+\.yml|[\w-]+\/[\w-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+)$/,
+        )
+      }
+      expect(text.match(/persist-credentials: false/g)?.length ?? 0, wf).toBe(
+        text.match(/uses: actions\/checkout@/g)?.length ?? 0,
+      )
+    }
+  })
+
+  it("release: CI, and through it every release, scans the full history with the pinned gitleaks, without a third-party action", () => {
+    const ci = read(".github/workflows/ci.yml")
+    const job = ci.slice(ci.indexOf("\n  gitleaks:\n"))
+    expect(job).toMatch(/permissions:\n\s+contents: read\n\s+steps:/)
+    expect(job).toContain("fetch-depth: 0\n")
+    expect(job).toContain('run: sh scripts/ci-install-gitleaks.sh "$RUNNER_TEMP/gitleaks"\n')
+    // -m: a merge commit's own changes too.
+    expect(job).toContain(
+      "run: gitleaks git --no-banner --redact --log-opts='--full-history -m HEAD'\n",
+    )
+    expect(job).not.toContain("continue-on-error")
+    for (const [wf, text] of WORKFLOWS) expect(text, wf).not.toMatch(/uses:\s*gitleaks\//)
+
+    expect(ci).toMatch(/^ {2}workflow_call:$/m)
+    const release = read(".github/workflows/release.yml")
+    expect(release).toMatch(/ {2}verify:\n(.*\n){1,3} {4}uses: \.\/\.github\/workflows\/ci\.yml\n/)
+    expect(release).toMatch(/ {2}build:\n {4}needs: verify\n/)
+  })
+
+  it.runIf(process.platform === "linux" && process.arch === "x64")(
+    "release: ci-install-gitleaks.sh installs and runs nothing when the download does not match the pinned hash",
+    () => {
+      const work = mkdtempSync(join(tmpdir(), "secrets-gitleaks-test-"))
+      try {
+        // A `curl` that "downloads" something else and records its arguments.
+        const bin = join(work, "bin")
+        mkdirSync(bin)
+        writeFileSync(
+          join(bin, "curl"),
+          `#!/bin/sh\nprintf '%s\\n' "$@" >"${work}/args"\nwhile [ "$1" != --output ]; do shift; done\necho not-gitleaks >"$2"\n`,
+          { mode: 0o755 },
+        )
+        const dest = join(work, "dest")
+        const r = spawnSync("sh", [join(ROOT, "scripts/ci-install-gitleaks.sh"), dest], {
+          encoding: "utf8",
+          env: { PATH: `${bin}:${process.env.PATH}`, TMPDIR: work },
+        })
+        expect(r.status).toBe(1)
+        expect(r.stderr).toMatch(/archive's SHA-256 [0-9a-f]{64} does not match the pinned/)
+        expect(existsSync(dest)).toBe(false)
+        const args = readFileSync(join(work, "args"), "utf8")
+        const version = /^# version: ([0-9.]+)$/m.exec(read("scripts/gitleaks.sha256"))?.[1]
+        expect(args).toContain("--proto\n=https\n--proto-redir\n=https\n")
+        expect(args).toContain(
+          `https://github.com/gitleaks/gitleaks/releases/download/v${version}/gitleaks_${version}_linux_x64.tar.gz`,
+        )
+        expect(readdirSync(work).sort()).toEqual(["args", "bin"])
+      } finally {
+        rmSync(work, { recursive: true, force: true })
+      }
+    },
+  )
 })
 
 describe("third-party notices (the embedded fonts)", () => {

@@ -1,4 +1,5 @@
-# Runs the full `bun run verify` on Linux and macOS.
+# Runs the full `bun run verify` on Linux and macOS, and scans every commit
+# for secrets (gitleaks).
 #
 # The macOS job is the first real run of the macOS process-hardening and
 # stdout guard code paths (docs/security.md, "Known gaps in the proof").
@@ -61,3 +62,26 @@ jobs:
 
       - name: bun run verify
         run: bun run verify
+
+  gitleaks:
+    name: gitleaks (every commit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # The whole history: with the default depth gitleaks would see one commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Not gitleaks/gitleaks-action: this installs the pinned version verified
+      # against scripts/gitleaks.sha256.
+      - name: Install gitleaks (pinned, verified)
+        run: sh scripts/ci-install-gitleaks.sh "$RUNNER_TEMP/gitleaks"
+
+      # `-m` includes what a merge commit itself changed, which `git log -p`
+      # leaves out. Findings that are not secrets are listed in .gitleaksignore.
+      - name: Scan every commit
+        run: gitleaks git --no-banner --redact --log-opts='--full-history -m HEAD'

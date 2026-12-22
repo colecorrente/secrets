@@ -1,0 +1,7 @@
+# Findings gitleaks reports that are not secrets, one fingerprint
+# (commit:file:rule:line) per line, each with its reason. A real secret never
+# goes here: revoke it.
+
+# A UI test's session token: the made-up string "tok_" followed by the digits
+# and the alphabet.
+5e7c0ceb89fd2008f780608ed5b4fc13bf20fb56:src/ui/mcp.browser.test.ts:generic-api-key:24
