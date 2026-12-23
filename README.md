@@ -39,7 +39,11 @@ into the chat, the model, your shell history or a `.env` file.
 ## Get started
 
 **There is no release yet**, so install it from source (Linux and macOS).
-You need [Bun](https://bun.sh) 1.4.4.
+You need [Bun](https://bun.com) 1.4.4; it does not build with a newer one.
+
+```sh
+curl -fsSL https://bun.com/install | bash -s "bun-v1.4.4"
+```
 
 ```sh
 git clone https://github.com/colecorrente/secrets.git

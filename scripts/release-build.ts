@@ -22,7 +22,8 @@
  * 2. The intake UI is rebuilt (`scripts/build-ui.ts`), and the generated
  *    module's source hash is checked against the sources right before and
  *    right after compiling, so a binary can never embed stale UI documents.
- * 3. The Bun running this script (it bundles our code) must be the pinned
+ * 3. The Bun running this script (it bundles our code) must have the pinned
+ *    version, which is checked before anything else, and be the pinned
  *    build for this machine (`scripts/bun-runtimes.sha256`): fatal with
  *    `--tag`, a warning otherwise. Every target is compiled against the
  *    pinned, verified runtime for that platform (`--compile-executable-path`,
@@ -43,7 +44,7 @@
 import { spawnSync } from "node:child_process"
 import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { hostBunIsPinned, verifiedRuntime } from "./bun-runtimes.ts"
+import { hostBunIsPinned, requirePinnedBun, verifiedRuntime } from "./bun-runtimes.ts"
 import { codeSignature, stripCodeSignature } from "./macho.ts"
 import { signDarwin } from "./release-sign.ts"
 import {
@@ -100,6 +101,7 @@ const checkUiFresh = async (when: string): Promise<void> => {
 }
 
 const main = async () => {
+  requirePinnedBun("release-build")
   const args = process.argv.slice(2)
   if (!(args.length === 0 || (args.length === 2 && args[0] === "--tag"))) {
     fail("usage: bun scripts/release-build.ts [--tag vX.Y.Z]")

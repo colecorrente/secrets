@@ -8,19 +8,27 @@
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { deflateRawSync } from "node:zlib"
 import { describe, expect, it } from "vitest"
-import { assetFor, readPins, unzipEntry } from "../../scripts/bun-runtimes.ts"
+import {
+  assetFor,
+  bunVersionProblem,
+  installCommand,
+  readPins,
+  unzipEntry,
+} from "../../scripts/bun-runtimes.ts"
 import { codeSignature, stripCodeSignature } from "../../scripts/macho.ts"
 import { COMPILE_FLAGS, NOTICES_FILES } from "../../scripts/release-targets.ts"
 import { BUNDLED_FILES } from "../../src/ui/generated/assets.ts"
@@ -98,6 +106,66 @@ describe("pinned Bun runtimes (supply chain)", () => {
     const types = read("package.json").match(/"@types\/bun": "([0-9.]+)"/)?.[1]
     expect(types).toBe(pins.version)
   })
+
+  it("release: the user documentation gives the command that installs the pinned Bun", () => {
+    const { version } = readPins()
+    for (const page of ["README.md", "docs/src/content/docs/start/getting-started.md"]) {
+      const text = read(page)
+      expect(text, page).toContain(`\n${installCommand(version)}\n`)
+      expect(text.match(/\[Bun\]\([^)]*\) ([0-9.]+[0-9])/)?.[1], page).toBe(version)
+    }
+  })
+
+  it("release: another Bun than the pinned one is named, with the command that installs the pinned one, in one line", () => {
+    const pins = { version: "1.4.4", sums: new Map<string, string>() }
+    expect(bunVersionProblem("1.4.4", pins)).toBeUndefined()
+    for (const running of ["1.5.0", "1.4.3", "1.4.40"]) {
+      expect(bunVersionProblem(running, pins)).toBe(
+        `this needs Bun 1.4.4, not ${running}. To install it: curl -fsSL https://bun.com/install | bash -s "bun-v1.4.4"`,
+      )
+    }
+  })
+
+  it.each(["build-ui", "build", "install-local", "release-build"])(
+    "release: %s stops at once with another Bun than the pinned one, says only that, and writes nothing",
+    (script) => {
+      // The scripts alone, asking for a Bun that does not exist: only the check can end them this way.
+      const dir = mkdtempSync(join(tmpdir(), "secrets-bun-version-"))
+      try {
+        cpSync(join(ROOT, "scripts"), join(dir, "scripts"), { recursive: true })
+        mkdirSync(join(dir, "src", "ui"), { recursive: true })
+        cpSync(join(ROOT, "src", "ui", "ids.ts"), join(dir, "src", "ui", "ids.ts"))
+        symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"))
+        const pins = read("scripts/bun-runtimes.sha256")
+        writeFileSync(
+          join(dir, "scripts", "bun-runtimes.sha256"),
+          pins.replace(/^# version: .*$/m, "# version: 0.0.0"),
+        )
+        const written = () => [readdirSync(dir), readdirSync(join(dir, "src", "ui"))]
+        const before = written()
+        const r = spawnSync(bunExecutable(), [join(dir, "scripts", `${script}.ts`)], {
+          cwd: dir,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            HOME: dir,
+            SECRETS_INSTALL_DIR: join(dir, "installed"),
+            BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
+          },
+        })
+        expect(r.stderr).toMatch(
+          new RegExp(
+            `^${script}: this needs Bun 0\\.0\\.0, not [0-9.]+\\. To install it: curl [^\\n]*"bun-v0\\.0\\.0"\\n$`,
+          ),
+        )
+        expect(r.stdout).toBe("")
+        expect(r.status).toBe(1)
+        expect(written()).toEqual(before)
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    },
+  )
 
   it("release: rejects malformed or duplicate pin lines", () => {
     const h = "a".repeat(64)

@@ -3,7 +3,8 @@
  * installer, exactly as a release is installed (checksum, `--version`, atomic
  * move, refusal to replace another program):
  *
- * 1. `scripts/build.ts` builds `dist/secrets` for this machine.
+ * 1. `scripts/build.ts` builds `dist/secrets` for this machine, with the Bun
+ *    version of the releases only (scripts/bun-runtimes.ts).
  * 2. `dist/local/` gets what a release holds for this machine: the binary
  *    under its asset name (`secrets-<os>-<arch>`) and `SHA256SUMS`. On macOS
  *    the copy is first signed as a release binary is (scripts/release-sign.ts):
@@ -17,6 +18,7 @@
 import { spawnSync } from "node:child_process"
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { requirePinnedBun } from "./bun-runtimes.ts"
 import { signFile } from "./release-sign.ts"
 import { hostTarget, sha256 } from "./release-targets.ts"
 import { repoRoot } from "./repo-root.ts"
@@ -52,6 +54,7 @@ const run = (cmd: string, args: ReadonlyArray<string>, env: NodeJS.ProcessEnv): 
 }
 
 const main = (): void => {
+  requirePinnedBun("install-local")
   if (process.argv.length > 2) {
     fail("takes no arguments; its settings are the variables at the top of scripts/install.sh")
   }

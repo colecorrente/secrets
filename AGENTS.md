@@ -70,7 +70,8 @@ How the system works is in [docs/design.md](docs/design.md).
   `# exclusions-expire:` date, after which
   `test/redteam/intake/cli-build.redteam.test.ts` fails on purpose: empty the
   list and remove the date. When upgrading Bun, update
-  `scripts/bun-runtimes.sha256`, run `bun scripts/runtime-notices.ts` with
+  `scripts/bun-runtimes.sha256` (the one place that says which version; every
+  build script refuses another), run `bun scripts/runtime-notices.ts` with
   the new Bun, and recheck the refused variables in
   `src/process/runtimeEnv.ts` against the new binary.
 - **Nothing but MCP frames on stdout** in `secrets mcp`. Logs go to stderr

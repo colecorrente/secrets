@@ -2520,7 +2520,11 @@ flowchart TD
   build the way a release is installed: it copies it to `dist/local/` under
   its release name, signs the copy on macOS as a release binary is signed
   (`signFile`; CI runs this on a Mac), writes `SHA256SUMS`, and runs
-  `scripts/install.sh` on that folder.
+  `scripts/install.sh` on that folder. Each of these scripts, `build-ui.ts`
+  included, first compares `Bun.version` with the version in
+  `scripts/bun-runtimes.sha256` (`requirePinnedBun`) and stops with one line
+  that names it and how to install it: another Bun bundles the form
+  differently, and the checks of the UI build would fail without saying why.
 - **Release build** (`scripts/release-build.ts`). Reads the version from
   `src/version.ts` and requires `package.json` and the tag to agree; rebuilds
   the UI and checks its source hash before and after compiling; requires the

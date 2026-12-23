@@ -51,6 +51,7 @@ import { extname, join, relative, resolve } from "node:path"
 import { compile, optimize } from "@tailwindcss/node"
 import { Scanner } from "@tailwindcss/oxide"
 import { APP_ELEMENT_ID } from "../src/ui/ids.ts"
+import { requirePinnedBun } from "./bun-runtimes.ts"
 import { repoRoot } from "./repo-root.ts"
 import { bundleProblems, escapeEmptyScriptLiteral, sourceProblems } from "./ui-safety.ts"
 import { uiSourceHash } from "./ui-source-hash.ts"
@@ -290,6 +291,7 @@ const escapeTextForHtml = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 
 const main = async () => {
+  requirePinnedBun("build-ui")
   const localBundle = await bundle("src/ui/local/main.ts")
   const local = localBundle.code
   assertInlineSafe("local bundle", local, "script")

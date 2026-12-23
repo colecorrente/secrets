@@ -11,6 +11,10 @@
  * Downloads are cached under `dist/bun-runtimes/<version>/` and re-verified
  * on every use. The zip is read with a minimal extractor (stored or deflated
  * entries, no zip64), so the build needs no `unzip`.
+ *
+ * `bun-runtimes.sha256` is the one place that says which Bun version is
+ * needed: CI installs it (`ci-install-bun.sh`), and every build here stops at
+ * once with any other (`requirePinnedBun`).
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -38,6 +42,28 @@ export const readPins = (text = readFileSync(PINS_FILE, "utf8")): Pins => {
     sums.set(m[2], m[1])
   }
   return { version, sums }
+}
+
+/** The command Bun documents for installing one version (https://bun.com/docs/installation). */
+export const installCommand = (version: string): string =>
+  `curl -fsSL https://bun.com/install | bash -s "bun-v${version}"`
+
+/**
+ * Why Bun `running` cannot build this, in one line; `undefined` for the pinned
+ * version. Another version bundles the form differently, and the build's own
+ * checks (`ui-safety.ts`) compare what it writes with exact strings.
+ */
+export const bunVersionProblem = (running: string, pins = readPins()): string | undefined =>
+  running === pins.version
+    ? undefined
+    : `this needs Bun ${pins.version}, not ${running}. To install it: ${installCommand(pins.version)}`
+
+/** Ends `script` with that line, before it does anything, unless this Bun has the pinned version. */
+export const requirePinnedBun = (script: string): void => {
+  const problem = bunVersionProblem(Bun.version)
+  if (problem === undefined) return
+  console.error(`${script}: ${problem}`)
+  process.exit(1)
 }
 
 /** `bun build --target` name -> release asset base name. */
