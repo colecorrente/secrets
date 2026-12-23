@@ -73,10 +73,12 @@ describe(`secrets add (${serverMode()})`, () => {
       const r = add(h, "NPM_TOKEN", value)
       expect(r.probes).toEqual([{ echo: false, icanon: false }])
       expect({ echo: r.echo, icanon: r.icanon }).toEqual({ echo: true, icanon: true })
-      expect(r.text).toMatch(
-        /Stored NPM_TOKEN \(field value\) in the local store until \d{4}-\d\d-\d\d \d\d:\d\d UTC \(in (1 day|23 hours 59 min)\)\./,
-      )
-      expect(r.text).not.toContain(String(value.length))
+      const stored =
+        /Stored NPM_TOKEN \(field value\) in the local store until \d{4}-\d\d-\d\d \d\d:\d\d UTC \(in (1 day|23 hours 59 min)\)\./
+      expect(r.text).toMatch(stored)
+      // Nor is the value's length. Not looked for in that line, whose time can hold any number.
+      const rest = r.text.replace(stored, "") + r.stderr.toString()
+      expect(rest).not.toContain(String(value.length))
       expect(await readStored(h.storeDir, "NPM_TOKEN")).toBe(value)
       const [entry] = await listStore(h.storeDir)
       expect(entry?.fields.map((f) => [f.name, f.sensitive])).toEqual([["value", true]])
