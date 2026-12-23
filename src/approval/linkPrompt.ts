@@ -15,11 +15,12 @@
  * link), what is stored where (the store the user chose, by its fixed label,
  * and 1Password's vault quoted like an argument), and what approving means
  * for every later run: each approved command receives the linked item's
- * current value.
+ * current value. That a link the user did not choose is to be declined is
+ * part of the short form's message, since a client may not show the note.
  */
 import type { LinkReference } from "../domain/reference.ts"
 import { LINK_APPROVAL } from "./kinds.ts"
-import { type ApprovalPrompt, layOut, namesCode, plural, quotedCode } from "./layout.ts"
+import { type ApprovalPrompt, code, layOut, plural } from "./layout.ts"
 import { quoteForPrompt, removedShort } from "./prompt.ts"
 
 export { LINK_APPROVAL } from "./kinds.ts"
@@ -54,7 +55,8 @@ export const renderLinkPrompt = (input: LinkPromptInput): ApprovalPrompt => {
     title:
       `Link a secret to an existing item? ${plural(links.length, "linked field", "linked fields")}, ` +
       `${values.length} typed.`,
-    cutOff: "Cut off, or a link you did not choose yourself? Decline.",
+    cutOff: "Cut off, or a link you did not choose? Decline.",
+    warning: `DECLINE if you did not choose ${links.length === 1 ? "this link" : "these links"} yourself`,
     parts: [
       {
         heading: "SECRET",
@@ -62,17 +64,14 @@ export const renderLinkPrompt = (input: LinkPromptInput): ApprovalPrompt => {
         short: [
           [
             overwrite ? "LINK and replace" : "LINK new secret",
-            namesCode(name),
+            code(name),
             "in",
             store.label,
-            ...(vault === undefined ? [] : [quotedCode(vault)]),
+            ...(vault === undefined ? [] : [code(vault)]),
           ],
-          ...links.map((l, i) => [
-            "field",
-            namesCode(l.field),
-            "to",
-            quotedCode(references[i] as string),
-          ]),
+          ...links.map(
+            (l, i) => ["field", code(l.field), "to", code(references[i] as string)] as const,
+          ),
         ],
       },
       {
@@ -88,7 +87,7 @@ export const renderLinkPrompt = (input: LinkPromptInput): ApprovalPrompt => {
       {
         heading: `FIELDS STORED AS TYPED (${values.length})`,
         items: values.length === 0 ? ["none"] : values,
-        short: [values.length === 0 ? ["TYPED none"] : ["TYPED", namesCode(values.join(", "))]],
+        short: [values.length === 0 ? ["TYPED none"] : ["TYPED", code(values.join(", "))]],
       },
       overwrite
         ? {

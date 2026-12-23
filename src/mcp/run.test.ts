@@ -296,7 +296,7 @@ describe("run handler", () => {
         yield* run({ command: ["true"] })
         // The parser is strict about the sentences on secrets and the environment.
         expect(shown(rec)).toMatchObject({ bindings: [], passedThrough: [] })
-        expect(JSON.stringify(rec.prompt)).toContain(ENVIRONMENT_NOTICE)
+        expect(JSON.stringify(rec.prompt)).toContain(ENVIRONMENT_NOTICE.short)
         expect(JSON.stringify(rec.prompt)).not.toContain("AWS_SECRET_ACCESS_KEY")
         expect(rec.options?.passEnv).toEqual([])
       }),

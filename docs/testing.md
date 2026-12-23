@@ -254,7 +254,9 @@ params; `parsePrompt(shown)` parses a `run` prompt in either form back into
 argv, cwd, bindings and timeout, independently of `src/approval/` and strictly
 about its structure and every fixed sentence; `shortParts(message)` and
 `longBlock(shown)` read the request of any prompt, `promptKind(shown)` says
-which of the three it is; `unquote`; `LAST_LINE`; `PROMPT_ALPHABET`.
+which of the three it is; `seeAbove(sign)` and `tooLongNote(thirdLine)` are the
+fixed texts of a note; `columnsOf(line)` counts a sign as two; `unquote`;
+`LAST_LINE`; `PROMPT_ALPHABET`.
 `test/support/claude-dialog.ts`: `claudeDialog(prompt, { columns, rows, mode })`
 gives the rows Claude Code's approval dialog shows of a prompt, by rules
 measured with one version (design.md 4.2; `claude-dialog.test.ts` pins them).
@@ -654,12 +656,16 @@ A check that cannot fail proves nothing. These show the checks bite:
   fail; with the form sending its submit in the clear, the server taking a
   plain one, or the token left out of the encryption's associated data, the I12
   tests fail. For the approval prompt (C3), one at a time: the words of the
-  first and last line left whole in agent text, a line broken inside an escape
-  or before a space, the last line not moved right, the short form allowed 5
-  lines or 73 characters, a note over 1,900 characters or with part of a
-  request, the local-store sentence left out; `layout.test.ts` or
-  `prompt.test.ts` fails for each. A strengthened red-team test is confirmed to fail against a scratch
-  copy of `src` with its protection removed.
+  first and last line left whole in agent text; a check that names an end
+  without its sign, or puts the verb last; two spaces shown as they are; a line
+  broken inside a word; the last line not moved right; the short form allowed 5
+  lines, 75 columns or a note of 600 characters; a long note over 1,900
+  characters or with part of a request; `ctrl+o` offered despite a link, a
+  passed-through variable or a `\u{...}`, or without "only"; linked secrets not
+  counted; the link warning only in the note; the local-store sentence left
+  out. For each, a test in `src/approval/` fails. A strengthened red-team test
+  is confirmed to fail against a scratch copy of `src` with its protection
+  removed.
 
 When adding a protection, do the same: remove it in a scratch copy, see the
 test fail, restore it.

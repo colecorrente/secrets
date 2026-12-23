@@ -126,102 +126,138 @@ export const parseBinding = (line: string): ShownBinding => {
 }
 
 /** The fixed sentence a prompt with a linked secret carries (C3). */
-export const LINKED_NOTICE =
-  'A secret "linked to" a reference is read from that other item when the command runs.'
+export const LINKED_NOTICE = 'A "linked to" secret is read from that item when the command runs.'
 
 /**
  * The fixed sentence every run prompt carries while the local store is
- * enabled (C3), written here independently of the server.
+ * enabled (C3), in each form, written here independently of the server.
  */
-export const LOCAL_STORE_NOTICE =
-  "Like any program you run, it can read every secret in the local store, listed or not."
+export const LOCAL_STORE_NOTICE = {
+  short: "It can read every secret in the local store, listed or not.",
+  long: "Like any program you run, it can read every secret in the local store, listed or not.",
+}
 
 /** The fixed sentence about what `SECRETS_PASS_ENV` passes through (X7). */
-export const PASSED_THROUGH_NOTICE =
-  "Your SECRETS_PASS_ENV setting also gives it the variables at PASSED THROUGH: it can read and " +
-  "send their values, which are not masked in the output the agent sees."
+export const PASSED_THROUGH_NOTICE = {
+  short: "It can also read and send your PASSED THROUGH variables.",
+  long:
+    "Your SECRETS_PASS_ENV setting also gives it the variables at PASSED THROUGH: it can read and " +
+    "send their values, which are not masked in the output the agent sees.",
+}
 
 /** What the command's environment is (X7). */
-export const ENVIRONMENT_NOTICE =
-  "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, " +
-  "LANGUAGE, LC_*."
+export const ENVIRONMENT_NOTICE = {
+  short: "No shell, and only basic variables such as PATH and HOME.",
+  long:
+    "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, " +
+    "LANGUAGE, LC_*.",
+}
 
 /** The first and the last line of a long request, and how a short one ends (C3). */
 export const FIRST_LINE = "\u25A0 START OF REQUEST"
 export const LAST_LINE = "\u25A0 END OF REQUEST"
 
-/** The first three lines of a long prompt after its title (C3). */
+/** The second line of a long prompt (C3). */
 export const SEE_BOTH =
   "Approve only if you see both the \u25A0 START and the \u25A0 END of the request."
 
-/** The two notes a long prompt can have besides its request. */
-export const SEE_START = "Approve only if the START line is visible above, too."
-export const TOO_LONG_NOTE = "Too long for this box. Read the whole request first, or decline."
+/** The third line of a long `run` prompt: when Claude Code's transcript shows enough, and when not. */
+export const READ_COMMAND = "Cut off? Decline or press ctrl+o for the command only (Claude Code)."
+export const ASK_SHORTER = "Cut off? Decline, and ask the agent for a shorter request."
+
+/** The check in a note, naming the first sign of the request. */
+export const seeAbove = (first: "RUN" | "REPLACE" | "LINK" | "START") =>
+  `Decline unless you see \u25A0 ${first} and \u25A0 END above.`
+
+/** The note of a long prompt that does not fit there; it ends with the prompt's third line. */
+export const tooLongNote = (cutOff: string) =>
+  `${seeAbove("START")} The request is too long for this box. ${cutOff}`
+
+/** How wide a line is at most, each of the prompt's signs counted as two columns. */
+const COLUMNS = 74
+export const columnsOf = (line: string) =>
+  line.length + (line.match(/[\u25A0\u25B8]/g) ?? []).length
 
 /** `1 secret`, `2 secrets`. */
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
 
+/** The escapes `request` contains, each by the character after its backslash. */
+const escapesOf = (request: string): ReadonlySet<string> => {
+  const used = new Set<string>()
+  for (let i = 0; i < request.length; i++) if (request[i] === "\\") used.add(request[++i] as string)
+  return used
+}
+
 /** The sentence that explains the escapes `request` contains; none when it has none. */
 const legendOf = (request: string): ReadonlyArray<string> => {
   const meanings = {
-    '"': '\\" is a quote',
-    "\\": "\\\\ is a backslash",
-    n: "\\n is a newline",
-    r: "\\r is a carriage return",
-    t: "\\t is a tab",
-    s: "\\s{N} is N spaces",
-    u: "\\u{...} is another character",
+    '"': '\\" = quote',
+    "\\": "\\\\ = backslash",
+    n: "\\n = newline",
+    r: "\\r = carriage return",
+    t: "\\t = tab",
+    s: "\\s{N} = N spaces",
+    u: "\\u{...} = other character",
   }
-  const used = new Set<string>()
-  for (let i = 0; i < request.length; i++) if (request[i] === "\\") used.add(request[++i] as string)
+  const used = escapesOf(request)
   const shown = Object.entries(meanings).flatMap(([ch, meaning]) => (used.has(ch) ? [meaning] : []))
   expect([...used].every((ch) => ch in meanings)).toBe(true)
   return shown.length === 0 ? [] : [`In quotes, ${shown.join(", ")}.`]
 }
 
-/** Whole characters and escapes only: what a piece of quoted text between two line breaks is. */
+/** Whole characters and escapes only: what a code span holds, also one that goes on in the next line. */
 const WHOLE = /^(?:[^\\]|\\(?:["\\nrt]|s\{[1-9][0-9]*\}|u\{[0-9A-F]{1,6}\}))*$/
 
 /**
  * The parts of a short prompt's request, without their sign and with the
  * line breaks undone; `undefined` when the message is not in the short form.
- * Strict: at most 4 lines of 72 characters; each starts with one of the
- * prompt's two signs, or holds the end alone; every code span holds whole
- * escapes and starts with no space; `LAST_LINE` ends the message and stands as
- * far right as any line reaches.
+ * Strict: at most 4 lines of 74 columns; each starts with one of the prompt's
+ * two signs, or holds the end alone; nowhere two spaces in a row; every code
+ * span holds whole escapes, starts with no space, and ends with one exactly
+ * when it goes on in the next line, so a break stands for that one space;
+ * `LAST_LINE` ends the message and stands as far right as any line reaches.
  */
 export const shortParts = (message: string): ReadonlyArray<string> | undefined => {
-  if (!/^\u25A0 (?:RUN|REPLACE|LINK) /.test(message)) return undefined
+  if (!/^\u25A0 (?:RUN|REPLACE|LINK)[ \n]/.test(message)) return undefined
   const lines = message.split("\n")
   expect(lines.length).toBeLessThanOrEqual(4)
   const longest = Math.max(...lines.map((l) => l.length))
-  expect(longest).toBeLessThanOrEqual(72)
+  for (const line of lines) expect(columnsOf(line), line).toBeLessThanOrEqual(COLUMNS)
   const last = lines.pop() as string
   expect(last.endsWith(` ${LAST_LINE}`), last).toBe(true)
   expect(last).toHaveLength(longest)
   const beforeEnd = last.slice(0, -LAST_LINE.length).trimEnd()
   if (beforeEnd !== "") lines.push(beforeEnd)
-  for (const line of lines) {
-    expect(line).toMatch(/^(?:\u25A0| \u25B8) [^\u25A0\u25B8]+$/)
+  for (const [at, line] of lines.entries()) {
+    expect(line).toMatch(/^(?:\u25A0| \u25B8) [^\u25B8]+$/)
+    expect(line).not.toMatch(/ {2}| $/)
     const spans = line.split("`")
     expect(spans.length % 2, line).toBe(1)
-    for (const span of spans.filter((_, i) => i % 2 === 1)) {
+    for (const [i, span] of spans.entries()) {
+      if (i % 2 === 0) continue
       expect(span).toMatch(WHOLE)
-      expect(span).toMatch(/^[^ ]/)
+      expect(span).toMatch(/^[^ \u25A0]/)
+      expect(span).not.toContain("\u25A0")
+      const goesOn = i === spans.length - 2 && spans.at(-1) === ""
+      if (span.endsWith(" ")) {
+        expect(goesOn && lines[at + 1]?.startsWith(" \u25B8 `"), line).toBe(true)
+      }
     }
   }
   return lines
     .join("\n")
-    .replaceAll("`\n \u25B8 `", "")
+    .replaceAll(" `\n \u25B8 `", " ")
     .replaceAll("\n \u25B8 ", " ")
-    .split("\n")
-    .map((part) => part.slice(2))
+    .replaceAll("\n", " ")
+    .slice(2)
+    .split(" \u25A0 ")
 }
 
 /**
  * A long prompt's lines before, inside and after its one fence, the first and
  * the last line of the request taken off. Strict about the note, too: the
- * whole block again, or fixed text when that is over 1,900 characters.
+ * whole block again and how to see that it is whole, or, when that is over
+ * 1,900 characters, fixed text that ends with the message's third line.
  */
 export const longBlock = ({ message, note }: ShownPrompt) => {
   const lines = message.split("\n")
@@ -229,12 +265,12 @@ export const longBlock = ({ message, note }: ShownPrompt) => {
   expect(fence, message).toHaveLength(2)
   const [open, close] = fence as [number, number]
   const fenced = lines.slice(open, close + 1).join("\n")
-  const again = `${fenced}\n${SEE_START}`
-  expect(note).toBe(again.length <= 1900 ? again : TOO_LONG_NOTE)
+  const again = `${fenced}\n${seeAbove("START")}`
+  expect(note).toBe(again.length <= 1900 ? again : tooLongNote(lines[2] as string))
   const block = lines.slice(open + 1, close)
   expect(block.shift()).toBe(FIRST_LINE)
   expect(block.pop()).toBe(LAST_LINE)
-  for (const line of lines.slice(0, 3)) expect(line.length).toBeLessThanOrEqual(72)
+  for (const line of lines.slice(0, 3)) expect(columnsOf(line)).toBeLessThanOrEqual(COLUMNS)
   expect(lines[1]).toBe(SEE_BOTH)
   return { before: lines.slice(0, open), block, after: lines.slice(close + 1) }
 }
@@ -376,15 +412,18 @@ const parseLong = (block: ReadonlyArray<string>, before: ReadonlyArray<string>):
   const long = quoted.flatMap(([name, q]) =>
     q !== undefined && q.length > 100 ? [`${name} (${q.length} characters)`] : [],
   )
+  const linked = bindings.filter((b) => b.link !== undefined).length
   const counts = [
     count(argv.length, "argument"),
-    count(bindings.length, "secret"),
+    count(bindings.length, "secret") + (linked === 0 ? "" : ` (${linked} linked)`),
     ...(passedThrough.length === 0 ? [] : [`${passedThrough.length} passed through`]),
   ]
+  const transcriptIsEnough =
+    linked === 0 && passedThrough.length === 0 && !escapesOf(block.join("\n")).has("u")
   expect(before).toEqual([
     `Run this command? ${counts.join(", ")}.`,
     SEE_BOTH,
-    "Cut off? Decline or read it all (Claude Code: ctrl+o shows the command).",
+    transcriptIsEnough ? READ_COMMAND : ASK_SHORTER,
     ...(long.length === 0 ? [] : [`Long, read to the closing quote: ${long.join(", ")}.`]),
     "",
   ])
@@ -405,24 +444,27 @@ export const parsePrompt = (prompt: ShownPrompt) => {
     parts === undefined ? parseLong(long?.block ?? [], long?.before ?? []) : parseShort(parts)
   for (const name of shown.passedThrough) expect(name).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/)
   const said = long === undefined ? prompt.note : long.after.join("\n")
-  const localStoreNotice = said.includes(LOCAL_STORE_NOTICE)
+  const form = long === undefined ? "short" : "long"
+  const localStoreNotice = said.includes(LOCAL_STORE_NOTICE[form])
   const sentences = [
     shown.bindings.length === 0
       ? "The command gets no secrets."
       : "The command gets these secrets and could send them anywhere.",
-    ...(localStoreNotice ? [LOCAL_STORE_NOTICE] : []),
+    ...(localStoreNotice ? [LOCAL_STORE_NOTICE[form]] : []),
     ...(shown.bindings.some((b) => b.link !== undefined) ? [LINKED_NOTICE] : []),
-    ...(shown.passedThrough.length === 0 ? [] : [PASSED_THROUGH_NOTICE]),
-    ENVIRONMENT_NOTICE,
+    ...(shown.passedThrough.length === 0 ? [] : [PASSED_THROUGH_NOTICE[form]]),
+    ENVIRONMENT_NOTICE[form],
     ...legendOf(long === undefined ? prompt.message : long.block.join("\n")),
   ]
   const decision = 'Only if you expect exactly this, tick "Run this command" and accept.'
   expect(said).toBe(
     long === undefined
-      ? [`No \u25A0 RUN or no ${LAST_LINE} above? Decline.`, ...sentences, decision].join(" ")
+      ? [seeAbove("RUN"), ...sentences, decision].join(" ")
       : ["", ...sentences, "", decision].join("\n"),
   )
-  return { form: long === undefined ? "short" : "long", ...shown, localStoreNotice } as const
+  // What fits in a window of 80 by 24 with 4 lines of message.
+  if (long === undefined) expect(prompt.note.length).toBeLessThanOrEqual(500)
+  return { form, ...shown, localStoreNotice } as const
 }
 
 /** Only printable ASCII, newline, and the prompt's own two signs. */

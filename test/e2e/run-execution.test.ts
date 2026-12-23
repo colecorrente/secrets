@@ -289,10 +289,11 @@ describe(`run execution (${serverMode()})`, () => {
       expect(DEFAULT_PASS_ENV, `${n} reached the child`).toContain(n)
     }
     const prompt = shownPrompt(server.elicitations[0])
-    expect(parsePrompt(prompt)).toMatchObject({ env: ["none"], passedThrough: [] })
+    const { form, ...shown } = parsePrompt(prompt)
+    expect(shown).toMatchObject({ env: ["none"], passedThrough: [] })
     const texts = prompt.message + prompt.note
     expect(texts).toContain("The command gets no secrets.")
-    expect(texts).toContain(ENVIRONMENT_NOTICE)
+    expect(texts).toContain(ENVIRONMENT_NOTICE[form])
     expect(texts).not.toContain("SECRETS_PASS_ENV")
   })
 
@@ -321,7 +322,7 @@ describe(`run execution (${serverMode()})`, () => {
       profile: profile.length,
     })
     const prompt = shownPrompt(server.elicitations[0])
-    expect(prompt.message.split("\n")).toContain(PASSED_THROUGH_NOTICE)
+    expect(prompt.message.split("\n")).toContain(PASSED_THROUGH_NOTICE.long)
     expect(prompt.message).toMatch(PROMPT_ALPHABET)
     const shown = parsePrompt(prompt)
     expect(shown.env).toEqual(["none"])

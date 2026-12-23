@@ -103,14 +103,17 @@ reference (in 1Password, **Copy Secret Reference** on the field, e.g.
 `op://Personal/npm/token`) and choose **Link to the existing item**. Your
 client then asks you to approve the link, showing the exact reference;
 nothing is stored unless you approve. From then on, every command you approve
-with that secret gets the field's current value, and every run prompt shows
+with that secret gets the field's current value, and the prompt for it holds
 the reference next to the secret:
 `NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"`.
+Your client may cut off a [long prompt](../start/how-it-works.md#approving-a-command).
+Its first line then still says how many secrets are linked: if you do not see
+their references, decline.
 The agent never sees the reference; `secrets_list` only says that a field is
 `linked`.
 
 A reference may hold letters, digits, spaces, `_`, `.` and `-`, but no two
-spaces in a row (they would read as one in the prompt). If an item's title
+spaces in a row (they are easy to miss). If an item's title
 or field label has them, name the item by its ID instead
 (`op://Personal/<item ID>/token`). Check the reference in the prompt
 character by character: look-alikes such as `l` and `1` are not flagged.
@@ -118,7 +121,7 @@ character by character: look-alikes such as `l` and `1` are not flagged.
 A link reads whatever the item holds when the command runs: whoever can edit
 that vault, or rename another item into its place, decides what your approved
 commands get, and whoever can write your `SECRETS_VAULT` vault can create
-links, which is why every run prompt shows them. Links go one step only
+links, which is why every run prompt names them. Links go one step only
 (never into `SECRETS_VAULT` under any of its names, never to an item that
 is itself a link) and
 cannot read one-time passwords. More in

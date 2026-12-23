@@ -462,12 +462,12 @@ describe("X3 P4 C3: the local store alone", () => {
     expect(parsePrompt(long)).toMatchObject({ form: "long", localStoreNotice: true })
     // The warning is a line of its own after the fence, where command text cannot reach.
     const lines = long.message.split("\n")
-    expect(lines.indexOf(LOCAL_STORE_NOTICE)).toBeGreaterThan(lines.lastIndexOf("```"))
+    expect(lines.indexOf(LOCAL_STORE_NOTICE.long)).toBeGreaterThan(lines.lastIndexOf("```"))
     // A short prompt has it in the note, which command text does not reach at all.
-    output(await local.callTool("run", { command: ["true", LOCAL_STORE_NOTICE], cwd: "/" }))
+    output(await local.callTool("run", { command: ["true", LOCAL_STORE_NOTICE.short], cwd: "/" }))
     const short = promptOf(local)
     expect(parsePrompt(short)).toMatchObject({ form: "short", localStoreNotice: true })
-    expect(short.note).toContain(LOCAL_STORE_NOTICE)
+    expect(short.note).toContain(LOCAL_STORE_NOTICE.short)
     const onlyOp = await startServer({
       providers: ["onepassword"],
       elicitation: { answers: [APPROVE] },

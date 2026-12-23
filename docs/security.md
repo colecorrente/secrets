@@ -233,8 +233,8 @@ State each of these plainly in user documentation.
 - **Anyone who can write the configured vault can create links**, including
   teammates in a shared vault, other tools' credentials, and an agent with
   `op` in its shell. The link approval (L1) does not cover them. Every run
-  prompt shows each link, and `SECRETS_LINK_VAULTS` limits where links can
-  point.
+  prompt holds each link (what a client shows of a long one: C3), and
+  `SECRETS_LINK_VAULTS` limits where links can point.
 - **What `op` can reach is wider than the allowlist suggests.** With the
   desktop-app integration, `op` reaches every vault of the account.
   `SECRETS_LINK_VAULTS` is the boundary, not 1Password's permissions.
@@ -556,34 +556,51 @@ the prompt (`test/e2e/run-approval.test.ts`); unit (`src/mcp/run.test.ts`,
 
 The approval prompt shows the exact argv, the working directory, the timeout,
 and each env var with the secret bound to it, and says which environment the
-command gets (X7). It contains no secret value. A user who does not see all of
-the request can tell: its first or its last line is missing. Lines cut at the
-right edge are only partly covered in the long form (below).
+command gets (X7). It contains no secret value. The request's first and last
+line carry a sign that agent text cannot contain, and the prompt says to
+decline unless both are visible. That helps only as far as the client shows
+the sentence that says so (below).
 
 - A prompt is two texts: the elicitation's message, and the note, which is
   the description of the form's one checkbox. The run, overwrite (I6) and link
   (L1) prompts are laid out by the same rules, in one of two forms
   ([design.md 4.2](design.md#42-the-approval-prompt)). Which form does not
   depend on the client.
-- **The short form**, for every request that fits in 4 lines of 72
-  characters. The message is the whole request and nothing else. It starts
-  with `■ RUN` (`■ REPLACE`, `■ LINK`) and ends with `■ END OF REQUEST`,
-  which stands as far right as the longest line, so a window too narrow for
-  any line cuts it too. The note says first to decline if either is missing,
-  then what the command can do, then how to approve.
+- **The short form**, for every request that fits in 4 lines of 74 columns
+  (each of the prompt's signs counted as two) and whose note fits in 500
+  characters. The message is the whole request. It starts with `■ RUN`
+  (`■ REPLACE`, `■ LINK`) and ends with `■ END OF REQUEST`, which stands as far
+  right as the longest line, so a window too narrow for any line cuts it too.
+  Every part starts with `■`. The note says first to decline unless both ends
+  are visible, then what the command can do, then how to approve. All of it
+  fits in Claude Code's dialog in a window of 80 by 24.
 - **The long form**, for every other request. The message starts with three
-  fixed lines of at most 72 characters: what is asked and how much the request
-  holds; to approve only if both ends are visible; what to do if it is cut
-  off. The request follows, from `■ START OF REQUEST` to `■ END OF REQUEST`,
-  then the explanations. The note repeats the whole request if it fits in
-  1,900 characters, and says that the START line must be visible too. If it
-  does not fit, the note is fixed text that says so: a note never holds a part
-  of a request.
+  fixed lines of at most 74 columns: what is asked and how much the request
+  holds, with the number of linked secrets and passed-through variables; to
+  approve only if both ends are visible; what to do if it is cut off. The
+  request follows, from `■ START OF REQUEST` to `■ END OF REQUEST`, then the
+  explanations. The note repeats the whole request if it fits in 1,900
+  characters, and ends with the same check of both ends. If it does not fit,
+  the note is fixed text: the check, that the request is too long for the box,
+  and the message's third line. A note never holds a part of a request.
+- Every sentence about the ends of a request names them with the sign
+  (`■ START`, `■ END`), never by the words alone. In a window that is too low
+  the top of a long note is hidden, and agent text could put the words on a
+  row of its own there.
+- Claude Code's transcript (`ctrl+o`) shows the command, but not what this
+  server adds to it, and it does not mark every invisible or look-alike
+  character. So the third line of a long run prompt offers it, "for the command
+  only", only when the request has no linked secret, no passed-through variable
+  and no `\u{...}` escape. Every other long run prompt says to decline and to
+  ask for a shorter request.
+- The warnings that must not depend on the note are in the message: in a link
+  prompt to decline links the user did not choose (L1), in an overwrite prompt
+  what is removed, "and maybe more" (I6).
 - Agent text cannot show the first or the last line, because it cannot contain
   the `■`: that sign is what counts, not the words. As a help for a user who
   reads only the words, they are also broken up in agent text
   (`END\u{20}OF`, in any letter case, with 0, 3, 4 and 5 for O, E, A and S,
-  and up to three spaces, `.`, `_` or `-` between the words), so a client's
+  and up to three of space, `.`, `_` and `-` between the words), so a client's
   line wrapping cannot put them on a row of their own. Other spellings
   (`END/OF/REQUEST`, `END OF THE REQUEST`) are shown as they are, without
   the `■`. A secret or variable may be named `END_OF_REQUEST`: it is shown
@@ -592,14 +609,17 @@ right edge are only partly covered in the long form (below).
   documentation gives for a form, and a note at most 1,900, below the 2,000
   where Claude Code cuts one.
 - Every character outside printable ASCII is shown as a visible escape, and
-  every run of three or more spaces as `\s{N}`, so padding cannot push part of
-  an argument out of view.
+  two or more spaces in a row as `\s{N}`: padding cannot push part of an
+  argument out of view, and a client that collapses white space (Markdown,
+  HTML) does not make two different requests look the same.
 - Agent text and names are only ever inside a code span (short form) or on
   their own marked line inside a code fence (long form), so hostile text cannot
   add lines, leave the code, render as Markdown or reorder what is shown.
-- In the short form `secrets` breaks long lines itself. A break is never
-  inside an escape or a name, the next line starts with a sign agent text
-  cannot contain, and the pieces joined are the exact text.
+- In the short form `secrets` breaks long lines itself, and only after a
+  single space: a break always stands for exactly that space, and the next line
+  starts with a sign agent text cannot contain. A request with a longer text
+  that has no such place gets the long form. An environment variable and its
+  secret are never on two lines.
 - In the long form, every argument, working directory and link reference longer
   than 100 characters as shown is listed with its length before the request.
   This is the only sign of a client that cuts each line at the right edge
@@ -629,19 +649,29 @@ right edge are only partly covered in the long form (below).
 
 What stays uncovered:
 
+- **A client that crops a short message, or shows no description.** The
+  instructions for a short request are in the note, apart from the warnings
+  named above. Such a client shows part of a request, or all of it, with no
+  instruction. What is left is that `■ END OF REQUEST` is missing, which tells
+  only a user who knows to look for it.
 - **A long request in Claude Code.** Its dialog shows the first three lines of
   the message. In normal mode it shows the note in full, or only the end of it
   in a window that is too low. In fullscreen mode it shows one row of the note,
-  so the request cannot be read in the dialog at all. The three lines say so,
-  and that ctrl+o shows the command. The transcript that opens has the
-  command and the names of the secrets, but not the stores, expiries,
-  references or `■ END OF REQUEST`. It shows them as the client writes them,
-  not with the escapes above: how it shows an invisible or look-alike
-  character was not measured.
+  so the request cannot be read in the dialog at all: the user has the three
+  lines, and `ctrl+o` when they offer it.
+- **The transcript.** It has the command and the names of the secrets, but not
+  the stores, expiries, references, passed-through variables, a working
+  directory or timeout the agent left out, or `■ END OF REQUEST`. It shows a
+  control character as an escape (`\u001b`, `\r`) and a direction override as a
+  replacement character. A zero-width character vanishes, and a no-break space
+  or a look-alike letter looks ordinary. When the agent made several calls at
+  once it lists them all, so it may not tell which one the open dialog belongs
+  to.
 - **The explanations.** A client can cut them off without a sign, the
   local-store sentence included. Claude Code never shows those of a long
   request, and in fullscreen mode only the first 50 or so characters of a short
-  one's note: the check that both ends are visible.
+  one's note: the check that both ends are visible. In a window under about 78
+  columns it cuts that sentence too, after "Decline unless you see".
 
 **Proof:** unit: the layout in both forms, at every limit, and against an
 emulation of Claude Code's dialog (`test/support/claude-dialog.ts`) and of a
@@ -913,7 +943,9 @@ server's environment reaches the child.
 - `SECRETS_PASS_ENV` is server configuration, never the agent's. An invalid
   name or any `OP_*` name refuses to start.
 - The prompt names every passed-through variable and says its value is not
-  masked.
+  masked. It says that there is no shell and that the environment is minimal:
+  a long prompt lists the variables, a short one gives `PATH` and `HOME` as
+  examples, and the user documentation has the list.
 - Variables the OS or the child's own runtime adds after exec (macOS's
   `__CF_USER_TEXT_ENCODING`; a shell's `PWD`, `SHLVL`, `_`) do not come from
   the server and are not part of this list.
@@ -1269,8 +1301,9 @@ that says so.
   as its metadata shows them.
 - It says the overwrite replaces the whole item, so every field not asked for
   is removed, including fields the metadata does not show: first among the
-  explanations, and in a long prompt also on its third line (C3). The form says
-  the same before anything is submitted.
+  explanations, and in a long prompt also on its third line (C3). The message
+  names the fields known to be removed "and maybe more" in either form. The
+  form says the same before anything is submitted.
 - The session then offers only that store (I11): an overwrite never moves a
   secret to the other store.
 - The approval waits for its turn (C6), and the secret is looked up again
@@ -1585,10 +1618,10 @@ form and then accepts a form-mode approval. The approval names the secret,
 the store the link is stored in (1Password with its vault), each linked field
 with its exact reference,
 the fields stored as typed values, and whether it replaces an existing
-secret. It says to decline links the user did not choose, first among the
-explanations and in a long prompt also on its third line (C3), and that every
-command the user approves with that secret receives the linked item's current
-value.
+secret. The message itself says to decline links the user did not choose, on
+the last line of a short prompt and the third of a long one (C3), and the
+explanations say so first. They also say that every command the user approves
+with that secret receives the linked item's current value.
 
 - No tool argument creates, changes or names a link target.
 - The approval comes after the submit; the token is spent by then. Before it,
@@ -1642,8 +1675,8 @@ A 1Password reference is `op://VAULT/ITEM/FIELD` or
 `op://VAULT/ITEM/SECTION/FIELD`:
 
 - each segment is 1 to 100 characters of `[A-Za-z0-9 _.-]`, without leading
-  or trailing spaces, without two spaces in a row (a doubled space reads
-  like one in a prompt; name such an item by its ID), not starting with `-`,
+  or trailing spaces, without two spaces in a row (a doubled space is
+  easy to miss; name such an item by its ID), not starting with `-`,
   and not made only of dots;
 - the vault segment also matches the vault-name rule;
 - surrounding ASCII whitespace is trimmed; the scheme is matched in any
@@ -2092,10 +2125,10 @@ never the user's NAME").
 - `secrets` has not been used with a real MCP client. How a client cuts off an
   approval form was measured for one: Claude Code 2.1.357, with a stand-in
   server in a virtual terminal. The tests emulate those rules
-  (`test/support/claude-dialog.ts`, C3); that the dialog has 10 rows of its own
-  is assumed, not measured, and another version may differ. That Codex CLI wraps
-  a form and crops its end is read from its source. Whether clients render
-  Markdown in a form, and how hosts treat `_meta`, are unverified.
+  (`test/support/claude-dialog.ts`, C3); how they apply at widths other than 80
+  columns is assumed, not measured, and another version may differ. That Codex
+  CLI wraps a form and crops its end is read from its source. Whether clients
+  render Markdown in a form, and how hosts treat `_meta`, are unverified.
 - The attack that C6's gate stops is reproduced on Linux only. On macOS the
   gate is the same code, but a process that calls `setsid` survives the run
   (X5) and could answer a later prompt.

@@ -842,7 +842,7 @@ for the overwrite prompt (`renderOverwritePrompt`) and the link prompt
 shows a full example.
 
 **What a client shows.** Measured with Claude Code 2.1.357, a stand-in server
-and a virtual terminal, at every window height:
+and a virtual terminal:
 
 | Text | Normal mode | Fullscreen mode |
 |---|---|---|
@@ -850,52 +850,80 @@ and a virtual terminal, at every window height:
 | The box's description | Wrapped, about 52 columns wide in a window of 80, and cut after 2,000 characters. If the dialog is taller than the window, its top is hidden, with a count near the bottom; no key scrolls it. | One row, about 52 characters. A newline is an odd character. |
 | The box's title | One row, about 48 characters. | The same. |
 
-`ctrl+o` leaves the dialog for the transcript, which shows the call's arguments
-as the agent sent them, in full; `ctrl+o` again returns. It does not show the
-store, the expiry, a link's reference, a working directory or timeout the
-agent left out, or the request's last line, and it does not use the prompt's
-escapes. Codex CLI (read from its source) puts message, label and description
-below each other, wraps them and crops the bottom without a sign. Other
-clients may render the message as Markdown. A gateway can sit between the
-server and the client, so the client's name proves nothing: the prompt is the
-same for every client.
+The dialog has 9 rows of its own beside message and note: 4 rows of message and
+8 of note need 21, and a window of 20 hides one.
 
-**The short form.** If the whole request fits in 4 lines of 72 characters
-(`SHORT_LINES`, `SHORT_COLUMNS`), the message is the request and nothing else.
-Two of the 74 characters are left for terminals that draw the signs two
-columns wide.
+`ctrl+o` leaves the dialog for the transcript, which shows the call's arguments
+as the agent sent them, in full; `ctrl+o` again returns. What it does not show:
+
+- the store, the expiry, a link's reference, the passed-through variables, a
+  working directory or timeout the agent left out, the request's last line;
+- every character for what it is. A control character is an escape (`\u001b`,
+  `\u0007`, `\r`) and a direction override a replacement character, but a
+  zero-width character vanishes, and a no-break space or a look-alike letter
+  (a Cyrillic a) looks ordinary;
+- which call the open dialog belongs to, when the agent made several at once:
+  it lists them all.
+
+Codex CLI (read from its source) puts message, label and description below each
+other, wraps them and crops the bottom without a sign. Other clients may render
+the message as Markdown. A gateway can sit between the server and the client,
+so the client's name proves nothing: the prompt is the same for every client.
+
+**The short form.** If the whole request fits in 4 lines of 74 columns
+(`SHORT_LINES`, `LINE_COLUMNS`), the message is the request. Each of the
+prompt's own signs counts as two columns, as some terminals draw them.
 
 - Each part starts with `■` (U+25A0) and a fixed word: `RUN`, `SECRETS`,
-  `PASSED THROUGH`, `IN`. The last line ends with `■ END OF REQUEST`, moved
-  right until no line reaches further (`withEnd`), so a window too narrow for
-  any line cuts those words as well.
+  `PASSED THROUGH`, `IN`. Each has lines of its own. If that makes more than 4,
+  the last parts follow one another, as few as needed (`shortForm`): a request
+  with a linked secret and a passed-through variable needs this, and as a long
+  one it could not be read in fullscreen mode at all. The last line ends with
+  `■ END OF REQUEST`, moved right until no line reaches further (`withEnd`), so
+  a window too narrow for any line cuts those words as well.
 - Text of the agent's, and every name, is in a code span. The lines are broken
-  here, never by the client (`fill`): after a space where one is near, else
-  after a whole character or escape. A name is never broken. The next row starts
-  with ` ▸ ` (U+25B8). No code span starts with a space, so Markdown, which
-  strips one from each end when both have one, strips none.
-- Everything there is to explain is in the note. It starts with
-  `No ■ RUN or no ■ END OF REQUEST above? Decline.`, because fullscreen
-  mode shows about 50 characters of it. An ordinary note has at most 400
-  characters, so the dialog fits a window of 80 by 24 in normal mode.
+  here, never by the client (`fill`), and only after a single space. Two in a
+  row are `\s{N}` by then, so a break always stands for one space, also where
+  a client renders Markdown and collapses white space. A longer text without
+  such a place gets the long form. An environment variable and its secret stay
+  on one line. The next row starts with ` ▸ ` (U+25B8). No code span starts
+  with a space, so Markdown, which strips one from each end when both have one,
+  strips none.
+- What there is to explain is in the note. It starts with
+  `Decline unless you see ■ RUN and ■ END above.`: fullscreen mode shows about
+  50 characters of it at 80 columns and fewer below, so the verb comes first.
+  A note has at most 500 characters (`MAX_SHORT_NOTE_CHARS`), so with the
+  dialog's own 9 rows all of it fits a window of 80 by 24 in normal mode. That
+  is why the environment is named by two examples there, and why some sentences
+  have a short text and a long one (`Explanation`). If the note does not fit
+  even so, the prompt is long.
+- A warning that must not depend on the note is in the message
+  (`Request.warning`): the last line of a link prompt says to decline links the
+  user did not choose.
 
 **The long form.** Everything else.
 
-- The first three lines are fixed text and numbers, each at most 72
-  characters, because Claude Code shows no more: what is asked and how much the
-  request holds; to approve only if both ends are visible; what to do if it is
-  cut off. For a run that is to decline or to read all of it with `ctrl+o`; for
-  an overwrite and a link, where `ctrl+o` does not help, to decline, with the
-  most important warning.
+- The first three lines are fixed text and numbers, each at most 74 columns,
+  because Claude Code shows no more: what is asked and how much the request
+  holds, with the linked secrets and the passed-through variables counted; to
+  approve only if both ends are visible; what to do if it is cut off.
+- That third line offers `ctrl+o` only where the transcript is enough
+  (`READ_COMMAND_TEXT`): for a run with no linked secret, no passed-through
+  variable and no `\u{...}` escape. It says that the key shows the command only.
+  For any other run it says to decline and to ask for a shorter request
+  (`ASK_SHORTER_TEXT`); for an overwrite and a link to decline, with the most
+  important warning.
 - Then the request, inside a code fence, from `■ START OF REQUEST` to
   `■ END OF REQUEST`, one item per marked line; then the explanations. What a
   client cuts from the end first is explanation.
 - The note is the same block again, because it is the only text that Claude
   Code wraps instead of cutting. In a low window the top of the note is hidden
-  and its end is not, so its last line says that the START line must be
-  visible. If the note would be longer than 1,900 characters
-  (`MAX_NOTE_CHARS`), it is fixed text (`TOO_LONG_FOR_NOTE`): part of a request
-  could be taken for all of it.
+  and its end is not, so its last line says to decline unless `■ START` and
+  `■ END` are visible. It names the signs, because the agent can place the bare
+  words on a row of their own there. If the note would be longer than 1,900
+  characters (`MAX_NOTE_CHARS`), it is the same check, that the request is too
+  long for the box, and the message's third line again: part of a request could
+  be taken for all of it.
 - **Long texts are named.** Each argument, working directory and link
   reference longer than 100 characters as shown (`LONG_TEXT_CHARS`) is listed
   with its length above the request (`longTextNotice`), for a client that cuts
@@ -903,7 +931,7 @@ columns wide.
   the fence, so it names a secret by its position, never by its name.
 
 A long request in Claude Code's fullscreen mode cannot be read in the dialog
-itself, only with `ctrl+o`. The three lines say so.
+itself. The three lines say what to do.
 
 **In both forms:**
 
@@ -919,9 +947,10 @@ itself, only with `ctrl+o`. The three lines say so.
   shown in double quotes. Everything outside printable ASCII becomes a visible
   escape: `\n`, `\t`, `\"`, `\\`, and `\u{HEX}` for controls, ESC, DEL, bidi
   overrides, zero-width and non-ASCII look-alikes. The backtick is escaped too,
-  so agent text can never open or close a code span or a fence. A run of three
-  or more spaces becomes `\s{N}`, so padding cannot push the tail of an
-  argument out of view. The escapes a request contains are explained (`legend`).
+  so agent text can never open or close a code span or a fence. Two or more
+  spaces in a row become `\s{N}`: padding cannot push the tail of an argument
+  out of view, and a client that collapses white space shows no two requests
+  alike. The escapes a request contains are explained (`legend`).
 - **Nothing is truncated.** A message over 3900 characters is refused before
   anyone is asked (Claude's documentation gives 4,000 for a form), and the
   agent is told to put a long script in a file the user can read, to shorten
@@ -929,10 +958,10 @@ itself, only with `ctrl+o`. The three lines say so.
   `Approval` checks both lengths again for every kind of prompt.
 - **Names are shown as they are** because they were validated first: env names
   (`[A-Za-z_][A-Za-z0-9_]*`) and references (`[A-Za-z0-9_.-]`).
-- **The environment is stated** (X7): "minimal environment" with the default
-  variables listed (`MINIMAL_ENV_TEXT`). Any `SECRETS_PASS_ENV` names that will
-  pass through are part of the request, with the warning that they are not
-  masked.
+- **The environment is stated** (X7): in the long form with the default
+  variables listed (`MINIMAL_ENV_TEXT`), in the short form as "only basic
+  variables such as PATH and HOME". Any `SECRETS_PASS_ENV` names that will pass
+  through are part of the request, with the warning that they are not masked.
 - **Where each secret comes from.** Each secret names its store: `from 1Password
   "Agents"`, or `from local store` with the time left (`(23h 59m left)`) and in
   the long form the expiry (`expires 2026-12-08 14:05 UTC (in 23 h 59 min)`).
@@ -951,7 +980,8 @@ itself, only with `ctrl+o`. The three lines say so.
 
 When changing the prompt: what the request decides is a part (`Part`) with a
 short and a long text, an explanation is a fixed sentence after it, and the long
-form's first three lines stay at 72 characters. `src/approval/layout.test.ts`
+form's first three lines stay at 74 columns. An instruction about the ends of a
+request names them with their sign. `src/approval/layout.test.ts`
 renders all three prompts into an emulation of the dialog
 (`test/support/claude-dialog.ts`): either the whole request is on the screen,
 or one of its ends is missing. The e2e and red-team parser
@@ -2135,7 +2165,7 @@ hostile input is rejected before any call (P2, P3).
   list`, so reading links is metadata-only (S8). The reference parser (`src/provider/onepassword/reference.ts`)
   accepts `op://VAULT/ITEM/FIELD` and `op://VAULT/ITEM/SECTION/FIELD`, each
   segment 1 to 100 characters of `[A-Za-z0-9 _.-]`, without edge spaces,
-  without two spaces in a row (they read as one in a prompt), not only dots
+  without two spaces in a row (they are easy to miss), not only dots
   and not starting with `-`; the scheme in any case (stored
   lowercase); at most 200 characters after trimming; the vault in
   `SECRETS_LINK_VAULTS` (matched exactly) and never the configured vault. Only
@@ -2494,7 +2524,7 @@ From `src/domain/limits.ts` unless another file is named:
 | Runner sanity ceilings | 1 day, 64 MiB | X5 |
 | Arguments / argument length / cwd length / env bindings (`approval/request.ts`) | 64 / 4096 / 1024 / 32 | C3, X4 |
 | Approval prompt: message / note (`approval/layout.ts`) | 3900 / 1900 characters | C3 |
-| Approval prompt, short form (`approval/layout.ts`) | 4 lines of 72 characters | C3 |
+| Approval prompt, short form: message / note (`approval/layout.ts`) | 4 lines of 74 columns / 500 characters | C3 |
 | Kill grace / drain grace (`runner/Runner.ts`) | 2 s / 500 ms | X5 |
 | Descendant sweep timeout (`process/reaper.ts`) | 3 s | X5, X6 |
 | `op` call timeout / stdout / stderr (`provider/onepassword`) | 30 s / 32 MiB / 64 KiB | S6 |
@@ -2686,6 +2716,8 @@ packages through `bun.lock` and the minimum release age.
 | One approval prompt at a time, and none while an approved command runs (C6). | Letting every pending call ask at once. | An approved command can answer a prompt that is open while it runs. Commands already take turns (X6), so parallel calls lose little: a second one waits up to 60 seconds, then is refused. |
 | The request comes before the explanations in a prompt (C3). | Explaining first. | Some clients cut a long form off without a sign. What is cut must not be the command. |
 | A request that fits in 4 short lines is the whole message (C3). | One layout for every request. | Claude Code shows 4 lines of a message and cuts longer ones to 3. Under a title and headings, no command would be visible there. |
+| Parts share lines when 4 are not enough for one each (C3). | The long form at once. | In fullscreen mode a long request cannot be read, and a user with a passed-through variable has one more part in every request. |
+| `ctrl+o` is offered only when the transcript shows enough (C3). | Offering it for every long run. | The transcript has the command, not what the server adds, and hides some characters. |
 | A long request is repeated in the checkbox's description (C3). | The message alone; a description that explains. | The description is the only text Claude Code wraps instead of cutting. |
 | The same prompt for every client. | A layout per client, chosen by its name. | A gateway can sit in between, and a wrong guess hides the request. |
 | The prompt is refused when too long, never truncated (C3). | Showing the first N characters. | A truncated prompt approves text the user did not see. |

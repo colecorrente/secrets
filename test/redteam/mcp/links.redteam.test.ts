@@ -115,6 +115,7 @@ describe(`red team: links (${serverMode()})`, () => {
     expect(shortParts(prompt.message)).toEqual([
       `LINK new secret \`DEPLOY\` in 1Password \`"Agents"\` field \`token\` to \`"${reference}"\``,
       "TYPED none",
+      "DECLINE if you did not choose this link yourself",
     ])
     for (const injected of ["injected_one", "injected_two", reason]) {
       expect(prompt.message + prompt.note).not.toContain(injected)

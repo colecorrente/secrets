@@ -58,17 +58,18 @@ local store:
 That is the whole request. The text beside the box you tick explains it:
 
 ````
-No ■ RUN or no ■ END OF REQUEST above? Decline. The command gets these
-secrets and could send them anywhere. Like any program you run, it can read
-every secret in the local store, listed or not. No shell; minimal
-environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG,
-LANGUAGE, LC_*. Only if you expect exactly this, tick "Run this command" and
-accept.
+Decline unless you see ■ RUN and ■ END above. The command gets these secrets
+and could send them anywhere. It can read every secret in the local store,
+listed or not. No shell, and only basic variables such as PATH and HOME. Only
+if you expect exactly this, tick "Run this command" and accept.
 ````
 
-A request that needs more than 4 short lines looks different. It starts with
-what is asked, how much the request holds, and what to do if you cannot see all
-of it. Then comes the request, one argument per line, between the lines
+If the parts need more than 4 lines, some share a line: each still starts with
+`■`, and a line that starts with `▸` goes on from the one above.
+
+A request that does not fit in 4 short lines even so looks different. It starts
+with what is asked, how much the request holds, and what to do if you cannot
+see all of it. Then comes the request, one argument per line, between the lines
 `■ START OF REQUEST` and `■ END OF REQUEST`. The text beside the box repeats
 the request if it fits there, and says so if it does not.
 
@@ -78,16 +79,20 @@ What to know:
   without saying so. In a short request the ends are `■ RUN` and
   `■ END OF REQUEST`, in a long one `■ START OF REQUEST` and
   `■ END OF REQUEST`. If you do not see both, you have not seen the whole
-  request: decline it, or read all of it first. The `■` is what counts: a
-  command can contain similar words, but never that sign.
-- **In Claude Code, ctrl+o shows the whole command.** Its approval dialog shows
-  a short request in full, but of a long one often only the first lines, and
-  no key scrolls it. ctrl+o leaves the dialog for the transcript, which shows
-  the command and the names of the secrets as the agent sent them; ctrl+o
-  again returns. It does not show which store a secret comes from, when it
-  expires, what a link reads, or a working directory or timeout the agent left
-  out, and it does not mark invisible characters the way `secrets` does. If one
-  of those matters, decline and ask the agent for a shorter command.
+  request: decline it. The `■` is what counts: a command can contain similar
+  words, but never that sign.
+- **In Claude Code, ctrl+o shows a long command, and only the command.** Its
+  approval dialog shows a short request in full, but of a long one often only
+  the first lines, and no key scrolls it. ctrl+o leaves the dialog for the
+  transcript, which shows the command and the names of the secrets as the agent
+  sent them; ctrl+o again returns. The prompt offers the key only when that is
+  enough. It does not when a secret is a link, when variables are passed
+  through, or when the request holds an invisible or look-alike character,
+  because the transcript does not show those: then decline and ask the agent
+  for a shorter request. The transcript also does not show which store a secret
+  comes from, when it expires, or a working directory or timeout the agent left
+  out. If the agent made several calls at once, it lists them all and does not
+  say which one the open dialog belongs to: if you are not sure, decline.
 - **Each secret names its store.** A local secret shows how long it has left,
   in a long request also when it expires, in UTC. A 1Password secret shows
   its vault: `GH_TOKEN <- GITHUB` from 1Password `"Agents"`.
@@ -98,17 +103,19 @@ What to know:
   off.
 - **No shell.** For pipes or `$VARIABLES` the agent must ask for
   `sh -c "..."`, and the request holds the whole script. Invisible or
-  look-alike characters are shown as escapes: `\n` is a line break. A request
-  too long to show in full is refused: the agent can put a long script in a
-  file you can read.
+  look-alike characters are shown as escapes: `\n` is a line break, `\s{4}`
+  stands for 4 spaces. A request too long to show in full is refused: the agent
+  can put a long script in a file you can read.
 - **Read long lines to the end.** In a long prompt, an argument, a working
   directory or a link's reference over 100 characters is named above the
   request, with its length. If your client cuts it off at the edge, so that
   you cannot see its closing quote, decline.
-- **Minimal environment.** The command gets the listed secrets and the
-  variables the prompt names, nothing else from your shell (not
+- **Minimal environment.** The command gets the listed secrets and a few basic
+  variables: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TERM`,
+  `TZ`, `LANG`, `LANGUAGE`, `LC_*`. It gets nothing else from your shell (not
   `GITHUB_TOKEN`, not `SSH_AUTH_SOCK`), and never an `OP_*` variable. To pass
-  more, see `SECRETS_PASS_ENV` in [Configuration](../reference/configuration.md).
+  more, see `SECRETS_PASS_ENV` in [Configuration](../reference/configuration.md):
+  the prompt names those at `PASSED THROUGH`.
 - **Only the listed secrets are masked.** Anything else the command prints
   reaches the agent, such as a new token it creates (`gh auth token`, a login
   response). See

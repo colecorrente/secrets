@@ -12,12 +12,17 @@
  * it is.
  *
  * - **The short form**, whenever the request fits: the message is the request
- *   and nothing else, on at most `SHORT_LINES` lines of `SHORT_COLUMNS`
- *   characters. Everything there is to explain is in the note.
+ *   on at most `SHORT_LINES` lines of `LINE_COLUMNS` columns, with a fixed
+ *   warning when there is one the user must not miss. Everything else there is
+ *   to explain is in the note.
  * - **The long form**, for everything else: three fixed lines that say what is
  *   asked, how to see that something is missing and what to do then; the
  *   request in a code fence; the explanations. The note repeats the request
  *   when it fits there whole, and never holds a part of one.
+ *
+ * A client may hide the top of a prompt or its end, so a long one says at both
+ * how to see that nothing is missing. Every such sentence names the signs
+ * below: the words alone are something agent text can show.
  *
  * What agent text can do in either is limited by two signs it cannot contain
  * (`quoteForPrompt` escapes everything outside printable ASCII, and the
@@ -44,15 +49,21 @@ export const MAX_PROMPT_CHARS = 3900
 /** The longest note. Below 2,000, where Claude Code cuts a description. */
 export const MAX_NOTE_CHARS = 1900
 
+/**
+ * The longest note of a short form: with it, the whole prompt fits in a
+ * window of 80 by 24, where Claude Code hides the top of a taller dialog.
+ */
+export const MAX_SHORT_NOTE_CHARS = 500
+
 /** The short form: Claude Code shows all of a message of up to this many lines. */
 export const SHORT_LINES = 4
 
 /**
- * The short form: the longest line. Claude Code shows 74 characters in a
- * window of 80 columns; two are left for terminals that draw the signs two
- * columns wide (no line has more than two).
+ * The widest line of the short form, and of the fixed ones of the long form:
+ * what Claude Code shows in a window of 80 columns. A sign counts as two
+ * (`columnsOf`), as some terminals draw it.
  */
-export const SHORT_COLUMNS = 72
+export const LINE_COLUMNS = 74
 
 /**
  * A quoted text longer than this is named above a long request with its
@@ -75,53 +86,59 @@ export const START_OF_REQUEST = `${SIGN} START OF REQUEST`
  */
 export const END_OF_REQUEST = `${SIGN} END OF REQUEST`
 
+const columnsOf = (text: string) => text.length + (text.match(/[\u25A0\u25B8]/g)?.length ?? 0)
+
 // --- What a prompt is made of ----------------------------------------------
 
 /**
- * Text the agent, the vault or the configuration chose, for a code span. It
- * may be broken over lines after any match of `piece`.
+ * Text the agent, the vault or the configuration chose: quoted
+ * (`quoteForPrompt`) or validated names, so never two spaces in a row.
  */
 export interface Code {
-  readonly text: string
-  readonly piece: RegExp
+  readonly code: string
+  /** Not to be broken over rows, not even after a space. */
+  readonly whole?: boolean
 }
 
-/** Fixed text, which may be broken at its spaces, or `Code`. */
+/** What a line of the short form holds: fixed text, or `Code` for a code span. */
 export type Segment = string | Code
 
-/**
- * Quoted text (`quoteForPrompt`): may be broken after any character or
- * escape, but not inside an escape and not before a space. So no code span
- * starts with a space, and Markdown, which strips one from each end when both
- * ends have one, strips none.
- */
-export const quotedCode = (text: string): Code => ({
-  text,
-  piece: /(?:\\[su]\{[0-9A-F]+\}|\\.|[^]) */g,
-})
+export const code = (text: string): Code => ({ code: text })
+export const wholeCode = (text: string): Code => ({ code: text, whole: true })
 
-/** Validated names: may be broken after a space only, so a name is never shown in halves. */
-export const namesCode = (text: string): Code => ({ text, piece: /[^ ]+ */g })
+/** Fixed text that starts a part of the short form. */
+const heading = (text: string) => `${SIGN} ${text}`
+
+/** A fixed sentence that explains; `short` where the short form says it in fewer words. */
+export type Explanation = string | { readonly short: string; readonly long: string }
 
 /** One part of a request, as both forms show it. */
 export interface Part {
   /** The long form: a fixed heading, then each item on a marked line. */
   readonly heading: string
   readonly items: ReadonlyArray<string>
-  /** The short form, one entry per line; none when another part says it. */
-  readonly short: ReadonlyArray<ReadonlyArray<Segment>>
+  /**
+   * The short form, one entry per line, each starting with fixed text; none
+   * when another part says it, or there is nothing to say.
+   */
+  readonly short: ReadonlyArray<readonly [string, ...ReadonlyArray<Segment>]>
 }
 
 export interface Request {
   /** What is asked, and how much the request holds: fixed text and numbers (the long form's first line). */
   readonly title: string
-  /** What to do when the request is cut off (the long form's third line). */
+  /** What to do when the request is cut off (the long form's third line, and its note when that is fixed text). */
   readonly cutOff: string
   readonly parts: ReadonlyArray<Part>
+  /**
+   * A fixed warning that must not depend on the note: the short form's last
+   * line. In the long form `cutOff` says it.
+   */
+  readonly warning?: string
   /** Quoted texts that may be long, each with a fixed name (`longTextNotice`). */
   readonly quoted: ReadonlyArray<{ readonly name: string; readonly text: string }>
-  /** Fixed sentences, the most important first. */
-  readonly explanations: ReadonlyArray<string>
+  /** The most important first. */
+  readonly explanations: ReadonlyArray<Explanation>
   /** How to approve: fixed text that names the box by its label. */
   readonly decision: string
 }
@@ -130,76 +147,76 @@ export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 
 
 /** What each escape of `quoteForPrompt` means, by the character after its backslash. */
 const ESCAPES: ReadonlyArray<readonly [string, string]> = [
-  ['"', '\\" is a quote'],
-  ["\\", "\\\\ is a backslash"],
-  ["n", "\\n is a newline"],
-  ["r", "\\r is a carriage return"],
-  ["t", "\\t is a tab"],
-  ["s", "\\s{N} is N spaces"],
-  ["u", "\\u{...} is another character"],
+  ['"', '\\" = quote'],
+  ["\\", "\\\\ = backslash"],
+  ["n", "\\n = newline"],
+  ["r", "\\r = carriage return"],
+  ["t", "\\t = tab"],
+  ["s", "\\s{N} = N spaces"],
+  ["u", "\\u{...} = other character"],
 ]
+
+/** The escapes `text` contains, each by the character after its backslash. */
+export const escapesIn = (text: string): ReadonlySet<string | undefined> =>
+  new Set(Array.from(text.matchAll(/\\(.)/g), (m) => m[1]))
+
+/**
+ * How to see that nothing of the request is missing. The verb comes first,
+ * since a narrow window shows only the start, and both signs are named.
+ */
+const seeAbove = (first: string) => `Decline unless you see ${first} and ${SIGN} END above.`
 
 /** How to read the escapes the request contains; nothing when it has none. */
 const legend = (request: string): ReadonlyArray<string> => {
-  const used = new Set(Array.from(request.matchAll(/\\(.)/g), (m) => m[1]))
+  const used = escapesIn(request)
   const meanings = ESCAPES.flatMap(([ch, meaning]) => (used.has(ch) ? [meaning] : []))
   return meanings.length === 0 ? [] : [`In quotes, ${meanings.join(", ")}.`]
 }
 
 // --- The short form -----------------------------------------------------------
 
-const lengthOf = (pieces: ReadonlyArray<string>) => pieces.reduce((n, p) => n + p.length, 0)
-
-/** How many of `pieces`, from the first on, fit in `room` characters. */
-const fitting = (pieces: ReadonlyArray<string>, room: number): number => {
-  let left = room
-  const over = pieces.findIndex((p) => (left -= p.length) < 0)
-  return over === -1 ? pieces.length : over
-}
-
 /**
- * One line of the short form, `segments` after `start`, on as many rows as it
- * needs. Every further row starts with `CONTINUED`. Text is broken after a
- * space if that fills at least half of the row; if not, it goes whole to a row
- * of its own if it fits there (but never leaves the heading alone); if not,
- * it is broken where the row ends. A row is too long only when a single name
- * is.
+ * `segments` on as many rows as they need. A row starts with a heading, which
+ * is never broken, or with `CONTINUED`. Code is broken after a space only, and
+ * has no two in a row, so a break always stands for exactly one space, also in
+ * a client that joins the rows and drops white space. A row is too long only
+ * when something on it cannot be broken.
  */
-const fill = (start: string, segments: ReadonlyArray<Segment>): ReadonlyArray<string> => {
+const fill = (segments: ReadonlyArray<Segment>): ReadonlyArray<string> => {
   const rows: Array<string> = []
-  let row = start
-  const room = () => SHORT_COLUMNS - row.length - 1
-  const next = () => {
-    rows.push(row)
-    row = CONTINUED
+  let row = CONTINUED
+  /** What still fits on the row after a space. */
+  const room = () => LINE_COLUMNS - columnsOf(row) - 1
+  const next = (start: string) => {
+    if (row !== CONTINUED) rows.push(row)
+    row = start
   }
-  segments.forEach((segment, at) => {
-    if (typeof segment === "string") {
+  for (const segment of segments) {
+    if (typeof segment !== "string") {
+      let rest = segment.code
+      while (rest !== "") {
+        const free = room() - 2
+        const spaced = segment.whole === true ? 0 : rest.lastIndexOf(" ", free - 1) + 1
+        const fits = rest.length <= free ? rest.length : spaced
+        if (fits === 0 && row !== CONTINUED) {
+          next(CONTINUED)
+          continue
+        }
+        const shown = rest.slice(0, fits === 0 ? rest.length : fits)
+        row += ` \`${shown}\``
+        rest = rest.slice(shown.length)
+        if (rest !== "") next(CONTINUED)
+      }
+    } else if (segment.startsWith(SIGN)) {
+      if (row === CONTINUED || columnsOf(segment) > room()) next(segment)
+      else row += ` ${segment}`
+    } else {
       for (const word of segment.split(" ")) {
-        if (word.length > room()) next()
+        if (word.length > room()) next(CONTINUED)
         row += ` ${word}`
       }
-      return
     }
-    let pieces: ReadonlyArray<string> = segment.text.match(segment.piece) ?? []
-    while (pieces.length > 0) {
-      const free = room() - 2
-      let n = fitting(pieces, free)
-      if (n < pieces.length) {
-        const spaced = pieces.slice(0, n).findLastIndex((p) => p.endsWith(" ")) + 1
-        const alone = SHORT_COLUMNS - MARK.length - 2
-        if (lengthOf(pieces.slice(0, spaced)) * 2 >= free) n = spaced
-        else if (at > 1 && lengthOf(pieces) <= alone) n = 0
-      }
-      if (n === 0 && row !== CONTINUED) {
-        next()
-        continue
-      }
-      row += ` \`${pieces.slice(0, Math.max(n, 1)).join("")}\``
-      pieces = pieces.slice(Math.max(n, 1))
-      if (pieces.length > 0) next()
-    }
-  })
+  }
   return [...rows, row]
 }
 
@@ -209,38 +226,47 @@ const fill = (start: string, segments: ReadonlyArray<Segment>): ReadonlyArray<st
  * these words too.
  */
 const withEnd = (lines: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const last = lines.at(-1) ?? ""
   const longest = Math.max(...lines.map((l) => l.length))
-  const width = Math.max(longest, last.length + 1 + END_OF_REQUEST.length)
-  return width <= SHORT_COLUMNS
-    ? [...lines.slice(0, -1), last.padEnd(width - END_OF_REQUEST.length) + END_OF_REQUEST]
+  const last = `${(lines.at(-1) ?? "").padEnd(longest - END_OF_REQUEST.length - 1)} ${END_OF_REQUEST}`
+  return columnsOf(last) <= LINE_COLUMNS
+    ? [...lines.slice(0, -1), last]
     : [...lines, END_OF_REQUEST.padStart(longest)]
 }
 
-/** The request on at most `SHORT_LINES` lines, or `undefined` when it does not fit. */
+/** Whether `lines` fit in a short form. */
+const fit = (lines: ReadonlyArray<string>) =>
+  lines.length <= SHORT_LINES && lines.every((l) => columnsOf(l) <= LINE_COLUMNS)
+
+/**
+ * The request on at most `SHORT_LINES` lines: each entry of `Part.short` on
+ * lines of its own, or, when that takes too many, the last ones one after the
+ * other, as few as needed. `undefined` when it does not fit even so, or its
+ * note does not.
+ */
 const shortForm = (request: Request): ApprovalPrompt | undefined => {
-  const parts = request.parts.flatMap((p) =>
-    p.short.map((segments, i) => ({ start: i === 0 ? SIGN : CONTINUED, segments })),
-  )
+  const parts = [
+    ...request.parts.flatMap((p) =>
+      p.short.map(([first, ...more], i) => [i === 0 ? heading(first) : first, ...more]),
+    ),
+    ...(request.warning === undefined ? [] : [[heading(request.warning)]]),
+  ]
   // Before any work on a text that may be long.
-  const size = parts
-    .flatMap((p) => p.segments)
-    .reduce((n, s) => n + (typeof s === "string" ? s : s.text).length, 0)
-  if (size > SHORT_LINES * SHORT_COLUMNS) return undefined
-  const lines = withEnd(parts.flatMap((p) => fill(p.start, p.segments)))
-  if (lines.length > SHORT_LINES || lines.some((l) => l.length > SHORT_COLUMNS)) return undefined
+  const size = parts.flat().reduce((n, s) => n + (typeof s === "string" ? s : s.code).length, 0)
+  if (size > SHORT_LINES * LINE_COLUMNS) return undefined
+  const lines = parts
+    .map((_, i) => parts.length - 1 - i)
+    .map((n) => withEnd([...parts.slice(0, n).flatMap(fill), ...fill(parts.slice(n).flat())]))
+    .find(fit)
+  if (lines === undefined) return undefined
   const message = lines.join("\n")
-  const first = message.slice(0, message.indexOf(" ", SIGN.length + 1))
-  return {
-    message,
-    note: [
-      // In the first 50 characters: some clients show no more of a description.
-      `No ${first} or no ${END_OF_REQUEST} above? Decline.`,
-      ...request.explanations,
-      ...legend(message),
-      request.decision,
-    ].join(" "),
-  }
+  const note = [
+    // First, since some clients show no more than the start of a description.
+    seeAbove(message.split(/[ \n]/, 2).join(" ")),
+    ...request.explanations.map((e) => (typeof e === "string" ? e : e.short)),
+    ...legend(message),
+    request.decision,
+  ].join(" ")
+  return note.length <= MAX_SHORT_NOTE_CHARS ? { message, note } : undefined
 }
 
 // --- The long form ------------------------------------------------------------
@@ -248,10 +274,11 @@ const shortForm = (request: Request): ApprovalPrompt | undefined => {
 /** The long form's second line. It spells out neither line, so that only the real ones show the words. */
 const SEE_BOTH = `Approve only if you see both the ${SIGN} START and the ${SIGN} END of the request.`
 
-/** The note's last line, for a client that hides the top of a long form and shows its end. */
-const SEE_START = "Approve only if the START line is visible above, too."
-
-const TOO_LONG_FOR_NOTE = "Too long for this box. Read the whole request first, or decline."
+/**
+ * The end of a note that repeats the request, for a client that hides the top
+ * of a long form and shows its end, and the start of one that cannot.
+ */
+const SEE_ABOVE = seeAbove(`${SIGN} START`)
 
 /**
  * C3: names each quoted text longer than `LONG_TEXT_CHARS`, with its length,
@@ -274,7 +301,7 @@ const longForm = (request: Request): ApprovalPrompt => {
     END_OF_REQUEST,
     "```",
   ].join("\n")
-  const again = `${block}\n${SEE_START}`
+  const again = `${block}\n${SEE_ABOVE}`
   return {
     message: [
       request.title,
@@ -284,12 +311,15 @@ const longForm = (request: Request): ApprovalPrompt => {
       "",
       block,
       "",
-      ...request.explanations,
+      ...request.explanations.map((e) => (typeof e === "string" ? e : e.long)),
       ...legend(block),
       "",
       request.decision,
     ].join("\n"),
-    note: again.length <= MAX_NOTE_CHARS ? again : TOO_LONG_FOR_NOTE,
+    note:
+      again.length <= MAX_NOTE_CHARS
+        ? again
+        : `${SEE_ABOVE} The request is too long for this box. ${request.cutOff}`,
   }
 }
 

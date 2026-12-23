@@ -201,15 +201,18 @@ and you were not asked. Answer the open prompt or let the command finish, then
 have the agent try again.
 
 **`the request is too large to show the user in full`.** The approval prompt
-always holds the whole command, up to 3,900 characters. The agent can put a
-long script in a file you can read and run that file, or pass fewer secrets at
-once.
+always holds the whole request, and is at most 3,900 characters long: the
+command as shown, with its escapes, the secrets, the working directory and the
+explanations. The agent can put a long script in a file you can read and run
+that file, or pass fewer secrets at once.
 
 **I cannot see the whole request before I approve.** Your client cuts off long
-prompts. Decline, or read all of it first: in Claude Code, ctrl+o shows the
-whole command, and ctrl+o again returns to the dialog. For a request that fits
-the dialog, ask the agent for a shorter command, or to put a script in a file
-you can read and run that file.
+prompts. Decline, and ask the agent for a shorter command, or to put a script
+in a file you can read and run that file. In Claude Code, when the prompt says
+so, you can read the command first: ctrl+o shows it, and ctrl+o again returns
+to the dialog. It shows the command only, and when the agent made several calls
+at once, all of them
+([details](../start/how-it-works.md#approving-a-command)).
 
 **My command cannot find a program, profile or socket it finds in my
 terminal.** Approved commands get a minimal environment. Fix `PATH` in the

@@ -64,16 +64,65 @@ describe("renderLinkPrompt (L1)", () => {
     expect(prompt.message.split("\n")).toEqual([
       '\u25A0 LINK new secret `NPM` in 1Password `"Agents"`',
       `${MARK}field \`token\` to \`"op://Shared/npm/token"\``,
-      `${MARK}field \`otp_seed\` to \`"op://Shared/npm/2fa/seed"\``,
-      `\u25A0 TYPED \`username\`${" ".repeat(17)}${END_OF_REQUEST}`,
+      `${MARK}field \`otp_seed\` to \`"op://Shared/npm/2fa/seed"\` \u25A0 TYPED \`username\``,
+      `\u25A0 DECLINE if you did not choose these links yourself  ${END_OF_REQUEST}`,
     ])
     // The warning comes right after the check, and the last sentence names the
     // box by the label the client shows.
     expect(prompt.note).toBe(
-      `No \u25A0 LINK or no ${END_OF_REQUEST} above? Decline. ${WARNING} ` +
+      `Decline unless you see \u25A0 LINK and \u25A0 END above. ${WARNING} ` +
         `To link, tick "${LINK_APPROVAL.title}" and accept.`,
     )
-    expect(parts(renderLinkPrompt(input({ values: [] }))).at(-1)).toBe("TYPED none")
+    expect(parts(renderLinkPrompt(input({ values: [] }))).slice(-2)).toEqual([
+      "TYPED none",
+      "DECLINE if you did not choose this link yourself",
+    ])
+  })
+
+  it("L1: the message itself says to decline links the user did not choose, in the short form on its last line, in the long one on its third", () => {
+    const seen = { short: 0, long: 0 }
+    for (const links of [1, 2, 3, 4]) {
+      for (const values of [[], ["username"]]) {
+        for (const overwrite of [false, true]) {
+          for (const removedFields of overwrite ? [[], ["password", "notes"]] : [[]]) {
+            const over = { values, overwrite, removedFields }
+            const { message, note } = renderLinkPrompt(
+              input({ ...over, links: [...input().links, ...MORE].slice(0, links) }),
+            )
+            const lines = message.split("\n")
+            if (shortParts(message) === undefined) {
+              seen.long++
+              expect(lines[2]).toBe("Cut off, or a link you did not choose? Decline.")
+              expect(longBlock({ message, note }).before[2]).toBe(lines[2])
+              continue
+            }
+            seen.short++
+            const which = links === 1 ? "this link" : "these links"
+            expect(lines.at(-1)).toMatch(
+              new RegExp(
+                `^\u25A0 DECLINE if you did not choose ${which} yourself +${END_OF_REQUEST}$`,
+              ),
+            )
+          }
+        }
+      }
+    }
+    expect(seen.short).toBeGreaterThanOrEqual(6)
+    expect(seen.long).toBeGreaterThanOrEqual(6)
+  })
+
+  it("L1 C3: the note of a request too long for it ends with the message's third line", () => {
+    const { message, note } = long({
+      links: Array.from({ length: 12 }, (_, i) => ({
+        field: `field_${i}`,
+        reference: reference(`op://Shared/${"i".repeat(120)}/token`),
+      })),
+    })
+    expect(note).toBe(
+      "Decline unless you see \u25A0 START and \u25A0 END above. The request is too long for this box. " +
+        "Cut off, or a link you did not choose? Decline.",
+    )
+    expect(message.split("\n")[2]).toBe("Cut off, or a link you did not choose? Decline.")
   })
 
   it("L1: the long form lists the same on marked lines inside one fence, and warns on its third line", () => {
@@ -97,7 +146,7 @@ describe("renderLinkPrompt (L1)", () => {
     expect(before).toEqual([
       "Link a secret to an existing item? 4 linked fields, 1 typed.",
       "Approve only if you see both the \u25A0 START and the \u25A0 END of the request.",
-      "Cut off, or a link you did not choose yourself? Decline.",
+      "Cut off, or a link you did not choose? Decline.",
       "",
     ])
     expect(after.join(" ").trim()).toBe(
@@ -131,8 +180,9 @@ describe("renderLinkPrompt (L1)", () => {
       'LINK and replace `NPM` in 1Password `"Agents"` field `token` to `"op://Shared/npm/token"`',
       "TYPED none",
       "REMOVES `password, notes` and maybe more",
+      "DECLINE if you did not choose this link yourself",
     ])
-    expect(parts(renderLinkPrompt(input({ ...over, removedFields: [] }))).at(-1)).toBe(
+    expect(parts(renderLinkPrompt(input({ ...over, removedFields: [] }))).at(-2)).toBe(
       "REMOVES none known, maybe more",
     )
     expect(longBlock(long(over)).block.slice(-6)).toEqual([
@@ -166,7 +216,7 @@ describe("renderLinkPrompt (L1)", () => {
   it("L1 C3: a reference cannot show the request's first or last line", () => {
     for (const words of ["END OF REQUEST", "START OF REQUEST"]) {
       const links = [{ field: "token", reference: reference(`op://S/npm  ${words}  /token`) }]
-      const quoted = `"op://S/npm  ${words.replaceAll(" ", "\\u{20}")}  /token"`
+      const quoted = `"op://S/npm\\s{2}${words.replaceAll(" ", "\\u{20}")}\\s{2}/token"`
       expect(parts(renderLinkPrompt(input({ links })))[0]).toContain(
         `field \`token\` to \`${quoted}\``,
       )

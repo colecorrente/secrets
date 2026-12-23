@@ -8,6 +8,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
 import fc from "fast-check"
 import { parsePrompt, shortParts } from "../../test/support/e2e/prompt.ts"
+import { MINIMAL_ENV_TEXT } from "../domain/env.ts"
 import { MAX_FIELDS, MAX_REMOVED_FIELDS } from "../domain/limits.ts"
 import { parseEnvVarName, parseSecretRef, refLabel } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
@@ -16,6 +17,7 @@ import {
   type ApprovalPrompt,
   END_OF_REQUEST,
   LONG_TEXT_CHARS,
+  MAX_NOTE_CHARS,
   MAX_PROMPT_CHARS,
   START_OF_REQUEST,
 } from "./layout.ts"
@@ -32,7 +34,6 @@ import {
   renderOverwritePrompt,
   renderPrompt,
   SECRETS_LEAVE_TEXT,
-  SPACE_RUN_MIN,
 } from "./prompt.ts"
 
 /** Independent parser for the escape format. */
@@ -116,6 +117,14 @@ const bothForms = (input: PromptInput) => {
   return { short, long }
 }
 
+const formsOf = (input: PromptInput) => {
+  const { short, long } = bothForms(input)
+  return [
+    ["short", short],
+    ["long", long],
+  ] as const
+}
+
 /** Where a prompt explains itself: the note of the short form, what follows the request in the long one. */
 const explained = (prompt: ApprovalPrompt): string =>
   shortParts(prompt.message) === undefined
@@ -137,8 +146,8 @@ describe("approval prompt", () => {
       fc.property(fc.oneof(anyChars, wellFormed, spacey), (s) => {
         const q = quoteForPrompt(s)
         expect(q).toMatch(/^"[\x20-\x5F\x61-\x7E]*"$/)
-        // C3: no run of SPACE_RUN_MIN or more raw spaces survives.
-        expect(q).not.toContain(" ".repeat(SPACE_RUN_MIN))
+        // C3: no two raw spaces in a row survive.
+        expect(q).not.toContain("  ")
         expect(unquote(q)).toBe(s)
       }),
       { numRuns: 2000 },
@@ -205,9 +214,10 @@ describe("approval prompt", () => {
     ])
   })
 
-  it("C3: runs of three or more spaces are shown as \\s{N}; one or two stay as they are", () => {
+  it("C3: two or more spaces in a row are shown as \\s{N}; a single one stays as it is", () => {
     expect(quoteForPrompt("a b")).toBe('"a b"')
-    expect(quoteForPrompt("a  b")).toBe('"a  b"')
+    expect(quoteForPrompt(" a b ")).toBe('" a b "')
+    expect(quoteForPrompt("a  b")).toBe('"a\\s{2}b"')
     expect(quoteForPrompt("a   b")).toBe('"a\\s{3}b"')
     expect(quoteForPrompt(" ".repeat(3000))).toBe('"\\s{3000}"')
     // A literal backslash-s is not an escape: the backslash is doubled.
@@ -224,7 +234,7 @@ describe("approval prompt", () => {
     const { short, long } = bothForms(input)
     expect(shortParts(short.message)?.[0]).toBe(`RUN \`"sh" "-c" "${shown}"\``)
     expect(blockOf(long)).toContain(` \u25B8 [2] "${shown}"`)
-    expect(long.message).not.toMatch(/ {3}/)
+    expect(long.message).not.toMatch(/ {2}/)
   })
 
   it("C3: every argument longer than the display threshold is named with its length before a long request", () => {
@@ -315,19 +325,21 @@ describe("approval prompt", () => {
     }
   })
 
-  it("X7 C3: both forms say that the environment is minimal and what is in it, with or without secrets", () => {
+  it("X7 C3: both forms say that the environment is minimal, the long one with every variable, with or without secrets", () => {
     const base = { command: ["true"], cwd: "/w", timeoutSeconds: 5 }
-    const environment =
-      "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE, LC_*."
-    for (const none of Object.values(bothForms({ ...base, env: [] }))) {
-      expect(explained(none)).toContain(environment)
+    const environment = {
+      short: "No shell, and only basic variables such as PATH and HOME.",
+      long: "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE, LC_*.",
+    }
+    for (const [form, none] of formsOf({ ...base, env: [] })) {
+      expect(explained(none)).toContain(environment[form])
       expect(explained(none)).toContain(NO_SECRETS_TEXT)
       expect(explained(none)).not.toContain("SECRETS_PASS_ENV")
       expect(explained(none)).not.toContain("could send them anywhere")
     }
     const env = [{ ...bind("TOKEN", "GITHUB"), provider: "onepassword" as const }]
-    for (const one of Object.values(bothForms({ ...base, env }))) {
-      expect(explained(one)).toContain(environment)
+    for (const [form, one] of formsOf({ ...base, env })) {
+      expect(explained(one)).toContain(environment[form])
       expect(explained(one)).toContain(SECRETS_LEAVE_TEXT)
       expect(explained(one)).not.toContain(NO_SECRETS_TEXT)
     }
@@ -351,11 +363,12 @@ describe("approval prompt", () => {
       " \u25B8 5 seconds",
     ])
     for (const prompt of [short, long]) {
-      expect(explained(prompt)).toContain(PASSED_THROUGH_TEXT)
       expect(prompt.message).toMatch(ALPHABET)
       expect(prompt.note).toMatch(ALPHABET)
     }
-    expect(PASSED_THROUGH_TEXT).toContain("which are not masked in the output the agent sees")
+    expect(explained(short)).toContain("It can also read and send your PASSED THROUGH variables.")
+    expect(explained(long)).toContain(PASSED_THROUGH_TEXT.long)
+    expect(PASSED_THROUGH_TEXT.long).toContain("which are not masked in the output the agent sees")
     for (const { message, note } of Object.values(bothForms(base))) {
       expect(message + note).not.toMatch(/passed through|SECRETS_PASS_ENV/i)
     }
@@ -415,7 +428,7 @@ describe("approval prompt", () => {
         expect(prompt.note).toMatch(ALPHABET)
       }
       const line = blockOf(long).find((l) => l.startsWith(" \u25B8 T <- NPM ")) ?? ""
-      expect(line).not.toMatch(/ {3}/)
+      expect(line).not.toMatch(/ {2}/)
       expect(unquote(line.slice(" \u25B8 T <- NPM from 1Password linked to ".length))).toBe(hostile)
     }
   })
@@ -511,14 +524,15 @@ describe("approval prompt", () => {
       { ...base, env: [] },
     ]) {
       const { short, long } = bothForms(input)
-      expect(short.note).toContain(LOCAL_STORE_TEXT)
-      expect(long.message.indexOf(LOCAL_STORE_TEXT)).toBeGreaterThan(
+      expect(short.note).toContain(LOCAL_STORE_TEXT.short)
+      expect(long.message.indexOf(LOCAL_STORE_TEXT.long)).toBeGreaterThan(
         long.message.lastIndexOf("```"),
       )
     }
-    expect(LOCAL_STORE_TEXT).toBe(
-      "Like any program you run, it can read every secret in the local store, listed or not.",
-    )
+    expect(LOCAL_STORE_TEXT).toEqual({
+      short: "It can read every secret in the local store, listed or not.",
+      long: "Like any program you run, it can read every secret in the local store, listed or not.",
+    })
     for (const prompt of Object.values(bothForms({ ...base, env: [], localStoreEnabled: false }))) {
       expect(prompt.message + prompt.note).not.toContain("local store")
     }
@@ -589,23 +603,23 @@ describe("approval prompt", () => {
       "```",
     ]
     expect(prompt.message.split("\n")).toEqual([
-      "Run this command? 2 arguments, 2 secrets, 1 passed through.",
+      "Run this command? 2 arguments, 2 secrets (1 linked), 1 passed through.",
       "Approve only if you see both the \u25A0 START and the \u25A0 END of the request.",
-      "Cut off? Decline or read it all (Claude Code: ctrl+o shows the command).",
+      "Cut off? Decline, and ask the agent for a shorter request.",
       "",
       ...block,
       "",
       SECRETS_LEAVE_TEXT,
-      LOCAL_STORE_TEXT,
+      LOCAL_STORE_TEXT.long,
       LINKED_SECRETS_TEXT,
-      PASSED_THROUGH_TEXT,
+      PASSED_THROUGH_TEXT.long,
       "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE, LC_*.",
       "",
       // The box is named by the label clients show, not by the schema's key.
       `Only if you expect exactly this, tick "${RUN_APPROVAL.title}" and accept.`,
     ])
     expect(prompt.note).toBe(
-      [...block, "Approve only if the START line is visible above, too."].join("\n"),
+      [...block, "Decline unless you see \u25A0 START and \u25A0 END above."].join("\n"),
     )
   })
 
@@ -619,10 +633,63 @@ describe("approval prompt", () => {
       localStoreEnabled: true,
     })
     expect(note).toBe(
-      `No \u25A0 RUN or no ${END_OF_REQUEST} above? Decline. ${SECRETS_LEAVE_TEXT} ${LOCAL_STORE_TEXT} ` +
-        "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE, LC_*. " +
+      "Decline unless you see \u25A0 RUN and \u25A0 END above. " +
+        `${SECRETS_LEAVE_TEXT} ${LOCAL_STORE_TEXT.short} ` +
+        "No shell, and only basic variables such as PATH and HOME. " +
         `Only if you expect exactly this, tick "${RUN_APPROVAL.title}" and accept.`,
     )
+  })
+
+  it("C3: a long run prompt offers ctrl+o only when Claude Code's transcript shows enough of the request, and says that it shows the command only", () => {
+    const base = { command: ["true"], cwd: "/w", timeoutSeconds: 5, now: NOW }
+    const op = { ...bind("T", "NPM"), provider: "onepassword" as const, location: "Agents" }
+    const thirdLine = (input: PromptInput, padding = PADDING) => {
+      const prompt = renderPrompt({ ...input, command: [...input.command, padding] })
+      expect(parsePrompt(prompt).form).toBe("long")
+      const line = prompt.message.split("\n")[2] as string
+      // The fixed note of a request too long to repeat says the same.
+      if (padding.length > MAX_NOTE_CHARS) expect(prompt.note.endsWith(` ${line}`)).toBe(true)
+      // Nothing else on the prompt names the key.
+      const all = prompt.message + prompt.note
+      if (!line.includes("ctrl+o")) expect(all).not.toMatch(/ctrl|Claude Code/)
+      return line
+    }
+    const offered = "Cut off? Decline or press ctrl+o for the command only (Claude Code)."
+    const not = "Cut off? Decline, and ask the agent for a shorter request."
+    const cases: ReadonlyArray<readonly [string, PromptInput]> = [
+      [offered, { ...base, env: [] }],
+      [offered, { ...base, env: [op] }],
+      // Escapes that are no invisible or look-alike character, and text that only looks like one.
+      [offered, { ...base, command: ['a "b"\n\t\r  c', "\\u{202E}"], env: [] }],
+      [not, { ...base, env: [{ ...op, link: "op://a/b/c" as LinkReference }] }],
+      [not, { ...base, env: [], passEnv: ["SSH_AUTH_SOCK"] }],
+      [not, { ...base, command: ["echo", "a\u200Bb"], env: [] }],
+      [not, { ...base, command: ["echo", "a\u00A0b"], env: [] }],
+      [not, { ...base, command: ["p\u0430ypal"], env: [] }],
+      [not, { ...base, command: ["\\\u202E"], env: [] }],
+      [not, { ...base, cwd: "/w\u200B", env: [] }],
+      [not, { ...base, env: [{ ...op, location: "\u0410gents" }] }],
+    ]
+    for (const [line, input] of cases) {
+      expect(thirdLine(input), JSON.stringify(input)).toBe(line)
+      expect(thirdLine(input, "x".repeat(2500)), JSON.stringify(input)).toBe(line)
+      const { message, note } = renderPrompt(input)
+      expect(message + note).not.toContain("ctrl")
+    }
+  })
+
+  it("C3: the first line of a long run prompt counts the linked secrets, when there are any", () => {
+    const linked = {
+      ...bind("T", "NPM"),
+      provider: "onepassword" as const,
+      link: "op://a/b/c" as LinkReference,
+    }
+    const plain = { ...bind("U", "GH"), provider: "onepassword" as const }
+    const firstLine = (env: PromptInput["env"]) =>
+      renderPrompt({ command: [PADDING], cwd: "/w", env, timeoutSeconds: 5 }).message.split("\n")[0]
+    expect(firstLine([linked])).toBe("Run this command? 1 argument, 1 secret (1 linked).")
+    expect(firstLine([linked, plain])).toBe("Run this command? 1 argument, 2 secrets (1 linked).")
+    expect(firstLine([plain])).toBe("Run this command? 1 argument, 1 secret.")
   })
 
   it("C3: the escapes a request contains are explained, and only those", () => {
@@ -632,13 +699,13 @@ describe("approval prompt", () => {
       )
     const same = (text: string | undefined) => [text, text]
     expect(legend("true")).toEqual(same(undefined))
-    expect(legend('"')).toEqual(same('In quotes, \\" is a quote.'))
+    expect(legend('"')).toEqual(same('In quotes, \\" = quote.'))
     // A backslash and an `n` are no newline.
-    expect(legend("\\n")).toEqual(same("In quotes, \\\\ is a backslash."))
+    expect(legend("\\n")).toEqual(same("In quotes, \\\\ = backslash."))
     expect(legend('a"\\\n\r\t    \u202E')).toEqual(
       same(
-        'In quotes, \\" is a quote, \\\\ is a backslash, \\n is a newline, ' +
-          "\\r is a carriage return, \\t is a tab, \\s{N} is N spaces, \\u{...} is another character.",
+        'In quotes, \\" = quote, \\\\ = backslash, \\n = newline, \\r = carriage return, ' +
+          "\\t = tab, \\s{N} = N spaces, \\u{...} = other character.",
       ),
     )
   })
@@ -693,11 +760,18 @@ describe("approval prompt", () => {
     expect(short.message.split(END_OF_REQUEST)).toHaveLength(2)
   })
 
+  const page = readFileSync(
+    new URL("../../docs/src/content/docs/start/how-it-works.md", import.meta.url),
+    "utf8",
+  )
+
+  it("X7: the user documentation lists every variable a long prompt lists, which a short one does not", () => {
+    const names = MINIMAL_ENV_TEXT.split(", ").map((name) => `\`${name}\``)
+    expect(names).toHaveLength(11)
+    expect(page.replace(/\s+/g, " ")).toContain(`a few basic variables: ${names.join(", ")}.`)
+  })
+
   it("C3: the prompt sample in the user documentation is what the renderer writes", () => {
-    const page = readFileSync(
-      new URL("../../docs/src/content/docs/start/how-it-works.md", import.meta.url),
-      "utf8",
-    )
     const [message, note] = Array.from(page.matchAll(/^````\n([\s\S]*?)\n````$/gm), (m) => m[1])
     expect({ message, note: note?.replaceAll("\n", " ") }).toEqual(
       renderPrompt({
@@ -738,7 +812,7 @@ describe("renderOverwritePrompt (I6)", () => {
       `\u25A0 REMOVES \`notes, url\` and maybe more ${END_OF_REQUEST}`,
     ])
     expect(prompt.note).toBe(
-      `No \u25A0 REPLACE or no ${END_OF_REQUEST} above? Decline. ` +
+      "Decline unless you see \u25A0 REPLACE and \u25A0 END above. " +
         "Submitting the form replaces the whole item: every other field on it is removed, also any not listed here. " +
         "1Password keeps the previous version in the item's history. " +
         "The agent wants new values: a form opens next. Nothing changes until you submit it. " +
@@ -817,7 +891,7 @@ describe("renderOverwritePrompt (I6)", () => {
   })
 
   it("I6 C3: the largest overwrite the metadata allows still fits on one prompt", () => {
-    const { message } = renderOverwritePrompt(
+    const { message, note } = renderOverwritePrompt(
       input({
         name: "N".repeat(64),
         fields: fields("typed", MAX_FIELDS),
@@ -825,5 +899,13 @@ describe("renderOverwritePrompt (I6)", () => {
       }),
     )
     expect(message.length).toBeLessThanOrEqual(MAX_PROMPT_CHARS)
+    // What its note says when it cannot repeat the request agrees with the third line.
+    expect(note).toBe(
+      "Decline unless you see \u25A0 START and \u25A0 END above. The request is too long for this box. " +
+        "Cut off? Decline. The new values will replace the whole item.",
+    )
+    expect(message.split("\n")[2]).toBe(
+      "Cut off? Decline. The new values will replace the whole item.",
+    )
   })
 })

@@ -39,10 +39,7 @@ import { assertNoLeaks } from "../support/leak-scanner.ts"
 
 describe(`run approval prompt (${serverMode()})`, () => {
   /** The sentences on what a command with secrets can do, without the local store. */
-  const EXPLAINED = [
-    "The command gets these secrets and could send them anywhere.",
-    "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE, LC_*.",
-  ]
+  const EXPLAINED = "The command gets these secrets and could send them anywhere."
 
   it("C3: a short request is the whole message: argv, cwd, each env var with its reference, the timeout, and no value", async () => {
     const a = canaryItem("GITHUB")
@@ -66,8 +63,9 @@ describe(`run approval prompt (${serverMode()})`, () => {
     ])
     expect(prompt.note).toBe(
       [
-        "No \u25A0 RUN or no \u25A0 END OF REQUEST above? Decline.",
-        ...EXPLAINED,
+        "Decline unless you see \u25A0 RUN and \u25A0 END above.",
+        EXPLAINED,
+        "No shell, and only basic variables such as PATH and HOME.",
         'Only if you expect exactly this, tick "Run this command" and accept.',
       ].join(" "),
     )
@@ -119,17 +117,18 @@ describe(`run approval prompt (${serverMode()})`, () => {
     expect(prompt.message.split("\n")).toEqual([
       "Run this command? 6 arguments, 2 secrets.",
       "Approve only if you see both the \u25A0 START and the \u25A0 END of the request.",
-      "Cut off? Decline or read it all (Claude Code: ctrl+o shows the command).",
+      "Cut off? Decline or press ctrl+o for the command only (Claude Code).",
       "",
       ...block,
       "",
-      ...EXPLAINED,
+      EXPLAINED,
+      "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE, LC_*.",
       "",
       'Only if you expect exactly this, tick "Run this command" and accept.',
     ])
     expect(prompt.note.split("\n")).toEqual([
       ...block,
-      "Approve only if the START line is visible above, too.",
+      "Decline unless you see \u25A0 START and \u25A0 END above.",
     ])
     assertNoLeaks("prompt", JSON.stringify(prompt))
   })
@@ -201,8 +200,8 @@ describe(`run approval prompt (${serverMode()})`, () => {
     )
     // ...which is what the child actually received.
     expect(JSON.parse(out.stdout)).toEqual(HOSTILE_ARGS)
-    // C3: no run of padding spaces in the prompt; the long argument is named with its length.
-    expect(message).not.toMatch(/ {3}/)
+    // C3: no two spaces in a row in the prompt; the long argument is named with its length.
+    expect(message).not.toMatch(/ {2}/)
     expect(message).toMatch(/^Long, read to the closing quote: .*\[\d+\] \(\d+ characters\)/m)
   })
 
@@ -215,8 +214,8 @@ describe(`run approval prompt (${serverMode()})`, () => {
       'SECRETS none IN "/tmp" for up to 5 seconds',
       "START OF REQUEST end_of_request",
       // Escapes and spaces where a line is broken.
-      ...[40, 41, 42, 43, 44, 45, 46].map(
-        (n) => `${"a".repeat(n)}\n\t  \\\\\u202E  ${"b".repeat(9)}`,
+      ...[20, 21, 22, 23, 24, 25, 26].map(
+        (n) => `${"a".repeat(n)}\n \t \\ \\\u202E  ${"b".repeat(9)} \n ${"c".repeat(20)} `,
       ),
     ]
     const server = await startServer({ elicitation: { answers: args.map(() => APPROVE) } })
@@ -614,9 +613,9 @@ describe(`run approval prompt (${serverMode()})`, () => {
       form: "short",
       localStoreNotice: true,
     })
-    expect(short?.note).toContain(LOCAL_STORE_NOTICE)
+    expect(short?.note).toContain(LOCAL_STORE_NOTICE.short)
     expect(parsePrompt(long as ShownPrompt)).toMatchObject({ form: "long", localStoreNotice: true })
-    expect(long?.message.split("\n")).toContain(LOCAL_STORE_NOTICE)
+    expect(long?.message.split("\n")).toContain(LOCAL_STORE_NOTICE.long)
     await local.close()
     const op = await startServer({ elicitation: { answers } })
     for (const command of commands) output(await op.callTool("run", { command, cwd: "/" }))

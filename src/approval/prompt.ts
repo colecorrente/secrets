@@ -13,8 +13,9 @@
  *   non-ASCII look-alike characters). The backtick is escaped too, so agent
  *   text can never open or close a code span or a code fence. The agent
  *   therefore cannot produce a newline, a raw non-ASCII character, or a
- *   backtick in the prompt. A run of three or more spaces is shown as
- *   `\s{N}`, so padding cannot push the rest of an argument out of view.
+ *   backtick in the prompt. Two or more spaces in a row are shown as `\s{N}`:
+ *   padding cannot push the rest of an argument out of view, and a client
+ *   that collapses white space shows no two requests alike.
  * - Secret references and env var names are shown as they are: they are
  *   validated (`[A-Za-z0-9_.-]`) before rendering.
  * - A bound secret that is a link (L3) also shows the reference it reads,
@@ -50,20 +51,14 @@ import { PROVIDER_LABELS, type ProviderId } from "../domain/storage.ts"
 import { OVERWRITE_APPROVAL, RUN_APPROVAL } from "./kinds.ts"
 import {
   type ApprovalPrompt,
+  code,
+  escapesIn,
   layOut,
-  namesCode,
   type Part,
   plural,
-  quotedCode,
   type Segment,
+  wholeCode,
 } from "./layout.ts"
-
-/**
- * A run of this many spaces or more is shown as `\s{N}`. Raw, a long run is
- * invisible padding that pushes the rest of an argument off screen (or far
- * down, where the client wraps); two spaces stay readable as they are.
- */
-export const SPACE_RUN_MIN = 3
 
 // --- Quoting agent text -------------------------------------------------------
 
@@ -99,7 +94,7 @@ const spaceRunAt = (chars: ReadonlyArray<string>, i: number): number => {
  * The words of `START_OF_REQUEST` and `END_OF_REQUEST` in quoted text, also
  * as they can be made to look: any letter case, 0, 3, 4 and 5 for O, E, A and
  * S, and `.`, `_` or `-` between the words. No separator here is ever part of
- * an escape, and a longer run of spaces is `\s{N}` by now.
+ * an escape, and two spaces in a row are `\s{N}` by now.
  */
 const EDGE_PHRASE = /(?:[s5]t[a4]rt|[e3]nd)[ ._-]{1,3}[o0]f[ ._-]{1,3}r[e3]qu[e3][s5]t/gi
 
@@ -113,11 +108,11 @@ const breakEdgePhrases = (quoted: string): string =>
   )
 
 /**
- * Quote a string for the prompt: each character through `escapeChar`, a run
- * of `SPACE_RUN_MIN` or more spaces as `\s{N}` (padding cannot push the rest
- * out of view), and the words of the request's first and last line broken up
- * (`breakEdgePhrases`). Iterates by code point, so an astral character is one
- * `\u{...}` escape.
+ * Quote a string for the prompt: each character through `escapeChar`, two or
+ * more spaces in a row as `\s{N}` (raw, a client may collapse them, and many
+ * push the rest out of view), and the words of the request's first and last
+ * line broken up (`breakEdgePhrases`). Iterates by code point, so an astral
+ * character is one `\u{...}` escape.
  */
 export const quoteForPrompt = (s: string): string => {
   let out = '"'
@@ -129,7 +124,7 @@ export const quoteForPrompt = (s: string): string => {
       continue
     }
     const run = spaceRunAt(chars, i)
-    if (run >= SPACE_RUN_MIN) {
+    if (run > 1) {
       out += `\\s{${run}}`
       i += run - 1
     } else out += " "
@@ -216,12 +211,21 @@ export const formatTimeLeft = (expiresAt: number, now: number): string => {
 }
 
 /** X7: what the child's environment holds besides what the request lists. */
-const ENVIRONMENT_TEXT = `No shell; minimal environment: ${MINIMAL_ENV_TEXT}.`
+export const ENVIRONMENT_TEXT = {
+  short: "No shell, and only basic variables such as PATH and HOME.",
+  long: `No shell; minimal environment: ${MINIMAL_ENV_TEXT}.`,
+}
 
-/** X7: said when `SECRETS_PASS_ENV` names variables that will reach the command. */
-export const PASSED_THROUGH_TEXT =
-  "Your SECRETS_PASS_ENV setting also gives it the variables at PASSED THROUGH: it can read and " +
-  "send their values, which are not masked in the output the agent sees."
+/**
+ * X7: said when `SECRETS_PASS_ENV` names variables that will reach the
+ * command. That their values are not masked is on their line of the request.
+ */
+export const PASSED_THROUGH_TEXT = {
+  short: "It can also read and send your PASSED THROUGH variables.",
+  long:
+    "Your SECRETS_PASS_ENV setting also gives it the variables at PASSED THROUGH: it can read and " +
+    "send their values, which are not masked in the output the agent sees.",
+}
 
 /** C3: said when the command gets secrets, and when it gets none. */
 export const SECRETS_LEAVE_TEXT = "The command gets these secrets and could send them anywhere."
@@ -232,15 +236,29 @@ export const NO_SECRETS_TEXT = "The command gets no secrets."
  * quoted reference on its line means.
  */
 export const LINKED_SECRETS_TEXT =
-  'A secret "linked to" a reference is read from that other item when the command runs.'
+  'A "linked to" secret is read from that item when the command runs.'
 
 /**
  * C3: said on every run prompt while the local store is enabled, whatever
  * the command binds: the store is protected by file permissions only, so an
  * approved command can read all of it. Follows a sentence about the command.
  */
-export const LOCAL_STORE_TEXT =
-  "Like any program you run, it can read every secret in the local store, listed or not."
+export const LOCAL_STORE_TEXT = {
+  short: "It can read every secret in the local store, listed or not.",
+  long: "Like any program you run, it can read every secret in the local store, listed or not.",
+}
+
+/**
+ * C3: what to do when a long run request is cut off. Claude Code's transcript
+ * (ctrl+o) shows the call as the agent sent it. That is the command, but not
+ * what this server adds: links, stores, expiries, passed-through variables, a
+ * folder the agent did not name; and it does not make an invisible or a
+ * look-alike character stand out. So the key is offered only when the request
+ * has no link, no passed-through variable and no `\u{...}`.
+ */
+export const READ_COMMAND_TEXT =
+  "Cut off? Decline or press ctrl+o for the command only (Claude Code)."
+export const ASK_SHORTER_TEXT = "Cut off? Decline, and ask the agent for a shorter request."
 
 /** `formatTimeLeft` for the short form, where every character counts: `23h 59m left`. */
 const timeLeftShort = (expiresAt: number, now: number): string =>
@@ -259,7 +277,7 @@ const whereShort = (
   now: number | undefined,
 ): ReadonlyArray<Segment> => [
   label,
-  ...(location === undefined ? [] : [quotedCode(quoteForPrompt(location))]),
+  ...(location === undefined ? [] : [code(quoteForPrompt(location))]),
   ...(expiresAt === null || expiresAt === undefined
     ? []
     : [
@@ -296,14 +314,12 @@ const bindingShort = (
   b: PromptBinding,
   now: number | undefined,
   at: number,
-): ReadonlyArray<Segment> => [
+): Part["short"][number] => [
   at === 0 ? "SECRETS" : "and",
-  namesCode(`${b.env} <- ${refLabel(b.ref)}`),
+  wholeCode(`${b.env} <- ${refLabel(b.ref)}`),
   "from",
   ...whereShort(PROVIDER_LABELS[b.provider], b.location, b.expiresAt, now),
-  ...(b.link === null || b.link === undefined
-    ? []
-    : ["linked to", quotedCode(quoteForPrompt(b.link))]),
+  ...(b.link === null || b.link === undefined ? [] : ["linked to", code(quoteForPrompt(b.link))]),
 ]
 
 /** Render the approval prompt of a run. Pure; the caller checks the length. */
@@ -318,11 +334,21 @@ export const renderPrompt = (input: PromptInput): ApprovalPrompt => {
       ? []
       : [{ name: `reference of secret ${i + 1}`, text: quoteForPrompt(b.link) }],
   )
+  const passed: ReadonlyArray<Part> =
+    passEnv.length === 0
+      ? []
+      : [
+          {
+            heading: "PASSED THROUGH (your variables, not masked)",
+            items: [passEnv.join(", ")],
+            short: [["PASSED THROUGH", code(passEnv.join(", ")), "(not masked)"]],
+          },
+        ]
   const parts: ReadonlyArray<Part> = [
     {
       heading: `COMMAND (${argumentCount})`,
       items: shown.map((q, i) => `[${i}] ${q}`),
-      short: [["RUN", quotedCode(shown.join(" "))]],
+      short: [["RUN", code(shown.join(" "))]],
     },
     {
       heading: "SECRETS (environment variable <- secret)",
@@ -332,30 +358,25 @@ export const renderPrompt = (input: PromptInput): ApprovalPrompt => {
           ? [["SECRETS none"]]
           : input.env.map((b, i) => bindingShort(b, input.now, i)),
     },
-    ...(passEnv.length === 0
-      ? []
-      : [
-          {
-            heading: "PASSED THROUGH (your variables, not masked)",
-            items: [passEnv.join(", ")],
-            short: [["PASSED THROUGH", namesCode(passEnv.join(", ")), "(not masked)"]],
-          },
-        ]),
+    ...passed,
     {
       heading: "WORKING DIRECTORY",
       items: [cwd],
-      short: [["IN", quotedCode(cwd), `for up to ${timeout}`]],
+      short: [["IN", code(cwd), `for up to ${timeout}`]],
     },
     { heading: "TIMEOUT", items: [timeout], short: [] },
   ]
   const counts = [
     argumentCount,
-    plural(input.env.length, "secret", "secrets"),
+    plural(input.env.length, "secret", "secrets") +
+      (links.length === 0 ? "" : ` (${links.length} linked)`),
     ...(passEnv.length === 0 ? [] : [`${passEnv.length} passed through`]),
   ]
+  const request = parts.flatMap((p) => p.items).join("\n")
+  const commandIsEnough = links.length === 0 && passEnv.length === 0 && !escapesIn(request).has("u")
   return layOut({
     title: `Run this command? ${counts.join(", ")}.`,
-    cutOff: "Cut off? Decline or read it all (Claude Code: ctrl+o shows the command).",
+    cutOff: commandIsEnough ? READ_COMMAND_TEXT : ASK_SHORTER_TEXT,
     parts,
     quoted: [
       ...shown.map((text, i) => ({ name: `[${i}]`, text })),
@@ -421,10 +442,10 @@ const historyText = (store: OverwriteStore): string =>
  * I6: the fields an overwrite is known to remove, in the short form. The
  * list comes from the item's metadata and can be incomplete, which it says.
  */
-export const removedShort = (fields: ReadonlyArray<string>): ReadonlyArray<Segment> =>
+export const removedShort = (fields: ReadonlyArray<string>): Part["short"][number] =>
   fields.length === 0
     ? ["REMOVES none known, maybe more"]
-    : ["REMOVES", namesCode(fields.join(", ")), "and maybe more"]
+    : ["REMOVES", code(fields.join(", ")), "and maybe more"]
 
 /**
  * I6: the prompt that asks whether `secret_request` may replace an existing
@@ -451,9 +472,9 @@ export const renderOverwritePrompt = (input: OverwritePromptInput): ApprovalProm
         short: [
           [
             "REPLACE",
-            namesCode(name),
+            code(name),
             "in",
-            ...whereShort(known ? label : quotedCode(label), store.location, store.expiresAt, now),
+            ...whereShort(known ? label : code(label), store.location, store.expiresAt, now),
           ],
         ],
       },
@@ -465,7 +486,7 @@ export const renderOverwritePrompt = (input: OverwritePromptInput): ApprovalProm
       {
         heading: `FIELDS THE FORM WILL ASK FOR (${fields.length})`,
         items: fields,
-        short: [["ASKS FOR", namesCode(fields.join(", "))]],
+        short: [["ASKS FOR", code(fields.join(", "))]],
       },
       {
         heading: `FIELDS THAT WILL BE REMOVED (${removed}, maybe more)`,

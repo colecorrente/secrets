@@ -28,7 +28,7 @@ import {
   waitFor,
 } from "../support/e2e/harness.ts"
 import * as Page from "../support/e2e/intake-page.ts"
-import { LAST_LINE, longBlock, shortParts, shownPrompt } from "../support/e2e/prompt.ts"
+import { longBlock, shortParts, shownPrompt } from "../support/e2e/prompt.ts"
 import { APPROVE, DECLINE, itemOf, js, linkTag, ok, sleep } from "../support/e2e/run-helpers.ts"
 import {
   isMetadataOnlyOpCall,
@@ -772,7 +772,7 @@ describe(`secret intake (${serverMode()})`, () => {
       "REMOVES none known, maybe more",
     ])
     expect(note).toBe(
-      `No \u25A0 REPLACE or no ${LAST_LINE} above? Decline. ` +
+      "Decline unless you see \u25A0 REPLACE and \u25A0 END above. " +
         "Submitting the form replaces the whole item: every other field on it is removed, also any not listed here. " +
         "1Password keeps the previous version in the item's history. " +
         "The agent wants new values: a form opens next. Nothing changes until you submit it. " +
@@ -1266,6 +1266,7 @@ describe(`secret links (${serverMode()})`, () => {
     expect(shortParts(message)).toEqual([
       `LINK new secret \`NPM_LINK\` in 1Password \`"Agents"\` field \`token\` to \`"${ref}"\``,
       "TYPED `username`",
+      "DECLINE if you did not choose this link yourself",
     ])
     expect(note).toContain("If you did not choose these links yourself, decline")
     expect(note).toContain("receives the linked item's current value")

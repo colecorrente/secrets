@@ -224,7 +224,7 @@ describe("freezeRunRequest", () => {
     const none = Result.getOrThrow(freeze({ command: ["true"] }, options))
     expect(none.passEnv).toEqual([])
     expect(parsePrompt(none.prompt).passedThrough).toEqual([])
-    expect(none.prompt.note).toContain(ENVIRONMENT_NOTICE)
+    expect(none.prompt.note).toContain(ENVIRONMENT_NOTICE.short)
   })
 
   it("C3 C4: each bound field's link state is frozen with the request and shown on its line", () => {
