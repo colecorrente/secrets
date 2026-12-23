@@ -245,7 +245,7 @@ describe(`secret intake in a real browser (${serverMode()})`, { timeout: 60_000 
     ])
   })
 
-  it("I11 I9 I2: both stores, MCP App in a real host forwarding to the real server: the user keeps the local store and picks 1 hour; the entry expires in an hour, nothing reaches 1Password, and the value is only in the entry file", async () => {
+  it("I11 I9 I2 I12: both stores, MCP App in a real host forwarding to the real server: the user keeps the local store and picks 1 hour; the entry expires in an hour, nothing reaches 1Password, the host sees no value, and it is only in the entry file", async () => {
     const server = await startServer({ apps: true, providers: [...BOTH] })
     const value = makeCanary("pickedlocal")
     const args = { name: "PICKED_LOCAL", reason: "t" }

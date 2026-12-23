@@ -23,7 +23,9 @@ export const INTAKE_APP_MIME_TYPE = "text/html;profile=mcp-app"
  * The app-only tool the App calls. Its arguments (the server validates them:
  * the host relays whatever the App sends):
  *
- * - submit: `{ token, fields: { <field>: { value: string, sensitive: boolean } | { reference: string } } }`
+ * - submit: `{ token, sealed: { enc, ct } }` (I12, `domain/sealedSubmit.ts`).
+ *   Sealed is
+ *   `{ fields: { <field>: { value: string, sensitive: boolean } | { reference: string } } }`
  *   (`sensitive` is the user's choice; `{ reference }` only for a field the
  *   user chose to link, L2; see `browser/wire.ts`), plus
  *   `storage: { provider, ttlSeconds? }` (`SubmitStorage`, I11) exactly when
@@ -36,10 +38,16 @@ export const SUBMIT_TOOL_NAME = "secret_submit"
 /** The `_meta` key of `secret_request`'s result that carries `IntakeAppSession`. */
 export const INTAKE_META_KEY = "secrets/intake"
 
-/** The session as the App receives it: the form's data plus the submit token. */
+/**
+ * The session as the App receives it: the form's data plus the submit token
+ * and the key to seal the submit for (I12). The key is not checked here: with
+ * a missing or unusable one the App still knows the secret's name, so it can
+ * say how to store it another way (`decodeSubmitKey` does the checking).
+ */
 export const IntakeAppSession = Schema.Struct({
   ...IntakeFormProps.fields,
   token: Schema.String.check(Schema.isMinLength(16), Schema.isMaxLength(512)),
+  submitKey: Schema.optionalKey(Schema.Unknown),
 })
 export type IntakeAppSession = typeof IntakeAppSession.Type
 

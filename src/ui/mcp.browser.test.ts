@@ -5,7 +5,9 @@
  * fails on any CSP violation and on any console output, in any frame, on
  * any use of a guarded API in the App frame (storage, cookies, history
  * state, window.name writes, eval/Function, network APIs), and on any
- * request other than the three documents.
+ * request other than the three documents, and (I12) if any message the App
+ * ever sent its host, submits included, carries a canary in any encoding the
+ * leak scanner knows.
  */
 import type { Frame, Page } from "playwright-core"
 import { afterAll, describe, expect, it } from "vitest"
@@ -15,12 +17,15 @@ import {
   chosen,
   closeBrowser,
   frameSurfaces,
+  INSECURE_HOSTNAME,
   lifetimeSelect,
   offered,
   openPage,
   storeSelect,
 } from "../../test/support/ui/browser.ts"
+import { paste } from "../../test/support/ui/hosts.ts"
 import { type McpHostConfig, startMcpHost } from "../../test/support/ui/mcp-host.ts"
+import { makeReceiver, type SealedArguments } from "../../test/support/ui/receiver.ts"
 import { INTAKE_META_KEY } from "./index.ts"
 
 afterAll(closeBrowser)
@@ -40,8 +45,26 @@ const LINK = {
   example: "op://Private/npm/token",
 } as const
 
+/** Both stores, the local one first (I11). */
+const storage = {
+  providers: [
+    {
+      id: "local",
+      label: "local store",
+      expiry: { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_800 },
+      links: false,
+    },
+    { id: "onepassword", label: "1Password", location: "Agents", links: true },
+  ],
+  defaultProvider: "local",
+}
+
+/** The session's key, and what opens a submit sealed for it (I12). */
+const receiver = await makeReceiver()
+
 const session = (overrides: Record<string, unknown> = {}) => ({
   token: TOKEN,
+  submitKey: receiver.submitKey,
   name: "GITHUB_TOKEN",
   fields: ["value"],
   reason: "Deploy the site",
@@ -79,6 +102,18 @@ const attackerFrame = async (page: Page): Promise<Frame> => {
 const log = (page: Page) =>
   page.evaluate(() => (window as unknown as { __log: Array<LoggedMessage> }).__log)
 
+/** The `tools/call`s the App made, as the host saw them. */
+const toolCalls = async (page: Page) =>
+  (await log(page)).filter((m) => m.method === "tools/call").map((m) => m.params)
+
+/** What the user sent in them, oldest first: opened with the session's key. */
+const submits = async (page: Page) => Promise.all((await toolCalls(page)).map(receiver.read))
+
+const heights = async (page: Page) =>
+  (await log(page))
+    .filter((m) => m.method === "ui/notifications/size-changed")
+    .map((m) => (m.params as { height: number }).height)
+
 const waitForMethod = (page: Page, method: string, count = 1) =>
   page.waitForFunction(
     ([m, n]) =>
@@ -90,13 +125,17 @@ const waitForMethod = (page: Page, method: string, count = 1) =>
 const withHost = async (
   config: McpHostConfig,
   body: (page: Page, frame: Frame) => Promise<void>,
+  /** Runs in every frame before its own scripts. */
+  initScript?: () => void,
 ) => {
   const host = await startMcpHost(config)
   const recorded = await openPage()
   try {
+    if (initScript !== undefined) await recorded.context.addInitScript(initScript)
     await recorded.page.goto(host.hostUrl)
     const frame = await appFrame(recorded.page)
     await body(recorded.page, frame)
+    expect(scanForLeaks(JSON.stringify(await log(recorded.page)))).toEqual([])
     expect(await recorded.violations()).toEqual([])
     expect(recorded.console).toEqual([])
     expect(await recorded.touches(frame)).toEqual([])
@@ -145,12 +184,12 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
           appCapabilities: { availableDisplayModes: ["inline"] },
         })
         expect(messages.some((m) => m.method === "ui/notifications/size-changed")).toBe(true)
-        const calls = messages.filter((m) => m.method === "tools/call")
-        expect(calls).toHaveLength(1)
-        expect(calls[0]!.params).toEqual({
-          name: "secret_submit",
-          arguments: { token: TOKEN, fields: { value: { value: canary, sensitive: true } } },
-        })
+        expect(await toolCalls(page)).toMatchObject([
+          { name: "secret_submit", arguments: { token: TOKEN } },
+        ])
+        expect(await submits(page)).toEqual([
+          { fields: { value: { value: canary, sensitive: true } } },
+        ])
         const text = 'The user stored the secret "GITHUB_TOKEN" in their password manager.'
         expect(messages.find((m) => m.method === "ui/update-model-context")!.params).toEqual({
           content: [{ type: "text", text }],
@@ -278,7 +317,7 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         await store.click()
         await frame.getByRole("heading", { name: "Stored" }).waitFor()
         await waitForMethod(page, "ui/message")
-        expect((await log(page)).filter((m) => m.method === "tools/call")).toHaveLength(4)
+        expect(await toolCalls(page)).toHaveLength(4)
       },
     )
   })
@@ -315,7 +354,7 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         await frame.getByRole("heading", { name: "Cancelled" }).waitFor()
         await waitForMethod(page, "ui/message")
         const messages = await log(page)
-        expect(messages.filter((m) => m.method === "tools/call").map((m) => m.params)).toEqual([
+        expect(await toolCalls(page)).toEqual([
           { name: "secret_submit", arguments: { token: TOKEN, cancel: true } },
         ])
         expect(messages.find((m) => m.method === "ui/update-model-context")!.params).toMatchObject({
@@ -335,7 +374,7 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
       async (page, frame) => {
         await frame.getByRole("heading", { name: "This form couldn't start" }).waitFor()
         expect(await frame.locator("input").count()).toBe(0)
-        expect((await log(page)).filter((m) => m.method === "tools/call")).toEqual([])
+        expect(await toolCalls(page)).toEqual([])
       },
     )
   })
@@ -369,15 +408,8 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         await frame.getByRole("heading", { name: "Stored" }).waitFor()
         await waitForMethod(page, "ui/message")
         const messages = await log(page)
-        expect(messages.filter((m) => m.method === "tools/call").map((m) => m.params)).toEqual([
-          {
-            name: "secret_submit",
-            arguments: { token: TOKEN, fields: { value: { reference: ref } } },
-          },
-        ])
-        expect(
-          scanForLeaks(JSON.stringify(messages.filter((m) => m.method !== "tools/call"))),
-        ).toEqual([])
+        expect(scanForLeaks(JSON.stringify(messages))).toEqual([])
+        expect(await submits(page)).toEqual([{ fields: { value: { reference: ref } } }])
         const after = await frameSurfaces(frame)
         expect(after.inputValues).toEqual([])
         expect(scanForLeaks(JSON.stringify(after))).toEqual([])
@@ -429,9 +461,7 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         expect(messages.find((m) => m.method === "ui/update-model-context")!.params).toMatchObject({
           structuredContent: { secret: "GITHUB_TOKEN", status: "confirming" },
         })
-        expect(
-          scanForLeaks(JSON.stringify(messages.filter((m) => m.method !== "tools/call"))),
-        ).toEqual([])
+        expect(scanForLeaks(JSON.stringify(messages))).toEqual([])
         expect(scanForLeaks(JSON.stringify(await frameSurfaces(frame)))).toEqual([])
       },
     )
@@ -444,10 +474,6 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
       await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
         origin: new URL(page.url()).origin,
       })
-      const heights = async () =>
-        (await log(page))
-          .filter((m) => m.method === "ui/notifications/size-changed")
-          .map((m) => (m.params as { height: number }).height)
       await page.evaluate((t) => navigator.clipboard.writeText(t), `${lines.join("\r\n")}\r\n`)
       await field(frame, "value").fill("long enough value")
       await field(frame, "value").focus()
@@ -457,8 +483,8 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
       const hidden = JSON.stringify(await frameSurfaces(frame))
       for (const line of lines) expect(hidden).not.toContain(line)
       expect(scanForLeaks(hidden)).toEqual([])
-      const before = (await heights()).length
-      const hiddenHeight = (await heights()).at(-1) ?? 0
+      const before = (await heights(page)).length
+      const hiddenHeight = (await heights(page)).at(-1) ?? 0
 
       await frame.getByRole("button", { name: "Show value" }).click()
       await frame.locator("textarea").waitFor()
@@ -472,7 +498,7 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
             .some((m) => (m.params?.height ?? 0) > (h as number)),
         [before, hiddenHeight] as const,
       )
-      const shownHeight = Math.max(...(await heights()).slice(before))
+      const shownHeight = Math.max(...(await heights(page)).slice(before))
       await frame.getByRole("button", { name: "Hide value" }).click()
       await page.waitForFunction(
         (h) =>
@@ -484,20 +510,12 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         shownHeight,
       )
 
-      expect((await log(page)).filter((m) => m.method === "tools/call")).toEqual([])
+      expect(await toolCalls(page)).toEqual([])
       await frame.getByRole("button", { name: "Store secret" }).click()
       await frame.getByRole("heading", { name: "Stored" }).waitFor()
-      const call = (await log(page)).find((m) => m.method === "tools/call")!
-      expect(call.params).toEqual({
-        name: "secret_submit",
-        arguments: {
-          token: TOKEN,
-          fields: { value: { value: `${lines.join("\n")}\n`, sensitive: true } },
-        },
-      })
-      // Only the one tools/call carries the lines; every other message is clean.
-      const others = (await log(page)).filter((m) => m.method !== "tools/call")
-      expect(scanForLeaks(JSON.stringify(others))).toEqual([])
+      expect(await submits(page)).toEqual([
+        { fields: { value: { value: `${lines.join("\n")}\n`, sensitive: true } } },
+      ])
       expect(scanForLeaks(JSON.stringify(await frameSurfaces(frame)))).toEqual([])
     })
   })
@@ -509,29 +527,13 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
       expect(await frame.getByRole("radio").count()).toBe(0)
       await frame.getByRole("button", { name: "Store secret" }).click()
       await frame.getByRole("heading", { name: "Stored" }).waitFor()
-      const call = (await log(page)).find((m) => m.method === "tools/call")!
-      expect(call.params).toEqual({
-        name: "secret_submit",
-        arguments: { token: TOKEN, fields: { value: { value: ref, sensitive: true } } },
-      })
+      expect(await submits(page)).toEqual([{ fields: { value: { value: ref, sensitive: true } } }])
     })
   })
 
   it("I11/I2: the App sends the store choice beside the fields and shows where and until when", async () => {
     const canary = makeCanary()
     const until = "2026-12-08T14:05:00.000Z"
-    const storage = {
-      providers: [
-        {
-          id: "local",
-          label: "local store",
-          expiry: { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_800 },
-          links: false,
-        },
-        { id: "onepassword", label: "1Password", location: "Agents", links: true },
-      ],
-      defaultProvider: "local",
-    }
     await withHost(
       {
         toolInput: {},
@@ -569,15 +571,12 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
           .waitFor()
         await waitForMethod(page, "ui/message")
         const messages = await log(page)
-        const call = messages.find((m) => m.method === "tools/call")!
-        expect(call.params).toStrictEqual({
-          name: "secret_submit",
-          arguments: {
-            token: TOKEN,
+        expect(await submits(page)).toStrictEqual([
+          {
             fields: { value: { value: canary, sensitive: true } },
             storage: { provider: "local", ttlSeconds: 604_800 },
           },
-        })
+        ])
         const text = 'The user stored the secret "GITHUB_TOKEN".'
         expect(messages.find((m) => m.method === "ui/message")!.params).toEqual({
           role: "user",
@@ -592,18 +591,6 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
 
   it("I11/L2: picking 1Password sends no lifetime and offers the link choice", async () => {
     const ref = `op://Private/${makeCanary()}/password`
-    const storage = {
-      providers: [
-        {
-          id: "local",
-          label: "local store",
-          expiry: { defaultSeconds: 86_400, minSeconds: 60, maxSeconds: 604_800 },
-          links: false,
-        },
-        { id: "onepassword", label: "1Password", location: "Agents", links: true },
-      ],
-      defaultProvider: "local",
-    }
     await withHost(
       {
         toolInput: {},
@@ -621,17 +608,202 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         await frame.getByRole("radio", { name: "Store this text as the value (value)" }).check()
         await frame.getByRole("button", { name: "Store secret" }).click()
         await frame.getByRole("heading", { name: "Stored" }).waitFor()
-        const call = (await log(page)).find((m) => m.method === "tools/call")!
-        expect(call.params).toStrictEqual({
-          name: "secret_submit",
-          arguments: {
-            token: TOKEN,
+        expect(await submits(page)).toStrictEqual([
+          {
             fields: { value: { value: ref, sensitive: true } },
             storage: { provider: "onepassword" },
           },
-        })
+        ])
       },
     )
+  })
+
+  const store = (frame: Frame) =>
+    frame.getByRole("button", { name: /^(Store|Replace) secret$/ }).click()
+  const isStored = (frame: Frame) => frame.getByRole("heading", { name: "Stored" }).waitFor()
+  const typed = makeCanary()
+  const lines = [makeCanary(), makeCanary(), makeCanary()]
+  const item = makeCanary()
+  const reference = `op://Private/${item}/password`
+  const first = makeCanary()
+
+  // What a client that logs everything has, after one form used in each way there is.
+  it.each([
+    {
+      what: "a value",
+      use: async (frame: Frame) => field(frame, "value").fill(typed),
+      sent: [{ fields: { value: { value: typed, sensitive: true } } }],
+    },
+    {
+      what: "a value of several lines",
+      use: async (frame: Frame) => void (await paste(field(frame, "value"), lines.join("\r\n"))),
+      sent: [{ fields: { value: { value: `${lines.join("\n")}\n`, sensitive: true } } }],
+    },
+    {
+      what: "a link, with its store",
+      page: { link: LINK, storage },
+      use: async (frame: Frame) => {
+        await storeSelect(frame).selectOption({ label: "1Password" })
+        await field(frame, "value").fill(reference)
+        await frame.getByRole("radio", { name: "Link to the existing item (value)" }).check()
+      },
+      sent: [{ fields: { value: { reference } }, storage: { provider: "onepassword" } }],
+    },
+    {
+      what: "an overwrite",
+      page: { overwrite: true, removedFields: ["old"], fields: ["username", "password"], storage },
+      use: async (frame: Frame) => {
+        await field(frame, "username").fill(first)
+        await field(frame, "password").fill(typed)
+      },
+      sent: [
+        {
+          fields: {
+            username: { value: first, sensitive: true },
+            password: { value: typed, sensitive: true },
+          },
+          storage: { provider: "local", ttlSeconds: 86_400 },
+        },
+      ],
+    },
+    {
+      what: "a retry after the server refused the first",
+      results: [submitted({ error: "invalid", fields: { value: "too_short" } })],
+      use: async (frame: Frame) => {
+        await field(frame, "value").fill(first)
+        await store(frame)
+        await frame.getByRole("alert").getByText("Some values weren't accepted").waitFor()
+        await field(frame, "value").fill(typed)
+      },
+      sent: [
+        { fields: { value: { value: first, sensitive: true } } },
+        { fields: { value: { value: typed, sensitive: true } } },
+      ],
+    },
+  ])(
+    "I12: $what reaches the host only encrypted, and the server's code opens it",
+    async ({ page: overrides, results, use, sent }) => {
+      await withHost(
+        {
+          toolInput: {},
+          toolResult: toolResult(session(overrides)),
+          toolCallResults: results ?? [],
+        },
+        async (page, frame) => {
+          await use(frame)
+          await store(frame)
+          await isStored(frame)
+          await waitForMethod(page, "ui/message")
+          const everything = JSON.stringify(await log(page))
+          expect(scanForLeaks(everything)).toEqual([])
+          for (const secret of [typed, first, item, reference, ...lines]) {
+            expect(everything).not.toContain(secret)
+          }
+          const calls = await toolCalls(page)
+          // Nor which kind of value it was, its field, its store or its lifetime.
+          // Whole JSON strings: a short word turns up in ciphertext by chance.
+          expect(JSON.stringify(calls)).not.toMatch(
+            /"(fields|value|sensitive|reference|username|password|storage|provider|local|onepassword|ttlSeconds)\\?"/,
+          )
+          expect(await submits(page)).toEqual(sent)
+          // A fresh ephemeral key each time, a retry included.
+          const encs = calls.map((c) => (c as { arguments: SealedArguments }).arguments.sealed.enc)
+          expect(new Set(encs).size).toBe(sent.length)
+          expect(encs).not.toContain(receiver.submitKey)
+        },
+      )
+    },
+  )
+
+  it("I12: neither a submit's size nor the frame's height tells how long a value is or how many lines it has", async () => {
+    const seen: Array<unknown> = []
+    for (const value of [
+      "eight ch",
+      "p".repeat(300),
+      "two\nlines",
+      Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n"),
+    ]) {
+      await withHost({ toolInput: {}, toolResult: toolResult(session()) }, async (page, frame) => {
+        if (!value.includes("\n")) await field(frame, "value").fill(value)
+        else {
+          await paste(field(frame, "value"), value)
+          await frame.getByText("Hidden value,").waitFor()
+          await frame.getByRole("button", { name: "Show value" }).click()
+          await frame.locator("textarea").waitFor()
+          // Two frames, so the observer has reported what the textarea did.
+          await frame.evaluate(
+            () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+          )
+        }
+        const shown = (await heights(page)).at(-1)
+        await store(frame)
+        await isStored(frame)
+        const [call] = (await toolCalls(page)) as Array<{ arguments: SealedArguments }>
+        const canonical = value.includes("\n") ? `${value}\n` : value
+        expect(await submits(page)).toEqual([
+          { fields: { value: { value: canonical, sensitive: true } } },
+        ])
+        seen.push({
+          ct: call?.arguments.sealed.ct.length,
+          multiline: value.includes("\n") ? shown : "no",
+        })
+      })
+    }
+    const [short, long, two, forty] = seen as Array<{ ct: number; multiline: unknown }>
+    expect(new Set([short?.ct, long?.ct, two?.ct, forty?.ct])).toEqual(new Set([5483]))
+    expect(forty?.multiline).toBeGreaterThan(0)
+    expect(forty?.multiline).toBe(two?.multiline)
+  })
+
+  const removeEncrypt = () => {
+    SubtleCrypto.prototype.encrypt = () => Promise.reject(new Error("no AES here"))
+  }
+  const offCurve = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 1)]).toString("base64url")
+
+  it.each([
+    { why: "the chat app shows it outside a secure context", appHostname: INSECURE_HOSTNAME },
+    { why: "WebCrypto does not work", initScript: removeEncrypt },
+    { why: "the session has no key", key: { submitKey: undefined } },
+    { why: "the key is no point on the curve", key: { submitKey: offCurve } },
+    { why: "the key is too short", key: { submitKey: receiver.submitKey.slice(4) } },
+  ])(
+    "I12: takes no input and sends nothing when $why; it names the command instead",
+    async ({ appHostname, initScript, key }) => {
+      await withHost(
+        {
+          toolInput: {},
+          toolResult: toolResult(session({ storage, ...key })),
+          ...(appHostname === undefined ? {} : { appHostname }),
+        },
+        async (page, frame) => {
+          await frame
+            .getByRole("heading", { name: "This chat app can't encrypt what you type" })
+            .waitFor()
+          expect(await frame.evaluate(() => isSecureContext)).toBe(appHostname === undefined)
+          await frame.getByText("run secrets add GITHUB_TOKEN, which").waitFor()
+          expect(await frame.locator("input, textarea, select, button, form").count()).toBe(0)
+          await page.waitForTimeout(200)
+          expect(new Set((await log(page)).map((m) => m.method))).toEqual(
+            new Set([
+              "ui/initialize",
+              "ui/notifications/initialized",
+              "ui/notifications/size-changed",
+            ]),
+          )
+        },
+        initScript,
+      )
+    },
+  )
+
+  it("I12: when a submit cannot be encrypted after all, nothing is sent and the form says nothing was stored", async () => {
+    await withHost({ toolInput: {}, toolResult: toolResult(session()) }, async (page, frame) => {
+      await field(frame, "value").fill(makeCanary())
+      await frame.evaluate(removeEncrypt)
+      await store(frame)
+      await frame.getByRole("alert").getByText("nothing was stored", { exact: false }).waitFor()
+      expect(await toolCalls(page)).toEqual([])
+    })
   })
 
   it("I5: a cancelled tool call shows that nothing will be stored", async () => {

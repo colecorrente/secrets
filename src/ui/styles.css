@@ -189,6 +189,15 @@
     @apply min-h-7 min-w-0 grow basis-56 rounded-md border border-input bg-input/20 px-2 py-1 leading-snug text-muted-foreground transition-colors outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 aria-invalid:border-destructive aria-invalid:ring-2 aria-invalid:ring-destructive/20 dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40;
   }
 
+  /*
+   * I12: the App tells its host how tall it is, and the host may log that. So
+   * there the box of a shown multi-line value has one height, whatever its
+   * number of lines.
+   */
+  body.embedded .field textarea {
+    @apply h-40;
+  }
+
   /* A result that replaces the form: with an icon in React, without in the static messages. */
   .outcome {
     @apply grid gap-x-2 gap-y-1.5 rounded-lg border bg-muted/50 p-3 has-[>svg]:grid-cols-[auto_1fr];

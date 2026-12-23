@@ -36,7 +36,8 @@
  * 6. Present it:
  *    - `presentApp`: return at once with `status: "pending"`. The token goes
  *      only in the result's `_meta["secrets/intake"]` (I5), which the host
- *      relays to the App and keeps out of model context.
+ *      relays to the App and keeps out of model context, and beside it the
+ *      public key the App encrypts its submit for (I12).
  *    - `presentUrl`: a URL-mode elicitation for the localhost page (the URL
  *      holds the token and goes only to the client, never into a result or a
  *      log). A decline or cancel ends the session. After an accept, wait up
@@ -313,6 +314,8 @@ export const makeRequestHandler = (deps: RequestDeps) => {
           // L1: on the App path the approval belongs to `secret_submit`; only
           // the localhost path lets a later `secret_request` ask it (step 2a).
           linkClaimableByRequest: channel === "url",
+          // I12: the App's submit travels through the client: only sealed.
+          sealed: channel === "app",
           // I6: an overwrite offers only the store that holds the secret.
           provider: plan.provider,
         }),
@@ -328,12 +331,14 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       )
     })
 
-  /** Step 6, `app`: pending at once; the token only in `_meta` (I5). */
+  /** Step 6, `app`: pending at once; the token only in `_meta` (I5), with the key to seal for (I12). */
   const presentApp = (args: RequestArgs, session: IntakeSession) =>
     statusResult(args, "pending", messages.appPending(args, session.expiresAt), {
       expiresAt: session.expiresAt,
       _meta: secretRequestResultMeta({
         token: Redacted.value(session.token),
+        // The form takes no input without it.
+        ...(session.submitKey === undefined ? {} : { submitKey: session.submitKey }),
         name: session.name,
         fields: [...session.fields],
         reason: session.reason,

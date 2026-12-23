@@ -1,5 +1,10 @@
 /**
- * `secret_submit`: the MCP App's way to send the form (I2, I5).
+ * `secret_submit`: the MCP App's way to send the form (I2, I5, I12).
+ *
+ * The call travels through the MCP client, which may log it. So it carries
+ * what the user entered only sealed for the session it belongs to (I12): this
+ * handler passes the ciphertext on, and the session opens it. Nothing else is
+ * accepted.
  *
  * App-only (visibility `["app"]`), and it also needs the session's token,
  * since a host might not enforce visibility. A model that can see it anyway
@@ -48,9 +53,8 @@ const confirmLink = (deps: SubmitDeps, link: PendingLink) =>
   })
 
 /**
- * `{ token, fields, storage }` or `{ token, cancel: true }`. Takes the raw
- * arguments; reads only what it needs and never echoes anything. `storage`
- * goes to the session as sent (I11).
+ * `{ token, sealed: { enc, ct } }` or `{ token, cancel: true }`. Takes the raw
+ * arguments; reads only what it needs and never echoes anything.
  */
 export const handleSubmit = (deps: SubmitDeps, input: unknown) =>
   Effect.gen(function* () {
@@ -61,10 +65,7 @@ export const handleSubmit = (deps: SubmitDeps, input: unknown) =>
       const result = yield* sessions.cancel(args.token)
       return submitResult(result._tag === "cancelled" ? { status: "cancelled" } : { error: "gone" })
     }
-    const result = yield* sessions.submit(args.token, {
-      fields: args.submitted,
-      storage: args.storage,
-    })
+    const result = yield* sessions.submitSealed(args.token, args.sealed)
     if (result._tag === "confirming") return submitResult(yield* confirmLink(deps, result.link))
     return submitResult(submitBody(result))
   })

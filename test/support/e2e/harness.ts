@@ -16,7 +16,8 @@
  * - Every byte the server writes to stdout and stderr is recorded.
  * - After every test (see ./setup.ts), each server started in that test is
  *   closed and its transcript checked: no canary in any S2 form on stdout or
- *   stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, and
+ *   stderr, in a `secret_submit` the client sent (I12; `plainSubmits` turns
+ *   this one off) or in any `op` argv, stdout holds only JSON-RPC frames, and
  *   every scripted elicitation answer was used, and (for the real server) every
  *   form-mode elicitation asked only for the boolean `approve` (I8). Any
  *   problem fails the test.
@@ -163,6 +164,12 @@ export interface StartOptions {
    * App MIME type. Default `false`.
    */
   readonly apps?: boolean
+  /**
+   * The test sends `secret_submit` frames with canaries in the clear, as no
+   * App does, to see them refused: do not scan those frames (I12). Default
+   * `false`: a submit is sealed (`submitForm` in `./app-form.ts`).
+   */
+  readonly plainSubmits?: boolean
   /** Pass `--log-level <level>` to `secrets mcp` (e.g. `"all"`). */
   readonly logLevel?: string
 }
@@ -212,6 +219,8 @@ interface Active {
   readonly allowUnused: boolean
   /** Check I8 on every form-mode elicitation (the real server only, not fixtures). */
   readonly checkFormSchemas: boolean
+  /** Scan what the client sent in `secret_submit` (I12). */
+  readonly scanSubmits: boolean
 }
 
 const active: Array<Active> = []
@@ -402,6 +411,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     unexpected: () => unexpected,
     allowUnused: elicitation.allowUnused ?? false,
     checkFormSchemas: options.command === undefined,
+    scanSubmits: options.plainSubmits !== true,
   })
 
   await client.connect(transport)
@@ -444,6 +454,9 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
   }
   describeLeaks("server stdout", server.transcript.bytes("stdout"))
   describeLeaks("server stderr", server.transcript.bytes("stderr"))
+  if (entry.scanSubmits) {
+    describeLeaks("a secret_submit the client sent", server.transcript.submitFrames().join("\n"))
+  }
   for (const rec of server.opLog())
     describeLeaks(`op argv ${JSON.stringify(rec.argv[0])}`, rec.argv.join("\0"))
   for (const p of server.transcript.frameProblems()) problems.push(`INVALID STDOUT: ${p}`)

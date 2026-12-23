@@ -88,7 +88,7 @@ The e2e files by area:
 | `run-approval.test.ts` | Consent: every non-accept outcome, no value before approval, every run asks (C1, C2, C5). |
 | `run-prompt.test.ts` | The prompt parsed back and compared with what the child got (C3). |
 | `run-execution.test.ts` | Masking, cap, unmaskable values, no shell, minimal environment, timeout and cancellation (S2, S5, S9, X1, X3, X5, X7). |
-| `intake.test.ts`, `intake.browser.test.ts` | `secret_request` / `secret_submit` in App and URL mode, the store and lifetime choice, overwrite, races; the real page in Chromium (I1-I11). |
+| `intake.test.ts`, `intake.browser.test.ts` | `secret_request` / `secret_submit` in App and URL mode, the store and lifetime choice, overwrite, races; the encrypted submit and what a logging client gets of it; the real page in Chromium (I1-I12). |
 | `local-store.test.ts` | The local store against the real server: the default configuration, both stores, the commands and a running server sharing one store, entries planted, expired or damaged on disk, the canary scan; every refusal to start as one line of fixed text (S1, S6, P5, P6, I11, T1-T9). |
 | `cli.test.ts` | `secrets add`, `list` and `remove` as a user runs them, on pipes and on a pseudo-terminal: the hidden prompt, type-ahead, pasted values of more than one line, `--multiline`, input left on the terminal at exit, `list` with 1Password alone, the sweep, the lock (T9, T3, T4, X6, X8, P4). |
 | `process-hardening.test.ts`, `process-probe-control.test.ts` | Hardening against a probe of every route, and the probe's negative control (X6, X3, X8). |
@@ -170,7 +170,8 @@ byte of stdout and stderr before any parsing.
 | `env` | Extra environment for the server, applied last. For example `SECRETS_APPROVAL_TIMEOUT_SECONDS: "1"`, `SECRETS_INTAKE_TTL_SECONDS`, `SECRETS_INTAKE_WAIT_SECONDS: "0"` (URL mode returns `pending` at once), `SECRETS_PASS_ENV` (an invalid one makes `startServer` reject: the server exits 78). |
 | `failMode` | A fake `op` failure mode for every command. |
 | `elicitation` | `{ supported?, modes?, applyDefaults?, answers?, allowUnused? }`: whether the client declares elicitation (default yes), which modes (default `["form"]`; add `"url"` for URL mode), whether `form.applyDefaults` is declared, the scripted user, and whether leftover answers are allowed. |
-| `apps` | Declare the MCP Apps extension (`io.modelcontextprotocol/ui` with `text/html;profile=mcp-app`), so the client acts as an App host: read `ui://secrets/intake`, take the session from a result's `_meta["secrets/intake"]`, call `secret_submit`. |
+| `apps` | Declare the MCP Apps extension (`io.modelcontextprotocol/ui` with `text/html;profile=mcp-app`), so the client acts as an App host: read `ui://secrets/intake`, take the session from a result's `_meta["secrets/intake"]`, submit with `submitForm` (below). |
+| `plainSubmits` | The test sends `secret_submit` with canaries in the clear, to see it refused: leave those frames out of the scan (I12). Default `false`. |
 | `logLevel` | Pass `--log-level <level>` (for example `"all"`). |
 | `command` | Run this argv instead of `secrets mcp` (fixtures only). |
 
@@ -201,6 +202,7 @@ example `fakeOp.setFailMode("crash", "item get")` to fail only resolves),
 fails on
 
 - a canary, in any form the scanner knows, in stdout or stderr;
+- a canary in a `secret_submit` the client sent (I12; unless `plainSubmits`);
 - a canary in any `op` argv;
 - any byte on stdout that is not part of a JSON-RPC frame (a JSON-RPC 2.0
   parse-error reply with `id: null` counts as JSON-RPC);
@@ -241,7 +243,13 @@ without waiting out the 60-second minimum);
 `test/support/e2e/prompt.ts`: `parsePrompt(message)` parses a `run` prompt
 back into argv, cwd, bindings and timeout independently of
 `src/approval/prompt.ts` and strictly about its structure; `unquote`;
-`LAST_LINE`; `PROMPT_ALPHABET`. `test/support/e2e/intake-page.ts` drives the localhost
+`LAST_LINE`; `PROMPT_ALPHABET`. `test/support/e2e/app-form.ts`:
+`submitForm(server, { token, fields, storage })` sends `secret_submit` as the
+App does, sealed for the key the server gave out with that token
+(`sealedArguments` only makes the arguments). It seals with `sealFor`
+(`test/support/intake/seal.ts`), a second implementation of the format on
+`node:crypto` that shares no code with `src/domain/`. Send a cancel with
+`callTool`. `test/support/e2e/intake-page.ts` drives the localhost
 page over plain HTTP exactly as the page does (`loadPage`, `hello`, `submit`,
 `cancel`, each with a fresh challenge, checking proofs with the independent
 oracle in `test/support/intake/proof.ts`).
@@ -497,6 +505,14 @@ and any console output, except Chrome's own "Failed to load resource" line for
 a status the test scripted. Chrome retries a POST once when a reused
 connection closes before any answer, so script a dropped reply twice.
 
+The App encrypts what it submits (I12). `makeReceiver()`
+(`test/support/ui/receiver.ts`) makes a session key: give the App its
+`submitKey`, and `read(params)` checks that a `tools/call` is exactly a sealed
+submit and returns what the user sent, opened with the server's code.
+`src/ui/mcp.browser.test.ts` scans everything the App sent the host after
+every test. `INSECURE_HOSTNAME` (`browser.ts`) as the host's `appHostname`
+serves the App outside a secure context, where a browser has no WebCrypto.
+
 `src/ui/form.browser.test.ts` and `src/ui/memory.browser.test.ts` run the form
 in both hosts (`onLocalPage`, `inTheApp` and `HOSTS` in
 `test/support/ui/hosts.ts`). `valueTraces`
@@ -584,7 +600,10 @@ that only observe; the assertions are in `test/support/runner/checks.ts`.
 `src/runner/Runner.test.ts` applies them under Node with `NodeServices`, and
 `src/runner/Runner.bun.test.ts` runs `test/support/runner/bun-checks.ts` under
 Bun with `BunServices` and applies the same checks. Add new runner behaviour
-as a scenario so both runtimes cover it.
+as a scenario so both runtimes cover it. The encryption of the in-chat
+submit is checked the same way: `test/support/hpke/checks.ts` holds the RFC's
+vectors and the refusals, run on Node by `src/domain/hpke.test.ts` and on Bun
+by `src/domain/hpke.bun.test.ts`.
 
 ## Negative controls
 
@@ -594,8 +613,8 @@ A check that cannot fail proves nothing. These show the checks bite:
   (through `vitest.fixtures.config.ts`, in a child Vitest) against
   `leaky-server.ts` and asserts that the automatic check failed each leaky
   server for the right reason (raw, base64, base64 at offset 2 with a newline,
-  hex, stderr, `op` argv, stdout noise, an unused answer) and passed the clean
-  control. Extend the fixture when the scanner learns a new form.
+  hex, stderr, `op` argv, a plain `secret_submit`, stdout noise, an unused
+  answer) and passed the clean control. Extend the fixture when the scanner learns a new form.
   `SECRETS_E2E_TMPDIR` lets it collect the directories the failing fixtures
   keep.
 - `test/e2e/process-probe-control.test.ts` points the hardening probe
@@ -610,7 +629,9 @@ A check that cannot fail proves nothing. These show the checks bite:
   escape tests fail (red-team "escaped a finished run"; e2e "left behind",
   "op leaves behind"); with the token appended to `content`, `secret_submit`
   arguments logged, or an extra field in the approval schema, e2e intake tests
-  fail. A strengthened red-team test is confirmed to fail against a scratch
+  fail; with the form sending its submit in the clear, the server taking a
+  plain one, or the token left out of the encryption's associated data, the I12
+  tests fail. A strengthened red-team test is confirmed to fail against a scratch
   copy of `src` with its protection removed.
 
 When adding a protection, do the same: remove it in a scratch copy, see the

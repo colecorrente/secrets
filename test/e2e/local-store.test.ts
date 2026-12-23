@@ -36,6 +36,7 @@ import { join } from "node:path"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
+import { submitForm } from "../support/e2e/app-form.ts"
 import { leaksIn, runCli, runPty } from "../support/e2e/cli.ts"
 import {
   type ElicitationAnswer,
@@ -361,7 +362,7 @@ describe(`the command line and the server share the store (${serverMode()})`, ()
         await server.callTool("secret_request", { name: "FORM_KEY", reason: "t" }),
       )
       const stored = ok(
-        await server.callTool("secret_submit", {
+        await submitForm(server, {
           token: appToken(requested),
           fields: { value: { value: formValue, sensitive: true } },
           storage: { provider: "local", ttlSeconds: HOUR },
@@ -613,7 +614,7 @@ describe(`both stores enabled (${serverMode()})`, () => {
       // To 1Password: an item in the vault, nothing in the local store.
       const opValue = makeCanary("tooponly")
       const toOp = ok(
-        await server.callTool("secret_submit", {
+        await submitForm(server, {
           token: appToken(first),
           fields: { value: { value: opValue, sensitive: true } },
           storage: { provider: "onepassword" },
@@ -627,7 +628,7 @@ describe(`both stores enabled (${serverMode()})`, () => {
       const second = ok(await server.callTool("secret_request", { name: "TO_LOCAL", reason: "t" }))
       const localValue = makeCanary("tolocalonly")
       const toLocal = ok(
-        await server.callTool("secret_submit", {
+        await submitForm(server, {
           token: appToken(second),
           fields: { value: { value: localValue, sensitive: true } },
           storage: { provider: "local", ttlSeconds: HOUR },
@@ -675,7 +676,7 @@ describe(`both stores enabled (${serverMode()})`, () => {
         if (user.prompts.length === asked) {
           // Another letter case: a new secret for the agent, so both stores are offered,
           // but the other store refuses a name that differs only by case (P5).
-          const r2 = await server.callTool("secret_submit", {
+          const r2 = await submitForm(server, {
             token: appToken(r),
             fields: { value: { value: makeCanary("clash"), sensitive: true } },
             storage: other,
@@ -693,7 +694,7 @@ describe(`both stores enabled (${serverMode()})`, () => {
           name,
         ).toEqual([expect.objectContaining({ id: holder })])
         const moved = ok(
-          await server.callTool("secret_submit", {
+          await submitForm(server, {
             token: appToken(r),
             fields: { value: { value: makeCanary("moved"), sensitive: true } },
             storage: other,

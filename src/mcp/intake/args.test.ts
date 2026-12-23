@@ -3,61 +3,59 @@
  * `parseRequestArgs` and the session port's own request check (P2).
  */
 import { describe, expect, it } from "@effect/vitest"
-import { Redacted, Result } from "effect"
+import { Result } from "effect"
+import { sealFor, strangersKey } from "../../../test/support/intake/seal.ts"
 import { MAX_FIELDS, MAX_REASON_LENGTH, MAX_REMOVED_FIELDS } from "../../domain/limits.ts"
 import type { FieldName, SecretName } from "../../domain/names.ts"
 import { checkRequest } from "../../intake/sessionRequest.ts"
 import { parseRequestArgs, parseSubmitArgs } from "./args.ts"
 
 describe("parseSubmitArgs", () => {
-  it("I5: exactly { token, cancel: true } or { token, fields }; anything else is malformed", () => {
+  const sealed = sealFor(strangersKey(), "t", { fields: {} })
+
+  it("I5, I12: exactly { token, cancel: true } or { token, sealed: { enc, ct } }", () => {
     expect(parseSubmitArgs({ token: "t", cancel: true })).toEqual({ _tag: "cancel", token: "t" })
-    const parsed = parseSubmitArgs({
-      token: "t",
-      fields: { value: { value: "v", sensitive: false } },
-    })
-    expect(parsed?._tag).toBe("submit")
-    if (parsed?._tag === "submit") {
-      const entry = parsed.submitted.get("value")
-      if (entry === undefined || "reference" in entry) throw new Error("expected a value entry")
-      expect(entry.sensitive).toBe(false)
-      expect(Redacted.value(entry.value)).toBe("v")
-    }
+    const parsed = parseSubmitArgs({ token: "t", sealed })
+    if (parsed?._tag !== "submit") throw new Error("expected a submit")
+    expect(parsed.token).toBe("t")
+    expect(Buffer.from(parsed.sealed.enc).toString("base64url")).toBe(sealed.enc)
+    expect(Buffer.from(parsed.sealed.ct).toString("base64url")).toBe(sealed.ct)
     for (const input of [
       null,
       "t",
       [],
       {},
       { token: 1, cancel: true },
+      { token: 1, sealed },
+      { sealed },
       { token: "t" },
       { token: "t", cancel: false },
       { token: "t", cancel: "true" },
-      { token: "t", cancel: true, fields: {} },
-      { token: "t", fields: {}, x: 1 },
-      { token: "t", fields: [] },
-      { token: "t", fields: "value" },
-      { token: "t", fields: {}, storage: { provider: "local" }, ttlSeconds: 60 },
-      { token: "t", fields: {}, provider: "local" },
+      { token: "t", cancel: true, sealed },
       { token: "t", cancel: true, storage: { provider: "local" } },
+      { token: "t", sealed, x: 1 },
+      { token: "t", sealed, storage: { provider: "local" } },
+      { token: "t", sealed: JSON.stringify(sealed) },
+      { token: "t", sealed: { ...sealed, storage: { provider: "local" } } },
+      { token: "t", sealed: { enc: sealed.enc } },
     ]) {
-      expect(parseSubmitArgs(input), JSON.stringify(input)).toBeUndefined()
+      expect(parseSubmitArgs(input), JSON.stringify(input)?.slice(0, 120)).toBeUndefined()
     }
   })
 
-  it("I11: { token, fields, storage } passes storage on exactly as sent, never decoded", () => {
-    for (const storage of [
-      { provider: "local", ttlSeconds: 3600 },
-      { provider: "onepassword" },
-      { provider: "elsewhere", ttlSeconds: "forever", extra: [1] },
-      "local",
-      null,
+  it("I12: a submit with its fields in the clear is malformed, alone or beside a sealed one", () => {
+    const fields = { value: { value: "v".repeat(20), sensitive: true } }
+    const storage = { provider: "local", ttlSeconds: 3600 }
+    for (const input of [
+      { token: "t", fields },
+      { token: "t", fields, storage },
+      { token: "t", fields: {}, sealed },
+      { token: "t", fields, sealed, storage },
+      { token: "t", sealed: { fields, storage } },
+      { token: "t", sealed: fields },
     ]) {
-      const parsed = parseSubmitArgs({ token: "t", fields: {}, storage })
-      expect(parsed?._tag).toBe("submit")
-      if (parsed?._tag === "submit") expect(parsed.storage).toBe(storage)
+      expect(parseSubmitArgs(input), JSON.stringify(input).slice(0, 120)).toBeUndefined()
     }
-    const without = parseSubmitArgs({ token: "t", fields: {} })
-    expect(without?._tag === "submit" && without.storage).toBeUndefined()
   })
 })
 

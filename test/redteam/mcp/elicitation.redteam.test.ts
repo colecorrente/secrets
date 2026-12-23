@@ -9,6 +9,7 @@ import { join } from "node:path"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../../support/canary.ts"
+import { submitForm } from "../../support/e2e/app-form.ts"
 import {
   canaryItem,
   type E2EServer,
@@ -353,7 +354,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
       fields: ["token"],
       reason: "t",
     })
-    await server.callTool("secret_submit", {
+    await submitForm(server, {
       token: tokenOf(r),
       fields: { token: { reference: REF } },
       storage: { provider: "onepassword" },
@@ -387,7 +388,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
         fields: ["token"],
         reason: "t",
       })
-      const s = await server.callTool("secret_submit", {
+      const s = await submitForm(server, {
         token: tokenOf(r),
         fields: { token: { reference: REF } },
         storage: { provider: "onepassword" },
@@ -428,7 +429,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
       })
       const sentinel = join(server.dir, "ran")
       const [s, run] = await Promise.all([
-        server.callTool("secret_submit", {
+        submitForm(server, {
           token: tokenOf(r),
           fields: { token: { reference: REF } },
           storage: { provider: "onepassword" },
@@ -471,7 +472,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
       fields: ["token"],
       reason: "t",
     })
-    const s = await server.callTool("secret_submit", {
+    const s = await submitForm(server, {
       token: tokenOf(r),
       fields: { token: { reference: REF } },
       storage: { provider: "onepassword" },

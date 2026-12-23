@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../../support/canary.ts"
+import { submitForm } from "../../support/e2e/app-form.ts"
 import {
   type E2EServer,
   type ElicitationAnswer,
@@ -241,7 +242,7 @@ describe(`red team: links (${serverMode()})`, () => {
     expect(meta?.link).toBeDefined()
     const token = meta?.token
     const submitted = ok(
-      await server.callTool("secret_submit", {
+      await submitForm(server, {
         token,
         fields: { token: { reference: decoyRef } },
       }),

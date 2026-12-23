@@ -28,6 +28,7 @@ describe(`red team: robustness (${serverMode()})`, () => {
     const key = canaryItem("K")
     const server = await startServer({
       apps: true,
+      plainSubmits: true,
       logLevel: "all",
       seed: seedOf(key.item),
       elicitation: { answers: [APPROVE] },

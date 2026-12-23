@@ -133,7 +133,7 @@ export interface FormChoice {
 export interface FormRun {
   /** The text of the stored outcome (`main`). */
   readonly outcome: string
-  /** Every response body the page or the host received, and every frame's surfaces, as text. */
+  /** Every response body the page received or message the App sent its host (I12), and the surfaces, as text. */
   readonly seen: string
 }
 
@@ -258,12 +258,12 @@ export const storeThroughApp = async (
     const surfaces = await frameSurfaces(frame)
     expect(surfaces.inputValues.filter((v) => v === value)).toEqual([])
     await expectCleanPage(recorded, frame)
-    const host0 = await frameSurfaces(page)
-    return {
-      outcome,
-      calls,
-      seen: [JSON.stringify(surfaces), JSON.stringify(host0.text)].join("\n"),
-    }
+    // I12: every message the App sent the host, the submit included.
+    const sent = await page.evaluate(() =>
+      JSON.stringify((window as unknown as { __log: ReadonlyArray<unknown> }).__log),
+    )
+    expect(sent).toContain('"secret_submit"')
+    return { outcome, calls, seen: [JSON.stringify(surfaces), sent].join("\n") }
   } finally {
     await recorded.close()
     await host.close()

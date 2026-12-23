@@ -2,15 +2,21 @@
 /**
  * Browser entry of the MCP App (`ui://secrets/intake`), bundled into
  * `MCP_APP_HTML`. Serves I9 (acts only on its parent window's messages, via
- * `bridge.ts`; values only in the `secret_submit` call).
+ * `bridge.ts`) and I12 (what the user entered leaves this document only
+ * encrypted, in the `secret_submit` call).
  *
  * 1. Handshake with the host (`ui/initialize`, see `bridge.ts`).
  * 2. Wait for `ui/notifications/tool-result` of `secret_request`; read the
  *    session and token from its `_meta` (never from `tool-input`, which is
  *    the model's unvalidated arguments).
- * 3. Mount the form. Submit is a `tools/call` of the app-only
- *    `secret_submit` with
- *    `{ token, fields: { <name>: { value, sensitive } | { reference } } }`,
+ * 3. Check that this document can encrypt for the session's key, with a trial
+ *    that is thrown away. If it cannot, it shows why and how to store the
+ *    secret without this form, and takes no input (I12): there is no way to
+ *    submit in the clear.
+ * 4. Mount the form. Submit is a `tools/call` of the app-only
+ *    `secret_submit` with `{ token, sealed }`. Sealed, with a fresh ephemeral
+ *    key each time, is
+ *    `{ fields: { <name>: { value, sensitive } | { reference } } }`,
  *    plus `storage: { provider, ttlSeconds? }` when the session offered a
  *    store choice (I11);
  *    Cancel is `secret_submit` with `{ token, cancel: true }`, so the session
@@ -20,18 +26,20 @@
  *    the user to approve the link inside that same call (L1); the form
  *    shows "Approve the link prompt in your client" meanwhile, and the
  *    call's result (`stored`, `declined`, `failed`, ...) is final.
- * 4. On stored, cancelled or confirming, tell the conversation with
+ * 5. On stored, cancelled or confirming, tell the conversation with
  *    `ui/update-model-context` and `ui/message`: the secret's name and the
  *    outcome only (never a value or a reference).
  */
 import { Effect, Option } from "effect"
 import { APPROVAL_TIMEOUT_MAX_SECONDS } from "../../domain/limits.ts"
+import { decodeSubmitKey, sealSubmit } from "../../domain/sealedSubmit.ts"
 import { mountIntake, showStatic } from "../browser/mount.tsx"
 import { carriesReference, toWireFields, toWireStorage } from "../browser/wire.ts"
 import type { IntakeFormEvent, SubmitFields } from "../form/model.ts"
 import { APP_ELEMENT_ID } from "../ids.ts"
 import { outcomeFromBody, SubmitOutcome, type SubmitStorage } from "../session.ts"
 import { type Bridge, connect } from "./bridge.ts"
+import { cannotEncrypt } from "./cannotEncrypt.ts"
 import { type IntakeAppSession, SUBMIT_TOOL_NAME, sessionFromToolResult } from "./contract.ts"
 
 const APP_INFO = { name: "secrets-intake", version: "1" }
@@ -45,30 +53,57 @@ const LINK_SUBMIT_TIMEOUT_MS = APPROVAL_TIMEOUT_MAX_SECONDS * 1000 + SUBMIT_TIME
 /** The request reached the host, so the values may have been stored: never claim otherwise. */
 const unconfirmed = SubmitOutcome.cases.Unconfirmed.make({})
 
+/** Nothing was sent: the form says that nothing was stored, and the user can try again. */
+const unsent = SubmitOutcome.cases.Unavailable.make({})
+
+/** I12: the arguments of a submit. The only place the values are unwrapped, and they leave it sealed. */
+const sealedArguments = async (
+  key: CryptoKey,
+  token: string,
+  fields: SubmitFields,
+  storage: SubmitStorage | undefined,
+) => ({
+  token,
+  sealed: await sealSubmit(
+    key,
+    token,
+    storage === undefined
+      ? { fields: toWireFields(fields) }
+      : { fields: toWireFields(fields), storage: toWireStorage(storage) },
+  ),
+})
+
 const submitVia =
-  (bridge: Bridge, token: string) => (fields: SubmitFields, storage?: SubmitStorage) =>
-    Effect.tryPromise({
-      try: () =>
-        bridge.request(
-          "tools/call",
-          {
-            name: SUBMIT_TOOL_NAME,
-            arguments:
-              storage === undefined
-                ? { token, fields: toWireFields(fields) }
-                : { token, fields: toWireFields(fields), storage: toWireStorage(storage) },
-          },
-          carriesReference(fields) ? LINK_SUBMIT_TIMEOUT_MS : SUBMIT_TIMEOUT_MS,
-        ),
-      catch: () => unconfirmed,
-    }).pipe(
-      Effect.map((result) =>
-        typeof result === "object" && result !== null && "structuredContent" in result
-          ? outcomeFromBody((result as { readonly structuredContent: unknown }).structuredContent)
-          : unconfirmed,
-      ),
-      Effect.catch(() => Effect.succeed(unconfirmed)),
-    )
+  (bridge: Bridge, token: string, key: CryptoKey) =>
+  (fields: SubmitFields, storage?: SubmitStorage) =>
+    Effect.gen(function* () {
+      const args = yield* Effect.tryPromise({
+        try: () => sealedArguments(key, token, fields, storage),
+        catch: () => unsent,
+      })
+      const result = yield* Effect.tryPromise({
+        try: () =>
+          bridge.request(
+            "tools/call",
+            { name: SUBMIT_TOOL_NAME, arguments: args },
+            carriesReference(fields) ? LINK_SUBMIT_TIMEOUT_MS : SUBMIT_TIMEOUT_MS,
+          ),
+        catch: () => unconfirmed,
+      })
+      return typeof result === "object" && result !== null && "structuredContent" in result
+        ? outcomeFromBody((result as { readonly structuredContent: unknown }).structuredContent)
+        : unconfirmed
+    }).pipe(Effect.catch((outcome) => Effect.succeed(outcome)))
+
+/** I12: the session's key, once a trial has shown that this document can seal for it. */
+const usableKey = async (session: IntakeAppSession): Promise<CryptoKey | undefined> => {
+  const key = await decodeSubmitKey(session.submitKey)
+  if (key === undefined) return undefined
+  return sealSubmit(key, session.token, {}).then(
+    () => key,
+    () => undefined,
+  )
+}
 
 /** Ends the session on the server; the outcome does not change what the form shows. */
 const cancelVia = (bridge: Bridge, token: string) => () =>
@@ -164,12 +199,18 @@ const main = async () => {
   let clear: (() => void) | undefined
   let connected: Bridge | undefined
 
-  const start = (bridge: Bridge, value: IntakeAppSession) => {
-    const { token, ...form } = value
+  const start = async (bridge: Bridge, value: IntakeAppSession) => {
+    const { token, submitKey: _, ...form } = value
+    const key = await usableKey(value)
+    if (key === undefined) {
+      const { title, body } = cannotEncrypt(form)
+      showStatic(container, title, body)
+      return
+    }
     const mounted = mountIntake({
       container,
       session: form,
-      host: { submit: submitVia(bridge, token), cancel: cancelVia(bridge, token) },
+      host: { submit: submitVia(bridge, token, key), cancel: cancelVia(bridge, token) },
       onEmit: (event) => tellConversation(bridge, form.name, event, form.storage !== undefined),
     })
     clear = mounted.clear
@@ -196,7 +237,7 @@ const main = async () => {
         return
       }
       session = decoded.value
-      start(connected, decoded.value)
+      void start(connected, decoded.value)
     } else if (method === "ui/notifications/tool-cancelled") {
       showStatic(container, "Cancelled", "The request was cancelled. Nothing will be stored.")
     }

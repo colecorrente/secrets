@@ -95,6 +95,10 @@ describe("harness negative controls", () => {
     expectCaught("leak: argv", /LEAK DETECTED in op argv/)
   })
 
+  it("I12: catches a canary in what the client sent in secret_submit", () => {
+    expectCaught("leak: plain submit", /LEAK DETECTED in a secret_submit the client sent.*raw/)
+  })
+
   it("S1: catches non-JSON-RPC bytes on stdout", () => {
     expectCaught("invalid: noise", /INVALID STDOUT/)
   })

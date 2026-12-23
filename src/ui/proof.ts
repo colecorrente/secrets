@@ -11,6 +11,7 @@
  * `stored`: a submit with a link was accepted and waits for the user's link
  * approval in their MCP client (L1, I10).
  */
+import { fromBase64url, toBase64url } from "../domain/base64url.ts"
 import type { FieldProblems } from "./session.ts"
 
 export type ProofPurpose = "hello" | "submit" | "cancel"
@@ -37,26 +38,6 @@ export const proofMessage = (
   challenge: string,
   result: ProofResult,
 ): string => ["secrets-intake/v1", purpose, challenge, resultText(result)].join("\n")
-
-const BASE64URL = /^[A-Za-z0-9_-]*$/
-
-/** Unpadded base64url to bytes; `undefined` for anything malformed. */
-export const fromBase64url = (text: string): Uint8Array<ArrayBuffer> | undefined => {
-  if (!BASE64URL.test(text) || text.length % 4 === 1) return undefined
-  const padded = text.replaceAll("-", "+").replaceAll("_", "/")
-  try {
-    const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4))
-    return Uint8Array.from(binary, (c) => c.charCodeAt(0))
-  } catch {
-    return undefined
-  }
-}
-
-export const toBase64url = (bytes: Uint8Array): string =>
-  btoa(String.fromCharCode(...bytes))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replace(/=+$/, "")
 
 /** A fresh challenge: 32 random bytes, unpadded base64url (43 characters). */
 export const newChallenge = (): string => toBase64url(crypto.getRandomValues(new Uint8Array(32)))

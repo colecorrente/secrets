@@ -58,6 +58,11 @@ How the system works is in [docs/design.md](docs/design.md).
   (`form/model.ts`), since the agent may name a field `constructor`. No
   component may inject a style or script (I4): check what a new one from the
   registry renders.
+- **What the in-chat form sends is encrypted** (I12). The MCP client relays
+  and may log `secret_submit`, so what the user entered goes into it only
+  through `sealSubmit`. Never add an argument, a fallback or an error path
+  that sends any of it in the clear; without encryption the form takes no
+  input.
 - **Dependencies** are a supply-chain risk. Add one only when needed, pin the
   exact version, say why in the commit. `bunfig.toml` refuses versions younger
   than 14 days (`minimumReleaseAge`), with no exceptions. One that cannot
@@ -93,7 +98,9 @@ src/
   domain/     pure kernel: names, X4 denylist, env lists, limits, errors,
               store ids and expiry policy (storage.ts), SECRETS_PROVIDERS
               parsing (providerSettings.ts), the canonical form of a
-              value of several lines (lines.ts)
+              value of several lines (lines.ts), how the in-chat form's
+              submit is encrypted (sealedSubmit.ts on hpke.ts, used by the
+              App and the server; I12)
   provider/   SecretProvider port, Registry (every enabled store; P5, C4),
               local/ (the local store and its file format), onepassword/
               (op), InMemory (tests only)
@@ -184,7 +191,8 @@ One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
   behaviour, or `install:` / `release:` for that tooling. Only IDs that exist
   in `docs/security.md`; never history.
 - E2E: `startServer()` (`test/support/e2e/harness.ts`), helpers in
-  `run-helpers.ts` (`APPROVE`, `touch`, `output`, `writeLocal`) and
+  `run-helpers.ts` (`APPROVE`, `touch`, `output`, `writeLocal`),
+  `app-form.ts` (`submitForm`: `secret_submit` as the App sends it) and
   `prompt.ts` (`parsePrompt`). Every e2e test is scanned for leaks
   automatically. `startServer` enables `providers: ["onepassword"]` unless
   told otherwise; pass `["local"]` (store at `server.storeDir`) or

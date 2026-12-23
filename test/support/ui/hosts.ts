@@ -8,6 +8,7 @@
 import type { Frame, Page } from "playwright-core"
 import { expect } from "vitest"
 import { INTAKE_META_KEY } from "../../../src/ui/index.ts"
+import { strangersKey } from "../intake/seal.ts"
 import { openPage } from "./browser.ts"
 import { token } from "./form.ts"
 import { type LocalTestServer, type PageSpec, startLocalServer } from "./local-server.ts"
@@ -60,6 +61,8 @@ export const inTheApp = async (
 ) => {
   const session = {
     token: `tok_${"0123456789".repeat(3)}ab`,
+    // I12: nothing here opens a submit; `mcp.browser.test.ts` does.
+    submitKey: strangersKey(),
     ...token,
     expiresAt: inTenMinutes(),
     ...page,

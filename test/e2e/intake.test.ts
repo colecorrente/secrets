@@ -5,8 +5,8 @@
  * as 1Password and, in URL mode, the real localhost server started by the
  * real binary.
  *
- * After every test the harness scans every byte the server wrote for every
- * canary, and checks that every form-mode elicitation asked only for the
+ * After every test the harness scans every byte the server wrote, and every
+ * `secret_submit` the client sent (I12), for every canary, and checks that every form-mode elicitation asked only for the
  * boolean `approve` (I8).
  */
 import { randomBytes } from "node:crypto"
@@ -17,6 +17,7 @@ import { describe, expect, it } from "vitest"
 import { LOCAL_EXPIRY_POLICY } from "../../src/domain/storage.ts"
 import * as LocalStore from "../../src/provider/local/LocalStore.ts"
 import { makeCanary } from "../support/canary.ts"
+import { type FormContent, sealedArguments, submitForm } from "../support/e2e/app-form.ts"
 import {
   canaryItem,
   type E2EServer,
@@ -36,12 +37,15 @@ import {
   type SeedState,
   vaultOf,
 } from "../support/fake-op/index.ts"
+import { sealFor } from "../support/intake/seal.ts"
 import { assertNoLeaks, scanForLeaks } from "../support/leak-scanner.ts"
 
 const META_KEY = "secrets/intake"
 
 interface AppSession {
   readonly token: string
+  /** I12: what the App seals its submit for. */
+  readonly submitKey: string
   readonly name: string
   readonly fields: ReadonlyArray<string>
   readonly reason: string
@@ -68,16 +72,14 @@ const request = (
 const ONEPASSWORD = { provider: "onepassword" } as const
 
 /**
- * `secret_submit` as the App sends it: a submit with `fields` and no
- * `storage` gets the harness default's choice (`ONEPASSWORD`), as the App
- * sends it when the user keeps the preselection. Pass `storage` to send
- * another choice; `submitRaw` sends the arguments exactly as given.
+ * `secret_submit` as the App sends it: a cancel, or what the user entered,
+ * sealed (I12). `fields` without `storage` gets the harness default's choice
+ * (`ONEPASSWORD`), as the App sends it when the user keeps the preselection.
+ * Pass `storage` to send another choice; `submitRaw` sends the arguments
+ * exactly as given.
  */
-const submit = (server: E2EServer, args: Record<string, unknown>) =>
-  server.callTool(
-    "secret_submit",
-    "fields" in args && !("storage" in args) ? { ...args, storage: ONEPASSWORD } : args,
-  )
+const submit = (server: E2EServer, args: FormContent) =>
+  "cancel" in args ? submitRaw(server, args) : submitForm(server, { storage: ONEPASSWORD, ...args })
 
 const submitRaw = (server: E2EServer, args: Record<string, unknown>) =>
   server.callTool("secret_submit", args)
@@ -337,8 +339,8 @@ describe(`secret intake (${serverMode()})`, () => {
     expect(server.transcript.stderr()).toMatch(/intake: session \d+ ended \(stored\)/)
   })
 
-  it("S1/I2: secret_submit with malformed shapes holding canaries, at --log-level all, leaks nothing and stores nothing", async () => {
-    const server = await startServer({ apps: true, logLevel: "all" })
+  it("S1/I2/I12: secret_submit with malformed shapes holding canaries, in the clear or sealed, at --log-level all, leaks nothing and stores nothing", async () => {
+    const server = await startServer({ apps: true, logLevel: "all", plainSubmits: true })
     const session = appSession(
       ok(await request(server, { name: "MALFORMED", fields: ["value"], reason: "t" })),
     )
@@ -397,12 +399,20 @@ describe(`secret intake (${serverMode()})`, () => {
       },
     ]
     for (const shape of shapes) {
-      const r = await submitRaw(server, shape)
-      expect(r.isError ?? false, resultText(r)).toBe(false)
-      const body = r.structuredContent as { error?: string; fields?: Record<string, string> }
-      expect(["invalid", "gone"]).toContain(body.error)
-      assertNoLeaks("secret_submit result", JSON.stringify(r))
+      // I12: in the clear, one fixed answer whatever the shape and the token.
+      const plain = await submitRaw(server, shape)
+      expect(plain.isError ?? false, resultText(plain)).toBe(false)
+      expect(plain.structuredContent).toEqual({ error: "invalid", fields: {} })
+      assertNoLeaks("secret_submit result", JSON.stringify(plain))
+      // Sealed for the session, the server reads the shape itself.
+      if (typeof shape.token !== "string") continue
+      const sealed = await submitForm(server, shape as FormContent)
+      expect(sealed.isError ?? false, resultText(sealed)).toBe(false)
+      const { error } = sealed.structuredContent as { error?: string }
+      expect(error).toBe(shape.token === session.token ? "invalid" : "gone")
+      assertNoLeaks("secret_submit result", JSON.stringify(sealed))
     }
+    expect(writes(server)).toEqual([])
 
     // Below the SDK: arguments that are not an object, and a frame that is not JSON.
     const before = server.transcript.stdout().length
@@ -446,6 +456,75 @@ describe(`secret intake (${serverMode()})`, () => {
     expect(stored.structuredContent).toEqual(STORED_1P)
     expect(writes(server)).toHaveLength(1)
     expect(fieldsOf(server, "MALFORMED", { credential: value })).toEqual({
+      credential: { type: "CONCEALED", matches: true },
+    })
+  })
+
+  it("I12: a submit in the clear stores nothing, whatever its token, and leaves the session to the user", async () => {
+    const server = await startServer({ apps: true, plainSubmits: true })
+    const session = appSession(ok(await request(server, { name: "PLAIN", reason: "t" })))
+    const fields = { value: { value: makeCanary("plain"), sensitive: true } }
+    const sealed = sealedArguments(server, { token: session.token, fields, storage: ONEPASSWORD })
+    const answers = []
+    for (const args of [
+      { token: session.token, fields, storage: ONEPASSWORD },
+      { token: session.token, fields },
+      { ...sealed, fields },
+      { ...sealed, storage: ONEPASSWORD },
+      { token: Page.challenge(), fields, storage: ONEPASSWORD },
+    ]) {
+      const { content, structuredContent } = await submitRaw(server, args)
+      answers.push({ content, structuredContent })
+    }
+    expect(answers[0]?.structuredContent).toEqual({ error: "invalid", fields: {} })
+    // A live token and a made-up one get the same answer (I5).
+    for (const answer of answers) expect(answer).toEqual(answers[0])
+    expect(writes(server)).toEqual([])
+    expect(ok(await submitRaw(server, sealed)).structuredContent).toEqual(STORED_1P)
+    expect(writes(server)).toHaveLength(1)
+  })
+
+  it("I12: a sealed submit that was changed, sealed for another key or token, or cut short is refused without detail; the session still stores", async () => {
+    const server = await startServer({ apps: true, logLevel: "all" })
+    const session = appSession(ok(await request(server, { name: "TAMPERED", reason: "t" })))
+    const other = appSession(ok(await request(server, { name: "OTHER", reason: "t" })))
+    const value = makeCanary("kept")
+    const content = {
+      fields: { value: { value, sensitive: true } },
+      storage: ONEPASSWORD,
+    }
+    const { token, sealed } = sealedArguments(server, { token: session.token, ...content })
+    const { sealed: othersSubmit } = sealedArguments(server, { token: other.token, ...content })
+    const flip = (text: string, at: number) =>
+      `${text.slice(0, at)}${text[at] === "A" ? "B" : "A"}${text.slice(at + 1)}`
+    expect(session.submitKey).not.toBe(other.submitKey)
+    const refusals = []
+    for (const bad of [
+      othersSubmit,
+      sealFor(other.submitKey, token, content),
+      sealFor(session.submitKey, other.token, content),
+      sealFor(session.submitKey, token, content, { aad: "" }),
+      sealFor(session.submitKey, token, content, { info: "" }),
+      { ...sealed, ct: flip(sealed.ct, 200) },
+      { ...sealed, ct: sealed.ct.slice(0, -4) },
+      { ...sealed, ct: "" },
+      { ...sealed, enc: flip(sealed.enc, 20) },
+      { ...sealed, enc: sealed.enc.slice(0, -2) },
+      { ...sealed, enc: othersSubmit.enc },
+    ]) {
+      const r = ok(await submitRaw(server, { token, sealed: bad }))
+      refusals.push({ content: r.content, structuredContent: r.structuredContent })
+    }
+    expect(refusals[0]?.structuredContent).toEqual({ error: "invalid", fields: {} })
+    for (const refusal of refusals) expect(refusal).toEqual(refusals[0])
+    expect(writes(server)).toEqual([])
+    expect(ok(await submitRaw(server, { token, sealed })).structuredContent).toEqual(STORED_1P)
+    // Kept by a client and sent again, it is worth nothing.
+    expect(ok(await submitRaw(server, { token, sealed })).structuredContent).toEqual({
+      error: "gone",
+    })
+    expect(writes(server)).toHaveLength(1)
+    expect(fieldsOf(server, "TAMPERED", { credential: value })).toEqual({
       credential: { type: "CONCEALED", matches: true },
     })
   })
@@ -1070,6 +1149,69 @@ describe(`secret links (${serverMode()})`, () => {
 
   const linkVaultCalls = (records: ReadonlyArray<LogRecord>) =>
     records.filter((r) => vaultOf(r.argv) === LINK_VAULT)
+
+  it("I12: refusing, retrying, overwriting, linking and cancelling, a client that logs every secret_submit has no value, no reference and no length", async () => {
+    const item = uniqueItem()
+    const existing = canaryItem("ROTATED")
+    const seed = linkSeed(item)
+    const server = await startServer({
+      apps: true,
+      linkVaults: [LINK_VAULT],
+      seed: { vaults: { ...seed.vaults, Agents: [existing.item] } },
+      elicitation: { answers: [APPROVE, APPROVE] },
+    })
+    const open = async (name: string, field = "value") =>
+      appSession(ok(await request(server, { name, fields: [field], reason: "t" }))).token
+    const one = (value: string) => ({ value: { value, sensitive: true } })
+    const send = async (content: FormContent) => ok(await submit(server, content)).structuredContent
+
+    // Refused as too short, then corrected: a value of several lines.
+    const lines = `${makeCanary("line1")}\n${makeCanary("line2")}\n`
+    const retried = await open("RETRIED")
+    expect(await send({ token: retried, fields: one("short") })).toEqual({
+      error: "invalid",
+      fields: { value: "too_short" },
+    })
+    expect(await send({ token: retried, fields: one(lines) })).toEqual(STORED_1P)
+    expect(fieldsOf(server, "RETRIED", { credential: lines })).toEqual({
+      credential: { type: "CONCEALED", matches: true },
+    })
+    // An approved overwrite.
+    const fresh = makeCanary("fresh")
+    expect(await send({ token: await open("ROTATED"), fields: one(fresh) })).toEqual(STORED_1P)
+    expect(itemOf(server, "ROTATED")?.fields?.some((field) => field.value === fresh)).toBe(true)
+    // An approved link.
+    const reference = `op://${LINK_VAULT}/${item}/token`
+    expect(
+      await send({ token: await open("LINKED", "token"), fields: { token: { reference } } }),
+    ).toEqual(STORED_1P)
+    expect(itemOf(server, "LINKED")?.tags).toContain(linkTag("token", reference))
+    // A cancel.
+    expect(await send({ token: await open("LEFT"), cancel: true })).toEqual({ status: "cancelled" })
+
+    const sent = server.transcript.submitFrames()
+    expect(sent).toHaveLength(5)
+    const [refused, stored, overwritten, linked, cancelled] = sent.map(
+      (frame) =>
+        (JSON.parse(frame) as { params: { arguments: Record<string, unknown> } }).params.arguments,
+    )
+    expect(scanForLeaks(sent.join("\n"))).toEqual([])
+    for (const frame of sent) {
+      expect(frame).not.toContain(item)
+      // Whole JSON strings: a short word turns up in ciphertext by chance.
+      expect(frame).not.toMatch(
+        /"(fields|value|sensitive|reference|storage|provider|onepassword)\\?"/,
+      )
+      expect(frame).not.toContain("op://")
+    }
+    const lengthOf = (args: Record<string, unknown> | undefined) =>
+      (args?.sealed as { ct: string } | undefined)?.ct.length
+    for (const args of [refused, stored, overwritten, linked]) {
+      expect(Object.keys(args ?? {}).sort()).toEqual(["sealed", "token"])
+      expect(lengthOf(args)).toBe(5483) // one block of 4096 bytes and its tag
+    }
+    expect(Object.keys(cancelled ?? {}).sort()).toEqual(["cancel", "token"])
+  })
 
   it("L1, I2, I8: App mode, approve: the prompt names everything, nothing touches the link vault while it is open, then the link is stored", async () => {
     const item = uniqueItem()

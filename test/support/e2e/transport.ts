@@ -62,6 +62,18 @@ export class Transcript {
     return problems
   }
 
+  /**
+   * Every line the client sent that names `secret_submit`, as it was sent:
+   * what a client that logs its tool calls would have (I12). A line need not
+   * be valid JSON.
+   */
+  submitFrames(): ReadonlyArray<string> {
+    return this.bytes("stdin")
+      .toString("utf8")
+      .split("\n")
+      .filter((line) => line.includes("secret_submit"))
+  }
+
   /** All stdout frames, parsed (only valid once `frameProblems()` is empty). */
   frames(): ReadonlyArray<JSONRPCMessage> {
     return this.stdout()

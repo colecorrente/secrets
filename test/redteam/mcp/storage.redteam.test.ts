@@ -15,6 +15,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
 import { LOCAL_STORE_TEXT } from "../../../src/approval/prompt.ts"
 import { makeCanary } from "../../support/canary.ts"
+import { submitForm } from "../../support/e2e/app-form.ts"
 import {
   canaryItem,
   type E2EServer,
@@ -131,13 +132,13 @@ describe("I11: no tool argument chooses the store or the lifetime", () => {
       JSON.parse('{"__proto__":{"provider":"local","ttlSeconds":3600}}'),
     ]
     for (const storage of bad) {
-      const s = await server.callTool("secret_submit", { token, fields, storage })
+      const s = await submitForm(server, { token, fields, storage })
       expect(submitBody(s), JSON.stringify(storage)).toEqual({ error: "invalid", fields: {} })
     }
     expect(storeFiles(server)).toEqual([])
     expect(opWrites(server)).toEqual([])
     // The session is still the user's: a choice inside the offer stores, where the user chose.
-    const ok = await server.callTool("secret_submit", {
+    const ok = await submitForm(server, {
       token,
       fields,
       storage: { provider: "local", ttlSeconds: 3600 },
@@ -162,7 +163,7 @@ describe("I11: no tool argument chooses the store or the lifetime", () => {
     expect(appOffer(r)?.providers.map((p) => p.id)).toEqual(["onepassword"])
     const fields = { value: { value: makeCanary(), sensitive: true } }
     for (const ttlSeconds of [3600, 604_800]) {
-      const s = await server.callTool("secret_submit", {
+      const s = await submitForm(server, {
         token,
         fields,
         storage: { provider: "local", ttlSeconds },
@@ -187,7 +188,7 @@ describe("I11: no tool argument chooses the store or the lifetime", () => {
     expect(promptOf(server)).toMatch(/expires \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/)
     const token = appToken(r)
     expect(appOffer(r)?.providers.map((p) => p.id)).toEqual(["local"])
-    const s = await server.callTool("secret_submit", {
+    const s = await submitForm(server, {
       token,
       fields: { value: { value: makeCanary(), sensitive: true } },
       storage: { provider: "onepassword" },
@@ -211,7 +212,7 @@ describe("P5: a name is in one store only", () => {
     for (const name of ["deploy", "Deploy", "DEPLOy"]) {
       const r = await server.callTool("secret_request", { name, reason: "shadow it" })
       const token = appToken(r)
-      const s = await server.callTool("secret_submit", {
+      const s = await submitForm(server, {
         token,
         fields: { value: { value: makeCanary(), sensitive: true } },
         storage: { provider: "local", ttlSeconds: 604_800 },
@@ -410,7 +411,7 @@ describe("X3 P4 C3: the local store alone", () => {
     await server.callTool("secrets_list", {})
     const r = await server.callTool("secret_request", { name: "NPM_TOKEN", reason: "publish" })
     expect(appOffer(r)?.providers.map((p) => p.id)).toEqual(["local"])
-    await server.callTool("secret_submit", {
+    await submitForm(server, {
       token: appToken(r),
       fields: { value: { value: makeCanary(), sensitive: true } },
       storage: { provider: "local", ttlSeconds: 3600 },

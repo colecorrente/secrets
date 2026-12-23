@@ -79,7 +79,8 @@ export const secretSubmitToolMeta = {
 } as const
 
 /**
- * The `_meta` of `secret_request`'s result: the only place the token goes.
+ * The `_meta` of `secret_request`'s result: the only place the token goes, and
+ * the public key the App encrypts its submit for beside it (I12).
  * Put model-facing text in `content` (name and field names only, no token).
  */
 export const secretRequestResultMeta = (

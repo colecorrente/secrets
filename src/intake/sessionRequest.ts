@@ -80,6 +80,12 @@ export interface IntakeRequest {
    */
   readonly linkClaimableByRequest?: boolean | undefined
   /**
+   * I12: `true` only on the MCP App path, where the submit travels through the
+   * MCP client. The session then has a key pair of its own, and takes only
+   * submits sealed for it (`IntakeSessions.submitSealed`). Default `false`.
+   */
+  readonly sealed?: boolean | undefined
+  /**
    * I6, overwrite only: the store that holds the secret being replaced. The
    * session then offers only that store, so an overwrite never moves or
    * shadows a secret. Required for an overwrite when the sink has more than

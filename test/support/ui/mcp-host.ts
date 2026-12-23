@@ -55,6 +55,8 @@ export interface McpHostConfig {
   readonly bridgeToolCalls?: boolean
   /** The App document to serve; default the built `intakeAppHtml`. Pass the real server's resource. */
   readonly appHtml?: string
+  /** Serve the App from this host name instead of `localhost` (`INSECURE_HOSTNAME`). */
+  readonly appHostname?: string
 }
 
 export interface McpTestHost {
@@ -166,7 +168,7 @@ export const startMcpHost = async (config: McpHostConfig): Promise<McpTestHost> 
       response.writeHead(200, { ...noStore, "Content-Type": "text/html; charset=utf-8" })
       response.end(
         hostPage(
-          `http://localhost:${ports.app}/app`,
+          `http://${appHostname}:${ports.app}/app`,
           `http://127.0.0.1:${ports.attacker}/attacker`,
           config,
         ),
@@ -179,6 +181,7 @@ export const startMcpHost = async (config: McpHostConfig): Promise<McpTestHost> 
       response.end()
     }
   })
+  const appHostname = config.appHostname ?? "localhost"
   const app = createServer((request, response) => server.emit("request", request, response))
   const attacker = createServer((request, response) => server.emit("request", request, response))
   ports.host = await listen(server)
@@ -191,7 +194,7 @@ export const startMcpHost = async (config: McpHostConfig): Promise<McpTestHost> 
     })
   return {
     hostUrl: `http://127.0.0.1:${ports.host}/host`,
-    appOrigin: `http://localhost:${ports.app}`,
+    appOrigin: `http://${appHostname}:${ports.app}`,
     close: async () => {
       await Promise.all([closeOne(server), closeOne(app), closeOne(attacker)])
     },

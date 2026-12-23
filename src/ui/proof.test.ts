@@ -4,7 +4,6 @@
  */
 import { randomBytes } from "node:crypto"
 import { Redacted } from "effect"
-import fc from "fast-check"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
@@ -76,15 +75,6 @@ describe("proof messages", () => {
     const key = await keyOf(rawKey())
     expect(key.extractable).toBe(false)
     expect(key.usages).toEqual(["verify"])
-  })
-
-  it("base64url round-trips (property)", () => {
-    fc.assert(
-      fc.property(fc.uint8Array({ maxLength: 64 }), (bytes) => {
-        expect(Page.fromBase64url(Page.toBase64url(bytes))).toEqual(bytes)
-        expect(Page.toBase64url(bytes)).toBe(Buffer.from(bytes).toString("base64url"))
-      }),
-    )
   })
 })
 

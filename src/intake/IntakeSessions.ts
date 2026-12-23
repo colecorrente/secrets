@@ -53,6 +53,16 @@
  * the selected store's syntax only (L1, L3). The outcome `stored` records the
  * store and, for one that expires, until when.
  *
+ * I12: a session of the MCP App path (`IntakeRequest.sealed`) has a key pair
+ * of its own. Its submit comes through the MCP client, so it is taken only
+ * sealed for that key (`submitSealed`), and only by such a session: to
+ * `submit`, `view` and the page's cancel its token is an unknown one, and so
+ * is a localhost session's token to `submitSealed`. A submit that does not
+ * open, or opens to something malformed, is `invalid` with no field named and
+ * keeps the session, like any failed validation (I1). The private key is
+ * dropped as soon as no submit can come any more: when the session ends or
+ * its token is spent.
+ *
  * `sessionRequest.ts` checks what `create` is given; `validate.ts` checks
  * what a submit carries. This file is the session state machine: the
  * public types, the entry index, and the operations on it.
@@ -74,6 +84,13 @@ import {
 import { MAX_PENDING_INTAKES } from "../domain/limits.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import type { ReferenceSyntax } from "../domain/reference.ts"
+import {
+  encodeSubmitKey,
+  newRecipient,
+  openSubmit,
+  type Recipient,
+  type Sealed,
+} from "../domain/sealedSubmit.ts"
 import type { ProviderId } from "../domain/storage.ts"
 import { type InvalidIntakeRequest, TooManyPendingIntakes } from "./errors.ts"
 import {
@@ -92,11 +109,18 @@ import {
   sessionStorageFor,
 } from "./sessionRequest.ts"
 import { digestsEqual, digestToken, makePageKey, makeToken } from "./token.ts"
-import { checkStorage, type FieldProblem, type Submitted, validateSubmission } from "./validate.ts"
+import {
+  checkStorage,
+  type FieldProblem,
+  parseSealedBody,
+  type Submission,
+  validateSubmission,
+} from "./validate.ts"
 
 export type { LinkOffer, StorageChoice, StorageOffer, StorageOfferEntry } from "./ports.ts"
 export type { IntakeRequest, LinkProposal } from "./sessionRequest.ts"
 export { offerForForm } from "./sessionRequest.ts"
+export type { Submission } from "./validate.ts"
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -196,6 +220,8 @@ export interface IntakeSession extends SessionView {
   readonly id: number
   /** The single-use capability. Deliver it only through channels the model does not read (I5). */
   readonly token: Redacted.Redacted<string>
+  /** I12: the key the form seals its submit for; `undefined` unless the request was `sealed`. */
+  readonly submitKey: string | undefined
   /** Waits for the session to end. Never fails. */
   readonly outcome: Effect.Effect<IntakeOutcome>
   /** Waits until the session ends or starts waiting for a link approval. Never fails. */
@@ -216,15 +242,6 @@ export type SubmitResult =
   /** L1: a valid submit with a link; the token is spent, nothing is stored yet. */
   | { readonly _tag: "confirming"; readonly link: PendingLink }
 
-/**
- * One submit: the field values (already `Redacted`) and the storage choice
- * as sent (`unknown`: intake checks it against the session's offer, I11).
- */
-export interface Submission {
-  readonly fields: Submitted
-  readonly storage: unknown
-}
-
 export type CancelResult = { readonly _tag: "cancelled" } | { readonly _tag: "gone" }
 
 /** `claimLink`: the confirming session of a name, for the next `secret_request` call. */
@@ -238,16 +255,22 @@ export interface IntakeSessionsService {
   readonly create: (
     request: IntakeRequest,
   ) => Effect.Effect<IntakeSession, InvalidIntakeRequest | TooManyPendingIntakes>
-  /** The page data and key for an open session. Does not consume it. */
+  /** The page data and key for an open session of the localhost path. Does not consume it. */
   readonly view: (token: string) => Effect.Effect<Option.Option<PageView>>
   /**
    * Validate and store, or (for a submit with a link) move to `confirming`.
    * `submission.fields` values and references must already be `Redacted`.
    * `submission.storage` is the user's choice as sent; it must be one the
    * session's offer allows (I11), or the submit is `invalid` and stores
-   * nothing.
+   * nothing. The localhost path only.
    */
   readonly submit: (token: string, submission: Submission) => Effect.Effect<SubmitResult>
+  /**
+   * I12: `submit` for the MCP App path: opens what the form sealed for this
+   * session, then does the same. What does not open, or is no submission, is
+   * `invalid` with no field named.
+   */
+  readonly submitSealed: (token: string, sealed: Sealed) => Effect.Effect<SubmitResult>
   /** The user cancelled from the page: end the session with `cancelled`. */
   readonly cancel: (token: string) => Effect.Effect<CancelResult>
   /**
@@ -293,6 +316,8 @@ interface Entry {
   held: Held | undefined
   /** Whether a caller has claimed the link approval. */
   claimed: boolean
+  /** I12: set exactly while the session is open and takes sealed submits only. */
+  recipient: Recipient | undefined
   /** L1: whether `claimLink` (a `secret_request` call) may claim it: the localhost path only. */
   readonly claimableByRequest: boolean
   timer: Fiber.Fiber<void> | undefined
@@ -320,6 +345,7 @@ export const make = Effect.gen(function* () {
       entry.state = "ended"
       // Typed values held while confirming are dropped here, whatever the outcome.
       entry.held = undefined
+      entry.recipient = undefined
       yield* Deferred.succeed(entry.outcome, outcome)
       yield* Effect.logDebug(`intake: session ${entry.id} ended (${outcome._tag})`)
       return true
@@ -445,6 +471,7 @@ export const make = Effect.gen(function* () {
       confirming.add(entry)
       entry.state = "confirming"
       entry.held = held
+      entry.recipient = undefined
       const proposal = proposalOf(entry, held)
       const pending: PendingLink = {
         proposal,
@@ -477,6 +504,8 @@ export const make = Effect.gen(function* () {
       // I11, I6, L1: the offer is the sink's, fixed now; the agent has no say.
       const storage = sessionStorageFor(request, sink)
       if (Result.isFailure(storage)) return yield* storage.failure
+      // I12. Before the cap is checked: making a key lets other calls run.
+      const recipient = request.sealed === true ? yield* Effect.promise(newRecipient) : undefined
       if (pendingCount() >= MAX_PENDING_INTAKES) {
         yield* Effect.logWarning("intake: refused a request (too many pending)")
         return yield* new TooManyPendingIntakes({ limit: MAX_PENDING_INTAKES })
@@ -506,6 +535,7 @@ export const make = Effect.gen(function* () {
         state: "open",
         held: undefined,
         claimed: false,
+        recipient,
         claimableByRequest: request.linkClaimableByRequest === true,
         timer: undefined,
       }
@@ -522,6 +552,7 @@ export const make = Effect.gen(function* () {
         ...entry.view,
         id: entry.id,
         token: Redacted.make(token, { label: "intake-token" }),
+        submitKey: recipient === undefined ? undefined : encodeSubmitKey(recipient),
         outcome,
         next: Effect.raceFirst(
           Effect.map(outcome, (o): SessionEvent => ({ _tag: "ended", outcome: o })),
@@ -538,18 +569,43 @@ export const make = Effect.gen(function* () {
 
   const view = (token: string) =>
     Effect.map(lookup(token), (entry) =>
-      entry === undefined
+      entry === undefined || entry.recipient !== undefined
         ? Option.none<PageView>()
         : Option.some<PageView>({ ...entry.view, pageKey: entry.pageKey }),
     )
 
   const gone: SubmitResult = { _tag: "gone" }
 
-  const submit = (token: string, submission: Submission) =>
+  const malformed: SubmitResult = { _tag: "invalid", fields: {} }
+
+  /** I12: what the form sealed for this session; `undefined` when it does not open or is no submission. */
+  const openFor = (token: string, sealed: Sealed) => (recipient: Recipient | undefined) =>
+    recipient === undefined
+      ? Effect.undefined
+      : Effect.map(
+          Effect.promise(() => openSubmit(recipient, token, sealed)),
+          (plaintext) => {
+            if (plaintext === undefined) return undefined
+            const submission = parseSealedBody(plaintext)
+            plaintext.fill(0)
+            return submission
+          },
+        )
+
+  /**
+   * One submit, under the session's lock. `read` gets the session's key, which
+   * only a session of the MCP App path has, and gives the submission.
+   */
+  const submitTo = (
+    path: "localhost" | "app",
+    token: string,
+    read: (recipient: Recipient | undefined) => Effect.Effect<Submission | undefined>,
+  ) =>
     Effect.gen(function* () {
-      const found = yield* lookup(token)
-      if (found === undefined) return gone
-      const entry = found
+      const entry = yield* lookup(token)
+      if (entry === undefined) return gone
+      // I12, I5: a token of the other path is an unknown one.
+      if ((entry.recipient === undefined) !== (path === "localhost")) return gone
       return yield* entry.lock.withPermit(
         Effect.gen(function* () {
           // Re-check under the lock: an earlier submit may have consumed it,
@@ -559,6 +615,11 @@ export const make = Effect.gen(function* () {
           if (now >= entry.view.expiresAt) {
             yield* end(entry, { _tag: "expired" })
             return gone
+          }
+          const submission = yield* read(entry.recipient)
+          if (submission === undefined) {
+            yield* Effect.logDebug(`intake: session ${entry.id} refused a malformed submit`)
+            return malformed
           }
           // I11: the user's choice, checked against the offer. Without a valid
           // one, fields are still checked (against the default store's syntax)
@@ -571,7 +632,7 @@ export const make = Effect.gen(function* () {
           }
           if (choice === undefined) {
             yield* Effect.logDebug(`intake: session ${entry.id} refused a storage choice`)
-            return { _tag: "invalid", fields: {} } satisfies SubmitResult
+            return malformed
           }
           if (validation.links.length > 0) {
             const link = yield* startConfirming(entry, {
@@ -609,6 +670,12 @@ export const make = Effect.gen(function* () {
       Effect.uninterruptible,
     )
 
+  const submit = (token: string, submission: Submission) =>
+    submitTo("localhost", token, () => Effect.succeed(submission))
+
+  const submitSealed = (token: string, sealed: Sealed) =>
+    submitTo("app", token, openFor(token, sealed))
+
   const cancel = (token: string) =>
     Effect.gen(function* () {
       const entry = yield* lookup(token)
@@ -634,6 +701,7 @@ export const make = Effect.gen(function* () {
     create,
     view,
     submit,
+    submitSealed,
     cancel,
     claimLink,
     pendingCount: Effect.sync(pendingCount),

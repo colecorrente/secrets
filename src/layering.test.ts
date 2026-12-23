@@ -22,10 +22,11 @@
  *   lifecycle" in docs/design.md): everything it reaches imports no package but
  *   `node:` and `bun:` builtins, so no Effect code runs before hardening.
  * - The browser bundles (`ui/local/main.ts`, `ui/mcp/main.ts`) take from
- *   `domain/` only `guards`, `limits`, `lines`, `patterns`, `storage` and `unicode`,
- *   so server policy tables do not ship to the page. `storage` is there for
- *   the form's store and lifetime choice (I11): provider ids, their labels
- *   and the expiry policy shape.
+ *   `domain/` only the files in `BROWSER_DOMAIN`, so server policy tables do
+ *   not ship to the page. `storage` is there for the form's store and
+ *   lifetime choice (I11): provider ids, their labels and the expiry policy
+ *   shape; `sealedSubmit` and `hpke` for what the in-chat form sends (I12),
+ *   which the localhost page does not load.
  * - The server (`bin.ts`) reaches no `.tsx` file and no package beside its
  *   `dependencies`: React and the rest of the form's libraries are
  *   devDependencies that run in the browser only, from the built documents
@@ -71,10 +72,13 @@ const ALLOWED: Readonly<Record<string, ReadonlyArray<string>>> = {
 
 const BROWSER_ENTRIES = ["ui/local/main.ts", "ui/mcp/main.ts"]
 const BROWSER_DOMAIN = [
+  "domain/base64url.ts",
   "domain/guards.ts",
+  "domain/hpke.ts",
   "domain/limits.ts",
   "domain/lines.ts",
   "domain/patterns.ts",
+  "domain/sealedSubmit.ts",
   "domain/storage.ts",
   "domain/unicode.ts",
 ]
@@ -198,10 +202,11 @@ describe("module layering", () => {
     }
   })
 
-  it("the browser bundles take only guards, limits, lines, patterns, storage and unicode from domain/", () => {
+  it("the browser bundles take only what they need from domain/, and only the in-chat form encrypts", () => {
     for (const entry of BROWSER_ENTRIES) {
       const domain = [...closure(entry)].filter((f) => moduleOf(f) === "domain")
       for (const file of domain) expect(BROWSER_DOMAIN, `${entry} loads ${file}`).toContain(file)
+      expect(domain.includes("domain/hpke.ts"), entry).toBe(entry === "ui/mcp/main.ts")
     }
   })
 })

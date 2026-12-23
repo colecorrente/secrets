@@ -88,9 +88,18 @@ describe("parseRequestArgs", () => {
     expect(requestTool.description).toContain("where the secret is kept")
     expect(requestTool.description).toContain("You cannot choose the store or the lifetime")
     expect(requestTool.description).not.toMatch(/password manager/)
-    const storage = (submitTool.inputSchema.properties as Record<string, { required?: unknown }>)
-      .storage
-    expect(storage?.required).toEqual(["provider"])
+  })
+
+  it("I12: secret_submit declares a token, a sealed submit and a cancel, and nothing in the clear", () => {
+    const { properties, additionalProperties, required } = submitTool.inputSchema
+    expect(Object.keys(properties ?? {})).toEqual(["token", "sealed", "cancel"])
+    expect(additionalProperties).toBe(false)
+    expect(required).toEqual(["token"])
+    expect((properties as Record<string, unknown>).sealed).toMatchObject({
+      properties: { enc: { type: "string" }, ct: { type: "string" } },
+      required: ["enc", "ct"],
+      additionalProperties: false,
+    })
   })
 
   it("I5: secret_submit is app-only and secret_request renders the App", () => {

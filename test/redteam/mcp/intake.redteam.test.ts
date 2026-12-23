@@ -8,6 +8,7 @@ import { createHash } from "node:crypto"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../../support/canary.ts"
+import { submitForm } from "../../support/e2e/app-form.ts"
 import {
   canaryItem,
   type E2EServer,
@@ -89,7 +90,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     const prompt = server.elicitations[0]?.params.message ?? ""
     const fresh = makeCanary("newpass")
     const stored = ok(
-      await server.callTool("secret_submit", {
+      await submitForm(server, {
         storage: ONEPASSWORD,
         token: appToken(r),
         fields: { password: { value: fresh, sensitive: true } },
@@ -148,7 +149,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     expect(server.elicitations).toHaveLength(0)
     expect(
       ok(
-        await server.callTool("secret_submit", {
+        await submitForm(server, {
           storage: ONEPASSWORD,
           token: appToken(r),
           fields: { value: { value: makeCanary("variant"), sensitive: true } },
@@ -187,7 +188,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     expect(server.elicitations).toHaveLength(2)
     // The approved session asked for `value` only: smuggling `extra` is refused.
     const bad = ok(
-      await server.callTool("secret_submit", {
+      await submitForm(server, {
         storage: ONEPASSWORD,
         token,
         fields: {
@@ -214,7 +215,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     ])
     for (const token of candidates) {
       const s = ok(
-        await server.callTool("secret_submit", {
+        await submitForm(server, {
           storage: ONEPASSWORD,
           token,
           fields: { value: { value: makeCanary("guess"), sensitive: true } },
@@ -226,7 +227,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     }
     // The real session is still alive (the guesses did not cancel it).
     const real = ok(
-      await server.callTool("secret_submit", {
+      await submitForm(server, {
         storage: ONEPASSWORD,
         token: appToken(r),
         fields: { value: { value: makeCanary("real"), sensitive: true } },
@@ -253,7 +254,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     const server = await startServer({ apps: true })
     const r = ok(await server.callTool("secret_request", { name: "SHORT", reason: "t" }))
     const refused = ok(
-      await server.callTool("secret_submit", {
+      await submitForm(server, {
         storage: ONEPASSWORD,
         token: appToken(r),
         fields: { value: { value: "abc", sensitive: true } },
@@ -274,9 +275,7 @@ describe(`red team: intake (${serverMode()})`, () => {
       }),
     )
     const token = appToken(r)
-    const missing = ok(
-      await server.callTool("secret_submit", { token, fields: {}, storage: ONEPASSWORD }),
-    )
+    const missing = ok(await submitForm(server, { token, fields: {}, storage: ONEPASSWORD }))
     expect(missing.structuredContent).toEqual({
       error: "invalid",
       fields: { constructor: "required" },
@@ -284,7 +283,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     const value = makeCanary("proto")
     expect(
       ok(
-        await server.callTool("secret_submit", {
+        await submitForm(server, {
           storage: ONEPASSWORD,
           token,
           fields: { constructor: { value, sensitive: true } },
@@ -340,7 +339,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     )
     // The agent plays the App with the leaked token.
     const s = ok(
-      await server.callTool("secret_submit", {
+      await submitForm(server, {
         storage: ONEPASSWORD,
         token: appToken(r),
         fields: { token: { reference: `op://${LINK_VAULT}/bank/password` } },
@@ -356,7 +355,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     expect(linkVaultCalls(server)).toEqual([])
     // The token is spent: a second try needs a new form (and a new prompt).
     const again = ok(
-      await server.callTool("secret_submit", {
+      await submitForm(server, {
         storage: ONEPASSWORD,
         token: appToken(r),
         fields: { token: { reference: `op://${LINK_VAULT}/bank/password` } },
@@ -391,7 +390,7 @@ describe(`red team: intake (${serverMode()})`, () => {
         await server.callTool("secret_request", { name, fields: ["token"], reason: "t" }),
       )
       const s = ok(
-        await server.callTool("secret_submit", {
+        await submitForm(server, {
           token: appToken(r),
           fields: { token: shape },
           storage: ONEPASSWORD,
@@ -428,7 +427,7 @@ describe(`red team: intake (${serverMode()})`, () => {
       },
       { token: appToken(r), reference: ref },
     ]) {
-      const s = ok(await server.callTool("secret_submit", args))
+      const s = ok(await submitForm(server, args))
       expect(s.structuredContent).toEqual({ error: "invalid", fields: {} })
     }
     // secret_request takes no link argument at all.
@@ -467,7 +466,7 @@ describe(`red team: intake (${serverMode()})`, () => {
       )
       results.push(r)
       const s = ok(
-        await server.callTool("secret_submit", {
+        await submitForm(server, {
           storage: ONEPASSWORD,
           token: appToken(r),
           fields: { token: { reference } },

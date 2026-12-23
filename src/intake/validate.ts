@@ -123,7 +123,7 @@ export const isSubmittedLink = (entry: SubmittedField): entry is SubmittedLink =
 /**
  * Parses the `fields` object of a submission:
  * `{ "<field>": { "value": "<text>", "sensitive": <boolean> } | { "reference": "<text>" }, ... }`.
- * Used for the localhost body and for `secret_submit`'s `fields` argument.
+ * Used for the localhost body and for what the in-chat form sealed (I12).
  * Returns `undefined` when `fields` is not an object or has more than twice
  * the field limit of keys; a malformed entry becomes `undefined` in the map
  * (reported as `required` for a known field).
@@ -174,6 +174,30 @@ export const parseSubmitBody = (body: Uint8Array): SubmitBody | undefined => {
   if (typeof challenge !== "string" || !CHALLENGE_PATTERN.test(challenge)) return undefined
   const fields = parseSubmittedFields(parsed.fields)
   return fields === undefined ? undefined : { challenge, fields, storage: parsed.storage }
+}
+
+/** One submit: the field values (already `Redacted`), and the storage choice as sent (I11). */
+export interface Submission {
+  readonly fields: Submitted
+  /** Unchecked: `checkStorage` does that against the session's offer. */
+  readonly storage: unknown
+}
+
+/**
+ * I12: parses what the in-chat form sealed, once it is open: exactly
+ * `{ "fields": { ... }, "storage": ... }`, with `fields` and `storage` as in a
+ * localhost submit body. `undefined` for anything else.
+ */
+export const parseSealedBody = (body: Uint8Array): Submission | undefined => {
+  const parsed = parseJsonBytes(body)
+  if (
+    !isPlainObject(parsed) ||
+    !(hasExactKeys(parsed, ["fields", "storage"]) || hasExactKeys(parsed, ["fields"]))
+  ) {
+    return undefined
+  }
+  const fields = parseSubmittedFields(parsed.fields)
+  return fields === undefined ? undefined : { fields, storage: parsed.storage }
 }
 
 /**

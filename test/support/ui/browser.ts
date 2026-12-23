@@ -20,6 +20,13 @@ import {
 } from "playwright-core"
 import type { TestContext } from "vitest"
 
+/**
+ * A host name that reaches this machine but is no trustworthy origin, unlike
+ * `localhost`: a document served from it over HTTP is outside a secure
+ * context, so it has no WebCrypto. Chromium only.
+ */
+export const INSECURE_HOSTNAME = "app.insecure.test"
+
 const ENGINES = { chromium, firefox, webkit } as const
 
 /**
@@ -38,7 +45,7 @@ const INSTALLED_AS: Readonly<Record<Engine, string>> = {
 }
 
 const running = new Map<Engine, Promise<Browser>>()
-const chromiumArgs: Array<string> = []
+const chromiumArgs = [`--host-resolver-rules=MAP ${INSECURE_HOSTNAME} 127.0.0.1`]
 
 /**
  * Gives every site a process of its own in this test file's Chromium, as

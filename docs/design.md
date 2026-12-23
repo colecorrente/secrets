@@ -60,7 +60,7 @@ Terms used throughout:
 | `secrets_list` | model | Names, the store of each, field names, a sensitivity hint per field, last-change times and, for a local secret, when it expires. Never values. |
 | `run` | model | Runs one exact argv with chosen secrets as environment variables, after the user approves that exact request. Output comes back masked. |
 | `secret_request` | model | Asks the user to type a new secret into a form (in the chat, or on a `127.0.0.1` page). The user chooses the store and, for the local store, the lifetime; the value goes from the form to that store. |
-| `secret_submit` | MCP App only | How the in-chat form sends the values and the store choice. Requires the session's one-time token. |
+| `secret_submit` | MCP App only | How the in-chat form sends the values and the store choice, encrypted for the server (I12). Requires the session's one-time token. |
 
 `secrets add` and `secrets remove` manage the local store from the user's
 own terminal, and `secrets list` lists every enabled store
@@ -97,7 +97,7 @@ flowchart TB
   client -- "prompts" --> user
   user -- "types" --> app
   user -- "types" --> page
-  app -. "value via host" .-> client
+  app -- "value, encrypted for the server" --> client
   page -. "value" .-> server
   server -. "value on stdin" .-> op
   op -. "value on stdout" .-> server
@@ -124,12 +124,14 @@ Plaintext secret values exist only in these places:
   in a submit that also carries a link, held until the user answers the link
   approval or the session ends ([6.4](#64-the-session-state-machine));
 - the environment and memory of one approved command while it runs (X2);
-- the form's inputs, in the user's browser tab or the host's App iframe, and,
-  for the in-chat form, the host's relay of the `secret_submit` call
-  (security.md lists the host as out of scope);
+- the form's inputs, in the user's browser tab or the host's App iframe. The
+  host draws that iframe, so it has to be honest (security.md lists a
+  malicious host as out of scope); what it relays from there is ciphertext
+  (I12, [6.2](#62-mcp-app-channel));
 - the localhost connection on `127.0.0.1` for the page form.
 
 They never exist in: any byte the server writes to stdout or stderr (S1), any
+`secret_submit` the in-chat form sends through the client (I12), any
 tool result or error (S7), any subprocess's argv (S6), any file the server
 writes other than a local entry (S6), the approval prompts (C3, L1), or the
 model's context. A link's
@@ -189,13 +191,14 @@ structure:
 - Everything `src/cli/startup.ts` loads imports only `node:` and `bun:`
   builtins, so no Effect code runs before hardening (X6).
 - The browser bundles (`ui/local/main.ts`, `ui/mcp/main.ts`) take from
-  `domain/` only `guards.ts`, `limits.ts`, `patterns.ts`, `storage.ts` and
-  `unicode.ts`, so server policy tables (the X4 denylist) do not ship to the
-  page.
+  `domain/` only `guards.ts`, `limits.ts`, `lines.ts`, `patterns.ts`,
+  `storage.ts`, `unicode.ts`, `base64url.ts` and, in the App alone,
+  `sealedSubmit.ts` with `hpke.ts`, so server policy tables (the X4 denylist)
+  do not ship to the page.
 
 | Module | Owns | Public entry points |
 |---|---|---|
-| `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, the store ids, labels and expiry policy, `SECRETS_PROVIDERS` parsing, numeric limits, tagged errors, secret metadata, Unicode checks. Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`isDeniedEnvVarName`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `storage.ts` (`PROVIDER_IDS`, `PROVIDER_LABELS`, `ExpiryPolicy`), `providerSettings.ts` (`parseProviderSettings`, `MIGRATION_TEXT`), `limits.ts`, `errors.ts`, `unicode.ts` |
+| `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, the store ids, labels and expiry policy, `SECRETS_PROVIDERS` parsing, numeric limits, tagged errors, secret metadata, Unicode checks, the encryption of the in-chat form's submit (I12). Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`isDeniedEnvVarName`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `storage.ts` (`PROVIDER_IDS`, `PROVIDER_LABELS`, `ExpiryPolicy`), `providerSettings.ts` (`parseProviderSettings`, `MIGRATION_TEXT`), `limits.ts`, `errors.ts`, `unicode.ts`, `sealedSubmit.ts` (`sealSubmit`, `openSubmit`) over `hpke.ts` |
 | `provider` | The store port, its implementations, and the registry over the enabled ones. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutContent`, `checkExpectation`), `Registry.ts` (`SecretRegistry`, `make`), `local/LocalStore.ts` (`make`, `makeWithIo`), `local/format.ts`, `onepassword/OnePassword.ts` (`make`), `InMemory.ts` (tests only, P4) |
 | `masking` | Streaming redaction of values in command output, and the output cap. | `Masker.ts` (`make`, `Masker`, `MaskStream`), `cap.ts` (`OutputCap`) |
 | `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
@@ -1252,8 +1255,8 @@ sequenceDiagram
 
   M->>H: secret_request(name, fields)
   H->>S: secret_request
-  S->>S: create session
-  S-->>H: pending + _meta token
+  S->>S: create session and its key pair
+  S-->>H: pending + _meta token, public key
   Note over H: I5: _meta kept<br/>from the model
   H-->>M: pending (no token)
   H->>S: resources/read
@@ -1262,11 +1265,13 @@ sequenceDiagram
   F->>H: ui/initialize
   H-->>F: result (origin pinned)
   H->>F: tool-result with _meta
-  F->>F: mount form
+  F->>F: trial encryption, mount form
   Note over F: user types, picks<br/>store and lifetime
-  F->>H: secret_submit(token, fields, storage)
+  F->>F: encrypt fields and storage
+  F->>H: secret_submit(token, sealed)
+  Note over H: I12: ciphertext only
   H->>S: secret_submit
-  S->>S: validate (S5, S9, L2, L3, I11)
+  S->>S: decrypt, validate (S5, S9, L2, L3, I11)
   opt a field is a link (L1, 1Password only)
     S->>S: confirming, token spent
     S->>H: link approval (form)
@@ -1293,7 +1298,7 @@ sequenceDiagram
   enforce visibility. Its arguments are parsed by hand (`parseSubmitArgs`);
   every malformed shape gets one fixed answer, and unknown, used, expired,
   cancelled and confirming tokens are indistinguishable (I5). Its
-  arguments are exactly `{token, fields, storage}` or `{token, cancel:
+  arguments are exactly `{token, sealed: {enc, ct}}` or `{token, cancel:
   true}`. Its `structuredContent` is `{status: "stored", provider,
   storedUntil?}`, `{status: "declined" | "failed" | "cancelled"}`,
   `{error: "invalid", fields}` or `{error: "gone" | "exists" |
@@ -1301,6 +1306,38 @@ sequenceDiagram
   through the host, not HTTP. A storage choice the session did not offer is
   `{error: "invalid", fields: {}}` and keeps the session. The form shows anything else, and any transport
   error, as sent but not confirmed.
+- **What the App sends is encrypted for the server** (I12), because the client
+  relays it and may log it. `src/domain/sealedSubmit.ts` is the format, used
+  by both sides; `src/domain/hpke.ts` is the part of HPKE (RFC 9180) it
+  needs, on WebCrypto alone: base mode, DHKEM(P-256, HKDF-SHA256),
+  HKDF-SHA256, AES-128-GCM, one message per encapsulation.
+  - `IntakeSessions.create` makes a key pair for a session of this channel
+    (`IntakeRequest.sealed`). The private key is not extractable, lives in the
+    session's entry and is dropped when the token is spent or the session
+    ends. The public key goes to the App as `submitKey` in
+    `_meta["secrets/intake"]`, base64url of the 65-byte uncompressed point.
+  - The App checks the key strictly (`decodeSubmitKey`; WebCrypto alone would
+    also take a compressed point) and encrypts a trial it throws away. Only
+    then does it mount the form. Otherwise it shows a fixed text and takes no
+    input (`src/ui/mcp/cannotEncrypt.ts`); it names `secrets add NAME`, or
+    the 1Password item to make when only that store is enabled.
+  - A submit is the JSON of `{fields, storage}`, padded with spaces, which
+    JSON ignores, to a multiple of 4096 bytes. `info` is
+    `secrets-intake/v1 sealed-submit`, `aad` is the token. `sealed` is
+    `{enc, ct}` in base64url: the ephemeral public key, and the ciphertext
+    with its tag. Each submit has a new ephemeral key.
+  - `parseSubmitArgs` refuses any other shape, a plain `fields` included,
+    before the token is looked up. `IntakeSessions.submitSealed` opens the rest
+    under the session's lock; what does not open, or is not exactly a
+    submission, is `{error: "invalid", fields: {}}`, logged as refused with
+    no reason. The token stays live, as after any failed validation: whoever
+    holds it could end the session with a cancel anyway. The decrypted bytes
+    are parsed by the same `parseSubmittedFields` as the page's body, which
+    turns values and references into `Redacted`, and are then overwritten; the
+    strings `JSON.parse` made of them cannot be.
+  - Up to 2 MiB of ciphertext is accepted, more than the largest form there
+    is: 16 fields of 16384 characters, each up to 6 bytes in JSON, are
+    1.5 MiB.
 - **A submit with a link** (L1) is answered from the same call: the server
   validates it, moves the session to `confirming` (the token is spent), asks
   the link approval of the same client inside that call, settles the session,
@@ -1670,7 +1707,8 @@ What differs between the two hosts is only:
 | Where the props come from | JSON data block written by `renderLocalPage` | `_meta["secrets/intake"]` of the relayed tool result |
 | Submit (`IntakeHost`) | `submitWithProof` over `fetch` to its own URL | `tools/call secret_submit` through the bridge |
 | Cancel (`IntakeHost`) | `cancelWithProof` (`POST /cancel`) | `secret_submit` with `cancel: true` |
-| Server authentication | HMAC proofs (I10) | none (no HTTP; the host relays) |
+| On the wire | plain JSON over `127.0.0.1`, after the server has proved itself | encrypted for the session's key (I12): the values are unwrapped in the submit Effect and leave it as ciphertext |
+| Server authentication | HMAC proofs (I10) | none (no HTTP; the host relays the public key) |
 | CSP | response header with per-response nonce | `<meta>` with script and style hashes |
 | Fonts | embedded Public Sans and Roboto Mono (`font-src data:`) | none embedded: system fonts |
 
@@ -1734,7 +1772,9 @@ sends `submittedValue`, the canonical form, and the checks run on it. In link
 mode the paste is cancelled and only the field's name is sent
 (`PastedLinesIntoReference`): the field keeps its reference and shows "A reference is one line." until it is edited. The MCP
 App reports its height from the document's bounding box, so the frame
-follows the textarea when it appears and goes. The clipboard text goes no
+follows the textarea when it appears and goes. There the textarea has one
+fixed height, whatever it holds: a height that followed the text would tell
+the client how many lines it has (I12). The clipboard text goes no
 further than the paste handler and the field. The store and lifetime pickers are described
 in [6.8](#68-choosing-the-store-and-the-lifetime).
 
@@ -2335,6 +2375,7 @@ From `src/domain/limits.ts` unless another file is named:
 | `reason` length | 1000 code units | I9 |
 | Submitted value length | 16384 code units | I2 |
 | Localhost request body / headers | 1 MiB / 16 KiB | I3 |
+| In-chat submit, decrypted / its padding block | 2 MiB / 4096 bytes | I12 |
 | Intake session lifetime | 600 s (1..1800) | I1 |
 | Pending intake sessions per process | 8 | I1 |
 | URL-mode wait before `pending` | 45 s (0..50) | none |
@@ -2540,7 +2581,9 @@ packages through `bun.lock` and the minimum release age.
 | A denylist for env names, next to the prompt (X4). | An allowlist. | Legitimate names are arbitrary (`GITHUB_TOKEN`, `STRIPE_KEY`, `DATABASE_URL`). The denylist is a safety net; the prompt, which names every variable, is the control. |
 | Minimal child environment (X7). | Inheriting the server's environment. | MCP hosts often start servers with the user's whole shell environment (cloud keys, `SSH_AUTH_SOCK`); the prompt would not show those. Extra names are the user's explicit `SECRETS_PASS_ENV`. |
 | Overwrite replaces the whole item, edited in place (I6). | Merging the typed fields into the item. | `secret_request` stays metadata-only (S8), and metadata cannot list every field of a hand-made item, so a merge could not know what it keeps. A full template on stdin is one `op item edit`; the prompt and the form say that other fields are removed, and 1Password's history keeps the old version. |
-| Hand-written MCP Apps bridge (`src/ui/mcp/bridge.ts`). | `@modelcontextprotocol/ext-apps`. | Its transport logs every message with `console.debug`, which would put a `tools/call` carrying the values into the host's devtools console; it also pulls in the MCP SDK and a schema library. The form needs six methods. |
+| Hand-written MCP Apps bridge (`src/ui/mcp/bridge.ts`). | `@modelcontextprotocol/ext-apps`. | Its transport logs every message, results with the form's token included, to the devtools console with `console.debug`; it also pulls in the MCP SDK and a schema library. The form needs six methods. |
+| The in-chat form encrypts its submit with HPKE, written here on WebCrypto (I12). | Sending it in the clear; dropping the in-chat form for the localhost page; an HPKE or box library. | The client relays the submit and may log it. The form stays the most convenient way in, and works where a client offers no link. HPKE is a standard with test vectors, and this one suite of it is about a hundred lines on what the browser and Bun already have; a library would be a dependency in the one document that handles typed values. |
+| A submit that does not open is `invalid` and keeps the session (I12). | Ending the session. | Whoever holds the token can cancel or submit anyway, so ending it protects nothing, and a damaged message would cost the user what they typed. |
 | The form in React, shadcn/ui (`base-mira`) and Tailwind, without a router, a query library or a framework. | TanStack Start, Router and Query, which the owner's other web apps use. | There is one screen and no route. The router calls `history.replaceState` and keeps scroll positions in `sessionStorage`, both forbidden here (I9), and the MCP App must be one self-contained document. |
 | Uncontrolled text controls, filled through their `.value` property. | React's controlled inputs; Base UI's `Input`. | React writes a controlled input's value into the page's markup, and both keep the raw text in props or state (I9). |
 | React gets a `ViewState` without values. | Giving it the Model with its `Redacted` values; a second render after clearing, to push the old props out. | React keeps earlier props and state, so the values would outlive the form's own copy (I9). How many renders it takes to push them out is React's internal matter, and a page being hidden may get none. |

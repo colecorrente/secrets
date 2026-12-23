@@ -1,13 +1,13 @@
 /**
  * The intake tool and resource descriptors: what `tools/list` and
  * `resources/list` show (I5: `secret_submit` is app-only, S5: no sensitivity
- * argument, I11: no store or lifetime argument). The JSON Schemas are advisory for clients; the handlers parse the
- * raw arguments themselves (`args.ts`).
+ * argument, I11: no store or lifetime argument, I12: `secret_submit` takes
+ * what the user entered only encrypted). The JSON Schemas are advisory for
+ * clients; the handlers parse the raw arguments themselves (`args.ts`).
  */
 import { McpSchema } from "effect/ai"
 import { MAX_FIELDS, MAX_REASON_LENGTH } from "../../domain/limits.ts"
 import { FIELD_NAME_PATTERN, SECRET_NAME_PATTERN } from "../../domain/names.ts"
-import { PROVIDER_IDS } from "../../domain/storage.ts"
 import {
   INTAKE_APP_MIME_TYPE,
   INTAKE_APP_URI,
@@ -79,43 +79,23 @@ export const submitTool = new McpSchema.Tool({
   title: "Submit the secret form",
   description:
     "Used only by the secret form shown in the chat (MCP App). Models cannot use it: it needs " +
-    "the form's one-time token. A submit with a linked field waits for the user's approval of " +
-    "the link.",
+    "the form's one-time token, and takes what the user entered only as the form encrypted it. " +
+    "A submit with a linked field waits for the user's approval of the link.",
   inputSchema: {
     type: "object",
     properties: {
       token: { type: "string" },
-      fields: {
+      sealed: {
         type: "object",
-        additionalProperties: {
-          anyOf: [
-            {
-              type: "object",
-              properties: { value: { type: "string" }, sensitive: { type: "boolean" } },
-              required: ["value", "sensitive"],
-              additionalProperties: false,
-            },
-            {
-              type: "object",
-              properties: { reference: { type: "string" } },
-              required: ["reference"],
-              additionalProperties: false,
-            },
-          ],
-        },
-      },
-      storage: {
-        type: "object",
-        properties: {
-          provider: { type: "string", enum: [...PROVIDER_IDS] },
-          ttlSeconds: { type: "integer" },
-        },
-        required: ["provider"],
+        description: "What the user entered, encrypted by the form for this server.",
+        properties: { enc: { type: "string" }, ct: { type: "string" } },
+        required: ["enc", "ct"],
         additionalProperties: false,
       },
       cancel: { type: "boolean" },
     },
     required: ["token"],
+    additionalProperties: false,
   },
   annotations: NOT_READ_ONLY,
   _meta: secretSubmitToolMeta as unknown as Record<string, unknown>,

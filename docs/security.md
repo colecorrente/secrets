@@ -26,7 +26,7 @@ tests is in [testing.md](testing.md).
 | The user | Yes | Approves every use and types every secret. |
 | The store (provider) | Yes | Stores the values: 1Password, reached through its CLI, or the local store, owner-only files in a private per-user directory (T1). |
 | The `secrets` process | Yes | The only place plaintext exists outside the provider. |
-| The MCP client / chat host | Partly | Renders prompts honestly, but its transcripts and logs are not a safe place for secret values. |
+| The MCP client / chat host | Partly | Renders prompts honestly, but its transcripts and logs are not a safe place for secret values. It relays what the in-chat form sends, encrypted for the server (I12). |
 | The model / agent | **No** | Assume it is prompt-injected. Everything it sends through this tool is hostile input. |
 | A command the user approved | Partly | Receives the secrets it was approved for. May misuse them (see below). The server is hardened against it reading the server's memory and the provider's credentials (X6). It can read every secret in the local store, including when it was approved with none (C3). It could answer a prompt in the user's place, so none is open while it runs (C6). |
 | Other local processes of the same user | Out of scope | They can already read the user's files, the local store included, and can act as the MCP client. See [What this does not protect](#what-this-does-not-protect). |
@@ -253,9 +253,12 @@ State each of these plainly in user documentation.
   when, never what the prompt says or what the user answers; in the MCP App
   path the approval belongs to the App's own `secret_submit` call.
 - **The host application.** A malicious or compromised MCP host is out of
-  scope. The in-chat form relies on the host keeping tool-result `_meta` out
-  of the model's context, which the MCP Apps spec recommends but does not
-  require, and values typed there travel through the host. The localhost link
+  scope. It draws the in-chat form and hands it the key to encrypt for, so
+  one that means to can show a form of its own, or swap the key, and read
+  what the user types; I12 is about a host that relays and logs honestly.
+  The in-chat form also relies on the host keeping tool-result `_meta` (the
+  form's token) out of the model's context, which the MCP Apps spec
+  recommends but does not require. The localhost link
   is handed to the client too: an agent that obtains it could store a value of
   its own choosing under the requested name (it learns nothing).
 - **Whoever sets the server's environment.** A `BUN_OPTIONS` preload runs
@@ -1066,7 +1069,8 @@ integration over HTTP (`src/intake/localhost.blackbox.test.ts`); e2e
 A submitted value is never echoed in an HTTP response, a tool result or a log.
 The tool result returns the name, the field names, the store it was saved in
 and, for a store that expires, the time it is kept until (`storedUntil`)
-only; it never contains a reference.
+only; it never contains a reference. On its way in from the in-chat form it
+is encrypted (I12).
 
 **Proof:** e2e canary scan (`test/e2e/intake.test.ts`,
 `test/e2e/intake.browser.test.ts`); unit (`src/ui/form/update.test.ts`,
@@ -1178,12 +1182,17 @@ The submit tool is app-only and also requires the session token.
 - Unknown, expired, used, cancelled and confirming tokens are
   indistinguishable on every endpoint: same status, body and headers.
 - `secret_submit` parses its raw arguments itself: every malformed shape gets
-  one fixed answer and no argument is logged at any log level.
+  one fixed answer, before the token is looked up, and no argument is logged
+  at any log level.
+- A token works on its own path only: to the localhost page's endpoints an
+  in-chat session's token is an unknown one, and to `secret_submit` a page's
+  is.
 
 **Proof:** e2e, every emitted byte searched for the token
 (`test/e2e/intake.test.ts`, `test/e2e/mcp.test.ts`); integration over HTTP
 (`src/intake/localhost.blackbox.test.ts`) and in a real browser
 (`src/ui/mcp.browser.test.ts`); unit (`src/mcp/intake/intake.test.ts`,
+`src/mcp/intake/args.test.ts`, `src/intake/sealedSessions.test.ts`,
 `src/ui/mcp/bridge.test.ts`); redteam-mcp
 (`test/redteam/mcp/intake.redteam.test.ts`).
 
@@ -1287,7 +1296,8 @@ The intake documents make no third-party requests and run under a strict CSP.
   has failed. Not covered: when the engine collects, and copies outside the
   JavaScript heap (the browser's own memory for a control's text, its undo
   history or a request body; the clipboard), which no script can clear.
-- The in-chat form acts only on messages from its parent window.
+- The in-chat form acts only on messages from its parent window, and what the
+  user entered leaves it only encrypted (I12).
 - Agent-supplied text (the reason, the name, field names) is rendered as inert
   text with control and bidi characters neutralized.
 - A value of several lines (a private key) enters only by a paste: a paste
@@ -1425,6 +1435,66 @@ No tool argument sets or suggests the store or the lifetime.
 `test/e2e/local-store.test.ts`); redteam-core, lifetimes refused before
 anything is written (`test/redteam/core/localstore.redteam.test.ts`);
 redteam-mcp (`test/redteam/mcp/storage.redteam.test.ts`).
+
+#### I12 — The in-chat form sends only what this server process can read
+
+What the user enters in the in-chat form (the MCP App) is encrypted in the
+form for the server process that asked for it. The MCP client relays it, and
+may log it, as ciphertext. The server accepts nothing else.
+
+- Each in-chat session has a P-256 key pair of its own. The private key cannot
+  be exported, stays in the server's memory and is dropped as soon as no
+  submit can come any more: when the session ends or its token is spent. The
+  public key goes to the form beside the token, in the result's `_meta`.
+- A submit is one HPKE message (RFC 9180, base mode,
+  DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM) under an ephemeral key
+  made for it alone, a retry included. It is bound to its purpose (a
+  versioned label) and to the session's token, so it opens for no other
+  session.
+- Everything the user entered or chose is inside: the values, the references,
+  which fields they are for, whether each is secret, the store and the
+  lifetime. In the clear are the token and that this is a submit or a cancel.
+- It is padded to a multiple of 4096 bytes before it is encrypted, so its
+  length tells only how many such blocks the whole form fills: one, unless
+  the values are long. The height the form reports to the client does not
+  depend on a value's length or line count either.
+- `secret_submit` takes exactly `{ token, sealed: { enc, ct } }` or
+  `{ token, cancel: true }`. A submit in the clear gets the answer of any
+  malformed one (I5) and stores nothing. A submit that does not open, or
+  opens to something malformed, gets the same answer without a reason. It
+  does not spend the token, like any submit that fails validation (I1).
+- The form fails closed. If its document has no WebCrypto (a client that shows
+  it outside a secure context), if a trial encryption fails, or if the key is
+  missing or not a point on the curve, it takes no input. It says so and names
+  a way to store the secret without the form. There is no submit in the clear
+  to fall back to.
+
+What the client can still learn: the secret's name and field names (it asked
+for them), the token and the public key, when the user submits, the number of
+blocks, which parts of the form are open (from its height: an error, the link
+choice, a field of several lines), and the server's answer, which names a
+field's problem (`too_short`) but no value. An approved link's reference is
+shown in the approval prompt, which the client renders (L1). A client that
+holds the token can also send again, while the session is still open, a submit
+the form made; it stores what the user typed, or nothing. A malicious client
+is out of scope: see
+[What this does not protect](#what-this-does-not-protect).
+
+**Proof:** the RFC's own test vectors (appendix A.3.1) and every refusal, on
+Node and on Bun: unit (`src/domain/hpke.test.ts`), integration
+(`src/domain/hpke.bun.test.ts`); the sealed submit against a second
+implementation on `node:crypto` (`test/support/intake/seal.ts`), its binding,
+padding and limits: unit (`src/domain/sealedSubmit.test.ts`); sessions, and
+that the private key is garbage after each way a session ends: unit
+(`src/intake/sealedSessions.test.ts`); the arguments and the fixed text: unit
+(`src/mcp/intake/args.test.ts`, `src/mcp/intake/intake.test.ts`,
+`src/ui/mcp/cannotEncrypt.test.ts`); the real form in a real browser, with
+every message it sends the client collected, for a value, several lines, a
+link, an overwrite and a retry, and with no usable WebCrypto or key:
+integration (`src/ui/mcp.browser.test.ts`); against the real server: e2e
+(`test/e2e/intake.test.ts`, `test/e2e/intake.browser.test.ts`,
+`test/e2e/local-store.test.ts`), where the scan after every test covers each
+`secret_submit` the client sent (`test/support/e2e/harness.ts`).
 
 ### Links
 
@@ -1895,8 +1965,8 @@ never the user's NAME").
 
 - **Canaries.** Every test secret is a unique high-entropy canary. The e2e
   harness records every byte the server writes (stdout transport and stderr)
-  and fails the test if a canary, or any encoding of it the scanner knows,
-  appears. This check runs after every e2e test, including ones that are not
+  and every `secret_submit` the client sent (I12), and fails the test if a
+  canary, or any encoding of it the scanner knows, appears. This check runs after every e2e test, including ones that are not
   "about" secrecy. Fixtures that leak on purpose prove the check fails when it
   should.
 - **Independent client.** E2E tests drive the server with the official
@@ -1947,7 +2017,8 @@ never the user's NAME").
   gate is the same code, but a process that calls `setsid` survives the run
   (X5) and could answer a later prompt.
 - No real MCP Apps host or URL-elicitation client has been used either: token
-  delivery through `_meta`, app-only tool visibility and the 45-second wait
+  delivery through `_meta`, app-only tool visibility, whether the host shows
+  the form in a secure context (I12 needs WebCrypto) and the 45-second wait
   against real tool-call timeouts are unverified.
 - CI (`bun run verify`) passes in full on GitHub's Linux and macOS runners
   (first on run 47740331804). macOS is covered only there: nobody has used

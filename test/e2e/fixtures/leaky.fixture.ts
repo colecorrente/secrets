@@ -6,6 +6,7 @@
  */
 import { join } from "node:path"
 import { it } from "vitest"
+import { makeCanary } from "../../support/canary.ts"
 import { canaryItem, REPO_ROOT, startServer } from "../../support/e2e/harness.ts"
 
 const leaky = (mode: string) => async () => {
@@ -30,6 +31,12 @@ it("leak: hex", leaky("hex"))
 it("leak: stderr", leaky("stderr"))
 it("leak: argv", leaky("argv"))
 it("invalid: noise", leaky("noise"))
+
+/** A client that sends the form's values in the clear (I12). */
+it("leak: plain submit", async () => {
+  const server = await startServer()
+  await server.callTool("secret_submit", { token: "t", fields: { value: makeCanary() } })
+})
 
 it("unexpected: unused elicitation answer", async () => {
   await startServer({
