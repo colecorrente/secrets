@@ -13,6 +13,7 @@ import {
   linkOutcomeBody,
   messages,
   outcomeResult,
+  type Store,
   submitBody,
   urlElicitationMessage,
 } from "./messages.ts"
@@ -112,6 +113,13 @@ describe("parseRequestArgs", () => {
   })
 })
 
+const LOCAL = { id: "local" } as const
+const ONEPASSWORD = { id: "onepassword", location: "Agents" } as const
+const offers = (...providers: ReadonlyArray<Store>) => ({
+  overwrite: false,
+  storage: { providers },
+})
+
 describe("stored results (I2, I11)", () => {
   const args = { name: "NPM" as SecretName, fields: ["value" as FieldName], reason: "" }
   const until = Date.UTC(2026, 11, 8, 14, 5, 0)
@@ -126,7 +134,7 @@ describe("stored results (I2, I11)", () => {
     })
     expect(submitBody(op)).toEqual({ status: "stored", provider: "onepassword" })
     expect(linkOutcomeBody(op)).toEqual({ status: "stored", provider: "onepassword" })
-    const r = outcomeResult(args, local)
+    const r = outcomeResult(args, local, [LOCAL])
     expect(r.structuredContent).toEqual({
       status: "stored",
       name: "NPM",
@@ -136,7 +144,7 @@ describe("stored results (I2, I11)", () => {
     })
     const text = (r.content[0] as { text: string }).text
     expect(text).toContain("in the local store on their computer, until 2026-12-08T14:05:00.000Z")
-    expect((outcomeResult(args, op).content[0] as { text: string }).text).toContain(
+    expect((outcomeResult(args, op, [ONEPASSWORD]).content[0] as { text: string }).text).toContain(
       "The user stored the secret NPM (fields: value) in 1Password.",
     )
   })
@@ -144,17 +152,56 @@ describe("stored results (I2, I11)", () => {
   it("I11: the texts name the store, never a password manager", () => {
     const texts = [
       messages.appPending(args, until),
-      messages.noChannel(args, [{ id: "local" }, { id: "onepassword", location: "Agents" }]),
+      messages.noChannel(args, [LOCAL, ONEPASSWORD]),
       messages.overwriteUnsupported(args, "local"),
       messages.overwriteUnsupported(args, "onepassword"),
       messages.noForm(),
       messages.linkFailed(args),
-      urlElicitationMessage("NPM"),
+      urlElicitationMessage(args, offers(LOCAL, ONEPASSWORD)),
     ]
     for (const t of texts) expect(t).not.toMatch(/password manager/)
     expect(texts[1]).toContain("`secrets add NPM`")
     expect(texts[1]).toContain('in the vault "Agents"')
     expect(texts[2]).toContain("`secrets add NPM`")
     expect(texts[3]).toContain("edit the item NPM in 1Password")
+  })
+})
+
+describe("a link the user's browser cannot open", () => {
+  const args = { name: "NPM" as SecretName, fields: ["value" as FieldName], reason: "" }
+  const login = { ...args, fields: ["user", "password"] as Array<FieldName> }
+
+  it("I11: the user is told where the link opens, and a way the session's stores allow instead", () => {
+    const ONLY =
+      "The link opens only in a browser on the computer where `secrets` runs; otherwise, "
+    expect(urlElicitationMessage(args, offers(LOCAL, ONEPASSWORD))).toContain(
+      `${ONLY}run \`secrets add NPM\` in a terminal there. Only open such links`,
+    )
+    expect(urlElicitationMessage(login, { ...offers(LOCAL), overwrite: true })).toContain(
+      `${ONLY}run \`secrets add NPM --field user --field password\` in a terminal there.`,
+    )
+    // `secrets add` stores in the local store only: never named without it.
+    const create = urlElicitationMessage(args, offers(ONEPASSWORD))
+    expect(create).toContain(
+      `${ONLY}in 1Password, in the vault "Agents", create an item titled exactly NPM (`,
+    )
+    const replace = urlElicitationMessage(args, { ...offers(ONEPASSWORD), overwrite: true })
+    expect(replace).toContain(`${ONLY}edit the item NPM in 1Password.`)
+    for (const text of [create, replace]) expect(text).not.toContain("secrets add")
+  })
+
+  it("I11: the agent is told the same while the form is open, and to look with secrets_list when it ends unused", () => {
+    expect(messages.urlPending(login, 0, offers(LOCAL))).toContain(
+      "tell them what to do instead: run `secrets add NPM --field user --field password` in a terminal there.",
+    )
+    const ended = [messages.declined, messages.dismissed, messages.expired]
+    for (const text of ended) {
+      expect(text(args, [LOCAL, ONEPASSWORD])).toContain(
+        "Nothing was stored there. The user may have stored it another way (with `secrets add NPM` in a terminal): look with secrets_list before you ask again.",
+      )
+      expect(text(args, [ONEPASSWORD])).toContain(
+        "The user may have stored it another way: look with secrets_list before you ask again.",
+      )
+    }
   })
 })

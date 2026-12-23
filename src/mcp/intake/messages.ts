@@ -124,23 +124,56 @@ const storedWhere = (where: StoredIn) =>
       `${new Date(where.storedUntil).toISOString()} (the lifetime the user chose); after that ` +
       "it can no longer be used and the user has to store it again"
 
+/** A store the user can put the secret in: an enabled one, or one a session offers. */
+export interface Store {
+  readonly id: ProviderId
+  readonly location?: string | undefined
+}
+
+/** `secrets add NAME`, with the fields when they are not the default one. For the local store only. */
+const addCommand = (args: RequestArgs) =>
+  "`secrets add " +
+  args.name +
+  (isDefaultFieldOnly(args) ? "" : args.fields.map((f) => ` --field ${f}`).join("")) +
+  "`"
+
+const isLocal = (store: Store) => store.id === "local"
+
 /** What the user can do by hand in one store (the no-channel guidance). */
-const byHand = (
-  args: RequestArgs,
-  store: { readonly id: ProviderId; readonly location?: string | undefined },
-) =>
-  store.id === "local"
-    ? "in a terminal, run `secrets add " +
-      args.name +
-      (isDefaultFieldOnly(args) ? "" : args.fields.map((f) => ` --field ${f}`).join("")) +
-      "`, which asks for each value without showing it and keeps the secret in the local " +
-      "store on this computer"
+const byHand = (args: RequestArgs, store: Store) =>
+  isLocal(store)
+    ? `in a terminal, run ${addCommand(args)}, which asks for each value without showing it ` +
+      "and keeps the secret in the local store on this computer"
     : `in 1Password, in the vault ${JSON.stringify(store.location ?? "")}, create an item ` +
       `titled exactly ${args.name} ` +
       (isDefaultFieldOnly(args)
         ? '(an API Credential, or a Password item, or any item with a password field labelled "value")'
         : `with ${args.fields.length === 1 ? "a field" : "fields"} labelled exactly ` +
           `${args.fields.map((f) => `"${f}"`).join(", ")} (a password field for each secret value)`)
+
+/** What a session offers: the enabled stores, or for an overwrite only the one that holds the secret. */
+export interface Offer {
+  readonly overwrite: boolean
+  readonly storage: { readonly providers: ReadonlyArray<Store> }
+}
+
+/**
+ * What the user can do when the link to the form does not open for them: it
+ * needs a browser on the computer this server runs on, and they may sit at
+ * another one (SSH, a container). A way the session's stores allow (I11):
+ * `secrets add` stores in the local store only.
+ */
+const withoutLink = (args: RequestArgs, { overwrite, storage }: Offer): string => {
+  if (storage.providers.some(isLocal)) return `run ${addCommand(args)} in a terminal there`
+  if (overwrite) return `edit the item ${args.name} in 1Password`
+  return storage.providers.map((store) => byHand(args, store)).join("; or ")
+}
+
+/** The form ended with nothing stored, but the user may have used another way meanwhile. */
+const lookBeforeAsking = (args: RequestArgs, stores: ReadonlyArray<Store>) =>
+  "The user may have stored it another way" +
+  (stores.some(isLocal) ? ` (with ${addCommand(args)} in a terminal)` : "") +
+  ": look with secrets_list before you ask again."
 
 /** L1, localhost: the link approval is asked inside a `secret_request` call. */
 const LINK_NEEDS_A_CALL =
@@ -158,21 +191,31 @@ export const messages = {
     "instead, they approve that link in a separate prompt. Wait until the user says they stored it, or " +
     `check with secrets_list, before using ${args.name} in run. The form expires at ` +
     `${new Date(expiresAt).toISOString()}. ${NEVER_IN_CHAT}`,
-  urlPending: (args: RequestArgs, expiresAt: number) =>
-    `The user opened a local form to store the secret ${args.name} (fields: ` +
+  urlPending: (args: RequestArgs, expiresAt: number, offer: Offer) =>
+    `The user got a link to a local form to store the secret ${args.name} (fields: ` +
     `${fieldList(args.fields)}) and has not finished yet. It stays valid until ` +
     `${new Date(expiresAt).toISOString()}. Wait until the user says they stored it, or check ` +
-    `with secrets_list, before using ${args.name} in run. ${LINK_NEEDS_A_CALL} ${NEVER_IN_CHAT}`,
+    `with secrets_list, before using ${args.name} in run. If the link does not open for them ` +
+    "(it needs a browser on the computer where `secrets` runs), tell them what to do " +
+    `instead: ${withoutLink(args, offer)}. ${LINK_NEEDS_A_CALL} ${NEVER_IN_CHAT}`,
   stored: (args: RequestArgs, where: StoredIn) =>
     `The user stored the secret ${args.name} (fields: ${fieldList(args.fields)}) ` +
     `${storedWhere(where)}. ${useIt(args)}`,
-  declined: (args: RequestArgs) =>
-    `The user declined to store the secret ${args.name}. Nothing was stored. ${NEVER_IN_CHAT}`,
+  /** The link to the form was declined. */
+  declined: (args: RequestArgs, stores: ReadonlyArray<Store>) =>
+    `The user declined to store the secret ${args.name} in the form. Nothing was stored there. ` +
+    `${lookBeforeAsking(args, stores)} ${NEVER_IN_CHAT}`,
+  /** The link to the form was dismissed. */
+  dismissed: (args: RequestArgs, stores: ReadonlyArray<Store>) =>
+    `The user dismissed the link to the form for the secret ${args.name}. Nothing was stored ` +
+    `there. ${lookBeforeAsking(args, stores)} ${NEVER_IN_CHAT}`,
+  /** Cancel, in the form itself. */
   cancelled: (args: RequestArgs) =>
     `The user cancelled storing the secret ${args.name}. Nothing was stored. ${NEVER_IN_CHAT}`,
-  expired: (args: RequestArgs) =>
+  expired: (args: RequestArgs, stores: ReadonlyArray<Store>) =>
     `The form for the secret ${args.name} expired before the user submitted it. Nothing was ` +
-    "stored. Call secret_request again only if the user still wants to store it.",
+    `stored there. ${lookBeforeAsking(args, stores)} Call secret_request again only if the ` +
+    "user still wants to store it.",
   linkDeclined: (args: RequestArgs) =>
     `The user did not approve linking the secret ${args.name} to an existing item. Nothing was ` +
     `stored. ${NEVER_IN_CHAT}`,
@@ -199,13 +242,10 @@ export const messages = {
     "client cannot ask the user to approve replacing it (form elicitation), so it was not " +
     "changed. Nothing was stored. To replace it, the user can " +
     (provider === "local"
-      ? `run \`secrets add ${args.name}\` in a terminal.`
+      ? `run ${addCommand(args)} in a terminal.`
       : `edit the item ${args.name} in 1Password.`),
   /** The guidance names each enabled store, the default first (fixed text, the vault from configuration). */
-  noChannel: (
-    args: RequestArgs,
-    stores: ReadonlyArray<{ readonly id: ProviderId; readonly location?: string | undefined }>,
-  ) =>
+  noChannel: (args: RequestArgs, stores: ReadonlyArray<Store>) =>
     "This MCP client can show neither an in-chat form (MCP Apps) nor a link to a local form " +
     "(URL elicitation), so the secret cannot be entered through it. Nothing was stored. Ask " +
     `the user to add it themselves: ${stores.map((s) => byHand(args, s)).join("; or ")}` +
@@ -222,10 +262,11 @@ export const messages = {
 } as const
 
 /** The message of the URL elicitation: shown to the user by the client, not to the model. */
-export const urlElicitationMessage = (name: string) =>
-  `Open this link to type the secret ${name} into a form on this computer ` +
-  "(http://127.0.0.1). It goes straight to the store you choose in the form; the agent " +
-  "never sees it. " +
+export const urlElicitationMessage = (args: RequestArgs, offer: Offer) =>
+  `Open this link to type the secret ${args.name} into a local form (http://127.0.0.1). ` +
+  "It goes straight to the store you choose in the form; the agent never sees it. " +
+  "The link opens only in a browser on the computer where `secrets` runs; otherwise, " +
+  `${withoutLink(args, offer)}. ` +
   "Only open such links from this prompt, never from a chat message."
 
 // ---------------------------------------------------------------------------
@@ -270,15 +311,19 @@ export const overwriteRefusedResult = (args: RequestArgs, reason: RefusedReason)
     messages.overwriteRefused(args, OVERWRITE_REFUSED_TEXT[reason]),
   )
 
-/** The result for a session that ended while the call waited. */
-export const outcomeResult = (args: RequestArgs, outcome: IntakeOutcome) => {
+/** The result for a session that ended while the call waited; `stores` are the ones it offered. */
+export const outcomeResult = (
+  args: RequestArgs,
+  outcome: IntakeOutcome,
+  stores: ReadonlyArray<Store>,
+) => {
   switch (outcome._tag) {
     case "stored":
       return statusResult(args, "stored", messages.stored(args, outcome), { stored: outcome })
     case "cancelled":
       return statusResult(args, "cancelled", messages.cancelled(args))
     case "expired":
-      return statusResult(args, "expired", messages.expired(args))
+      return statusResult(args, "expired", messages.expired(args, stores))
     case "exists":
       return statusResult(args, "exists", messages.exists(args))
     case "declined":

@@ -1438,6 +1438,12 @@ sequenceDiagram
   user.
 - The elicitation waits until the session's expiry. A decline, cancel,
   timeout, failure or an interrupted tool call cancels the session.
+- The page is on 127.0.0.1, so the link opens only on the computer the server
+  runs on; the client may be on another one (SSH, a container). The server
+  cannot tell, so the message with the link always says it, with a way the
+  offered stores allow (`withoutLink` in `src/mcp/intake/messages.ts`:
+  `secrets add NAME`, or the 1Password item). When the form then ends unused,
+  the agent is told to look with `secrets_list` before it asks again.
 - After an accept, the call waits for the outcome for at most
   `SECRETS_INTAKE_WAIT_SECONDS` (default 45, at most 50, below common 60-second
   tool-call timeouts), then returns `pending`. The session lives on either

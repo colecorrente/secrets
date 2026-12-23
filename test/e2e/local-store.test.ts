@@ -308,6 +308,54 @@ describe(`the default configuration (${serverMode()})`, { timeout: 90_000 }, () 
 
 describe(`the command line and the server share the store (${serverMode()})`, () => {
   it.runIf(ptyOk)(
+    "T9 I11: a user whose browser cannot open the form's link is told the command that stores the secret, it works as shown, and the agent is told to look with secrets_list",
+    { timeout: 90_000 },
+    async () => {
+      let message = ""
+      const server = await startServer({
+        providers: "unset",
+        elicitation: {
+          modes: ["url"],
+          answers: [
+            (params) => {
+              message = String((params as { message?: unknown }).message)
+              return { action: "decline" }
+            },
+          ],
+        },
+      })
+      const r = ok(
+        await server.callTool("secret_request", {
+          name: "REMOTE",
+          fields: ["user", "password"],
+          reason: "Log in to the staging database.",
+        }),
+      )
+      expect(r.structuredContent).toMatchObject({ status: "declined" })
+      const command = "secrets add REMOTE --field user --field password"
+      expect(message).toContain(
+        "The link opens only in a browser on the computer where `secrets` runs; otherwise, " +
+          `run \`${command}\` in a terminal there.`,
+      )
+      expect(resultText(r)).toContain(`(with \`${command}\` in a terminal): look with secrets_list`)
+
+      const added = runPty(command.split(" ").slice(1), cliEnvFor(server), [
+        { expect: "REMOTE.user secret" },
+        { send: "n" },
+        { expect: "Value for REMOTE.user" },
+        { send: "admin\r" },
+        { expect: "REMOTE.password secret" },
+        { send: "\r" },
+        { expect: "Value for REMOTE.password" },
+        { send: `${makeCanary("remote")}\r` },
+        { expect: "Stored" },
+      ])
+      expect(added.status, added.text + added.stderr.toString()).toBe(0)
+      expect((await listSecrets(server)).map((s) => s.name)).toEqual(["REMOTE"])
+    },
+  )
+
+  it.runIf(ptyOk)(
     "T9 X6 S7 C1 S1 S6: secrets add stores where the running server lists and runs it; secrets remove makes the server stop listing it and refuse a run binding it; a secret stored through the form is in secrets list",
     { timeout: 90_000 },
     async () => {

@@ -135,7 +135,15 @@ found through it). If your client starts the server with a different
 directories. Run `secrets list` with the client's settings, or add the
 secret through the form instead.
 
-## The form in the chat
+## The form
+
+**The link to the form does not open.** It is a page on `127.0.0.1`, so it
+opens only in a browser on the computer where `secrets` runs. If that is
+another one than your browser's (SSH, a container, some WSL setups), run
+`secrets add NAME` in a terminal there, as the prompt with the link says, and
+tell the agent when it is stored. With only 1Password enabled, create the item
+in 1Password. If the browser is on the same computer, the form has expired (it
+is valid for 10 minutes) or was already used: ask the agent for a new one.
 
 **This chat app can't encrypt what you type**. The form encrypts the values
 you type so that the chat app can't read them from its messages or logs, and

@@ -145,7 +145,8 @@ export const makeRequestHandler = (deps: RequestDeps) => {
           : yield* link.outcome
       return outcome === undefined
         ? statusResult(forSession, "pending", messages.linkNotAsked(forSession))
-        : outcomeResult(forSession, outcome)
+        : // The store the link was for.
+          outcomeResult(forSession, outcome, [{ id: p.storage.provider }])
     })
 
   /**
@@ -358,10 +359,11 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         yield* session.cancel
         return errorResult(messages.noForm())
       }
+      const stores = session.storage.providers
       const elicitationId = newElicitationId(session)
       const request = new McpSchema.ElicitRequestURLParams({
         mode: "url",
-        message: urlElicitationMessage(args.name),
+        message: urlElicitationMessage(args, session),
         elicitationId,
         url: Redacted.value(url.value),
       })
@@ -376,14 +378,14 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       }
       if (reply._tag === "TimedOut") {
         yield* session.cancel
-        return statusResult(args, "expired", messages.expired(args))
+        return statusResult(args, "expired", messages.expired(args, stores))
       }
       const action: unknown = (reply.reply as { readonly action?: unknown }).action
       if (action !== "accept") {
         yield* session.cancel
         return action === "decline"
-          ? statusResult(args, "declined", messages.declined(args))
-          : statusResult(args, "cancelled", messages.cancelled(args))
+          ? statusResult(args, "declined", messages.declined(args, stores))
+          : statusResult(args, "cancelled", messages.dismissed(args, stores))
       }
       // Tell the client when the page is done, whenever that is (not tied to this call).
       yield* session.outcome.pipe(
@@ -393,18 +395,18 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         Effect.forkIn(deps.layerScope),
       )
       const pending = () =>
-        statusResult(args, "pending", messages.urlPending(args, session.expiresAt), {
+        statusResult(args, "pending", messages.urlPending(args, session.expiresAt, session), {
           expiresAt: session.expiresAt,
         })
       const next = yield* session.next.pipe(Effect.timeoutOption(deps.wait))
       if (Option.isNone(next)) return pending()
-      if (next.value._tag === "ended") return outcomeResult(args, next.value.outcome)
+      if (next.value._tag === "ended") return outcomeResult(args, next.value.outcome, stores)
       // L1: the user submitted a link while this call waits: ask it here.
       const link = next.value.link
       const claimed = yield* link.claim
       if (Option.isSome(claimed)) return yield* linkResult(claimed.value, client)
       const outcome = yield* link.outcome.pipe(Effect.timeoutOption(deps.wait))
-      return Option.isSome(outcome) ? outcomeResult(args, outcome.value) : pending()
+      return Option.isSome(outcome) ? outcomeResult(args, outcome.value, stores) : pending()
     })
 
   return (input: unknown) =>

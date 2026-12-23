@@ -11,6 +11,15 @@ chat or a link to a local page on `127.0.0.1`, depending on your client
 The value goes straight to the store you choose there; the agent learns only
 whether it was stored.
 
+The link opens only in a browser on the computer where `secrets` runs. If
+your client runs somewhere else (over SSH, in a container and, in some
+setups, in WSL), run `secrets add NAME` in a terminal there instead, with
+`--field` for each field name if it is not `value`. The prompt with the link
+shows the exact command. That stores the secret in the
+[local store](./local-store.md#managing-the-local-store-from-a-terminal); if
+only 1Password is enabled, the prompt says which item to create there. Then
+decline the link and tell the agent: it finds the secret with `secrets_list`.
+
 The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.
 
 ![The intake form for NPM_TOKEN: the agent's reason, a hidden value marked Secret, and how long to keep it, set to 24 hours](../../../assets/screenshots/intake-form.png)
