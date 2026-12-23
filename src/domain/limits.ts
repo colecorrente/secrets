@@ -36,6 +36,16 @@ export const MAX_VALUE_LENGTH = 16_384
 /** I3: the largest localhost request body, in bytes (1 MiB). */
 export const MAX_INTAKE_BODY_BYTES = 1024 * 1024
 
+/** I12: what the in-chat form encrypts is padded to a multiple of this, in bytes (4 KiB). */
+export const SEALED_BLOCK_BYTES = 4096
+
+/**
+ * I12: the most the in-chat form may encrypt in one submit, padding included,
+ * in bytes (2 MiB). Room for the largest form: `MAX_FIELDS` values of
+ * `MAX_VALUE_LENGTH` characters that JSON writes as six bytes each are 1.5 MiB.
+ */
+export const MAX_SEALED_BYTES = 2 * 1024 * 1024
+
 /** I3: the largest localhost request line plus header block, in bytes (16 KiB). */
 export const MAX_INTAKE_HEADER_BYTES = 16 * 1024
 

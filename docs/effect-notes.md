@@ -40,6 +40,20 @@ page collects them so they are not rediscovered.
   arguments of `secret_submit`). The code parses such data by hand or maps
   every decode failure to one fixed message ([design.md, 8.1](design.md#81-errors)).
 
+## WebCrypto
+
+Checked on Bun 1.4.4 (also inside a compiled binary) and Node 24:
+
+- ECDH on P-256, AES-GCM with associated data and HMAC-SHA-256 work, and a
+  private key made with `extractable: false` cannot be exported.
+- `importKey("raw", ...)` of a P-256 key refuses a point off the curve and the
+  point at infinity, but takes a compressed point (Chromium 156 too, and Node a
+  hybrid one), so the length and the first byte are checked by hand
+  (`src/domain/hpke.ts`).
+- An HMAC key of zero bytes is refused. HKDF's empty salt is 32 zero bytes
+  instead, which HMAC pads to the same key.
+- `crypto.subtle` is `undefined` in a browser outside a secure context.
+
 ## MCP server (`effect/ai`)
 
 - Toolkit tools: `Tool.make("name", { description, parameters?, success, failure })`
