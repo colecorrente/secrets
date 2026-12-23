@@ -122,7 +122,7 @@ const storedWhere = (where: StoredIn) =>
     ? `in ${storeName(where.provider)}`
     : `in ${storeName(where.provider)} on their computer, until ` +
       `${new Date(where.storedUntil).toISOString()} (the lifetime the user chose); after that ` +
-      "it is deleted and the user has to store it again"
+      "it can no longer be used and the user has to store it again"
 
 /** What the user can do by hand in one store (the no-channel guidance). */
 const byHand = (
