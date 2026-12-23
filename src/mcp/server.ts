@@ -21,15 +21,17 @@ import { Layer } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
 import { VERSION } from "../version.ts"
 import * as Intake from "./intake/index.ts"
+import { unpredictableIds } from "./requestIds.ts"
 import type { RunToolConfig } from "./run.ts"
 import { makeHandlers, SecretsToolkit } from "./tools.ts"
 
 export const SERVER_NAME = "secrets"
 
+/** Each with unpredictable ids for the requests we send (C6, `requestIds.ts`). */
 export const PROTOCOLS = [
-  McpProtocol.v2025_11_25,
-  McpProtocol.v2025_06_18,
-  McpProtocol.v2025_03_26,
+  unpredictableIds(McpProtocol.v2025_11_25),
+  unpredictableIds(McpProtocol.v2025_06_18),
+  unpredictableIds(McpProtocol.v2025_03_26),
 ] as const
 
 /** The example `run` in the instructions: the value goes to curl's stdin, never into arguments. */

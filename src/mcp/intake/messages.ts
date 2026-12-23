@@ -183,6 +183,12 @@ export const messages = {
   linkBusy: (args: RequestArgs) =>
     `The user is already being asked to approve a link for the secret ${args.name} in another ` +
     "call. Nothing was stored yet. Wait for that call to finish.",
+  /** C6: the link's approval could not be shown in time; the session still waits for it. */
+  linkNotAsked: (args: RequestArgs) =>
+    `The user linked the secret ${args.name} to an existing item but was not asked to approve ` +
+    "that yet: another approval is waiting for their answer, or a command is still running in " +
+    "this server. Nothing was stored yet. When it has finished, call secret_request again with " +
+    "the same name and fields.",
   exists: (args: RequestArgs) =>
     `The secret ${args.name} already exists and was not changed. Use it as it is (see ` +
     "secrets_list), or ask the user whether they want to replace it.",
@@ -235,6 +241,9 @@ const OVERWRITE_REFUSED: Record<RefusedReason, RequestStatus> = {
   "timed-out": "expired",
   "invalid-reply": "exists",
   failed: "exists",
+  busy: "exists",
+  leftovers: "exists",
+  "too-long": "exists",
 }
 
 const OVERWRITE_REFUSED_TEXT: Record<RefusedReason, string> = {
@@ -244,6 +253,13 @@ const OVERWRITE_REFUSED_TEXT: Record<RefusedReason, string> = {
   "timed-out": "the user did not answer the prompt to replace it in time",
   "invalid-reply": "the answer to the prompt to replace it was not a clear yes",
   failed: "the prompt to replace it failed",
+  busy:
+    "the user was not asked, because another approval is waiting for their answer or a command " +
+    "is still running in this server (try again when it has finished)",
+  leftovers:
+    "the user was not asked, because processes left behind by an earlier command could not be " +
+    "stopped (restart the secrets server)",
+  "too-long": "the prompt to replace it would be too long to show in full",
 }
 
 /** I6: the overwrite approval was answered with anything but yes; nothing was created. */

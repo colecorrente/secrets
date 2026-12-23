@@ -10,7 +10,13 @@ import { Effect, Layer, Redacted } from "effect"
 import { McpSchema } from "effect/ai"
 import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
-import { Approval, type ApprovalDecision } from "../approval/Approval.ts"
+import {
+  Approval,
+  ApprovalBusy,
+  type ApprovalDecision,
+  type ApprovalService,
+  type Ask,
+} from "../approval/Approval.ts"
 import { LOCAL_STORE_TEXT } from "../approval/prompt.ts"
 import { DEFAULT_PASS_ENV } from "../domain/env.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
@@ -43,6 +49,9 @@ interface Recorded {
 }
 
 interface SetupOptions {
+  /** C6: how the approval service runs what is done under the gate (default: at once). */
+  readonly around?: ApprovalService["exclusively"]
+
   readonly childEnvDenylist?: ReadonlyArray<string>
   readonly passEnv?: ReadonlyArray<string>
   readonly parentEnv?: Readonly<Record<string, string | undefined>>
@@ -55,6 +64,12 @@ interface SetupOptions {
   readonly seedAtResolve?: (value: string) => ReadonlyArray<InMemory.SeedSecret>
   readonly linkTargets?: InMemory.InMemoryOptions["linkTargets"]
 }
+
+/** An approval service whose gate is always free (the gate itself: Approval.test.ts). */
+const fakeApproval = (
+  ask: (prompt: string) => Effect.Effect<ApprovalDecision>,
+  around: ApprovalService["exclusively"] = (body) => body(ask),
+): ApprovalService => Approval.of({ ask: ask as Ask, exclusively: around })
 
 const setup = (
   decide: (prompt: string) => ApprovalDecision,
@@ -92,15 +107,16 @@ const setup = (
   )
   const approval = Layer.succeed(
     Approval,
-    Approval.of({
-      ask: (prompt) =>
+    fakeApproval(
+      (prompt) =>
         Effect.sync(() => {
           rec.events.push("ask")
           rec.prompt = prompt
           onAsk?.()
           return decide(prompt)
         }),
-    }),
+      config.around,
+    ),
   )
   const runner = Layer.succeed(
     Runner,
@@ -187,6 +203,53 @@ describe("run handler", () => {
         expect(rec.request?.cwd).toBe(process.cwd())
         expect(rec.injections?.map((i) => i.env)).toEqual(["A"])
         expect(rec.events).toEqual(["list", "ask", "resolve ALPHA.value", "run"])
+      }),
+  )
+
+  it.effect(
+    "C6 C2: everything from reading the metadata to the end of the command runs under the approval gate; the cheap checks do not",
+    () =>
+      Effect.gen(function* () {
+        const events: Array<string> = []
+        const around = (body: (ask: never) => Effect.Effect<unknown>) =>
+          Effect.sync(() => events.push("gate")).pipe(
+            Effect.andThen(Effect.suspend(() => body(gated.ask as never))),
+            Effect.ensuring(Effect.sync(() => events.push("released"))),
+          )
+        const gated = {
+          ask: (prompt: string) =>
+            Effect.sync(() => {
+              rec.events.push("ask")
+              rec.prompt = prompt
+              return { approved: true } as ApprovalDecision
+            }),
+        }
+        const { rec, run } = setup(() => ({ approved: true }), undefined, {
+          around: around as unknown as ApprovalService["exclusively"],
+        })
+        // One record for both, so the order between them shows.
+        Object.assign(rec.events, { push: (...e: Array<string>) => events.push(...e) })
+        yield* run({ command: ["true"], env: { A: "ALPHA" } })
+        expect(events).toEqual(["gate", "list", "ask", "resolve ALPHA.value", "run", "released"])
+        events.length = 0
+        yield* Effect.flip(run({ command: [] }))
+        yield* Effect.flip(run({ command: ["true"], cwd: "/nonexistent/secrets-unit" }))
+        expect(events).toEqual([])
+      }),
+  )
+
+  it.effect(
+    "C6: when the gate stays taken, nothing is read, asked or run, and the text says why",
+    () =>
+      Effect.gen(function* () {
+        const { rec, run } = setup(() => ({ approved: true }), undefined, {
+          around: () => Effect.fail(new ApprovalBusy()),
+        })
+        const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
+        expect(error.message).toBe(
+          "Another approval is waiting for the user's answer, or a command is still running in this server. This request waited 60 seconds for it, and the user was not asked. Try again when it has finished. Nothing was run.",
+        )
+        expect(rec.events).toEqual([])
       }),
   )
 
@@ -432,15 +495,14 @@ describe("run handler", () => {
           [recorded(stores.local), recorded(stores.onepassword)],
           { defaultProvider: "local", reservedEnv: [] },
         )
-        const approval = Approval.of({
-          ask: (prompt) =>
-            Effect.gen(function* () {
-              rec.events.push("ask")
-              rec.prompt = prompt
-              if (options.during !== undefined) yield* Effect.orDie(options.during(stores))
-              return { approved: true } as ApprovalDecision
-            }),
-        })
+        const approval = fakeApproval((prompt) =>
+          Effect.gen(function* () {
+            rec.events.push("ask")
+            rec.prompt = prompt
+            if (options.during !== undefined) yield* Effect.orDie(options.during(stores))
+            return { approved: true } as ApprovalDecision
+          }),
+        )
         const runner = Runner.of({
           run: (request, injections) =>
             Effect.sync((): RunResult => {

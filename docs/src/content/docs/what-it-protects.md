@@ -71,6 +71,10 @@ And it is the default. Be clear about what it is:
 - **Processes that escape.** A process started through another service
   (`systemd-run --user`, a tmux server), a detached process on macOS, or any
   child once `secrets` is killed with `kill -9` outlives the run.
+- **A program that acts as your MCP client.** A program running as your user,
+  including something an approved command leaves behind or starts elsewhere (a
+  scheduled job, another chat's server), can answer an approval prompt in your
+  place.
 - **A malicious or compromised MCP client.** It shows the prompts, and values
   typed into the in-chat form travel through it.
 - **Persuasion and look-alike pages.** The agent writes the names and reasons

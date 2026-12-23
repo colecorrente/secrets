@@ -3,7 +3,10 @@
  * variables, after the user approved that exact request.
  *
  * The handler (`makeRunHandler`) is these steps, in this order; each fails
- * closed with fixed text and nothing runs:
+ * closed with fixed text and nothing runs. Steps 3 to 7 hold the approval
+ * gate (C6, `Approval.exclusively`): no other prompt of this server opens
+ * between this call's listing and the end of its command, and the call waits
+ * for its turn, bounded, before it lists, so what the prompt says is current:
  *
  * 1. `check`: validate the input against the domain types and limits
  *    (`checkRunRequest`).
@@ -36,11 +39,11 @@
  *
  * Interruption (an MCP `notifications/cancelled` for this call) propagates:
  * before step 7 nothing has run; during it the runner's scope kills the
- * process group.
+ * process group. The gate is released after that.
  */
 import { Clock, Effect, FileSystem, Redacted, Result, Schema } from "effect"
 import { McpSchema, Tool } from "effect/ai"
-import { Approval, type NotApprovedReason } from "../approval/Approval.ts"
+import { Approval, type Ask, NOT_ASKED_TEXT, type NotApprovedReason } from "../approval/Approval.ts"
 import {
   type BindingState,
   type CheckedBinding,
@@ -127,7 +130,10 @@ export const Run = Tool.make("run", {
     "or cancellation. It gets a minimal environment: the injected secrets, PATH, HOME, USER, " +
     "LOGNAME, SHELL, TMPDIR, TERM, TZ and locale variables, plus any variables the user chose to " +
     "pass through; nothing else of the server's environment. If a command needs another " +
-    "variable, tell the user: only they can allow it. Check names with secrets_list first.",
+    "variable, tell the user: only they can allow it. Check names with secrets_list first. " +
+    "Make one call at a time: another waits until the user has answered and the command has " +
+    "finished, and is refused after a while. A request too long to show the user in full is " +
+    "refused: put a long script in a file the user can read.",
   parameters: RunParameters,
   success: RunOutput,
   failure: SecretsToolError,
@@ -147,6 +153,7 @@ const NOT_APPROVED: Record<NotApprovedReason, string> = {
   "invalid-reply": "The approval reply was not a clear yes",
   "timed-out": "The user did not answer the approval prompt in time",
   failed: "The approval prompt failed",
+  ...NOT_ASKED_TEXT,
 }
 
 /** What the composition layer (`cli/layers.ts`) decides for the tool. */
@@ -342,9 +349,9 @@ export const makeRunHandler = (config: RunToolConfig) =>
     }
 
     /** Step 5 (C1, C5): the user approves this exact prompt, every time. */
-    const approve = (request: FrozenRunRequest) =>
+    const approve = (ask: Ask, request: FrozenRunRequest) =>
       Effect.gen(function* () {
-        const decision = yield* approval.ask(request.prompt)
+        const decision = yield* ask(request.prompt)
         if (!decision.approved) {
           yield* Effect.logInfo("run not approved", { reason: decision.reason })
           return yield* toolError(`${NOT_APPROVED[decision.reason]}${NOTHING_RUN}`)
@@ -407,15 +414,24 @@ export const makeRunHandler = (config: RunToolConfig) =>
         )
         .pipe(Effect.mapError((e) => toToolError(e)))
 
+    /** Steps 3 to 7, under the approval gate (C6). */
+    const askAndRun = (ask: Ask, checked: CheckedRunRequest) =>
+      Effect.gen(function* () {
+        const { states, now } = yield* listBindings(checked.env)
+        const request = yield* freeze(checked, states, now)
+        yield* approve(ask, request)
+        const injections = yield* resolveAll(request.env)
+        const result = yield* execute(request, injections)
+        return { request, result }
+      })
+
     return (input: RunInput) =>
       Effect.gen(function* () {
         const checked = yield* check(input)
         yield* requireWorkingDirectory(checked.cwd)
-        const { states, now } = yield* listBindings(checked.env)
-        const request = yield* freeze(checked, states, now)
-        yield* approve(request)
-        const injections = yield* resolveAll(request.env)
-        const result = yield* execute(request, injections)
+        const { request, result } = yield* approval
+          .exclusively((ask) => askAndRun(ask, checked))
+          .pipe(Effect.catchTag("ApprovalBusy", (e) => Effect.fail(toToolError(e, NOTHING_RUN))))
 
         const unmasked = new Set(result.unmasked)
         return {

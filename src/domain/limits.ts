@@ -93,6 +93,13 @@ export const MAX_PASS_ENV = 32
 /** X6: how long a provider call or run waits for the per-user lock before it is refused, in seconds. */
 export const USER_LOCK_WAIT_SECONDS = 60
 
+/**
+ * C6: how long a request waits for its turn to ask the user, while another
+ * approval is open or a command runs in this server, before it is refused, in
+ * seconds. The same bound as the lock's: both mean "wait for a command".
+ */
+export const APPROVAL_GATE_WAIT_SECONDS = USER_LOCK_WAIT_SECONDS
+
 // --- Runner sanity bounds (X5) ------------------------------------------------
 // The runner's own input check, far above the agent-facing limits: it rejects
 // nonsense from a caller, it is not the policy. The policy is `RUN_*` above.

@@ -98,7 +98,8 @@ src/
               (op), InMemory (tests only)
   masking/    streaming redaction of command output; the output cap
   runner/     spawns one argv in a minimal env; masks, caps, kills its group
-  approval/   freezes a run request, renders prompts, asks the user
+  approval/   freezes a run request, renders prompts, asks the user: one
+              prompt at a time, none while a command runs (the gate, C6)
   intake/     intake sessions, validation, proofs, localhost HTTP handler
   ui/         the intake form (React, shadcn/ui base-mira, Tailwind): MCP App
               and localhost page. form/ (update.ts: pure behaviour;

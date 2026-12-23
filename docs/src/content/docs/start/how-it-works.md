@@ -100,5 +100,8 @@ What to know:
   through, a symbolic link, the command runs where the link points.
 - **Limits.** Output is capped at 16 KiB per stream. The command and the
   processes it started are killed after its timeout (120 seconds by default,
-  at most 30 minutes). One command runs at a time across all your `secrets`
-  servers; another waits up to 60 seconds, then is refused.
+  at most 30 minutes).
+- **One at a time.** A server shows one approval prompt at a time, and none
+  while a command you approved is still running. One command runs at a time
+  across all your `secrets` servers. Another request waits up to 60 seconds,
+  then is refused.

@@ -27,7 +27,8 @@
  *    the store that holds it. Any answer but an explicit yes ends
  *    the call with the secret untouched; a client that cannot show the
  *    approval gets an "already exists" error. The approval names the store
- *    that holds the secret.
+ *    that holds the secret. It waits for its turn (C6), and the secret is
+ *    looked up again then, so the prompt shows what is there at that moment.
  * 5. `createSession` (`IntakeSessions.create`, overwrite only if approved;
  *    linking offered only to a client that can show the link approval, L1;
  *    the stores it offers are the sink's, pinned to the holding store for an
@@ -50,6 +51,7 @@ import { Cause, Clock, Duration, Effect, Exit, Option, Redacted, Result, type Sc
 import { McpSchema, type McpServer } from "effect/ai"
 import {
   type Approval,
+  type Ask,
   OVERWRITE_APPROVAL,
   supportsFormElicitation,
 } from "../../approval/Approval.ts"
@@ -72,7 +74,7 @@ import type { ListedSecret, SecretRegistry } from "../../provider/Registry.ts"
 import { secretRequestResultMeta } from "../../ui/index.ts"
 import { parseRequestArgs, type RequestArgs } from "./args.ts"
 import { type Channel, channelFor } from "./capabilities.ts"
-import { askLinkApproval, type LinkDeps } from "./link.ts"
+import { askLinkApprovalInTurn, type LinkDeps } from "./link.ts"
 import {
   errorResult,
   messages,
@@ -137,8 +139,12 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       const p = link.proposal
       const forSession: RequestArgs = { name: p.name, fields: p.fields, reason: "" }
       const outcome =
-        "settle" in link ? yield* askLinkApproval(linkDeps, link, client) : yield* link.outcome
-      return outcomeResult(forSession, outcome)
+        "settle" in link
+          ? yield* askLinkApprovalInTurn(linkDeps, link, client)
+          : yield* link.outcome
+      return outcome === undefined
+        ? statusResult(forSession, "pending", messages.linkNotAsked(forSession))
+        : outcomeResult(forSession, outcome)
     })
 
   /**
@@ -204,6 +210,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
 
   /** I6: ask before a form may replace an existing secret. */
   const confirmOverwrite = (
+    ask: Ask,
     args: RequestArgs,
     removedFields: ReadonlyArray<FieldName>,
     existing: ListedSecret,
@@ -211,7 +218,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
   ) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
-      return yield* approval.ask(
+      return yield* ask(
         renderOverwritePrompt({
           name: args.name,
           fields: args.fields,
@@ -223,20 +230,37 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       )
     }).pipe(Effect.provideService(McpSchema.McpServerClient, client))
 
-  /** Step 4: may the form overwrite, and which fields would it remove (I6, S8)? */
-  const checkOverwrite = (args: RequestArgs, client: Client): Effect.Effect<Step<OverwritePlan>> =>
+  /** The secret of this name, metadata only (S8); `undefined` when there is none. */
+  const findExisting = (args: RequestArgs): Effect.Effect<Step<ListedSecret | undefined>> =>
     Effect.gen(function* () {
       const found = yield* Effect.exit(secrets.find(args.name))
       if (Exit.isFailure(found)) return Result.fail(providerFailure(found.cause))
-      if (found.value._tag === "none") return Result.succeed(NO_OVERWRITE)
+      if (found.value._tag === "none") return Result.succeed(undefined)
       if (found.value._tag === "ambiguous") {
         // P5: held by two stores; refused before anyone is asked.
         const ambiguous = new SecretAmbiguous({ secret: args.name })
         return Result.fail(errorResult(messages.providerFailed(ambiguous.message)))
       }
-      const existing = found.value.secret
+      return Result.succeed(found.value.secret)
+    })
+
+  /**
+   * Step 4 once the secret exists, under the approval gate (C6): look it up
+   * again, since waiting for the gate takes time and the prompt must show
+   * what is there now, then ask.
+   */
+  const askOverwrite = (
+    ask: Ask,
+    args: RequestArgs,
+    client: Client,
+  ): Effect.Effect<Step<OverwritePlan>> =>
+    Effect.gen(function* () {
+      const found = yield* findExisting(args)
+      if (Result.isFailure(found)) return Result.fail(found.failure)
+      const existing = found.success
+      if (existing === undefined) return Result.succeed(NO_OVERWRITE)
       const removedFields = knownRemovedFields(args, existing.fields)
-      const decision = yield* confirmOverwrite(args, removedFields, existing, client)
+      const decision = yield* confirmOverwrite(ask, args, removedFields, existing, client)
       if (!decision.approved) {
         yield* Effect.logInfo("secret_request: overwrite not approved", {
           reason: decision.reason,
@@ -247,6 +271,25 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         return Result.fail(overwriteRefusedResult(args, decision.reason))
       }
       return Result.succeed({ overwrite: true, removedFields, provider: existing.provider })
+    })
+
+  /**
+   * Step 4: may the form overwrite, and which fields would it remove (I6,
+   * S8)? Only an existing secret needs an approval, and so the gate: a new
+   * one never waits for another call's prompt.
+   */
+  const checkOverwrite = (args: RequestArgs, client: Client): Effect.Effect<Step<OverwritePlan>> =>
+    Effect.gen(function* () {
+      const found = yield* findExisting(args)
+      if (Result.isFailure(found)) return Result.fail(found.failure)
+      if (found.success === undefined) return Result.succeed(NO_OVERWRITE)
+      return yield* approval
+        .exclusively((ask) => askOverwrite(ask, args, client))
+        .pipe(
+          Effect.catchTag("ApprovalBusy", () =>
+            Effect.succeed(Result.fail(overwriteRefusedResult(args, "busy"))),
+          ),
+        )
     })
 
   /** Step 5: the session, or a fixed error (the cap may have been reached meanwhile). */

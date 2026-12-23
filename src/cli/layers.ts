@@ -8,7 +8,7 @@ import { join } from "node:path"
  *
  * ```
  * McpServer (stdio)  tools: secrets_list, run, secret_request, secret_submit
- *   <- Approval (form elicitation, C1)
+ *   <- Approval (form elicitation, C1; the gate, C6; asks the guard whether leftovers are gone)
  *   <- IntakeServer + IntakeSessions (I1-I7)
  *        <- SecretSink -> SecretRegistry.put               (sinkLayer)
  *        <- IntakePage -> ui's renderLocalPage             (pageLayer)
@@ -162,9 +162,10 @@ const enabledProviders = (settings: ServerSettings) =>
   })
 
 /**
- * The secret registry over the guarded providers, and the guarded runner
- * (X5, X6): one guard instance (the per-user lock opened at startup and the
- * Linux descendant sweep) around every provider call and run. Only the
+ * The secret registry over the guarded providers, the guarded runner (X5,
+ * X6), and the approval service, whose prompts the guard's leftover check
+ * precedes (C6): one guard instance (the per-user lock opened at startup and
+ * the Linux descendant sweep) around every provider call and run. Only the
  * registry is exposed, never a provider itself. X3: the registry always
  * reserves 1Password's variables, whether or not 1Password is enabled.
  */
@@ -181,9 +182,10 @@ export const guarded = (settings: ServerSettings) =>
         reservedEnv: OP_RESERVED_ENV,
       })
       const runner = guards.runner(yield* Runner.Runner)
-      return Layer.merge(
+      return Layer.mergeAll(
         Layer.succeed(Registry.SecretRegistry, Registry.SecretRegistry.of(registry)),
         Layer.succeed(Runner.Runner, runner),
+        Approval.layer({ timeout: settings.approvalTimeout, cleared: guards.cleared }),
       )
     }),
   ).pipe(Layer.provide(Runner.layer()))
@@ -222,11 +224,7 @@ export const serverLayer = (
   settings: ServerSettings,
   stdio: Layer.Layer<Stdio.Stdio, never, Stdio.Stdio>,
 ) => {
-  const services = Layer.mergeAll(
-    intake,
-    Approval.layer({ timeout: settings.approvalTimeout }),
-    sweepLayer,
-  ).pipe(Layer.provideMerge(guarded(settings)))
+  const services = Layer.mergeAll(intake, sweepLayer).pipe(Layer.provideMerge(guarded(settings)))
   return McpServerLive.layerStdio({
     // The stores (labels, 1Password's vault, expiry) come from the registry.
     ttl: settings.intakeTtl,

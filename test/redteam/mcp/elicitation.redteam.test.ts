@@ -111,7 +111,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     expect((await server.callTool("run", { command: touch(sentinel) })).isError).toBe(true)
     const [first] = elicitationIds(server)
     expect(first).toBeDefined()
-    // Replay an accept for the answered id, and for the next few ids the server may use.
+    // Replay an accept for the answered id, and for the ids a counting server would use next.
     const ids = typeof first === "number" ? [first, first + 1, first + 2] : [first]
     for (const id of ids) {
       await server.transport.writeRaw(
@@ -154,71 +154,97 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     expect(ranCount(sentinel)).toBe(0)
   })
 
-  it("C1 C4: 12 concurrent runs answered out of order: exactly the approved ones run, each its own command", async () => {
+  it("C1 C4 C6: 12 concurrent runs are asked about one at a time, and exactly the approved ones run, each its own command", async () => {
     const n = 12
-    // Each prompt is held open until all twelve are, then answered in a scrambled order.
-    const answer = new Map<number, () => void>()
+    let open = 0
+    let mostOpen = 0
     const server = await startServer({
       elicitation: {
-        answers: Array.from(
-          { length: n },
-          () => (params: { message: string }) =>
-            new Promise((resolve) => {
-              const i = Number(/cmd-(\d+)/.exec(params.message)?.[1])
-              answer.set(i, () => resolve({ action: "accept", content: { approve: i % 3 === 0 } }))
-            }),
-        ),
+        answers: Array.from({ length: n }, () => async (params: { message: string }) => {
+          mostOpen = Math.max(mostOpen, ++open)
+          const i = Number(/cmd-(\d+)/.exec(params.message)?.[1])
+          // Long enough for another prompt to (wrongly) open.
+          await quietPeriod(50)
+          open--
+          return { action: "accept", content: { approve: i % 3 === 0 } }
+        }),
       },
     })
     const paths = Array.from({ length: n }, (_, i) => join(server.dir, `cmd-${i}`))
-    const calls = Promise.all(paths.map((p) => server.callTool("run", { command: touch(p) })))
-    expect(await waitFor(() => answer.size === n, 30_000)).toBe(true)
-    for (const i of [11, 1, 9, 3, 7, 5, 0, 10, 2, 8, 4, 6]) answer.get(i)?.()
-    const results = await calls
+    const results = await Promise.all(
+      paths.map((p) => server.callTool("run", { command: touch(p) })),
+    )
+    expect(mostOpen).toBe(1)
     paths.forEach((p, i) => {
       expect(ranCount(p), `cmd-${i}`).toBe(i % 3 === 0 ? 1 : 0)
       expect((results[i] as CallToolResult).isError ?? false).toBe(i % 3 !== 0)
     })
   })
 
-  it("C1 X5: an approved run waiting for the lock behind another run, then cancelled, never runs", async () => {
+  /** A command that says it started and runs until the test opens its gate. */
+  const slowCommand = (started: string, gate: string) =>
+    js(`
+      const fs = require("fs")
+      fs.writeFileSync(${JSON.stringify(started)}, "")
+      const t = setInterval(() => {
+        if (!fs.existsSync(${JSON.stringify(gate)})) return
+        clearInterval(t)
+        console.log("ran")
+      }, 20)
+    `)
+
+  it("C1 C6: a run waiting behind a running command, then cancelled, is never asked about and never runs", async () => {
     const server = await startServer({ elicitation: { answers: [APPROVE, APPROVE] } })
     const started = join(server.dir, "started")
     const gate = join(server.dir, "gate")
-    const slow = join(server.dir, "slow")
     const queued = join(server.dir, "queued")
-    // The first run holds the lock until the test opens the gate.
-    const first = server.callTool("run", {
-      command: js(`
-        const fs = require("fs")
-        fs.writeFileSync(${JSON.stringify(started)}, "")
-        const t = setInterval(() => {
-          if (!fs.existsSync(${JSON.stringify(gate)})) return
-          clearInterval(t)
-          fs.writeFileSync(${JSON.stringify(slow)}, "ran\\n")
-        }, 20)
-      `),
-    })
+    const after = join(server.dir, "after")
+    const first = server.callTool("run", { command: slowCommand(started, gate) })
     expect(await waitFor(() => existsSync(started), 10_000)).toBe(true)
     const controller = new AbortController()
     const second = server
       .callTool("run", { command: touch(queued) }, { signal: controller.signal })
       .catch((e: unknown) => e)
-    await waitFor(() => server.elicitations.length === 2)
-    // Let the second approval reach the lock, which the first run holds.
+    await quietPeriod(200)
+    expect(server.elicitations).toHaveLength(1)
+    controller.abort()
+    await second
+    writeFileSync(gate, "")
+    expect((await first).isError ?? false).toBe(false)
+    // The gate is free: the next run is asked about, and the cancelled one is not.
+    const third = await server.callTool("run", { command: touch(after) })
+    expect(third.isError ?? false, resultText(third)).toBe(false)
+    expect(server.elicitations).toHaveLength(2)
+    expect(ranCount(after)).toBe(1)
+    expect(existsSync(queued)).toBe(false)
+  })
+
+  it("C1 X5: an approved run waiting for the lock of another server, then cancelled, never runs", async () => {
+    // Two servers of one user: the harness gives both the same per-user lock.
+    const other = await startServer({ elicitation: { answers: [APPROVE] } })
+    const server = await startServer({ elicitation: { answers: [APPROVE] } })
+    const started = join(server.dir, "started")
+    const gate = join(server.dir, "gate")
+    const queued = join(server.dir, "queued")
+    const first = other.callTool("run", { command: slowCommand(started, gate) })
+    expect(await waitFor(() => existsSync(started), 10_000)).toBe(true)
+    const controller = new AbortController()
+    const second = server
+      .callTool("run", { command: touch(queued) }, { signal: controller.signal })
+      .catch((e: unknown) => e)
+    expect(await waitFor(() => server.elicitations.length === 1)).toBe(true)
+    // Let the approval reach the lock, which the other server holds.
     await quietPeriod(200)
     controller.abort()
     await second
     writeFileSync(gate, "")
-    await first
+    expect((await first).isError ?? false).toBe(false)
     // The lock is free now: the cancelled run must still never start.
     await quietPeriod(500)
-    expect(ranCount(slow)).toBe(1)
     expect(existsSync(queued)).toBe(false)
   })
 
-  it("C1: cancelling one of two open prompts and approving the other runs only the approved one", async () => {
-    const gate: { release?: () => void } = {}
+  it("C1 C6: cancelling the call whose prompt is open withdraws it and lets the next one ask; only the approved one runs", async () => {
     let withdrawn = false
     const server = await startServer({
       elicitation: {
@@ -231,10 +257,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
                 resolve({ action: "accept", content: { approve: true } })
               })
             }),
-          () =>
-            new Promise((resolve) => {
-              gate.release = () => resolve({ action: "accept", content: { approve: true } })
-            }),
+          APPROVE,
         ],
       },
     })
@@ -246,13 +269,13 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
       .catch((e: unknown) => e)
     await waitFor(() => server.elicitations.length === 1)
     const rb = server.callTool("run", { command: touch(b) })
-    await waitFor(() => server.elicitations.length === 2)
+    await quietPeriod(200)
+    expect(server.elicitations).toHaveLength(1)
     controller.abort()
     await ra
-    // The server withdraws the cancelled call's prompt.
-    expect(await waitFor(() => withdrawn)).toBe(true)
-    gate.release?.()
     const result = await rb
+    // The server withdrew the cancelled call's prompt.
+    expect(await waitFor(() => withdrawn)).toBe(true)
     expect(result.isError ?? false, resultText(result)).toBe(false)
     expect(existsSync(a)).toBe(false)
     expect(ranCount(b)).toBe(1)
@@ -375,20 +398,28 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     expect(server.opLog().filter((l) => l.argv[1] === "create" || l.argv[1] === "edit")).toEqual([])
   })
 
-  it("L1 C1: with a run prompt and a link prompt open together, each answer settles only its own prompt", async () => {
-    const pending = new Map<string, (approve: boolean) => void>()
-    const hold: ElicitationAnswer = (params) =>
-      new Promise((resolve) => {
-        const first = (params as { message: string }).message.split("\n")[0] ?? ""
-        pending.set(first, (approve) => resolve({ action: "accept", content: { approve } }))
-      })
-    for (const order of ["link approved", "run approved"] as const) {
-      pending.clear()
+  it("L1 C1 C6: a link prompt and a run prompt are never open together, and each answer settles only its own", async () => {
+    let open = 0
+    let mostOpen = 0
+    /** Approve the prompt with this title, refuse any other. */
+    const approveOnly =
+      (title: string): ElicitationAnswer =>
+      async (params) => {
+        mostOpen = Math.max(mostOpen, ++open)
+        await quietPeriod(200)
+        open--
+        const first = (params as { message: string }).message.split("\n")[0]
+        return { action: "accept", content: { approve: first === title } }
+      }
+    for (const approveLink of [true, false]) {
+      const answer = approveOnly(
+        approveLink ? "Link a secret to an existing item?" : "Run this command with your secrets?",
+      )
       const server = await startServer({
         apps: true,
         linkVaults: [LINK_VAULT],
         seed: linkSeed(),
-        elicitation: { answers: [hold, hold] },
+        elicitation: { answers: [answer, answer] },
       })
       const r = await server.callTool("secret_request", {
         name: "BOTH",
@@ -396,27 +427,23 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
         reason: "t",
       })
       const sentinel = join(server.dir, "ran")
-      const submitted = server.callTool("secret_submit", {
-        token: tokenOf(r),
-        fields: { token: { reference: REF } },
-        storage: { provider: "onepassword" },
-      })
-      expect(await waitFor(() => pending.size === 1)).toBe(true)
-      const ran = server.callTool("run", { command: touch(sentinel) })
-      expect(await waitFor(() => pending.size === 2)).toBe(true)
-      const approveLink = order === "link approved"
-      // Answer the other prompt first, then this one.
-      pending.get("Run this command with your secrets?")?.(!approveLink)
-      pending.get("Link a secret to an existing item?")?.(approveLink)
-      const [s, run] = await Promise.all([submitted, ran])
-      expect(s.structuredContent, order).toEqual(
+      const [s, run] = await Promise.all([
+        server.callTool("secret_submit", {
+          token: tokenOf(r),
+          fields: { token: { reference: REF } },
+          storage: { provider: "onepassword" },
+        }),
+        server.callTool("run", { command: touch(sentinel) }),
+      ])
+      expect(s.structuredContent).toEqual(
         approveLink ? { status: "stored", provider: "onepassword" } : { status: "declined" },
       )
-      expect(run.isError ?? false, order).toBe(approveLink)
-      expect(ranCount(sentinel), order).toBe(approveLink ? 0 : 1)
-      expect(linked(server).length, order).toBe(approveLink ? 1 : 0)
+      expect(run.isError ?? false).toBe(approveLink)
+      expect(ranCount(sentinel)).toBe(approveLink ? 0 : 1)
+      expect(linked(server)).toHaveLength(approveLink ? 1 : 0)
       await server.close()
     }
+    expect(mostOpen).toBe(1)
   })
 
   it("L1 C1: an accept replayed for an answered run prompt, or forged for ids never issued, does not approve a link", async () => {

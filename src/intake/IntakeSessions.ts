@@ -178,6 +178,12 @@ export interface LinkApproval {
    * and stores nothing.
    */
   readonly settle: (approved: boolean) => Effect.Effect<IntakeOutcome>
+  /**
+   * Give the claim back when the user could not be asked at all (C6: another
+   * approval was open), so a later call can claim the session and ask. No-op
+   * once it has ended.
+   */
+  readonly release: Effect.Effect<void>
 }
 
 /** What happens next to a session: it ends, or it waits for a link approval. */
@@ -409,6 +415,9 @@ export const make = Effect.gen(function* () {
     proposal,
     outcome: Deferred.await(entry.outcome),
     settle: (approved) => settle(entry, approved),
+    release: Effect.sync(() => {
+      entry.claimed = false
+    }),
   })
 
   /** Take the right to ask the user, once. */

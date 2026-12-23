@@ -153,7 +153,7 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
     flockHeld = false
   })
 
-  return <A, E, R, E2>(
+  const guard = <A, E, R, E2>(
     effect: Effect.Effect<A, E, R>,
     refuse: (kind: Refusal) => E2,
   ): Effect.Effect<A, E | E2, R> =>
@@ -186,6 +186,19 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
         )
       }),
     )
+
+  /**
+   * C6: whether everything earlier operations started is gone. True at once
+   * unless the last sweep failed; then it sweeps again, under both locks
+   * (this server still holds the per-user one), and says whether that worked.
+   */
+  const cleared = Effect.suspend(() =>
+    tainted
+      ? guard(Effect.succeed(true), () => false).pipe(Effect.catch(() => Effect.succeed(false)))
+      : Effect.succeed(true),
+  )
+
+  return Object.assign(guard, { cleared })
 })
 
 const TEXTS: Readonly<Record<Refusal, string>> = {
@@ -240,6 +253,8 @@ export const guardRunner = (guard: Guard, runner: Runner["Service"]): Runner["Se
 export interface Guards {
   readonly provider: (provider: SecretProviderService) => SecretProviderService
   readonly runner: (runner: Runner["Service"]) => Runner["Service"]
+  /** C6: whether nothing an earlier command started can still be alive (`makeGuard`). */
+  readonly cleared: Effect.Effect<boolean>
 }
 
 /**
@@ -253,6 +268,7 @@ export const makeGuards = Effect.fnUntraced(function* (options: GuardOptions) {
   const guards: Guards = {
     provider: (provider) => guardProvider(guard, provider),
     runner: (runner) => guardRunner(guard, runner),
+    cleared: guard.cleared,
   }
   return guards
 })

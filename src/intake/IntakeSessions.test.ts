@@ -877,6 +877,35 @@ describe("IntakeSessions: links (L1)", () => {
   })
 
   it.effect(
+    "L1 C6: a released claim can be taken again; the session waits and nothing is stored",
+    () => {
+      const { layer } = linking()
+      return Effect.gen(function* () {
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
+        const s = yield* intake.create({
+          name,
+          fields: [password, token],
+          reason: "",
+          linkApproval: true,
+          linkClaimableByRequest: true,
+        })
+        yield* intake.submit(tokenOf(s), withLink())
+        const first = yield* intake.claimLink(name)
+        if (first._tag !== "claimed") throw new Error("expected a claim")
+        expect((yield* intake.claimLink(name))._tag).toBe("busy")
+        yield* first.approval.release
+        expect(yield* intake.pendingCount).toBe(1)
+        const second = yield* intake.claimLink(name)
+        if (second._tag !== "claimed") throw new Error("expected the claim again")
+        expect(yield* second.approval.settle(false)).toEqual({ _tag: "declined" })
+        // Too late to give back: the session has ended.
+        yield* second.approval.release
+        expect((yield* intake.claimLink(name))._tag).toBe("none")
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
     "L1: claimLink never claims a session of the App path; its own submit keeps the approval",
     () => {
       const { layer } = linking()

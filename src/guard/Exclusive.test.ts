@@ -319,6 +319,32 @@ describe("provider/run guard (X6, X5)", () => {
     await first
   })
 
+  it("C6: `cleared` is true at once after a clean sweep, and after a failed one only once a new sweep succeeds", async () => {
+    const lock = fakeLock()
+    const results: Array<boolean> = [true, false, false, true]
+    let sweeps = 0
+    const guards = await Effect.runPromise(
+      makeGuards({
+        lock: lock.handle(),
+        clear: async () => {
+          sweeps++
+          return { ok: results.shift() ?? true, killed: 0 }
+        },
+        lockWaitMs: 200,
+      }),
+    )
+    expect(await Effect.runPromise(guards.cleared)).toBe(true)
+    expect(sweeps).toBe(0)
+    // A command whose leftovers cannot be cleared: the sweep after it fails.
+    const runner = guards.runner({ run: () => Effect.succeed("ran") as never })
+    expect(Exit.isSuccess(await run(runner.run({} as never, [], {} as never)))).toBe(true)
+    expect(sweeps).toBe(2)
+    expect(await Effect.runPromise(guards.cleared)).toBe(false)
+    expect(lock.held()).toBe(true)
+    expect(await Effect.runPromise(guards.cleared)).toBe(true)
+    expect(lock.held()).toBe(false)
+  })
+
   it("X6: the registry over two guarded stores runs each store's sweep, put check and write under the lock", async () => {
     const lock = fakeLock()
     const calls: Array<string> = []

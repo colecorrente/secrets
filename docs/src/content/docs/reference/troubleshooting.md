@@ -150,6 +150,16 @@ code 64). Those options use stdin and stdout, which carry the MCP connection.
 **`This MCP client cannot show approval prompts (form elicitation)`.** Without
 form elicitation no command can be approved.
 
+**`Another approval is waiting for the user's answer, or a command is still
+running in this server`.** `secrets` shows one approval prompt at a time, and
+none while a command you approved is running. The request waited 60 seconds
+and you were not asked. Answer the open prompt or let the command finish, then
+have the agent try again.
+
+**`the request is too large to show the user in full`.** The approval prompt
+always shows the whole command. The agent can put a long script in a file you
+can read and run that file, or pass fewer secrets at once.
+
 **My command cannot find a program, profile or socket it finds in my
 terminal.** Approved commands get a minimal environment. Fix `PATH` in the
 client's configuration for the server; add other names to `SECRETS_PASS_ENV`

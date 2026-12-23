@@ -199,11 +199,11 @@ structure:
 | `provider` | The store port, its implementations, and the registry over the enabled ones. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutContent`, `checkExpectation`), `Registry.ts` (`SecretRegistry`, `make`), `local/LocalStore.ts` (`make`, `makeWithIo`), `local/format.ts`, `onepassword/OnePassword.ts` (`make`), `InMemory.ts` (tests only, P4) |
 | `masking` | Streaming redaction of values in command output, and the output cap. | `Masker.ts` (`make`, `Masker`, `MaskStream`), `cap.ts` (`OutputCap`) |
 | `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
-| `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation. | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `linkPrompt.ts` (`renderLinkPrompt`, `LINK_APPROVAL`), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
+| `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation, one prompt at a time (C6). | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `linkPrompt.ts` (`renderLinkPrompt`), `kinds.ts` (the three forms' labels), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
 | `intake` | Intake sessions, their validation, and the localhost HTTP server. Knows nothing about the provider or the UI, only its ports. | `IntakeSessions.ts`, `IntakeServer.ts`, `http.ts` (`makeHandler`), `ports.ts` (`SecretSink`, `IntakePage`), `IntakeListener.ts` |
 | `ui` | The intake form (one React component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
 | `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
-| `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts` |
+| `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts`, `requestIds.ts` (unpredictable request ids, C6) |
 | `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
 | `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`readConfig`, `resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `serverEnd.ts` (`reportEnd`), `commands/` |
 
@@ -247,6 +247,7 @@ flowchart BT
   guard --> mcp
   iserver --> mcp
   sessions --> mcp
+  guard --> approval
   approval --> mcp
   stdio --> mcp
 ```
@@ -254,7 +255,9 @@ flowchart BT
 `guarded(settings)` builds only the providers `SECRETS_PROVIDERS` enables
 (`enabledProviders`, in that order: with 1Password off, `OnePassword.make`
 never runs and `op` is never started), wraps each one and the runner with
-one guard instance, and puts the registry over the guarded providers. The
+one guard instance, and puts the registry over the guarded providers. It also
+builds the one `Approval` of the server, which asks the guard whether earlier
+commands are gone before it shows a prompt (C6). The
 point of the wiring is that **one guard** serves the tools, intake's sink,
 the sweep and the store commands alike, so storing a typed secret, deleting
 an expired entry and every `op` call take the same lock as every run (X6).
@@ -270,11 +273,17 @@ SpawnFailed`).
 - **Use, not read.** The agent names secrets; the server resolves them into a
   child's environment. No tool returns a value, there is no reveal tool, and
   listing is metadata only (S7, S8).
-- **Approval is the boundary, and the prompt cannot be forged.** Every `run`
-  asks the user through MCP form elicitation, every time (C1, C5). The prompt
-  is rendered by the server from validated values, escapes everything outside
-  printable ASCII, and is refused rather than truncated (C3). What was shown is
-  what runs: the same frozen object (C4). See [4.2](#42-the-approval-prompt).
+- **Approval is the boundary, and a request cannot forge its prompt.** Every
+  `run` asks the user through MCP form elicitation, every time (C1, C5). The
+  prompt is rendered by the server from validated values, escapes everything
+  outside printable ASCII, and is refused rather than truncated (C3), so
+  nothing in a request can forge or alter what the user reads. What was shown
+  is what runs: the same frozen object (C4). See
+  [4.2](#42-the-approval-prompt). The *answer* is another matter: a hostile
+  program of the same user can act as the MCP client and give it. No prompt is
+  open while an approved command runs, which keeps that program out (C6,
+  [4.3](#43-the-approval-gate)); the rest is outside what this tool can stop
+  ([security.md](security.md#what-this-does-not-protect)).
 - **Fail closed.** Every "maybe" is a "no": an unknown reply shape, a timeout,
   a missing client capability, a failed sweep, a hardening step that did not
   take, an unknown 1Password field type (treated as sensitive), two items with
@@ -310,7 +319,7 @@ SpawnFailed`).
   prompt says so.) The server scrubs the
   token from its environment block, makes itself non-dumpable, becomes a
   child subreaper, and never lets a provider call overlap a run (X6). See
-  [3](#3-process-lifecycle) and [4.3](#43-the-exclusive-guard).
+  [3](#3-process-lifecycle) and [4.4](#44-the-exclusive-guard).
 
 ## 3. Process lifecycle
 
@@ -661,7 +670,8 @@ at a prompt; 70 a defect.
 
 The handler is `makeRunHandler` in `src/mcp/run.ts`. Each step either hands
 its output to the next or ends the call with fixed text ending in "Nothing
-was run." Nothing executes before step 7.
+was run." Nothing executes before step 7. Steps 3 to 7 run while holding the
+approval gate (C6, [4.3](#43-the-approval-gate)).
 
 ```mermaid
 sequenceDiagram
@@ -677,6 +687,7 @@ sequenceDiagram
   A->>H: run(command, env, cwd)
   H->>H: check request
   H->>H: stat cwd
+  Note over H: wait for the approval gate (C6)
   H->>G: list
   G->>P: each store: op item list, entry headers
   P-->>G: metadata only
@@ -705,6 +716,7 @@ sequenceDiagram
   R-->>G: result
   Note over G: sweep, unlock
   G-->>H: result
+  Note over H: release the approval gate
   H-->>A: masked output, notes
 ```
 
@@ -723,6 +735,10 @@ sequenceDiagram
    asked to approve a run that cannot start. The runner checks again at spawn
    time (`checkCwdAtSpawn`), because the directory can disappear while the
    prompt is open.
+
+   Then the handler takes the approval gate (`Approval.exclusively`) and holds
+   it to the end of step 7. Steps 1 and 2 need nothing but the request, so a
+   bad one is refused at once.
 3. **List** (`listBindings`). One metadata-only `secrets.list` of the
    registry, over every enabled store (S8, C2); every referenced secret name
    must be listed (an expired local entry is not), and for each bound field
@@ -741,7 +757,7 @@ sequenceDiagram
    local secret; C3), refuses a prompt longer than `MAX_PROMPT_CHARS` (3900)
    and a secret already expired at `now`, and returns one `Object.freeze`d
    object holding the values and the prompt text (C4).
-5. **Approval** (`Approval.ask`, C1, C5). See [4.2](#42-the-approval-prompt).
+5. **Approval** (the `Ask` the gate hands out, C1, C5). See [4.2](#42-the-approval-prompt).
 6. **Resolve.** Each distinct reference is resolved once, through the guard,
    only now (C2), from the store frozen with the request only (the registry
    never consults the other store, so a same-named secret saved there after
@@ -751,13 +767,14 @@ sequenceDiagram
    store it again"), and a link that cannot be followed ends it with the
    link's fixed text (L4). A value that is not a string, or that contains NUL
    or an unpaired surrogate, ends the call (S9).
-7. **Execute.** `Runner.run` through the guard. See [4.4](#44-the-runner).
+7. **Execute.** `Runner.run` through the guard. See [4.5](#45-the-runner).
 8. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
    masked `stdout`/`stderr`, the bindings with whether each was masked, and
    `notes` (`runNotes`) in a fixed order.
 
 The lock is taken separately for the listing, for each resolve, and for the
-run; it is never held while the prompt is open. Between resolving and running,
+run; it is never held while the prompt is open. (The approval gate is another
+lock, of this server only.) Between resolving and running,
 the values exist only in the hardened server process. Cancelling the MCP call
 (`notifications/cancelled`) interrupts the handler: before step 7 nothing has
 run; during it, the runner's scope kills the process group.
@@ -770,7 +787,9 @@ flowchart TD
   f -- "no" --> e1["InvalidRunInput"]
   f -- "yes" --> d{"cwd ok?"}
   d -- "no" --> e2["cwd error"]
-  d -- "yes" --> l{"secrets listed?"}
+  d -- "yes" --> t{"gate free<br/>in time?"}
+  t -- "no" --> e10["busy:<br/>nobody asked"]
+  t -- "yes" --> l{"secrets listed?"}
   l -- "no" --> e3["not found, ambiguous, unusable,<br/>expired, invalid link,<br/>store error, busy"]
   l -- "yes" --> fr{"prompt fits?"}
   fr -- "no" --> e4["InvalidRunInput:<br/>too long, expired"]
@@ -791,9 +810,10 @@ flowchart TD
 |---|---|
 | valid? | `checkRunRequest` refuses a field. |
 | cwd ok? | The working directory does not exist or is not a directory. |
+| gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 60 seconds (C6). |
 | secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
-| prompt fits? | `freezeRunRequest` refuses: the prompt, links included, would exceed 8000 characters, or a bound secret has expired by the time it is frozen. |
-| approved? | The client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
+| prompt fits? | `freezeRunRequest` refuses: the prompt, links included, would exceed 3900 characters, or a bound secret has expired by the time it is frozen. |
+| approved? | Something an earlier command left behind cannot be killed, so nobody is asked (C6); the client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
 | values ok? | Resolving fails (not found, field not found, ambiguous, unusable, unavailable), a link or a local revision differs from what the prompt showed (`SecretChanged`), the entry expired while the prompt was open (`SecretExpired`), a link cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
 | lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
 | maskable? | A sensitive value is under 8 code points, a value is too large, or it collides with the mask token. |
@@ -883,7 +903,8 @@ with defaults cannot approve. Only `action: "accept"` with content exactly
 `{ approve: true }` approves. Everything else maps to a fixed
 `NotApprovedReason`: `unsupported` (the client declared no form elicitation:
 nothing is sent), `declined`, `cancelled`, `not-confirmed` (`approve: false`),
-`invalid-reply`, `timed-out`, `failed`. The round trip (`src/approval/elicit.ts`)
+`invalid-reply`, `timed-out`, `failed`, and for a user who was never asked
+`busy`, `leftovers` and `too-long`. The round trip (`src/approval/elicit.ts`)
 uses the raw reverse client rather than `McpServer.elicit`, which would turn a
 content mismatch into a `SchemaError` that quotes the reply (I8). The same
 `Approval` service, with a different checkbox label (`OVERWRITE_APPROVAL`),
@@ -892,7 +913,49 @@ asks before an intake form may replace an existing secret (I6); that prompt
 expiry for a local entry, and says whether the old version is kept (1Password's
 history) or not (the local store).
 
-### 4.3 The exclusive guard
+### 4.3 The approval gate
+
+An approved command runs as the user. The MCP client is an ordinary process
+of the same user, and the server cannot tell who wrote a frame on its standard
+input. If a second prompt were open while the command runs, the command could
+accept it. So `Approval` (`src/approval/Approval.ts`) holds one gate, a
+semaphore of one permit, per server (C6):
+
+- `ask` takes the gate, asks, and releases it. The link approval uses it.
+- `exclusively(body)` holds the gate around `body`, which gets an `Ask` that
+  does not take it again. `run` lists, freezes, asks, resolves and executes
+  inside it; `secret_request` looks an existing secret up again and asks about
+  the overwrite inside it. What a prompt shows is therefore read after the
+  wait, not before it.
+
+The permit belongs to a scope from the step that takes it, so success,
+failure and interruption release it, after the finalizers of `body` (which
+kill a running command). Waiting is first come, first served, interruptible
+and bounded by `APPROVAL_GATE_WAIT_SECONDS`, the same 60 seconds as the
+per-user lock; then the call ends with `NOT_ASKED_TEXT.busy` and nobody was
+asked.
+
+**Order of locks.** The gate comes first, then the guard below. Nothing that
+holds the guard asks, so the two cannot wait for each other. The wait of a
+`secret_request` for its form (45 s) and the storing of an approved link do
+not hold the gate; the sweep and the store commands never take it.
+
+**Leftovers.** Before each prompt the gate asks the guard whether everything
+earlier commands started is gone (`Guards.cleared`: true at once unless the
+last sweep failed, else one more sweep). If not, nobody is asked.
+
+**Request ids.** Effect numbers the requests a server sends 0, 1, 2 and so on.
+A command could write accepts for the next few numbers just before it ends,
+for the server to read once the next prompt is open. `unpredictableIds`
+(`src/mcp/requestIds.ts`) wraps the protocol of the reverse client and puts 48
+random bits on the wire instead, still a JSON number.
+
+The gate does not reach other servers: a command approved in another window
+runs beside this server's prompts. One gate for all of them would let one
+unanswered prompt block every session for ten minutes, and would still not
+stop the user's other programs.
+
+### 4.4 The exclusive guard
 
 The non-dumpable flag protects the server, but it is reset on `exec`, so
 children (both `op` and approved commands) are readable by any other process
@@ -933,7 +996,7 @@ A hostile same-user process can hold it forever; that denies service and
 nothing else. On macOS the sweep is a no-op; only the process group is
 killed.
 
-### 4.4 The runner
+### 4.5 The runner
 
 `Runner.run` (`src/runner/Runner.ts`) re-validates everything it is given,
 because the branded types are only a compile-time promise:
@@ -1134,9 +1197,11 @@ stored and resolved is in [7.2](#72-how-1password-maps-onto-it).
    - `finishLink` (L1, localhost): if a localhost session of this name was
      submitted with a link and is waiting for its approval, and no other call
      is asking it, this call claims it (`IntakeSessions.claimLink`), asks the link
-     approval (`askLinkApproval`, `src/mcp/intake/link.ts`), settles the
-     session and returns its outcome. If another call is asking it, the
-     result is `pending` with fixed text. Otherwise the call goes on below.
+     approval (`askLinkApprovalInTurn`, `src/mcp/intake/link.ts`), settles
+     the session and returns its outcome. If another call is asking it, or
+     the approval gate (4.3) was not free in time (the claim is then given
+     back), the result is `pending` with fixed text. Otherwise the call goes
+     on below.
      Sessions of the MCP App channel are never claimed here (they are
      created without `linkClaimableByRequest`): their approval belongs to
      the App's own `secret_submit` call, so another `secret_request` can
@@ -1147,8 +1212,10 @@ stored and resolved is in [7.2](#72-how-1password-maps-onto-it).
    its listed fields name the item's other known fields (`removedFields`),
    and the user is asked through the form-mode approval whether the form may
    replace it (`renderOverwritePrompt`, naming the store, and for a local
-   entry its current expiry). Any answer but an explicit yes ends the call
-   with the secret untouched.
+   entry its current expiry). That happens under the approval gate (4.3),
+   after a second lookup, so the prompt shows what is there at that moment; a
+   request for a new secret does not take the gate. Any answer but an
+   explicit yes ends the call with the secret untouched.
 5. `createSession` (`IntakeSessions.create`), with `overwrite` only if
    approved, the storage offer (every enabled store, or for an overwrite
    only the store that holds the secret, so an overwrite never moves it),
@@ -1166,9 +1233,9 @@ approve it and `failed` means they did but the store failed (a link's target
 could not be checked); neither stores anything, and no result names a
 reference (I2, L3). A refused overwrite (step 4) is a non-error result that creates
 nothing: `declined` for a decline or `approve: false`, `cancelled`, `expired`
-for the approval timeout, and `exists` for an invalid reply or a failure; a
-client without form elicitation gets an error saying the secret exists and
-this client cannot ask to replace it. Every text the model gets
+for the approval timeout, and `exists` for an invalid reply, a failure, or
+when nobody was asked (4.3); a client without form elicitation gets an error
+saying the secret exists and this client cannot ask to replace it. Every text the model gets
 (`src/mcp/intake/messages.ts`) says whether anything was stored and that it
 must never ask for a value in chat.
 
@@ -2274,6 +2341,7 @@ From `src/domain/limits.ts` unless another file is named:
 | `run` output per stream, after masking | 16 KiB | X5, S4 |
 | `SECRETS_PASS_ENV` names | 32 | X7 |
 | Wait for the per-user lock | 60 s | X6 |
+| Wait for the approval gate | 60 s | C6 |
 | Local store lifetime: default / bounds / form presets | 24 h / 60 s..7 days / 1 h, 24 h, 7 days | T4, I11 |
 | Local store entries / entry-named files before unavailable | 256 / 512 | T6 |
 | Local entry header / whole entry | 16 KiB / 1 MiB | T6 |
@@ -2455,6 +2523,8 @@ packages through `bun.lock` and the minimum release age.
 |---|---|---|
 | No reveal tool; `run` is the only way to use a value. | A tool that returns a value "for the agent to use". | The model is assumed prompt-injected; anything it can read it can leak. Using without reading is the whole point (S7). |
 | Every `run` prompts; no approval caching (C5). | "Always allow this command" or a time-boxed grant. | A cached grant approves future requests the user has not seen. Cost: one prompt per run. |
+| One approval prompt at a time, and none while an approved command runs (C6). | Letting every pending call ask at once. | An approved command can answer a prompt that is open while it runs. Commands already take turns (X6), so parallel calls lose little: a second one waits up to 60 seconds, then is refused. |
+| The request comes before the explanations in a prompt (C3). | Explaining first. | Some clients cut a long form off without a sign. What is cut must not be the command. |
 | The prompt is refused when too long, never truncated (C3). | Showing the first N characters. | A truncated prompt approves text the user did not see. |
 | A denylist for env names, next to the prompt (X4). | An allowlist. | Legitimate names are arbitrary (`GITHUB_TOKEN`, `STRIPE_KEY`, `DATABASE_URL`). The denylist is a safety net; the prompt, which names every variable, is the control. |
 | Minimal child environment (X7). | Inheriting the server's environment. | MCP hosts often start servers with the user's whole shell environment (cloud keys, `SSH_AUTH_SOCK`); the prompt would not show those. Extra names are the user's explicit `SECRETS_PASS_ENV`. |

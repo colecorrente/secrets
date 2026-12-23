@@ -28,8 +28,8 @@ tests is in [testing.md](testing.md).
 | The `secrets` process | Yes | The only place plaintext exists outside the provider. |
 | The MCP client / chat host | Partly | Renders prompts honestly, but its transcripts and logs are not a safe place for secret values. |
 | The model / agent | **No** | Assume it is prompt-injected. Everything it sends through this tool is hostile input. |
-| A command the user approved | Partly | Receives the secrets it was approved for. May misuse them (see below). The server is hardened against it reading the server's memory and the provider's credentials (X6). It can read every secret in the local store, including when it was approved with none (C3). |
-| Other local processes of the same user | Out of scope | They can already read the user's files, the local store included. See [What this does not protect](#what-this-does-not-protect). |
+| A command the user approved | Partly | Receives the secrets it was approved for. May misuse them (see below). The server is hardened against it reading the server's memory and the provider's credentials (X6). It can read every secret in the local store, including when it was approved with none (C3). It could answer a prompt in the user's place, so none is open while it runs (C6). |
+| Other local processes of the same user | Out of scope | They can already read the user's files, the local store included, and can act as the MCP client. See [What this does not protect](#what-this-does-not-protect). |
 | Web pages open in the user's browser | **No** | May try to reach the local intake page (CSRF, DNS rebinding). |
 
 ## What we protect against
@@ -73,9 +73,21 @@ State each of these plainly in user documentation.
   approve, including commands that bind no secret. Approving one command with
   one local secret, or with none, can expose them all; every run prompt says
   so while the local store is enabled (C3). With the 1Password desktop-app
-  integration that is not the case. With a service-account token in your
+  integration that is not the case, as long as the command cannot answer a
+  prompt itself (next point). With a service-account token in your
   client's configuration it already was. Credentials that would do real harm
   if leaked belong in 1Password.
+- **A program running as you can answer a prompt.** The server takes an
+  answer from whoever writes to its standard input, and a program of the same
+  user can write there as the MCP client does. It can then approve a command,
+  an overwrite or a link the user never saw, and so get a 1Password secret
+  that was not approved. The server keeps the likeliest such program, the
+  command the user has just approved, away from every prompt of its own (C6).
+  Everything else remains: an agent's own shell, a process an approved command
+  started where the server cannot stop it (cron, `systemd-run --user`; on
+  macOS anything that calls `setsid`), and a command approved in another
+  window, whose server is not this one. The real protection is to run nothing
+  hostile as your user.
 - **Programs running as you can change the store.** They can replace values,
   plant entries that agree with themselves, delete entries, or lengthen a
   lifetime up to the maximum (7 days from the `createdAt` they write). The
@@ -180,8 +192,8 @@ State each of these plainly in user documentation.
   process that calls `setsid`; and every child once the server itself is
   killed with SIGKILL, which an approved command can do. A survivor of any of
   these can read the environment of later `op` calls, including a
-  service-account token. A command that stops its server (SIGSTOP) outlives
-  its timeout until the server runs again.
+  service-account token, and can answer a later prompt. A command that stops
+  its server (SIGSTOP) outlives its timeout until the server runs again.
 - **What one approved run can reveal without printing a value.** The command
   chooses its exit code, its timing and its output, so it can encode anything
   it computes from its secrets in forms masking does not know. Masking itself
@@ -494,6 +506,10 @@ an explicit `approve: true` (the form's default is false).
 - Decline, cancel, an error, `approve: false`, any other reply shape, a client
   without form elicitation, and a timeout (10 minutes by default) all result
   in **no execution**.
+- The approval is the client's answer to that request. Nothing in the
+  protocol shows that a person gave it: a hostile client, or a program of the
+  same user acting as the client, can answer too (C6,
+  [What this does not protect](#what-this-does-not-protect)).
 
 **Proof:** e2e with a side-effect sentinel file
 (`test/e2e/run-approval.test.ts`); unit (`src/approval/Approval.test.ts`,
@@ -623,6 +639,43 @@ There is no approval caching in v1.
 
 **Proof:** e2e (`test/e2e/run-approval.test.ts`); unit
 (`src/approval/Approval.test.ts`); redteam-mcp
+(`test/redteam/mcp/elicitation.redteam.test.ts`).
+
+#### C6 — No approval prompt is open while an approved command runs
+
+In one server, at most one approval prompt is open at a time (a run, an
+overwrite I6, a link L1), and none while an approved command runs: not before
+the command and everything it started are gone (X5) and its output is
+collected. An approved command runs as the user, so it could write an answer
+where the client writes. Whatever it writes must find no prompt to answer.
+
+- One gate per server. Whoever asks holds it from before the prompt is
+  rendered until the answer; `run` holds it until the command is gone. What
+  the prompt shows is read while holding it, so it is current when shown.
+- Waiting for the gate is first come, first served and bounded (60 s). Then
+  the request ends with fixed text and nobody was asked. A cancelled call
+  leaves the queue. Success, failure and cancellation all release the gate.
+- If something an earlier command started could not be killed (X5), nobody is
+  asked until it is gone.
+- The ids of the server's requests are 48 random bits. An answer the command
+  wrote before it ended, but which the server reads only after the next
+  prompt opened, would have to name an id nobody could know yet.
+- The gate is always taken before the per-user lock (X6), never after it.
+- The dialog that offers the localhost form's link (I5) is not an approval and
+  does not wait: accepting it stores and approves nothing.
+- What remains is under
+  [What this does not protect](#what-this-does-not-protect): other programs of
+  the same user, and what a command starts beyond the server's reach.
+
+**Proof:** e2e (`test/e2e/approval-gate.test.ts`: an approved command, and a
+process it leaves behind, write accepts for a second pending `run` through the
+client's end of the pipe, and the second command does not run (Linux only, it
+needs `/proc`); neither an overwrite nor a link prompt opens while a command
+runs; guessed ids approve nothing); unit, with `TestClock`
+(`src/approval/Approval.test.ts`: order, bound, cancellation, release on every
+way out; `src/guard/Exclusive.test.ts`, `src/mcp/requestIds.test.ts`,
+`src/mcp/run.test.ts`, `src/mcp/intake/link.test.ts`,
+`src/intake/IntakeSessions.test.ts`); redteam-mcp
 (`test/redteam/mcp/elicitation.redteam.test.ts`).
 
 ### Execution
@@ -1140,6 +1193,8 @@ that says so.
   same before anything is submitted.
 - The session then offers only that store (I11): an overwrite never moves a
   secret to the other store.
+- The approval waits for its turn (C6), and the secret is looked up again
+  right before it is shown.
 - Every other answer, and a client that cannot show the approval, leaves the
   secret untouched.
 - In 1Password, an approved overwrite edits the item in place, so the
@@ -1387,6 +1442,9 @@ receives the linked item's current value.
   the MCP App path the App's own `secret_submit` call, never a
   `secret_request` call; on the localhost path a `secret_request` call for
   the name (the page's submit is not a tool call).
+- It waits for its turn (C6). If that takes too long nobody is asked and
+  nothing is stored: on the App path the session ends as declined, on the
+  localhost path the next `secret_request` for the name asks.
 - Decline, cancel, `approve: false`, any other reply, a timeout, the session
   expiring or being cancelled first, and a client without form elicitation
   all store nothing. The form does not offer linking to a client that cannot
@@ -1871,7 +1929,12 @@ never the user's NAME").
   may flatten its line breaks when the field is edited there.
 - No real MCP client has been used: how clients render the approval form,
   whether they render Markdown in it, and how hosts treat `_meta` are
-  unverified.
+  unverified. That some cut a long form off is read from a client's source
+  (Codex CLI); the tests crop the text at 80 columns and 24 rows themselves
+  (C3).
+- The attack that C6's gate stops is reproduced on Linux only. On macOS the
+  gate is the same code, but a process that calls `setsid` survives the run
+  (X5) and could answer a later prompt.
 - No real MCP Apps host or URL-elicitation client has been used either: token
   delivery through `_meta`, app-only tool visibility and the 45-second wait
   against real tool-call timeouts are unverified.
