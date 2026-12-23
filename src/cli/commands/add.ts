@@ -15,7 +15,8 @@
  *   store holds is replaced only after a confirmation whose default is No.
  * - Stored through the registry (P5 checked again, under the per-user lock,
  *   X6) into the local store with the chosen lifetime (T4).
- * - Prints the name, the fields and until when. Never a value or a length.
+ * - Prints the name, the fields and until when, and that the system may clear
+ *   the store earlier where it does. Never a value or a length.
  *
  * Input typed ahead of the first prompt is not echoed (`startup.ts` puts
  * the terminal in raw mode at once) and is discarded before that prompt is
@@ -42,6 +43,7 @@ import { Clock, Effect, Option, Result } from "effect"
 import { Argument, Command, Flag, Prompt } from "effect/cli"
 import type { FieldName, SecretName } from "../../domain/names.ts"
 import { PROVIDER_LABELS } from "../../domain/storage.ts"
+import { userLock } from "../../process/userLock.ts"
 import type { SecretRegistryService } from "../../provider/Registry.ts"
 import type { PutField } from "../../provider/SecretProvider.ts"
 import { readHidden } from "./hiddenPrompt.ts"
@@ -56,15 +58,14 @@ import {
   withRegistry,
 } from "./shared.ts"
 import {
-  describeSecret,
   EXIT_CANCELLED,
   EXIT_FAILURE,
   EXIT_USAGE,
   formatDuration,
-  formatExpiry,
   parseFields,
   parseName,
   parseTtl,
+  storedLine,
   valueProblem,
 } from "./text.ts"
 
@@ -126,8 +127,13 @@ const checkName = (registry: SecretRegistryService, name: SecretName) =>
 /**
  * T9: the work of `secrets add` once settings, the terminal and the registry
  * are in place. `nowMs` comes from the clock just before the store call.
+ * `runtimeDir`: whether the store is in a runtime directory (`storedLine`).
  */
-export const addSecret = (registry: SecretRegistryService, request: AddRequest) =>
+export const addSecret = (
+  registry: SecretRegistryService,
+  request: AddRequest,
+  runtimeDir = false,
+) =>
   Effect.gen(function* () {
     const io = yield* CommandIo
     const { name, fields, ttlSeconds } = request
@@ -186,10 +192,7 @@ export const addSecret = (registry: SecretRegistryService, request: AddRequest) 
             })
           : providerFailure(error),
     )
-    yield* io.out(
-      `Stored ${describeSecret(name, fields)} in the local store until ` +
-        `${formatExpiry(nowMs + ttlSeconds * 1000, nowMs)}.`,
-    )
+    yield* io.out(storedLine(name, fields, nowMs + ttlSeconds * 1000, nowMs, runtimeDir))
   }).pipe(Effect.scoped)
 
 /** Parse the arguments into an `AddRequest` (exit 64 on any problem). */
@@ -248,7 +251,9 @@ export const addCommand = Command.make(
         const request = parseAddArgs(input, settings.localTtl)
         if (Result.isFailure(request)) return yield* fail(request.failure)
         yield* requireTerminal
-        yield* withRegistry(settings, (registry) => addSecret(registry, request.success))
+        yield* withRegistry(settings, (registry) =>
+          addSecret(registry, request.success, userLock()?.runtimeDir === true),
+        )
       }),
     ),
 ).pipe(

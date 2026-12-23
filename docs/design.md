@@ -568,7 +568,7 @@ has a sweep (1Password has none, so no `op` runs for it).
 
 | Command | What it does |
 |---|---|
-| `secrets add NAME [--field F]... [--ttl Nm\|Nh\|Nd]` | Checks the name across every enabled store (P5: one another store holds, ignoring ASCII case, is refused; a local one is replaced only after a confirmation whose default is No). Then, per field, asks whether it is secret (default yes, S5) and reads the value at `hiddenPrompt.ts`'s prompt; stores into the local store with the lifetime (`--ttl`, `^[1-9][0-9]{0,4}[mhd]$` within 60 s..7 days, default `SECRETS_LOCAL_TTL_SECONDS`); prints the name, the fields and until when. |
+| `secrets add NAME [--field F]... [--ttl Nm\|Nh\|Nd]` | Checks the name across every enabled store (P5: one another store holds, ignoring ASCII case, is refused; a local one is replaced only after a confirmation whose default is No). Then, per field, asks whether it is secret (default yes, S5) and reads the value at `hiddenPrompt.ts`'s prompt; stores into the local store with the lifetime (`--ttl`, `^[1-9][0-9]{0,4}[mhd]$` within 60 s..7 days, default `SECRETS_LOCAL_TTL_SECONDS`); prints the name, the fields and until when (and, when the store is in a runtime directory, "or until you log out or restart if that is sooner"). |
 | `secrets list` | Every secret of every enabled store (1Password too, with the same `op item list`): name, store, expiry, fields (secret or not, or a link); unusable local entries and names two stores hold are marked. No terminal needed. |
 | `secrets remove NAME` | Over a registry of the local store alone (it never calls `op`): deletes a live or unusable entry after a confirmation whose default is No. |
 
@@ -1871,8 +1871,9 @@ flowchart TD
   picker is a select: it looks the page's value up among the choices it offers
   and sends that choice, or nothing. Each store has a fixed sentence
   (`src/ui/form/text.ts`): the local store is "Kept on this computer for up to
-  24 hours. Any program running as you can read it, including every command
-  you approve and an AI agent with its own shell.", plus "For a credential
+  24 hours. On Linux it is usually deleted earlier if you log out or restart.
+  Any program running as you can read it, including every command you approve
+  and an AI agent with its own shell.", plus "For a credential
   that would do real harm if leaked, choose 1Password." when 1Password is
   offered too; 1Password is "Kept in 1Password, in the vault ... until you
   delete it." The form names stores by fixed text per id, never by the offer's

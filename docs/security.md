@@ -95,6 +95,10 @@ State each of these plainly in user documentation.
   forgeries. A forger can also use JSON quirks such as duplicate keys; that
   is not defended either. Filling the store directory with files makes the
   store unavailable (T6): denial of service, nothing more.
+- **A secret in the local store can be gone early.** On Linux the store
+  normally sits in the per-user runtime directory (T1), which the system
+  removes when the user's last session ends and at a restart. A lifetime is
+  the longest an entry is kept, not a promise to keep it.
 - **Expired and deleted values can survive.** "Kept for 24 hours" means
   usable for up to 24 hours, not erased after them. An expired entry stays in
   its file until the next sweep or until it is next looked at, and a
@@ -173,6 +177,10 @@ State each of these plainly in user documentation.
   the agent asked for, not where it resolves. A symbolic link, or a directory
   whose path contains one, is shown under its own name, and the command runs
   wherever the link points at spawn time.
+- **Only the secrets bound to a command are masked in its output.** Any other
+  sensitive text it prints reaches the agent as it is: a new token the command
+  creates (`gh auth token`, the response of a login request), a local secret
+  it read without being given it, a value of `SECRETS_PASS_ENV`.
 - **Output masking is a safety net for accidents**, not a boundary against a
   hostile command. It does not catch: base32, base58, UTF-16, reversed,
   compressed or otherwise transformed values; hex with separators (`de:ad`,
@@ -1753,6 +1761,9 @@ argument or the environment, and none prints one.
   only. `secrets add` and `secrets remove` need the local store enabled.
 - Overwriting with `secrets add` needs a confirmation whose default is No,
   and is refused when another store has the name (P5).
+- `secrets add` ends by saying until when the entry is kept. When the store
+  is in a runtime directory (T1), which the system may clear earlier, it says
+  that too: `..., or until you log out or restart if that is sooner.`
 - `secrets remove` works on the local store only and needs a confirmation
   whose default is No.
 - The commands run the same hardening as the server and take the per-user

@@ -479,7 +479,7 @@ describe("where and for how long", () => {
     }
     // I11: what the local store means is on screen without any interaction.
     expect(note(first)).toBe(
-      "Kept on this computer for up to 24 hours. Any program running as you can read it, including every command you approve and an AI agent with its own shell. For a credential that would do real harm if leaked, choose 1Password.",
+      "Kept on this computer for up to 24 hours. On Linux it is usually deleted earlier if you log out or restart. Any program running as you can read it, including every command you approve and an AI agent with its own shell. For a credential that would do real harm if leaked, choose 1Password.",
     )
     expect(note(s.send(choseLifetime(7 * DAY)))).toContain("for up to 7 days.")
     const op = s.send(choseStore("onepassword"))

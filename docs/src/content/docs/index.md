@@ -10,7 +10,7 @@ and the value goes only into that command's environment.
 ![The form secrets opens to store a new secret: the agent's reason, a hidden value, and how long to keep it](../../assets/screenshots/intake-form.png)
 
 Secrets you type in are kept in a **local store** by default: files on this
-computer that only your user account can open, deleted after the time you
+computer that only your user account can open, usable for up to the time you
 choose (24 hours unless you pick another, at most 7 days). That keeps them
 out of the chat, your shell history and `.env` files, but not away from
 programs running as you: any command you approve, and an agent with its own

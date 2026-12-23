@@ -26,4 +26,6 @@ whole number out of range is clamped.
 | `SECRETS_PASS_ENV` | (none) | Extra variables an approved command gets, as comma-separated names, e.g. `AWS_PROFILE,SSH_AUTH_SOCK`. Every prompt names the ones that are set. Their values are **not masked** in output. At most 32; an invalid name or any `OP_*` name refuses. |
 
 `op` reads its own variables (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_ACCOUNT`, ...).
-No setting moves the local store, and none takes or prints a secret value.
+No setting moves the local store, though it follows `XDG_RUNTIME_DIR`
+([Where secrets are kept](../guides/local-store.md#where-secrets-are-kept)),
+and none takes or prints a secret value.

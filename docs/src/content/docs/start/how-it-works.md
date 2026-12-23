@@ -28,8 +28,9 @@ is on.
 - **The local store** (the default). One file per secret, readable and
   writable only by your user account, in a private directory of `secrets`'
   own. Files are not encrypted. **Every entry expires**: you choose 1 hour,
-  24 hours or 7 days when you save it. Details, including where the
-  directory is, in [The local store](../guides/local-store.md).
+  24 hours or 7 days when you save it, and on Linux the system usually clears
+  the directory earlier if you log out or restart. Details, including where
+  the directory is, in [The local store](../guides/local-store.md).
 - **1Password**, opt-in. One item per secret, in one vault you choose. Items
   do not expire. See [1Password](../guides/1password.md).
 
@@ -92,6 +93,10 @@ What to know:
   variables the prompt names, nothing else from your shell (not
   `GITHUB_TOKEN`, not `SSH_AUTH_SOCK`), and never an `OP_*` variable. To pass
   more, see `SECRETS_PASS_ENV` in [Configuration](../reference/configuration.md).
+- **Only the listed secrets are masked.** Anything else the command prints
+  reaches the agent, such as a new token it creates (`gh auth token`, a login
+  response). See
+  [What it does not protect against](../what-it-protects.md#what-it-does-not-protect-against).
 - **No answer is no.** Declining, cancelling, closing the prompt or not
   answering within 10 minutes means the command does not run.
 - **What you approved is what runs.** If a secret is replaced, or expires,

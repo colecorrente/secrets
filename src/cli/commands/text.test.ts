@@ -6,7 +6,7 @@ import { secretName } from "../../../test/support/provider-contract.ts"
 import { FieldMetadata } from "../../domain/metadata.ts"
 import type { FieldName } from "../../domain/names.ts"
 import type { ListedSecret } from "../../provider/Registry.ts"
-import { describeStores, formatDuration, formatUtc, renderList } from "./text.ts"
+import { describeStores, formatDuration, formatUtc, renderList, storedLine } from "./text.ts"
 import { isStoreCommandPath, presenter, usageProblemText } from "./usage.ts"
 
 const field = (name: string, sensitive: boolean, link = false) =>
@@ -71,6 +71,19 @@ describe("secrets list: the text", () => {
     expect(formatDuration(86_400)).toBe("1 day")
     expect(formatDuration(604_800)).toBe("7 days")
     expect(formatDuration(90_061)).toBe("1 day 1 hour 1 min")
+  })
+})
+
+describe("secrets add: the success line", () => {
+  it("T9: names the secret, its fields and until when; in a runtime directory, also that it may be gone sooner", () => {
+    const line = (runtimeDir: boolean) =>
+      storedLine(secretName("DB"), ["user", "password"] as never, NOW + 3600_000, NOW, runtimeDir)
+    expect(line(false)).toBe(
+      "Stored DB (fields user, password) in the local store until 2026-12-07 13:00 UTC (in 1 hour).",
+    )
+    expect(line(true)).toBe(
+      "Stored DB (fields user, password) in the local store until 2026-12-07 13:00 UTC (in 1 hour), or until you log out or restart if that is sooner.",
+    )
   })
 })
 

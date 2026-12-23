@@ -28,9 +28,10 @@ into the chat, the model, your shell history or a `.env` file.
 - **You type new secrets into a form, not the chat.** It opens in the chat
   (or as a page on `127.0.0.1`), and the value goes straight to the store.
 - **A local store by default, 1Password if you want it.** The local store
-  needs no account: owner-only files on this computer, each deleted after
-  1 hour, 24 hours or 7 days. 1Password keeps secrets in one vault you
-  choose. You pick the store and the lifetime, never the agent.
+  needs no account: owner-only files on this computer, each usable for up to
+  1 hour, 24 hours or 7 days; on Linux they are usually gone sooner if you
+  log out or restart. 1Password keeps secrets in one vault you choose. You
+  pick the store and the lifetime, never the agent.
 - **A minimal environment, no shell.** An approved command runs exactly as
   shown, with the listed secrets and a short list of variables, and is killed
   after its timeout.

