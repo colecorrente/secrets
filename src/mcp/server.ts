@@ -7,11 +7,11 @@
  *   arguments are decoded with a Schema and their failures are a
  *   `SecretsToolError`, which suits tools whose arguments carry no value.
  * - `secret_request` and `secret_submit` are added with raw
- *   `McpServer.addTool` (`intake/index.ts`): `secret_submit`'s arguments
- *   carry secret values, so they must never be Schema-decoded (a
- *   `SchemaError` can quote its input), both handlers parse their raw
- *   arguments by hand, and their results need `_meta` (I5), which a Toolkit
- *   result cannot carry.
+ *   `McpServer.addTool` (`intake/index.ts`). `secret_submit` takes what the
+ *   user entered only sealed (I12), but a caller may send it values in the
+ *   clear, and a `SchemaError` can quote its input, so both handlers parse
+ *   their raw arguments by hand. `secret_request`'s result also needs `_meta`
+ *   (I5), which a Toolkit result cannot carry.
  *
  * Only stateful protocol revisions are offered. Approval (C1, I6) and URL-mode
  * elicitation need a client session (`McpServerClient`); the sessionless
