@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Duration, Effect, Fiber, Layer, Option, Redacted } from "effect"
 import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
+import { withLateTimers } from "../../test/support/intake/clock.ts"
 import {
   makeFakeSink,
   sha256,
@@ -322,6 +323,51 @@ describe("IntakeSessions", () => {
       expect(yield* live.isPending).toBe(true)
     }).pipe(Effect.provide(layer))
   })
+
+  it.effect(
+    "I1 L1: a session whose time is over takes nothing more, though its timer is late (the machine slept)",
+    () => {
+      const { layer, sink } = setup()
+      sink.setLinking(true)
+      return withLateTimers((skip) =>
+        Effect.gen(function* () {
+          const intake = yield* IntakeSessions.IntakeSessions
+          const submission = (canary = makeCanary()) => ({
+            fields: submitted({ value: canary }),
+            storage: ONEPASSWORD,
+          })
+          const s = yield* intake.create({ name, fields: [value], reason: "" })
+          const app = yield* intake.create({ name, fields: [value], reason: "", sealed: true })
+          const linked = yield* intake.create({
+            name,
+            fields: [value],
+            reason: "",
+            linkApproval: true,
+          })
+          const reference = Redacted.make(`op://${TEST_LINK_VAULT}/Item/password`)
+          const result = yield* intake.submit(tokenOf(linked), {
+            fields: new Map([["value", { reference }]]),
+            storage: ONEPASSWORD,
+          })
+          if (result._tag !== "confirming") throw new Error(`expected a link, got ${result._tag}`)
+          const approval = Option.getOrThrow(yield* result.link.claim)
+
+          skip(Duration.millis(Duration.toMillis("10 minutes") - 1))
+          expect(Option.isSome(yield* intake.view(tokenOf(s)))).toBe(true)
+          skip("1 milli")
+          // No timer fired: as far as the timers know, both forms are open.
+          expect([yield* s.isPending, yield* app.isPending]).toEqual([true, true])
+          expect(Option.isNone(yield* intake.view(tokenOf(s)))).toBe(true)
+          expect(yield* intake.submit(tokenOf(s), submission())).toEqual({ _tag: "gone" })
+          expect(yield* intake.cancel(tokenOf(s))).toEqual({ _tag: "gone" })
+          expect(yield* intake.cancelSealed(tokenOf(app))).toEqual({ _tag: "gone" })
+          // The user approves the link only after the machine woke up.
+          expect(yield* approval.settle(true)).toEqual({ _tag: "expired" })
+          expect(sink.calls()).toBe(0)
+        }),
+      ).pipe(Effect.provide(layer))
+    },
+  )
 
   it.effect("I6: an existing secret is not overwritten without approval; outcome is exists", () => {
     const { layer, sink } = setup()

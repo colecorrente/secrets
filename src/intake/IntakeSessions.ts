@@ -55,9 +55,10 @@
  *
  * I12: a session of the MCP App path (`IntakeRequest.sealed`) has a key pair
  * of its own. Its submit comes through the MCP client, so it is taken only
- * sealed for that key (`submitSealed`), and only by such a session: to
- * `submit`, `view` and the page's cancel its token is an unknown one, and so
- * is a localhost session's token to `submitSealed`. A submit that does not
+ * sealed for that key (`submitSealed`), and only by such a session. Each path
+ * knows only its own tokens (`lookup`): to `view`, `submit` and `cancel` the
+ * token of such a session is an unknown one, and so is a localhost session's
+ * token to `submitSealed` and `cancelSealed`. A submit that does not
  * open, or opens to something malformed, is `invalid` with no field named and
  * keeps the session, like any failed validation (I1). The private key is
  * dropped as soon as no submit can come any more: when the session ends or
@@ -271,8 +272,10 @@ export interface IntakeSessionsService {
    * `invalid` with no field named.
    */
   readonly submitSealed: (token: string, sealed: Sealed) => Effect.Effect<SubmitResult>
-  /** The user cancelled from the page: end the session with `cancelled`. */
+  /** The user cancelled on the localhost page: end the session with `cancelled`. */
   readonly cancel: (token: string) => Effect.Effect<CancelResult>
+  /** `cancel` for the MCP App path (I5: each path knows only its own tokens). */
+  readonly cancelSealed: (token: string) => Effect.Effect<CancelResult>
   /**
    * L1: claim the oldest unclaimed confirming session of `name` created with
    * `linkClaimableByRequest` (the localhost path), so the caller (a
@@ -291,6 +294,9 @@ export class IntakeSessions extends Context.Service<IntakeSessions, IntakeSessio
 // ---------------------------------------------------------------------------
 // Session state: open sessions indexed by token digest, confirming ones aside
 // ---------------------------------------------------------------------------
+
+/** How a session's form reaches the server: its page on 127.0.0.1, or the MCP App (I12). */
+type Path = "localhost" | "app"
 
 /** What a confirming session holds until it is settled (values as `Redacted`). */
 interface Held {
@@ -364,18 +370,30 @@ export const make = Effect.gen(function* () {
   // --- Token lookup ----------------------------------------------------------
 
   /**
-   * The open, unexpired entry for a candidate token, or none. Every
-   * candidate is hashed and looked up the same way; there is no early exit on
-   * the token's shape.
+   * The open, unexpired entry of this path for a candidate token, or none.
+   * Every candidate is hashed and looked up the same way; there is no early
+   * exit on the token's shape. A token of the other path is an unknown one
+   * (I5, I12). The clock is read, not only the expiry timer trusted: a timer
+   * is late when the machine slept.
    */
-  const lookup = (candidate: string) =>
+  const lookup = (path: Path, candidate: string) =>
     Effect.gen(function* () {
       const digest = digestToken(candidate)
       const entry = open.get(digest.toString("hex"))
       const now = yield* Clock.currentTimeMillis
       if (entry === undefined || !digestsEqual(entry.digest, digest)) return undefined
       if (entry.state !== "open" || now >= entry.view.expiresAt) return undefined
-      return entry
+      return (entry.recipient === undefined ? "localhost" : "app") === path ? entry : undefined
+    })
+
+  /** Whether a session can still take a submit, now. Ends it if its time is over. */
+  const stillOpen = (entry: Entry) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis
+      if (entry.state !== "open") return false
+      if (now < entry.view.expiresAt) return true
+      yield* end(entry, { _tag: "expired" })
+      return false
     })
 
   // Pending sessions never outlive the service: end them as cancelled.
@@ -568,8 +586,8 @@ export const make = Effect.gen(function* () {
     })
 
   const view = (token: string) =>
-    Effect.map(lookup(token), (entry) =>
-      entry === undefined || entry.recipient !== undefined
+    Effect.map(lookup("localhost", token), (entry) =>
+      entry === undefined
         ? Option.none<PageView>()
         : Option.some<PageView>({ ...entry.view, pageKey: entry.pageKey }),
     )
@@ -597,26 +615,23 @@ export const make = Effect.gen(function* () {
    * only a session of the MCP App path has, and gives the submission.
    */
   const submitTo = (
-    path: "localhost" | "app",
+    path: Path,
     token: string,
     read: (recipient: Recipient | undefined) => Effect.Effect<Submission | undefined>,
   ) =>
     Effect.gen(function* () {
-      const entry = yield* lookup(token)
+      const entry = yield* lookup(path, token)
       if (entry === undefined) return gone
-      // I12, I5: a token of the other path is an unknown one.
-      if ((entry.recipient === undefined) !== (path === "localhost")) return gone
       return yield* entry.lock.withPermit(
         Effect.gen(function* () {
           // Re-check under the lock: an earlier submit may have consumed it,
           // or it may have expired while we waited.
-          const now = yield* Clock.currentTimeMillis
-          if (entry.state !== "open") return gone
-          if (now >= entry.view.expiresAt) {
-            yield* end(entry, { _tag: "expired" })
-            return gone
-          }
+          if (!(yield* stillOpen(entry))) return gone
           const submission = yield* read(entry.recipient)
+          // And again: opening a sealed submit takes time, in which the server
+          // may have shut down (which does not wait for the lock) or the
+          // session's time may have run out. From here to the store nothing waits.
+          if (!(yield* stillOpen(entry))) return gone
           if (submission === undefined) {
             yield* Effect.logDebug(`intake: session ${entry.id} refused a malformed submit`)
             return malformed
@@ -676,9 +691,9 @@ export const make = Effect.gen(function* () {
   const submitSealed = (token: string, sealed: Sealed) =>
     submitTo("app", token, openFor(token, sealed))
 
-  const cancel = (token: string) =>
+  const cancelOn = (path: Path) => (token: string) =>
     Effect.gen(function* () {
-      const entry = yield* lookup(token)
+      const entry = yield* lookup(path, token)
       if (entry === undefined) return { _tag: "gone" } satisfies CancelResult
       const ended = yield* entry.lock.withPermit(end(entry, { _tag: "cancelled" }))
       return (ended ? { _tag: "cancelled" } : { _tag: "gone" }) satisfies CancelResult
@@ -702,7 +717,8 @@ export const make = Effect.gen(function* () {
     view,
     submit,
     submitSealed,
-    cancel,
+    cancel: cancelOn("localhost"),
+    cancelSealed: cancelOn("app"),
     claimLink,
     pendingCount: Effect.sync(pendingCount),
   })

@@ -1062,9 +1062,13 @@ TTL, and is bound to one secret name and list of field names.
   first valid submit that carries a link, consumes the token; the user's
   Cancel ends it. A session waiting for its link approval counts as pending
   and ends stored, declined, failed, expired or cancelled.
+- Once its time is over a session takes nothing more, though its timer is late
+  (the machine slept). A submit whose session ends while it is being decrypted
+  (I12), by its time or by a shutdown, stores nothing.
 - Submits to one session are serialized, so concurrent submits store once.
 
-**Proof:** unit, with `TestClock` (`src/intake/IntakeSessions.test.ts`), and
+**Proof:** unit, with `TestClock` (`src/intake/IntakeSessions.test.ts`,
+`src/intake/sealedSessions.test.ts`), and
 the form's own end at the expiry (`src/ui/form/store.test.ts`);
 integration over HTTP (`src/intake/localhost.blackbox.test.ts`); e2e
 (`test/e2e/intake.test.ts`); redteam-mcp
@@ -1190,9 +1194,9 @@ The submit tool is app-only and also requires the session token.
 - `secret_submit` parses its raw arguments itself: every malformed shape gets
   one fixed answer, before the token is looked up, and no argument is logged
   at any log level.
-- A token works on its own path only: to the localhost page's endpoints an
-  in-chat session's token is an unknown one, and to `secret_submit` a page's
-  is.
+- A token works on its own path only, for a cancel too: to the localhost page's
+  endpoints an in-chat session's token is an unknown one, and to `secret_submit`
+  a page's is.
 
 **Proof:** e2e, every emitted byte searched for the token
 (`test/e2e/intake.test.ts`, `test/e2e/mcp.test.ts`); integration over HTTP

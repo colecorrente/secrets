@@ -1234,8 +1234,8 @@ The result's `status` is one of `stored`, `pending`, `declined`, `cancelled`,
 `expired`, `exists` or `failed`, with the name and field names and, while
 pending, `expiresAt` (the form's expiry). A `stored` result also carries
 `provider` and, for the local store, `storedUntil`, and its text tells the
-agent that after that time the secret is deleted and the user has to store
-it again. After a link approval, `declined` means the user did not
+agent that after that time the secret can no longer be used and the user has
+to store it again. After a link approval, `declined` means the user did not
 approve it and `failed` means they did but the store failed (a link's target
 could not be checked); neither stores anything, and no result names a
 reference (I2, L3). A refused overwrite (step 4) is a non-error result that creates
@@ -1333,8 +1333,8 @@ sequenceDiagram
   - `parseSubmitArgs` refuses any other shape, a plain `fields` included,
     before the token is looked up: a malformed call has one answer, whatever
     its token (I5). So anyone can make the server decode 2 MiB; that takes some
-    15 ms. `IntakeSessions.submitSealed` opens the rest
-    under the session's lock; what does not open, or is not exactly a
+    15 ms. `IntakeSessions.submitSealed` opens the rest under the session's
+    lock; what does not open, or is not exactly a
     submission, is `{error: "invalid", fields: {}}`, logged as refused with
     no reason. The token stays live, as after any failed validation: whoever
     holds it could end the session with a cancel anyway. The decrypted bytes
@@ -1509,7 +1509,7 @@ Who moves a session:
 |---|---|
 | `create` | `secret_request` (6.1) |
 | pending to stored, exists, pending, confirming | a submit: the page's POST or the App's `secret_submit` |
-| pending to cancelled | the page's Cancel (by token), `session.cancel` from `secret_request` (URL prompt refused or interrupted), shutdown |
+| pending to cancelled | the form's Cancel (by token: `cancel` for the page, `cancelSealed` for the App; each knows only its own sessions), `session.cancel` from `secret_request` (URL prompt refused or interrupted), shutdown |
 | confirming to stored, exists, failed | `LinkApproval.settle(true)`: the user's explicit approval, asked by `secret_submit` (App) or a `secret_request` call (localhost) |
 | confirming to declined | `settle(false)`: any other answer, a client that cannot show the approval, the asking call being cancelled |
 | confirming to cancelled | `session.cancel` or shutdown (the page's Cancel has only the spent token, so it gets `gone`) |
@@ -1544,8 +1544,10 @@ Who moves a session:
   cancel or shutdown withdraws the open prompt; a settle after the session
   ended returns that outcome and stores nothing.
 - **Serialized submits.** Each session has its own one-permit semaphore;
-  `submit` re-checks `pending` and the expiry under it, so two concurrent
-  submits can never both store. Expiry and cancellation take the same lock, so
+  a submit checks under it that the session is open and its time not over, and
+  again after opening what the App sealed, which takes time. So two concurrent
+  submits can never both store, and nothing is stored for a session that ended
+  meanwhile. Expiry and cancellation take the same lock, so
   they wait for an in-flight store. `submit` and `cancel` are uninterruptible:
   a store that started is always recorded, even if the HTTP client goes away.
 - **Indistinguishable endings.** An ended session is removed from the index

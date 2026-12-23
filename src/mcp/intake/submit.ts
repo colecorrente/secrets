@@ -62,7 +62,7 @@ export const handleSubmit = (deps: SubmitDeps, input: unknown) =>
     const args = parseSubmitArgs(input)
     if (args === undefined) return submitResult(MALFORMED)
     if (args._tag === "cancel") {
-      const result = yield* sessions.cancel(args.token)
+      const result = yield* sessions.cancelSealed(args.token)
       return submitResult(result._tag === "cancelled" ? { status: "cancelled" } : { error: "gone" })
     }
     const result = yield* sessions.submitSealed(args.token, args.sealed)

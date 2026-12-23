@@ -623,6 +623,9 @@ describe(`secret intake (${serverMode()})`, () => {
     expect(hi.status).toBe(200)
     expect(hi.body.status).toBe("ready")
     expect(hi.proves("ready")).toBe(true)
+    // I5: to the in-chat form's tool the page's token is an unknown one.
+    const viaTool = await submitRaw(server, { token: url.slice(-43), cancel: true })
+    expect(ok(viaTool).structuredContent).toEqual({ error: "gone" })
     const sent = await Page.submit(page, { value: { value, sensitive: true } })
     expect(sent.status).toBe(200)
     expect(sent.body.status).toBe("stored")

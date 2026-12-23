@@ -6,9 +6,10 @@
 import { setFlagsFromString } from "node:v8"
 import { runInNewContext } from "node:vm"
 import { describe, expect, it } from "@effect/vitest"
-import { Effect, Layer, Option, Redacted } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
+import { withLateTimers } from "../../test/support/intake/clock.ts"
 import { makeFakeSink, sha256, TEST_LINK_VAULT } from "../../test/support/intake/fakes.ts"
 import { sealFor, strangersKey } from "../../test/support/intake/seal.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
@@ -147,9 +148,55 @@ describe("sealed intake sessions", () => {
         }
       }
       expect(yield* local.isPending).toBe(true)
+      // Nor does either end a session of the other.
+      expect(yield* intake.cancel(tokenOf(app))).toEqual({ _tag: "gone" })
+      expect(yield* intake.cancelSealed(tokenOf(local))).toEqual({ _tag: "gone" })
+      expect([yield* app.isPending, yield* local.isPending]).toEqual([true, true])
+      expect(yield* intake.cancelSealed(tokenOf(app))).toEqual({ _tag: "cancelled" })
+      expect(yield* intake.cancel(tokenOf(local))).toEqual({ _tag: "cancelled" })
       expect(sink.calls()).toBe(0)
     }).pipe(Effect.provide(layer))
   })
+
+  it.effect.each(["shutdown", "expiry", "expiry with a late timer"] as const)(
+    "I1, I12: a session that ends while a submit is being opened stores nothing: %s",
+    (how) => {
+      const { sink, layer } = setup()
+      return withLateTimers((skip) =>
+        Effect.gen(function* () {
+          const scope = yield* Scope.make()
+          const context = yield* Layer.buildWithScope(layer, scope)
+          const intake = Context.get(context, IntakeSessions.IntakeSessions)
+          const s = yield* sealedSession(intake)
+
+          // The decryption stops half-way until the test lets it go on.
+          const opening = yield* Deferred.make<void>()
+          const goOn = Promise.withResolvers<void>()
+          const original = crypto.subtle.decrypt
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => void (crypto.subtle.decrypt = original)),
+          )
+          crypto.subtle.decrypt = async (...args) => {
+            const plaintext = await original.apply(crypto.subtle, args)
+            Effect.runSync(Deferred.succeed(opening, undefined))
+            await goOn.promise
+            return plaintext
+          }
+
+          const submitting = yield* Effect.forkChild(submitFor(intake, s, content(makeCanary())))
+          yield* Deferred.await(opening)
+          if (how === "shutdown") yield* Scope.close(scope, Exit.void)
+          else if (how === "expiry") yield* TestClock.adjust("10 minutes")
+          else skip("10 minutes")
+          goOn.resolve()
+          expect(yield* Fiber.join(submitting)).toEqual({ _tag: "gone" })
+          expect(sink.calls()).toBe(0)
+          expect(yield* s.outcome).toEqual({ _tag: how === "shutdown" ? "cancelled" : "expired" })
+          yield* Scope.close(scope, Exit.void)
+        }),
+      ).pipe(Effect.scoped)
+    },
+  )
 
   it.effect(
     "I12, I1: what does not open or is no submission is invalid, and can be retried",
