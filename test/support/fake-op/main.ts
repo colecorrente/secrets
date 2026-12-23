@@ -4,7 +4,7 @@
  *
  *   FAKE_OP_STATE  JSON state file (vaults, items, sign-in), read and written
  *   FAKE_OP_LOG    JSONL file; one record per invocation: argv, stdin, OP_* env names
- *   FAKE_OP_FAIL   optional failure mode, see FAIL_MODES
+ *   FAKE_OP_FAIL   optional failure mode, see `FailMode` in ./index.ts
  *   FAKE_OP_FAIL_ON optional command path the failure applies to (e.g. "item get");
  *                  every command when unset
  *
@@ -26,23 +26,6 @@ import {
 import { ITEM_COMMANDS } from "./commands/item.ts"
 
 export const FAKE_OP_VERSION = "2.32.0"
-
-/**
- * Failure modes. Each applies to every command except `--version`.
- *  - not-signed-in: fail as the real CLI does without a session
- *  - stderr-leak:   print every stored value on stderr, then fail (tests S6 sanitizing)
- *  - malformed-json: exit 0 with truncated JSON that contains stored values
- *  - wrong-shape:   exit 0 with valid JSON of the wrong shape that contains stored values
- *                   (a schema decode error would quote it)
- *  - crash:         exit 2 with no output
- */
-export const FAIL_MODES = [
-  "not-signed-in",
-  "stderr-leak",
-  "malformed-json",
-  "wrong-shape",
-  "crash",
-] as const
 
 type Handler = (ctx: Context, args: ReadonlyArray<string>) => number
 

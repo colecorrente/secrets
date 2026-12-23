@@ -49,6 +49,15 @@ export const vaultOf = (argv: ReadonlyArray<string>): string | undefined => {
   return values.length === 1 ? values[0] : undefined
 }
 
+/**
+ * How the fake fails. Each applies to every command except `--version`.
+ *  - not-signed-in: fail as the real CLI does without a session
+ *  - stderr-leak:   print every stored value on stderr, then fail (tests S6 sanitizing)
+ *  - malformed-json: exit 0 with truncated JSON that contains stored values
+ *  - wrong-shape:   exit 0 with valid JSON of the wrong shape that contains stored values
+ *                   (a schema decode error would quote it)
+ *  - crash:         exit 2 with no output
+ */
 export type FailMode = "not-signed-in" | "stderr-leak" | "malformed-json" | "wrong-shape" | "crash"
 
 export interface FakeOp {

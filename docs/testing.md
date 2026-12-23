@@ -292,7 +292,7 @@ happened before approval. `isMetadataOnlyOpCall(argv)` is the allowlist of
 calls that cannot return a value (`--version`, `whoami`, `item list`,
 `vault list`); use it on the log to prove S8.
 
-Fail modes (`FAIL_MODES` in `main.ts`): `not-signed-in` (as the real CLI);
+Fail modes (`FailMode` in `index.ts`): `not-signed-in` (as the real CLI);
 `stderr-leak` (every stored value on stderr, exit 1); `malformed-json` (exit
 0, truncated JSON containing values); `wrong-shape` (exit 0, valid JSON of the
 wrong shape containing values, which a `SchemaError` would quote); `crash`
