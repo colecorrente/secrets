@@ -214,8 +214,8 @@ service account access to the vault.
 **`Secret NAME field FIELD is a link that cannot be used: its stored
 reference is not valid or its vault is not allowed`.** The link points into
 a vault `SECRETS_LINK_VAULTS` does not list, or its stored reference is
-damaged (for example cut short, or written by an older version of
-`secrets`). Add the vault to the setting, or store the secret again.
+damaged (for example cut short, or edited in 1Password). Add the vault to the
+setting, or store the secret again.
 
 **A 1Password secret is missing from `secrets_list`.** Check that
 `SECRETS_PROVIDERS` includes `onepassword`, that the item is in the
