@@ -834,8 +834,10 @@ attach a debugger.
   this server or in any other `secrets` server of the same user: one per-user
   lock (`flock` on a private per-user directory, the runtime directory where
   there is one), released by the kernel when the holder dies.
-- Waiting for the lock is bounded (60 s); then the request fails with fixed
-  text that says whether this server or another process of the user holds it.
+- Waiting for the lock is bounded (60 s, also when the system's clock is set
+  back) and ends when the request is cancelled; when the time is up the
+  request fails with fixed text that says whether this server or another
+  process of the user holds it.
 - The lock also orders every local-store write, delete and sweep, and the
   `secrets add`, `list` and `remove` commands. The store is inside the lock's
   directory (T1), so servers that share a store share the lock. Servers that

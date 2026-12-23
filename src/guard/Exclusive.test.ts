@@ -1,5 +1,5 @@
 import { Cause, Effect, Exit, Layer, Redacted } from "effect"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import type { SecretName } from "../domain/names.ts"
 import { SecretRef } from "../domain/names.ts"
@@ -54,6 +54,8 @@ const fakeLock = () => {
 }
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromiseExit(effect)
+
+afterEach(() => vi.restoreAllMocks())
 
 describe("provider/run guard (X6, X5)", () => {
   it("X6: sweeps before and after the operation, under the lock, and releases it", async () => {
@@ -118,6 +120,75 @@ describe("provider/run guard (X6, X5)", () => {
       ),
     ).toBe(true)
     expect(ran).toBe(true)
+  })
+
+  it("X6: the wait for the lock stays bounded when the system's clock is set back", async () => {
+    const lock = fakeLock()
+    lock.handle().tryLock()
+    const guard = await Effect.runPromise(
+      makeGuard({ lock: lock.handle(), clear: async () => ({ ok: true }), lockWaitMs: 200 }),
+    )
+    const waiting = run(guard(Effect.void, (k) => new Refused(k)))
+    await new Promise((r) => setTimeout(r, 50))
+    const now = Date.now
+    vi.spyOn(Date, "now").mockImplementation(() => now() - 3_600_000)
+    expect(await waiting).toEqual(Exit.fail(new Refused("busy-elsewhere")))
+  })
+
+  it("X6: the wait for the lock can be interrupted, runs nothing and leaves the lock to its holder", async () => {
+    const lock = fakeLock()
+    const theirs = lock.handle()
+    theirs.tryLock()
+    let calls = 0
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: lock.handle(),
+        clear: async () => {
+          calls++
+          return { ok: true }
+        },
+        lockWaitMs: 5000,
+      }),
+    )
+    const operation = guard(
+      Effect.sync(() => calls++),
+      (k) => new Refused(k),
+    )
+    const t0 = performance.now()
+    await run(operation.pipe(Effect.timeout("100 millis")))
+    expect(performance.now() - t0).toBeLessThan(2000)
+    expect([calls, lock.held()]).toEqual([0, true])
+    // And it still works, with the lock its own only while it runs.
+    theirs.unlock()
+    expect(Exit.isSuccess(await run(operation))).toBe(true)
+    expect([calls, lock.held()]).toEqual([3, false])
+  })
+
+  it("X5 X6: an interrupted request releases the lock only once its sweep has ended, and not after a failed one", async () => {
+    const lock = fakeLock()
+    let ok = true
+    let sweeping = false
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: lock.handle(),
+        clear: async () => {
+          sweeping = true
+          await new Promise((r) => setTimeout(r, 300))
+          sweeping = false
+          return { ok }
+        },
+      }),
+    )
+    let ran = false
+    const operation = guard(
+      Effect.sync(() => (ran = true)),
+      (k) => new Refused(k),
+    ).pipe(Effect.timeout("50 millis"))
+    await run(operation)
+    expect([sweeping, ran, lock.held()]).toEqual([false, false, false])
+    ok = false
+    await run(operation)
+    expect([sweeping, ran, lock.held()]).toEqual([false, false, true])
   })
 
   it("X5 X6: leftovers that cannot be cleared refuse the operation (nothing runs) and keep the lock until a later sweep succeeds", async () => {

@@ -985,10 +985,11 @@ does not lock.
 
 1. Take an in-process semaphore (orders fibers of this server), then poll the
    per-user `flock` every 50 ms (orders all `secrets mcp` servers of the user,
-   across chats and agents). Both waits together are bounded by
-   `USER_LOCK_WAIT_SECONDS` (60); then the call fails with `BUSY_HERE_TEXT`
-   (the semaphore: this server is busy) or `BUSY_ELSEWHERE_TEXT` (the `flock`:
-   another process of the user is).
+   across chats and agents). Both waits can be interrupted and are together
+   bounded by `USER_LOCK_WAIT_SECONDS` (60), measured on a monotonic clock;
+   then the call fails with `BUSY_HERE_TEXT` (the semaphore: this server is
+   busy) or `BUSY_ELSEWHERE_TEXT` (the `flock`: another process of the user
+   is).
 2. **Sweep before** (`clearDescendants`, `src/process/reaper.ts`, Linux): kill
    and reap every descendant of the server. Because the server is a child
    subreaper, anything that escaped an earlier run with `setsid` or a double
@@ -1003,12 +1004,13 @@ does not lock.
    in the kernel (a dead network mount) makes the sweep fail. When nothing is
    left, which is the usual case, the sweep is that one system call. It gives
    up after 3 seconds. If it fails, the call fails with `STUCK_TEXT` and the
-   guard is *tainted*.
+   guard is *tainted*. Neither sweep is ever interrupted: one that ran on
+   after the lock is released would kill what the next holder starts.
 3. Run the operation.
-4. **Sweep after**, uninterruptibly, also when the operation failed or was
-   interrupted. If it fails, the guard stays tainted: the per-user lock is
-   kept (other servers report "busy" rather than run `op` next to a leftover),
-   and this server refuses every operation until a later sweep succeeds.
+4. **Sweep after**, also when the operation failed or was interrupted. If it
+   fails, the guard stays tainted: the per-user lock is kept (other servers
+   report "busy" rather than run `op` next to a leftover), and this server
+   refuses every operation until a later sweep succeeds.
 
 The `flock` is released by the kernel when the holder dies, however it dies.
 A hostile same-user process can hold it forever; that denies service and

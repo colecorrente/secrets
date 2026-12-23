@@ -133,6 +133,7 @@ export interface ClearOps {
   readonly kill: (pid: number) => void
   readonly reap: (pid: number) => void
   readonly sleep: (ms: number) => Promise<void>
+  /** Milliseconds that only ever go forward, unlike the calendar's. */
   readonly now: () => number
 }
 
@@ -181,7 +182,7 @@ export const clearDescendants = (timeoutMs = 3000): Promise<ClearResult> => {
         } catch {}
       },
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-      now: () => Date.now(),
+      now: () => performance.now(),
     },
     timeoutMs,
   )

@@ -27,7 +27,8 @@
  *
  * The lock is held only for the provider call or `Runner.run` itself, never
  * across an approval prompt or while the user types (intake takes it only
- * for the store). Waiting for it is bounded (`USER_LOCK_WAIT_SECONDS`); then
+ * for the store). Waiting for it can be interrupted and is bounded
+ * (`USER_LOCK_WAIT_SECONDS`, whatever happens to the system's clock); then
  * the call fails with fixed text that says who is busy: this server (the
  * semaphore was not free) or another process of the user (the `flock` was
  * not). That no approval prompt is open while a command runs is not this
@@ -40,7 +41,7 @@
  * `process/`. One guard instance (`makeGuards`) decorates every enabled
  * provider and the runner, so all of them share the one lock.
  */
-import { Context, Duration, Effect, Layer, Option, Semaphore } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option, Semaphore } from "effect"
 import { ProviderUnavailable } from "../domain/errors.ts"
 import { USER_LOCK_WAIT_SECONDS } from "../domain/limits.ts"
 import { SecretProvider, type SecretProviderService } from "../provider/SecretProvider.ts"
@@ -124,14 +125,26 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
   let tainted = false
   let flockHeld = false
 
+  // Never interrupted (it is bounded): a sweep that ran on after the lock was
+  // released would kill what the next holder starts, and one that failed must
+  // leave its mark.
   const sweep = Effect.promise(() => options.clear()).pipe(
     Effect.map((r) => r.ok),
     Effect.catchCause(() => Effect.succeed(false)),
+    Effect.tap((ok) =>
+      Effect.sync(() => {
+        tainted = !ok
+      }),
+    ),
+    Effect.uninterruptible,
   )
 
-  /** Poll the cross-process lock until `deadline`; true once held. */
+  // Not the calendar's time, which can be set back while something waits.
+  const nowMs = Effect.map(Clock.monotonicTimeNanos, (ns) => Number(ns / 1_000_000n))
+
+  /** Poll the cross-process lock until `deadline` (`nowMs`); true once held. */
   const takeFlock = (deadline: number): Effect.Effect<boolean> =>
-    Effect.suspend(() => {
+    Effect.flatMap(nowMs, (now) => {
       const lock = options.lock
       if (lock === undefined || flockHeld) {
         flockHeld = lock !== undefined
@@ -142,7 +155,7 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
         flockHeld = true
         return Effect.succeed(true)
       }
-      if (r === "error" || Date.now() >= deadline) return Effect.succeed(false)
+      if (r === "error" || now >= deadline) return Effect.succeed(false)
       return Effect.sleep(Duration.millis(POLL_MS)).pipe(Effect.andThen(takeFlock(deadline)))
     })
 
@@ -159,31 +172,17 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
   ): Effect.Effect<A, E | E2, R> =>
     Effect.scoped(
       Effect.gen(function* () {
-        const deadline = Date.now() + lockWaitMs
+        const deadline = (yield* nowMs) + lockWaitMs
         const permit = yield* Semaphore.takeScoped(sem, 1).pipe(
           Effect.timeoutOption(Duration.millis(lockWaitMs)),
         )
         if (Option.isNone(permit)) return yield* Effect.fail(refuse("busy-here"))
-        const held = yield* Effect.acquireRelease(takeFlock(deadline), () => releaseFlock)
-        if (!held) return yield* Effect.fail(refuse("busy-elsewhere"))
-        if (!(yield* sweep)) {
-          tainted = true
-          return yield* Effect.fail(refuse("stuck"))
-        }
-        tainted = false
-        return yield* effect.pipe(
-          Effect.ensuring(
-            Effect.uninterruptible(
-              sweep.pipe(
-                Effect.tap((ok) =>
-                  Effect.sync(() => {
-                    tainted = !ok
-                  }),
-                ),
-              ),
-            ),
-          ),
-        )
+        // Not `acquireRelease`: the wait must stay interruptible. The release
+        // does nothing when the lock was not taken.
+        yield* Effect.addFinalizer(() => releaseFlock)
+        if (!(yield* takeFlock(deadline))) return yield* Effect.fail(refuse("busy-elsewhere"))
+        if (!(yield* sweep)) return yield* Effect.fail(refuse("stuck"))
+        return yield* effect.pipe(Effect.ensuring(sweep))
       }),
     )
 
