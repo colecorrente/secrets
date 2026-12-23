@@ -24,18 +24,17 @@ import {
   storeSelect,
 } from "../../test/support/ui/browser.ts"
 import { paste } from "../../test/support/ui/hosts.ts"
-import { type McpHostConfig, startMcpHost } from "../../test/support/ui/mcp-host.ts"
+import {
+  appFrame,
+  type AppMessage,
+  appMessages as log,
+  type McpHostConfig,
+  startMcpHost,
+} from "../../test/support/ui/mcp-host.ts"
 import { makeReceiver, type SealedArguments } from "../../test/support/ui/receiver.ts"
 import { INTAKE_META_KEY } from "./index.ts"
 
 afterAll(closeBrowser)
-
-interface LoggedMessage {
-  readonly jsonrpc: string
-  readonly id?: number
-  readonly method?: string
-  readonly params?: Record<string, unknown>
-}
 
 const TOKEN = "tok_0123456789abcdefghijklmnopqrstuv"
 
@@ -84,13 +83,6 @@ const submitted = (structuredContent: unknown) => ({
   structuredContent,
 })
 
-const appFrame = async (page: Page): Promise<Frame> => {
-  const handle = await page.waitForSelector("iframe#app")
-  const frame = await handle.contentFrame()
-  if (frame === null) throw new Error("no app frame")
-  return frame
-}
-
 const attackerFrame = async (page: Page): Promise<Frame> => {
   const handle = await page.waitForSelector("iframe#attacker")
   const frame = await handle.contentFrame()
@@ -98,9 +90,6 @@ const attackerFrame = async (page: Page): Promise<Frame> => {
   await frame.waitForFunction(() => "forge" in window)
   return frame
 }
-
-const log = (page: Page) =>
-  page.evaluate(() => (window as unknown as { __log: Array<LoggedMessage> }).__log)
 
 /** The `tools/call`s the App made, as the host saw them. */
 const toolCalls = async (page: Page) =>
@@ -117,7 +106,7 @@ const heights = async (page: Page) =>
 const waitForMethod = (page: Page, method: string, count = 1) =>
   page.waitForFunction(
     ([m, n]) =>
-      (window as unknown as { __log: Array<LoggedMessage> }).__log.filter((x) => x.method === m)
+      (window as unknown as { __log: Array<AppMessage> }).__log.filter((x) => x.method === m)
         .length >= (n as number),
     [method, count] as const,
   )

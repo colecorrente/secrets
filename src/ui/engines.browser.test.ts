@@ -1,15 +1,19 @@
 /**
- * The real localhost page against the real intake server (on Bun, the shipped
- * path) in Firefox and in WebKit, Safari's engine: open the link, store a
- * typed value, store a pasted value of several lines, cancel. A smoke test of
- * what the engines do differently, such as the `Origin` they send (I3); the
- * full suite of the page runs in Chromium (`real-server.browser.test.ts`,
- * `local.browser.test.ts`, `form.browser.test.ts`).
+ * Both forms in Firefox and in WebKit, Safari's engine: the real localhost
+ * page against the real intake server (on Bun, the shipped path), and the MCP
+ * App in a test host. Open it, store a typed value, store a pasted value of
+ * several lines, cancel. A smoke test of what the engines do differently,
+ * such as the `Origin` they send (I3) and their WebCrypto (I12); the full
+ * suites run in Chromium (`real-server.browser.test.ts`,
+ * `local.browser.test.ts`, `mcp.browser.test.ts`, `form.browser.test.ts`).
+ *
+ * The App also stores in every way a host embeds it (`EMBEDDINGS`), in all
+ * three engines: what an opaque origin may do is up to the engine.
  *
  * An engine that is not installed is skipped with the reason, except in CI,
  * where it fails the test (`skipWithout`).
  */
-import type { Page } from "playwright-core"
+import type { Frame, Page } from "playwright-core"
 import { afterAll, describe, expect, it, type TestContext } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { sha256 } from "../../test/support/intake/fakes.ts"
@@ -21,10 +25,20 @@ import {
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import {
   closeBrowser,
+  type Engine,
   frameSurfaces,
   openPage,
   skipWithout,
 } from "../../test/support/ui/browser.ts"
+import {
+  appFrame,
+  appMessages,
+  EMBEDDINGS,
+  type Embedding,
+  startMcpHost,
+} from "../../test/support/ui/mcp-host.ts"
+import { makeReceiver } from "../../test/support/ui/receiver.ts"
+import { INTAKE_META_KEY } from "./index.ts"
 
 afterAll(closeBrowser)
 
@@ -134,5 +148,144 @@ describe.each(["firefox", "webkit"] as const)(
         expect((await t.stored()).calls).toBe(0)
       })
     })
+  },
+)
+
+const TOKEN = `tok_${"0123456789".repeat(3)}ab`
+
+/**
+ * Runs `body` on the App's form in a test host. `ends(title)` waits for the
+ * form's outcome and for the App to tell the host; `calls()` is what the host
+ * was asked to call, `sent()` what the server's own code opens in it (I12).
+ */
+const withApp = async (
+  context: TestContext,
+  { engine, embed, status }: { engine: Engine; embed?: Embedding; status: string },
+  body: (ctx: {
+    page: Page
+    form: Frame
+    ends: (title: string) => Promise<void>
+    calls: () => Promise<Array<unknown>>
+    sent: () => Promise<Array<unknown>>
+  }) => Promise<void>,
+) => {
+  skipWithout(engine, context)
+  const receiver = await makeReceiver()
+  const host = await startMcpHost({
+    ...(embed === undefined ? {} : { embed }),
+    toolInput: {},
+    toolResult: {
+      content: [{ type: "text", text: "Showing the form to the user." }],
+      structuredContent: { name: "ENGINE_TOKEN", status: "pending" },
+      _meta: {
+        [INTAKE_META_KEY]: {
+          token: TOKEN,
+          submitKey: receiver.submitKey,
+          name: "ENGINE_TOKEN",
+          fields: ["value"],
+          reason: "Deploy the site",
+          expiresAt: Date.now() + 10 * 60_000,
+          overwrite: false,
+        },
+      },
+    },
+    toolCallResults: [{ content: [], structuredContent: { status } }],
+  })
+  const recorded = await openPage(engine)
+  try {
+    const { page } = recorded
+    await page.goto(host.hostUrl)
+    const form = await appFrame(page)
+    // The form, not the notice the App shows when it cannot encrypt (I12).
+    await form.getByRole("heading", { level: 1 }).waitFor()
+    expect(await form.getByLabel("value", { exact: true }).count()).toBe(1)
+    const calls = async () =>
+      (await appMessages(page)).filter((m) => m.method === "tools/call").map((m) => m.params)
+    await body({
+      page,
+      form,
+      ends: async (title) => {
+        await form.getByRole("heading", { name: title, exact: true }).waitFor()
+        await expect
+          .poll(async () => (await appMessages(page)).map((m) => m.method))
+          .toContain("ui/message")
+      },
+      calls,
+      sent: async () => Promise.all((await calls()).map(receiver.read)),
+    })
+    expect(scanForLeaks(JSON.stringify(await appMessages(page)))).toEqual([])
+    // Nor did the host get any message it did not take as the App's.
+    expect(
+      await page.evaluate(() => (window as unknown as { __foreign: Array<unknown> }).__foreign),
+    ).toEqual([])
+    expect(scanForLeaks(JSON.stringify(await frameSurfaces(form)))).toEqual([])
+    expect(await recorded.violations()).toEqual([])
+    expect(await recorded.touches(form)).toEqual([])
+    expect(recorded.console.filter((message) => message.startsWith("pageerror"))).toEqual([])
+    expect(scanForLeaks(recorded.console.join("\n"))).toEqual([])
+  } finally {
+    await recorded.close()
+    await host.close()
+  }
+}
+
+/** Types a value and stores it: what reaches the host opens to exactly that value. */
+const expectTypedStored = (context: TestContext, engine: Engine, embed?: Embedding) =>
+  withApp(
+    context,
+    { engine, status: "stored", ...(embed && { embed }) },
+    async ({ form, ends, sent }) => {
+      const value = makeCanary()
+      await form.getByLabel("value", { exact: true }).pressSequentially(value)
+      await form.getByRole("button", { name: "Store secret" }).click()
+      await ends("Stored")
+      expect(await sent()).toEqual([{ fields: { value: { value, sensitive: true } } }])
+    },
+  )
+
+describe.each(["firefox", "webkit"] as const)(
+  "the MCP App in a test host in %s",
+  { timeout: 60_000 },
+  (engine) => {
+    it("I12: a typed value reaches the host only encrypted, and the server's code opens it", (context) =>
+      expectTypedStored(context, engine))
+
+    it("I9/I12: a pasted value of three lines reaches the host only encrypted, and opens byte for byte in canonical form", async (context) => {
+      await withApp(context, { engine, status: "stored" }, async ({ page, form, ends, sent }) => {
+        const lines = [makeCanary(), makeCanary(), makeCanary()]
+        await copy(page, lines.join("\n"))
+        await form.getByLabel("value", { exact: true }).focus()
+        await page.keyboard.press("ControlOrMeta+V")
+        await form.locator(".multiline-summary").waitFor()
+        await form.getByRole("button", { name: "Store secret" }).click()
+        await ends("Stored")
+        const canonical = lines.map((line) => `${line}\n`).join("")
+        expect(await sent()).toEqual([{ fields: { value: { value: canonical, sensitive: true } } }])
+      })
+    })
+
+    it("I1: Cancel ends the session through the host and sends nothing the user typed", async (context) => {
+      await withApp(context, { engine, status: "cancelled" }, async ({ form, ends, calls }) => {
+        await form.getByLabel("value", { exact: true }).fill(makeCanary())
+        await form.getByRole("button", { name: "Cancel" }).click()
+        await ends("Cancelled")
+        expect(await calls()).toEqual([
+          { name: "secret_submit", arguments: { token: TOKEN, cancel: true } },
+        ])
+      })
+    })
+  },
+)
+
+/** All but the default, which every other test of the App is in. */
+const embeddings = (Object.keys(EMBEDDINGS) as Array<Embedding>).slice(1)
+
+describe.each(["chromium", "firefox", "webkit"] as const)(
+  "the MCP App, however a host embeds it, in %s",
+  { timeout: 60_000 },
+  (engine) => {
+    it.for(embeddings)("I12: encrypts and stores in %s", (embed, context) =>
+      expectTypedStored(context, engine, embed),
+    )
   },
 )

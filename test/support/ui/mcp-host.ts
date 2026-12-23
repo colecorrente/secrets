@@ -9,14 +9,18 @@
  * - attacker:    http://127.0.0.1:<C>/attacker, a sibling iframe that can
  *   post forged messages to the App window (`window.forge(messages)`).
  *
+ * `embed` puts the App in a frame in the other ways hosts do (`EMBEDDINGS`).
+ *
  * The host answers `ui/initialize`, then (after `ui/notifications/initialized`)
  * sends `tool-input` and `tool-result`, answers `tools/call` from a queue, and
  * acknowledges `ui/update-model-context` and `ui/message`. Everything the App
- * sends is recorded in `window.__log`.
+ * sends is recorded in `window.__log` (`appMessages`).
  */
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
+import type { Frame, Page } from "playwright-core"
 import { intakeAppHtml } from "../../../src/ui/index.ts"
+import { jsonForHtml } from "../../../src/ui/page.ts"
 
 /** The CSP a host must apply when the resource declares no `ui.csp` (SEP-1865). */
 export const DEFAULT_APP_CSP = [
@@ -30,6 +34,29 @@ export const DEFAULT_APP_CSP = [
   "object-src 'none'",
   "base-uri 'self'",
 ].join("; ")
+
+const SCRIPTS = "allow-scripts"
+const WITH_ORIGIN = "allow-scripts allow-same-origin"
+
+/**
+ * How a host shows the App: the sandbox of its frame, and how the document
+ * gets there. With a `proxy` (that frame's sandbox) the App is in a frame
+ * inside a page of the App's origin, which passes messages between the two
+ * (SEP-1865's sandbox proxy). A frame without `allow-same-origin` has an
+ * opaque origin, "null" to whom it sends a message.
+ */
+export const EMBEDDINGS = {
+  "a frame of another origin": { sandbox: WITH_ORIGIN, by: "src", proxy: undefined },
+  "an opaque frame": { sandbox: SCRIPTS, by: "src", proxy: undefined },
+  "an opaque srcdoc frame": { sandbox: SCRIPTS, by: "srcdoc", proxy: undefined },
+  "an opaque srcdoc frame in a proxy": { sandbox: SCRIPTS, by: "srcdoc", proxy: WITH_ORIGIN },
+  "an opaque srcdoc frame in an opaque proxy": { sandbox: SCRIPTS, by: "srcdoc", proxy: SCRIPTS },
+  "a frame a proxy writes to": { sandbox: WITH_ORIGIN, by: "write", proxy: WITH_ORIGIN },
+} as const
+
+export type Embedding = keyof typeof EMBEDDINGS
+
+const DEFAULT_EMBEDDING: Embedding = "a frame of another origin"
 
 export interface McpHostConfig {
   /** `ui/notifications/tool-input` params.arguments (the model's arguments). */
@@ -57,6 +84,8 @@ export interface McpHostConfig {
   readonly appHtml?: string
   /** Serve the App from this host name instead of `localhost` (`INSECURE_HOSTNAME`). */
   readonly appHostname?: string
+  /** How the App is embedded; default `a frame of another origin`. */
+  readonly embed?: Embedding
 }
 
 export interface McpTestHost {
@@ -65,8 +94,63 @@ export interface McpTestHost {
   readonly close: () => Promise<void>
 }
 
+/** One message of the App's, as the host received it. */
+export interface AppMessage {
+  readonly jsonrpc: string
+  readonly id?: number
+  readonly method?: string
+  readonly params?: Record<string, unknown>
+}
+
+/** Everything the App has sent the host. */
+export const appMessages = (page: Page): Promise<Array<AppMessage>> =>
+  page.evaluate(() => (window as unknown as { __log: Array<AppMessage> }).__log)
+
+/** The frame the App's document is in, however it is embedded. */
+export const appFrame = async (page: Page): Promise<Frame> => {
+  const element = await page.waitForSelector("iframe#app")
+  const outer = await element.contentFrame()
+  if (outer === null) throw new Error("no app frame")
+  if ((await element.getAttribute("src"))?.endsWith("/proxy") !== true) return outer
+  const inner = await (await outer.waitForSelector("iframe#view")).contentFrame()
+  if (inner === null) throw new Error("no app frame in the proxy")
+  return inner
+}
+
+/** The page on the App's origin that holds the App in a frame of its own. */
+const proxyPage = (hostOrigin: string, embed: Embedding, appHtml: string) => `<!doctype html>
+<html><head><meta charset="utf-8"><title>sandbox proxy</title></head><body>
+<script>
+const html = ${jsonForHtml(appHtml)};
+const view = document.createElement("iframe");
+view.id = "view";
+view.width = "640"; view.height = "800";
+view.setAttribute("sandbox", ${JSON.stringify(EMBEDDINGS[embed].sandbox)});
+window.addEventListener("message", (event) => {
+  if (event.source === parent) view.contentWindow.postMessage(event.data, "*");
+  else if (event.source === view.contentWindow) parent.postMessage(event.data, ${JSON.stringify(hostOrigin)});
+});
+if (${JSON.stringify(EMBEDDINGS[embed].by)} === "srcdoc") {
+  view.srcdoc = html;
+  document.body.append(view);
+} else {
+  document.body.append(view);
+  view.contentDocument.open();
+  // open() drops every listener, the one of recordViolations (browser.ts) too.
+  view.contentDocument.addEventListener("securitypolicyviolation", (event) =>
+    view.contentWindow.__cspViolations?.push(event.effectiveDirective + " " + event.blockedURI));
+  view.contentDocument.write(html);
+  view.contentDocument.close();
+}
+</script>
+</body></html>`
+
 const hostPage = (appUrl: string, attackerUrl: string, full: McpHostConfig) => {
-  // The App document is served separately, never inlined into the host page.
+  const { sandbox, by, proxy } = EMBEDDINGS[full.embed ?? DEFAULT_EMBEDDING]
+  const outer = proxy ?? sandbox
+  // Served separately, never inlined into the host page, unless that is what is tested.
+  const srcdoc =
+    by === "srcdoc" && proxy === undefined ? (full.appHtml ?? intakeAppHtml) : undefined
   const config = { ...full, appHtml: undefined }
   return `<!doctype html>
 <html><head><meta charset="utf-8"><title>test host</title></head>
@@ -74,7 +158,7 @@ const hostPage = (appUrl: string, attackerUrl: string, full: McpHostConfig) => {
 <script>
 const config = ${JSON.stringify(config).replaceAll("<", "\\u003c")};
 const APP_URL = ${JSON.stringify(appUrl)};
-const APP_ORIGIN = new URL(APP_URL).origin;
+const APP_ORIGIN = ${JSON.stringify(outer === WITH_ORIGIN ? new URL(appUrl).origin : "null")};
 window.__log = [];
 window.__foreign = [];
 let openGate;
@@ -87,15 +171,15 @@ window.__answerCall = () => { const answer = held.shift(); if (answer) send(answ
 window.__heldCalls = () => held.length;
 const iframe = document.createElement("iframe");
 iframe.id = "app";
-iframe.setAttribute("sandbox", "allow-scripts allow-same-origin");
-iframe.src = APP_URL;
+iframe.setAttribute("sandbox", ${JSON.stringify(outer)});
+${srcdoc === undefined ? "iframe.src = APP_URL;" : `iframe.srcdoc = ${jsonForHtml(srcdoc)};`}
 iframe.width = "640"; iframe.height = "800";
 document.body.append(iframe);
 const attacker = document.createElement("iframe");
 attacker.id = "attacker";
 attacker.src = ${JSON.stringify(attackerUrl)};
 document.body.append(attacker);
-const send = (message) => iframe.contentWindow.postMessage({ jsonrpc: "2.0", ...message }, APP_ORIGIN);
+const send = (message) => iframe.contentWindow.postMessage({ jsonrpc: "2.0", ...message }, APP_ORIGIN === "null" ? "*" : APP_ORIGIN);
 window.__send = send;
 window.addEventListener("message", async (event) => {
   if (event.source !== iframe.contentWindow || event.origin !== APP_ORIGIN) {
@@ -154,21 +238,28 @@ const listen = (server: Server) =>
 
 export const startMcpHost = async (config: McpHostConfig): Promise<McpTestHost> => {
   const ports = { host: 0, app: 0, attacker: 0 }
+  const embed = config.embed ?? DEFAULT_EMBEDDING
+  const appHtml = config.appHtml ?? intakeAppHtml
+  const appPath = EMBEDDINGS[embed].proxy === undefined ? "/app" : "/proxy"
   const server = createServer((request, response) => {
     const local = request.socket.localPort
     const noStore = { "Cache-Control": "no-store" }
-    if (local === ports.app && request.url === "/app") {
+    if (local === ports.app && request.url === appPath) {
       response.writeHead(200, {
         ...noStore,
         "Content-Type": "text/html; charset=utf-8",
         "Content-Security-Policy": DEFAULT_APP_CSP,
       })
-      response.end(config.appHtml ?? intakeAppHtml)
+      response.end(
+        appPath === "/proxy"
+          ? proxyPage(`http://127.0.0.1:${ports.host}`, embed, appHtml)
+          : appHtml,
+      )
     } else if (local === ports.host && request.url === "/host") {
       response.writeHead(200, { ...noStore, "Content-Type": "text/html; charset=utf-8" })
       response.end(
         hostPage(
-          `http://${appHostname}:${ports.app}/app`,
+          `http://${appHostname}:${ports.app}${appPath}`,
           `http://127.0.0.1:${ports.attacker}/attacker`,
           config,
         ),

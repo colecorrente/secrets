@@ -1491,7 +1491,9 @@ that the private key is garbage after each way a session ends: unit
 `src/ui/mcp/cannotEncrypt.test.ts`); the real form in a real browser, with
 every message it sends the client collected, for a value, several lines, a
 link, an overwrite and a retry, and with no usable WebCrypto or key:
-integration (`src/ui/mcp.browser.test.ts`); against the real server: e2e
+integration (`src/ui/mcp.browser.test.ts`); the same in Firefox and WebKit,
+and in every kind of frame a client may use: integration
+(`src/ui/engines.browser.test.ts`); against the real server: e2e
 (`test/e2e/intake.test.ts`, `test/e2e/intake.browser.test.ts`,
 `test/e2e/local-store.test.ts`), where the scan after every test covers each
 `secret_submit` the client sent (`test/support/e2e/harness.ts`).
@@ -2019,7 +2021,11 @@ never the user's NAME").
 - No real MCP Apps host or URL-elicitation client has been used either: token
   delivery through `_meta`, app-only tool visibility, whether the host shows
   the form in a secure context (I12 needs WebCrypto) and the 45-second wait
-  against real tool-call timeouts are unverified.
+  against real tool-call timeouts are unverified. The kind of frame does
+  not matter for WebCrypto: under a secure top page Chromium, Firefox and
+  WebKit have it in a sandboxed frame with and without `allow-same-origin`,
+  through `srcdoc`, and nested in a proxy's frame through `srcdoc` or
+  `document.write`.
 - CI (`bun run verify`) passes in full on GitHub's Linux and macOS runners
   (first on run 47740331804). macOS is covered only there: nobody has used
   the tool on a Mac by hand, the Linux-only checks (the descendant sweep,
@@ -2089,7 +2095,7 @@ never the user's NAME").
   terminal handling on macOS (the termios constants and struct offsets in
   `src/process/native.ts`, used by `src/process/terminal.ts`) is not run by
   any test: it is unverified.
-- The localhost page is tested in Playwright's current Firefox and WebKit
+- Both forms are tested in Playwright's current Firefox and WebKit
   (`src/ui/engines.browser.test.ts`), not in Safari itself, and in no browser
   as old as the oldest the user documentation names.
 - The local store has run only against the test suite: by hand nowhere, on

@@ -37,13 +37,6 @@ const ENGINES = { chromium, firefox, webkit } as const
  */
 export type Engine = keyof typeof ENGINES
 
-/** What to pass to `playwright-core install` for an engine. */
-const INSTALLED_AS: Readonly<Record<Engine, string>> = {
-  chromium: "chromium-headless-shell",
-  firefox: "firefox",
-  webkit: "webkit",
-}
-
 const running = new Map<Engine, Promise<Browser>>()
 const chromiumArgs = [`--host-resolver-rules=MAP ${INSECURE_HOSTNAME} 127.0.0.1`]
 
@@ -87,13 +80,14 @@ const saidMissing = new Set<Engine>()
 
 /**
  * Skips the running test, saying why, when `engine` is not installed on this
- * machine. Never in CI (`CI` is set): there the launch fails the test, as a
- * missing Chromium does everywhere. An engine that is installed but does not
- * start fails the test too.
+ * machine. Never Chromium, which every browser test needs, and never in CI
+ * (`CI` is set): there the launch fails the test. An engine that is installed
+ * but does not start fails the test too.
  */
 export const skipWithout = (engine: Engine, context: TestContext): void => {
-  if ((process.env.CI ?? "") !== "" || existsSync(ENGINES[engine].executablePath())) return
-  const reason = `${engine} is not installed: bunx playwright-core install ${INSTALLED_AS[engine]} (docs/testing.md, "Browser tests")`
+  if (engine === "chromium" || (process.env.CI ?? "") !== "") return
+  if (existsSync(ENGINES[engine].executablePath())) return
+  const reason = `${engine} is not installed: bunx playwright-core install ${engine} (docs/testing.md, "Browser tests")`
   // Vitest prints a skipped test's reason with `--reporter verbose` only.
   if (!saidMissing.has(engine)) console.warn(`Skipped: ${reason}`)
   saidMissing.add(engine)
@@ -539,13 +533,15 @@ export const chosen = (select: Locator): Promise<string | undefined> =>
 
 /**
  * Everything a frame stores or shows that a value could leak into after
- * submit. Reads storage with the guards paused (see `installGuards`).
+ * submit. Reads storage with the guards paused (see `installGuards`). A frame
+ * of an opaque origin has no storage and no cookies: reading them throws.
  */
 export const frameSurfaces = (frame: Frame | Page) =>
   frame.evaluate(() => {
     const paused =
       (window as unknown as { __guardPaused?: <T>(fn: () => T) => T }).__guardPaused ??
       (<T>(fn: () => T) => fn())
+    const opaque = self.origin === "null"
     return paused(() => ({
       url: location.href,
       html: document.documentElement.outerHTML,
@@ -557,9 +553,9 @@ export const frameSurfaces = (frame: Frame | Page) =>
           .map((input) => input.value),
         ...Array.from(document.querySelectorAll("textarea")).map((area) => area.value),
       ],
-      localStorage: JSON.stringify({ ...localStorage }),
-      sessionStorage: JSON.stringify({ ...sessionStorage }),
-      cookie: document.cookie,
+      localStorage: opaque ? "none" : JSON.stringify({ ...localStorage }),
+      sessionStorage: opaque ? "none" : JSON.stringify({ ...sessionStorage }),
+      cookie: opaque ? "none" : document.cookie,
       windowName: window.name,
       historyState: JSON.stringify(history.state),
       historyLength: history.length,

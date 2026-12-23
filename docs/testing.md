@@ -67,7 +67,7 @@ on a small (2-core) Linux machine; expect less on a faster one.
 | Project | Files | What it proves | Time |
 |---|---|---|---|
 | `unit` | `src/**/*.test.ts` except the integration kinds; `test/support/**/*.test.ts` | Each module's rules in-process: masking (property-tested against the leak scanner), validation, prompts, approval decisions, sessions under `TestClock`, the 1Password provider on the fake `op`, the local store and its file format (with injected file failures), the registry, the store settings, the command-line commands on a fake terminal, the provider contract, the dependency rule (`src/layering.test.ts`), the leak scanner itself. | ~1 min |
-| `integration` | `src/**/*.browser.test.ts`, `*.blackbox.test.ts`, `*.bun.test.ts`, `*.live.test.ts` | Real headless Chromium on the intake page and the MCP App, Firefox and WebKit on the page (when installed); black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock, the subreaper sweep and the local store's file checks under Bun; the UI asset freshness check; the live-provider wiring (fake `op`, or a real one when opted in). | ~1.5 min |
+| `integration` | `src/**/*.browser.test.ts`, `*.blackbox.test.ts`, `*.bun.test.ts`, `*.live.test.ts` | Real headless Chromium on the intake page and the MCP App, Firefox and WebKit on both (when installed); black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock, the subreaper sweep and the local store's file checks under Bun; the UI asset freshness check; the live-provider wiring (fake `op`, or a real one when opted in). | ~1.5 min |
 | `e2e` | `test/e2e/**/*.test.ts` | The real `secrets mcp` over stdio, driven by the official MCP SDK client, with every byte it writes checked after every test. | ~3.5 min |
 | `redteam-core` | `test/redteam/core/` | Attacks on masking, the runner, the provider (with a hostile `op`), domain validation, and the local store in-process (`localstore.redteam.test.ts`, with its own entry encoder and fault-injecting file seam in `support-localstore.ts`). | ~10 s |
 | `redteam-intake` | `test/redteam/intake/` | Attacks on the localhost server, the page in a real browser, the UI build checks, the CLI's stdout and the supply-chain configuration. | ~40 s |
@@ -484,10 +484,13 @@ attacker frame), and the real server under Bun and Node
 (`src/ui/real-server.browser.test.ts`, through
 `startTarget(runtime, { page: "real" })`).
 
-`src/ui/engines.browser.test.ts` is the exception: a small smoke test of the
-real page against the real server in Firefox and WebKit, Safari's engine
+`src/ui/engines.browser.test.ts` is the exception: a small smoke test in
+Firefox and WebKit, Safari's engine, of the real page against the real server
 (open the link, store, paste several lines, cancel, and the `Origin` the
-browser sends, I3). What the engines do differently belongs there, everything
+browser sends, I3) and of the MCP App in the test host (the same, encrypted,
+I12). It also stores through the App in every kind of frame a host may use
+(`EMBEDDINGS` in `mcp-host.ts`; `startMcpHost({ embed })`), in all three
+engines. What the engines do differently belongs there, everything
 else in Chromium. The engine is an argument: `openPage("firefox")` or
 `browser("webkit")`, `"chromium"` by default. Start each such test with
 `skipWithout(engine, context)`: on your machine it skips a test whose engine
