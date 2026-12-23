@@ -110,8 +110,7 @@ export const fallbackDir = (home: string, platform: NodeJS.Platform): string =>
     ? join(home, "Library", "Application Support", "secrets")
     : join(home, ".local", "state", "secrets")
 
-const ensureFallback = (n: Native, uid: number): string | undefined => {
-  const home = passwdHome(n)
+const ensureFallback = (home: string | undefined, uid: number): string | undefined => {
   if (home === undefined) return undefined
   const h = lstatInfo(home)
   if (h === undefined || !h.isDirectory || h.isSymbolicLink || h.uid !== uid) return undefined
@@ -174,23 +173,38 @@ const makeLock = (n: Native, fd: number, path: string, runtimeDir: boolean): Use
   },
 })
 
+/** Where the lock may be anchored. */
+export interface LockPlaces {
+  /** Runtime directories, tried in order. */
+  readonly runtimeDirs: ReadonlyArray<string>
+  /** The home directory for the fallback; `undefined` when there is none. */
+  readonly home: string | undefined
+}
+
 /**
  * Open the per-user lock. Fails (returns a fixed-text problem) when no
  * suitable directory exists or the platform has no `flock` (not Bun on
- * Linux/macOS).
+ * Linux/macOS). `places` is for tests, which must not fall back to the
+ * developer's own directories.
  */
-export const openUserLock = (): { readonly lock: UserLock } | { readonly problem: string } => {
+export const openUserLock = (
+  places?: LockPlaces,
+): { readonly lock: UserLock } | { readonly problem: string } => {
   const n = native()
   const uid = process.getuid?.()
   if (n === undefined || uid === undefined) {
     return { problem: "no cross-process lock on this platform or runtime" }
   }
-  for (const dir of runtimeDirCandidates(process.env, process.platform, uid)) {
+  const { runtimeDirs, home } = places ?? {
+    runtimeDirs: runtimeDirCandidates(process.env, process.platform, uid),
+    home: passwdHome(n),
+  }
+  for (const dir of runtimeDirs) {
     if (!isPrivateDir(lstatInfo(dir), uid)) continue
     const fd = openAnchor(n, dir, uid)
     if (fd !== undefined) return { lock: makeLock(n, fd, dir, true) }
   }
-  const dir = ensureFallback(n, uid)
+  const dir = ensureFallback(home, uid)
   if (dir !== undefined) {
     const fd = openAnchor(n, dir, uid)
     if (fd !== undefined) return { lock: makeLock(n, fd, dir, false) }
