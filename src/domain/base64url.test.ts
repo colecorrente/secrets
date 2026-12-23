@@ -1,6 +1,8 @@
 import fc from "fast-check"
 import { describe, expect, it } from "vitest"
+import { measureCpu } from "../../test/support/cpu.ts"
 import { fromBase64url, toBase64url } from "./base64url.ts"
+import { MAX_SEALED_BYTES } from "./limits.ts"
 
 describe("base64url", () => {
   it("round-trips and agrees with Node's (property)", () => {
@@ -19,6 +21,14 @@ describe("base64url", () => {
       expect(text === Buffer.from(bytes).toString("base64url")).toBe(true)
       expect(Buffer.from(fromBase64url(text) ?? []).equals(Buffer.from(bytes))).toBe(true)
     }
+  })
+
+  it("I5: decodes the longest submit in a moment, since anyone can send one without a token", () => {
+    const text = toBase64url(new Uint8Array(MAX_SEALED_BYTES).fill(0xa7))
+    // The best of a few runs: the first ones also compile the code.
+    const runs = Array.from({ length: 5 }, () => measureCpu(() => fromBase64url(text)))
+    expect(runs[0]?.result?.length).toBe(MAX_SEALED_BYTES)
+    expect(Math.min(...runs.map((run) => run.cpuMs))).toBeLessThan(100)
   })
 
   it("refuses padding, the other alphabet, white space and an impossible length", () => {

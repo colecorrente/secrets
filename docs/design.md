@@ -1331,7 +1331,9 @@ sequenceDiagram
     `{enc, ct}` in base64url: the ephemeral public key, and the ciphertext
     with its tag. Each submit has a new ephemeral key.
   - `parseSubmitArgs` refuses any other shape, a plain `fields` included,
-    before the token is looked up. `IntakeSessions.submitSealed` opens the rest
+    before the token is looked up: a malformed call has one answer, whatever
+    its token (I5). So anyone can make the server decode 2 MiB; that takes some
+    15 ms. `IntakeSessions.submitSealed` opens the rest
     under the session's lock; what does not open, or is not exactly a
     submission, is `{error: "invalid", fields: {}}`, logged as refused with
     no reason. The token stays live, as after any failed validation: whoever

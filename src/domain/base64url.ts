@@ -14,7 +14,11 @@ export const fromBase64url = (text: string): Uint8Array<ArrayBuffer> | undefined
   const padded = text.replaceAll("-", "+").replaceAll("_", "/")
   try {
     const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4))
-    return Uint8Array.from(binary, (c) => c.charCodeAt(0))
+    // A loop, not `Uint8Array.from(binary, ...)`, which takes many times as long:
+    // `secret_submit` may bring 2 MiB, and is decoded before its token is looked up.
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
+    return bytes
   } catch {
     return undefined
   }
