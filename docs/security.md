@@ -732,7 +732,7 @@ attach a debugger.
   lock (`flock` on a private per-user directory, the runtime directory where
   there is one), released by the kernel when the holder dies.
 - Waiting for the lock is bounded (60 s); then the request fails with fixed
-  text.
+  text that says whether this server or another process of the user holds it.
 - The lock also orders every local-store write, delete and sweep, and the
   `secrets add`, `list` and `remove` commands. The store is inside the lock's
   directory (T1), so servers that share a store share the lock. Servers that

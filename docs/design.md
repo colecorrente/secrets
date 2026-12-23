@@ -890,7 +890,9 @@ does not lock.
 1. Take an in-process semaphore (orders fibers of this server), then poll the
    per-user `flock` every 50 ms (orders all `secrets mcp` servers of the user,
    across chats and agents). Both waits together are bounded by
-   `USER_LOCK_WAIT_SECONDS` (60); then the call fails with `BUSY_TEXT`.
+   `USER_LOCK_WAIT_SECONDS` (60); then the call fails with `BUSY_HERE_TEXT`
+   (the semaphore: this server is busy) or `BUSY_ELSEWHERE_TEXT` (the `flock`:
+   another process of the user is).
 2. **Sweep before** (`clearDescendants`, `src/process/reaper.ts`, Linux): kill
    and reap every descendant of the server. Because the server is a child
    subreaper, anything that escaped an earlier run with `setsid` or a double

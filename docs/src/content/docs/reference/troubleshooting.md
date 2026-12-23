@@ -135,10 +135,12 @@ server configuration: `"env": { "NODE_PATH": "" }`.
 0700, or must be able to create `~/.local/state/secrets` (macOS:
 `~/Library/Application Support/secrets`). The local store lives there too.
 
-**`Another secrets server of this user ... for over 60 seconds`.** All your
-`secrets` servers, and the `secrets add`, `list` and `remove` commands, take
-turns. Wait for the other command, or restart that session's server if it is
-stuck.
+**`Another secrets process of this user ... is still running a command or using
+a store`.** All your `secrets` servers, and the `secrets add`, `list` and
+`remove` commands, take turns. Wait for the other command, or restart that
+session's server if it is stuck. `This secrets server is still running a command
+or using a store` means the same for this chat's own server: wait for its
+command to finish.
 
 **``--wizard and --completions cannot be used with `secrets mcp` ``** (exit
 code 64). Those options use stdin and stdout, which carry the MCP connection.

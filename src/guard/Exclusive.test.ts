@@ -11,11 +11,18 @@ import * as InMemory from "../provider/InMemory.ts"
 import * as Registry from "../provider/Registry.ts"
 import { SecretProvider, type SecretProviderService } from "../provider/SecretProvider.ts"
 import { Runner } from "../runner/Runner.ts"
-import { layer as guardLayer, makeGuard, makeGuards } from "./Exclusive.ts"
+import {
+  BUSY_ELSEWHERE_TEXT,
+  BUSY_HERE_TEXT,
+  layer as guardLayer,
+  makeGuard,
+  makeGuards,
+  type Refusal,
+} from "./Exclusive.ts"
 
 class Refused {
-  readonly kind: "busy" | "stuck"
-  constructor(kind: "busy" | "stuck") {
+  readonly kind: Refusal
+  constructor(kind: Refusal) {
     this.kind = kind
   }
 }
@@ -76,7 +83,7 @@ describe("provider/run guard (X6, X5)", () => {
     expect(lock.held()).toBe(false)
   })
 
-  it("X6: a second server waits for the lock, and gives up with `busy` after the bounded wait without running anything", async () => {
+  it("X6: a second server waits for the lock, and gives up with `busy-elsewhere` after the bounded wait without running anything", async () => {
     const lock = fakeLock()
     const ok = async (): Promise<ClearResult> => ({ ok: true, killed: 0 })
     const a = await Effect.runPromise(
@@ -96,7 +103,7 @@ describe("provider/run guard (X6, X5)", () => {
       ),
     )
     expect(Date.now() - t0).toBeGreaterThanOrEqual(250)
-    expect(exit).toEqual(Exit.fail(new Refused("busy")))
+    expect(exit).toEqual(Exit.fail(new Refused("busy-elsewhere")))
     expect(ran).toBe(false)
     await slow
     // Once free, the other server gets it.
@@ -145,7 +152,7 @@ describe("provider/run guard (X6, X5)", () => {
       }),
     )
     expect(await run(other(Effect.void, (k) => new Refused(k)))).toEqual(
-      Exit.fail(new Refused("busy")),
+      Exit.fail(new Refused("busy-elsewhere")),
     )
     // 2nd: pre-sweep fails -> refused, nothing runs, lock still kept.
     expect(
@@ -273,16 +280,43 @@ describe("provider/run guard (X6, X5)", () => {
     const runner = guards.runner({ run: () => Effect.sync(() => ran++) as never })
     const first = Effect.runPromise(slow.list)
     await new Promise((r) => setTimeout(r, 50))
+    // The holder is this server, and the refusals say so: they do not send
+    // the user to another window.
     const listed = await run(other.list)
     expect(Exit.isFailure(listed) && Cause.squash(listed.cause)).toMatchObject({
       _tag: "ProviderUnavailable",
+      message: BUSY_HERE_TEXT,
     })
     const ran2 = await run(runner.run({} as never, [], {} as never))
-    expect(Exit.isFailure(ran2) && Cause.squash(ran2.cause)).toMatchObject({ _tag: "SpawnFailed" })
+    expect(Exit.isFailure(ran2) && Cause.squash(ran2.cause)).toMatchObject({
+      _tag: "SpawnFailed",
+      message: `${BUSY_HERE_TEXT}. Nothing was run.`,
+    })
+    expect(BUSY_HERE_TEXT).toMatch(/^This secrets server is still running/)
     expect(ran).toBe(0)
     await first
     expect(Exit.isSuccess(await run(other.list))).toBe(true)
     expect(ran).toBe(1)
+  })
+
+  it("X6: a refusal because another process holds the per-user lock says so", async () => {
+    const lock = fakeLock()
+    const clear = async () => ({ ok: true, killed: 0 })
+    const theirs = await Effect.runPromise(makeGuards({ lock: lock.handle(), clear }))
+    const ours = await Effect.runPromise(
+      makeGuards({ lock: lock.handle(), clear, lockWaitMs: 100 }),
+    )
+    const base = await Effect.runPromise(InMemory.make([]))
+    const slow = theirs.provider({ ...base, list: Effect.sleep("500 millis").pipe(Effect.as([])) })
+    const first = Effect.runPromise(slow.list)
+    await new Promise((r) => setTimeout(r, 50))
+    const refused = await run(ours.provider(base).list)
+    expect(Exit.isFailure(refused) && Cause.squash(refused.cause)).toMatchObject({
+      _tag: "ProviderUnavailable",
+      message: BUSY_ELSEWHERE_TEXT,
+    })
+    expect(BUSY_ELSEWHERE_TEXT).toMatch(/^Another secrets process of this user/)
+    await first
   })
 
   it("X6: the registry over two guarded stores runs each store's sweep, put check and write under the lock", async () => {

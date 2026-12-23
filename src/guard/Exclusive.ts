@@ -28,7 +28,11 @@
  * The lock is held only for the provider call or `Runner.run` itself, never
  * across an approval prompt or while the user types (intake takes it only
  * for the store). Waiting for it is bounded (`USER_LOCK_WAIT_SECONDS`); then
- * the call fails with fixed text that says another server is busy.
+ * the call fails with fixed text that says who is busy: this server (the
+ * semaphore was not free) or another process of the user (the `flock` was
+ * not). That no approval prompt is open while a command runs is not this
+ * lock's doing but the approval gate's (C6, `approval/Approval.ts`), which is
+ * always taken before it.
  *
  * A decorator over providers and the runner, not CLI code: it needs nothing
  * but `SecretProviderService`, `Runner` and the two OS primitives, which the
@@ -46,10 +50,17 @@ import { Runner } from "../runner/Runner.ts"
 /** How often the cross-process lock is retried while another server holds it. */
 const POLL_MS = 50
 
-export const BUSY_TEXT =
-  "Another secrets server of this user (another chat or agent session) has been using " +
-  `1Password or running a command for over ${USER_LOCK_WAIT_SECONDS} seconds, so this request was not started. ` +
-  "Try again when it has finished; if it seems stuck, restart that session's secrets server"
+/** The holder is this server: another of its calls runs a command or uses a store. */
+export const BUSY_HERE_TEXT =
+  "This secrets server is still running a command or using a store. This request waited " +
+  `${USER_LOCK_WAIT_SECONDS} seconds for it and was not started. Try again when that has finished`
+
+/** The holder is another process: another server, or `secrets add`, `list` or `remove`. */
+export const BUSY_ELSEWHERE_TEXT =
+  "Another secrets process of this user (another chat or agent session, or a secrets command " +
+  "in a terminal) is still running a command or using a store. This request waited up to " +
+  `${USER_LOCK_WAIT_SECONDS} seconds for it and was not started. Try again when it has ` +
+  "finished; if it seems stuck, restart that session's secrets server"
 
 export const STUCK_TEXT =
   "Processes left behind by an earlier command could not be stopped, so this request was " +
@@ -80,7 +91,12 @@ export class RunGuardRefused extends SpawnFailed {
   }
 }
 
-type Refusal = "busy" | "stuck"
+/**
+ * Why nothing was started: `busy-here`, the in-process semaphore was not free
+ * in time; `busy-elsewhere`, the per-user lock was not; `stuck`, leftover
+ * processes could not be cleared.
+ */
+export type Refusal = "busy-here" | "busy-elsewhere" | "stuck"
 
 /** The per-user lock, as the guard uses it (`process/userLock.ts` provides it). */
 export interface CrossProcessLock {
@@ -147,9 +163,9 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
         const permit = yield* Semaphore.takeScoped(sem, 1).pipe(
           Effect.timeoutOption(Duration.millis(lockWaitMs)),
         )
-        if (Option.isNone(permit)) return yield* Effect.fail(refuse("busy"))
+        if (Option.isNone(permit)) return yield* Effect.fail(refuse("busy-here"))
         const held = yield* Effect.acquireRelease(takeFlock(deadline), () => releaseFlock)
-        if (!held) return yield* Effect.fail(refuse("busy"))
+        if (!held) return yield* Effect.fail(refuse("busy-elsewhere"))
         if (!(yield* sweep)) {
           tainted = true
           return yield* Effect.fail(refuse("stuck"))
@@ -172,7 +188,13 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
     )
 })
 
-const textFor = (kind: Refusal) => (kind === "busy" ? BUSY_TEXT : STUCK_TEXT)
+const TEXTS: Readonly<Record<Refusal, string>> = {
+  "busy-here": BUSY_HERE_TEXT,
+  "busy-elsewhere": BUSY_ELSEWHERE_TEXT,
+  stuck: STUCK_TEXT,
+}
+
+const textFor = (kind: Refusal) => TEXTS[kind]
 
 /** One guard instance (`makeGuard`): one semaphore, one hold on the per-user lock. */
 export type Guard = Effect.Success<ReturnType<typeof makeGuard>>
