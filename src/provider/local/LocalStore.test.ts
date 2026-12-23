@@ -320,6 +320,94 @@ describe.runIf(isUnix)("local store: the directory (T1)", () => {
       }),
   )
 
+  const NOT_PRIVATE =
+    "Local store unavailable (store-unavailable): the local store's directory is missing or not private to you"
+  const UNREACHABLE =
+    "Local store unavailable (store-unavailable): the local store could not open or create its " +
+    "directory or a file in it; the secrets in it are left as they are"
+  const messageOf = (e: Effect.Effect<unknown, { readonly message: string }>) =>
+    Effect.map(Effect.flip(e), (x) => x.message)
+
+  // Permission bits do not stop root.
+  describe.runIf(uid !== 0)("as an ordinary user", () => {
+    it.effect(
+      "T1: a private directory that cannot be read, entered or created is not reported as not private, and is left alone",
+      () =>
+        Effect.gen(function* () {
+          // The parent may not be written to: the store cannot be created in it.
+          const anchor = setup()
+          chmodSync(anchor.parent, 0o500)
+          expect(yield* messageOf(anchor.make())).toBe(UNREACHABLE)
+          // Not even looked into.
+          chmodSync(anchor.parent, 0o600)
+          expect(yield* messageOf(anchor.make())).toBe(UNREACHABLE)
+          chmodSync(anchor.parent, 0o700)
+          for (const mode of [0o000, 0o300, 0o400, 0o600]) {
+            const s = setup()
+            const p = yield* s.make()
+            yield* putNew(p, "NPM", makeCanary())
+            chmodSync(s.dir, mode)
+            for (const e of [p.list, s.make(), p.remove?.(secretName("NPM")) ?? Effect.void]) {
+              expect(yield* messageOf(e), mode.toString(8)).toBe(UNREACHABLE)
+            }
+            expect(statSync(s.dir).mode & 0o777).toBe(mode)
+            chmodSync(s.dir, 0o700)
+            expect(yield* listedState(p)).toEqual([["NPM", "live"]])
+          }
+          // Read-only: what is there can be used, and a write says that it failed.
+          const s = setup()
+          const p = yield* s.make()
+          yield* putNew(p, "NPM", makeCanary())
+          chmodSync(s.dir, 0o500)
+          expect(yield* listedState(p)).toEqual([["NPM", "live"]])
+          expect(yield* messageOf(putNew(p, "OTHER", makeCanary()))).toBe(
+            "Local store unavailable (store-failed): the local store could not write the change; nothing was changed",
+          )
+          chmodSync(s.dir, 0o700)
+        }),
+    )
+  })
+
+  it.effect(
+    "T1 T2: with too few file descriptors neither the directory nor a good entry is reported as at fault",
+    () =>
+      Effect.gen(function* () {
+        let full: (path: string) => boolean = () => false
+        const s = setup({
+          faults: {
+            open: (path) => {
+              if (full(path)) {
+                throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" })
+              }
+              return undefined
+            },
+          },
+        })
+        const p = yield* s.make()
+        yield* putNew(p, "NPM", makeCanary())
+        const revision = yield* revisionOf(p, "NPM")
+        for (const at of [
+          (path: string) => path === s.dir,
+          (path: string) => path.endsWith(".secret"),
+        ]) {
+          full = at
+          for (const e of [
+            p.list,
+            p.exists(secretName("NPM")),
+            p.resolve(ref("NPM"), { link: null, revision }),
+            p.remove?.(secretName("NPM")) ?? Effect.void,
+          ]) {
+            expect(yield* messageOf(e)).toBe(UNREACHABLE)
+          }
+          full = () => false
+          expect(yield* listedState(p)).toEqual([["NPM", "live"]])
+        }
+        // A directory that is not private is still reported as that.
+        chmodSync(s.dir, 0o750)
+        expect(yield* messageOf(p.list)).toBe(NOT_PRIVATE)
+      }),
+  )
+
   it.effect("T1: the directory is checked before every call, and its error names no path", () =>
     Effect.gen(function* () {
       const s = setup()

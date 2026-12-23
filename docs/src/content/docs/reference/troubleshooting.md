@@ -93,16 +93,33 @@ is missing or not private to you`**. `secrets mcp` then does not start
 directory ([Where secrets are kept](../guides/local-store.md#where-secrets-are-kept)) or the
 directory around it is not a real directory owned by you with mode 0700 (a
 symbolic link, or readable by others). `secrets` never repairs it, because a loose directory
-may already have been read. Delete the directory, treat what was in it as
-exposed if others could read it, and store the secrets again. **`... holds
-too many files`**: something filled the directory; delete it the same way.
+may already have been read. Do not delete it before you have looked at it
+with `ls -ld`: every secret in it would be gone.
+
+- If only its permissions are too open, `chmod 700` on it brings your secrets
+  back. If other people use this computer, treat them as exposed and replace
+  them.
+- If it is a symbolic link or belongs to someone else, move it out of the
+  way. `secrets` then makes a new, empty store.
+
+**`... (store-unavailable): the local store could not open or create its
+directory or a file in it; the secrets in it are left as they are`**. Nothing
+is wrong with your secrets, so do not delete anything. The directory, or the
+one around it, does not let you in or cannot be written to (`chmod 700`
+helps), the disk is full, or your computer has too many files open. Fix that
+and try again.
+
+**`... (store-unavailable): the local store's directory holds too many
+files`**. Something other than `secrets` filled it. Deleting the directory
+helps, but it deletes every secret in it too, so you have to store them again.
 
 **`Local store unavailable (store-full): the local store already holds its
 maximum number of secrets`**. The limit is 256 secrets. Remove some with
 `secrets remove`.
 
 **`Local store unavailable (store-failed): the local store could not write
-the change; nothing was changed`**. The disk may be full or read-only.
+the change; nothing was changed`**. The disk may be full or read-only, or you
+may not write to the store's directory.
 
 **`... (store-failed): the local store wrote the change but could not
 confirm that it is saved to disk; a crash now could undo it`** (or, for a

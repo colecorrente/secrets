@@ -1699,6 +1699,10 @@ started with different values use different stores
 - Otherwise the local store is unavailable with fixed text, and nothing is
   read or written. It is never repaired: a loose directory may already have
   been read.
+- A private directory that cannot be opened or created (no permission, a full
+  disk), and too many open files, also make the store unavailable, with a text
+  of its own: it never says then that the directory is not private or that an
+  entry is damaged, which could lead the user to delete good secrets.
 - A missing directory (or its missing parent) is created 0700, but only
   inside a directory that passes the same check.
 - The directory is also checked when the store is opened: `secrets mcp`

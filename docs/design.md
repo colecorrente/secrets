@@ -2227,7 +2227,9 @@ flowchart TD
   and inode, a directory owned by the user with no group or other bits;
   after reading, the path must still be that directory. Otherwise
   `store-unavailable` with fixed text. It is never chmodded: a loose
-  directory may already have been read.
+  directory may already have been read. When the directory passes but cannot
+  be opened or created (its owner's bits, a full disk, no free descriptor),
+  or an entry cannot for want of descriptors, the text says that instead.
 - **T2, an entry**, before a byte is read: `O_RDONLY|O_NOFOLLOW|O_NONBLOCK`
   (a planted FIFO cannot hang the open), then `fstat`: a regular file, owned
   by the user, mode 0600, one link, within the size bounds. Anything else is

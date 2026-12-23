@@ -6,7 +6,9 @@
  *   `O_RDONLY|O_DIRECTORY|O_NOFOLLOW` and checked again with `fstat` (same
  *   device and inode, a directory, owned by `uid`, no group or other bits).
  *   Otherwise the store is unavailable with fixed text and nothing is read
- *   or written. It is never chmodded. A missing directory (or its missing
+ *   or written; a directory that is in order but cannot be used now (no
+ *   permission, no free descriptor) has a text of its own, since nothing is
+ *   wrong with what is in it. It is never chmodded. A missing directory (or its missing
  *   parent) is created 0700, but only inside a directory that itself passes
  *   the same check.
  * - T2: an entry is opened `O_RDONLY|O_NOFOLLOW|O_NONBLOCK` (a FIFO cannot
@@ -119,6 +121,19 @@ export const storeUnavailable = (): ProviderUnavailable =>
   new ProviderUnavailable({
     reason: "store-unavailable",
     detail: "the local store's directory is missing or not private to you",
+  })
+
+/**
+ * T1: the directory, or a file in it, cannot be opened or created now, for a
+ * reason that says nothing against what is stored (no permission, a full
+ * disk, too many open files). Names no path.
+ */
+const storeUnreachable = (): ProviderUnavailable =>
+  new ProviderUnavailable({
+    reason: "store-unavailable",
+    detail:
+      "the local store could not open or create its directory or a file in it; " +
+      "the secrets in it are left as they are",
   })
 
 /** T6: the directory holds more entry-named files than the store allows. */
@@ -243,6 +258,14 @@ const randomHex = (): string =>
     b.toString(16).padStart(2, "0"),
   ).join("")
 
+/** The path is not there, or is not the directory or file it should be. */
+const isWrongFile = (e: unknown): boolean =>
+  ["ENOENT", "ENOTDIR", "ELOOP"].includes(String(errorCode(e)))
+
+/** The process or the system has no room for another open file now. */
+const isOutOfFiles = (e: unknown): boolean =>
+  ["EMFILE", "ENFILE", "ENOMEM"].includes(String(errorCode(e)))
+
 const lowerAscii = (s: string): string => s.replace(/[A-Z]/g, (c) => c.toLowerCase())
 
 /** What an entry is, from its prefix and header only. */
@@ -288,10 +311,13 @@ export const makeWithIo = (
     const lstatOrUndefined = (path: string): StoreStats | undefined => {
       try {
         return io.lstat(path)
-      } catch {
-        return undefined
+      } catch (e) {
+        return isWrongFile(e) ? undefined : refuse(storeUnreachable())
       }
     }
+
+    const cannotOpen = (e: unknown): ProviderUnavailable =>
+      isWrongFile(e) ? storeUnavailable() : storeUnreachable()
 
     const isPrivateDir = (s: StoreStats | undefined): s is StoreStats =>
       s !== undefined &&
@@ -306,8 +332,9 @@ export const makeWithIo = (
       if (!isPrivateDir(lstatOrUndefined(dirname(path)))) return
       try {
         io.mkdir(path, 0o700)
-      } catch {
-        // exists now, or cannot be created: the check decides
+      } catch (e) {
+        // If it exists now, the check decides.
+        if (errorCode(e) !== "EEXIST") refuse(storeUnreachable())
       }
     }
 
@@ -319,11 +346,13 @@ export const makeWithIo = (
       }
       const before = lstatOrUndefined(dir)
       if (!isPrivateDir(before)) return refuse(storeUnavailable())
+      // Without the owner's own read and search bits every entry would look damaged.
+      if ((before.mode & 0o500) !== 0o500) return refuse(storeUnreachable())
       let fd: number
       try {
         fd = io.open(dir, O_DIR)
-      } catch {
-        return refuse(storeUnavailable())
+      } catch (e) {
+        return refuse(cannotOpen(e))
       }
       try {
         const s = io.fstat(fd)
@@ -370,6 +399,8 @@ export const makeWithIo = (
       try {
         fd = io.open(path, O_ENTRY)
       } catch (e) {
+        // Not the entry's fault: a good one must not be reported as damaged.
+        if (isOutOfFiles(e)) return refuse(storeUnreachable())
         return errorCode(e) === "ENOENT" ? undefined : "unusable"
       }
       try {
@@ -463,8 +494,8 @@ export const makeWithIo = (
       let files: ReadonlyArray<string>
       try {
         files = io.readdir(dir)
-      } catch {
-        return refuse(storeUnavailable())
+      } catch (e) {
+        return refuse(cannotOpen(e))
       }
       let entryFiles = 0
       const names: Array<SecretName> = []
@@ -547,7 +578,7 @@ export const makeWithIo = (
               : new SecretMetadata({ name, fields: [], unusable: true }),
           )
           .sort(byName)
-      }, storeUnavailable),
+      }, storeUnreachable),
     )
 
     /** One entry's state; a name clash ignoring case makes it unusable (P5). */
@@ -570,7 +601,7 @@ export const makeWithIo = (
           const state = stateOf(dirFd, name, nowMs)
           stillSameDir(stat)
           return state.kind === "live" || state.kind === "unusable"
-        }, storeUnavailable)
+        }, storeUnreachable)
       })
 
     const resolve: SecretProviderService["resolve"] = (
@@ -619,7 +650,7 @@ export const makeWithIo = (
             bytes.fill(0)
             closeQuietly(opened.fd)
           }
-        }, storeUnavailable)
+        }, storeUnreachable)
       })
 
     /** T3: write `bytes` as the entry at `path`, atomically. */
@@ -746,8 +777,8 @@ export const makeWithIo = (
     )
 
     // T1: the directory is created and checked once now, and again before every call.
-    return withDir(() => void scan(), storeUnavailable).pipe(
-      Effect.mapError((e) => (e._tag === "ProviderUnavailable" ? e : storeUnavailable())),
+    return withDir(() => void scan(), storeUnreachable).pipe(
+      Effect.mapError((e) => (e._tag === "ProviderUnavailable" ? e : storeUnreachable())),
       Effect.as(
         SecretProvider.of({
           info,

@@ -1004,6 +1004,22 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
     expect(modeOf(join(r.runtime, "secrets", "store"))).toBe(0o755)
   })
 
+  it.runIf(process.getuid?.() !== 0)(
+    "T1: a private directory in which the store cannot be created stops the server with a text of its own",
+    () => {
+      const r = start({}, (runtime) => {
+        mkdirSync(join(runtime, "secrets"), { mode: 0o700 })
+        chmodSync(join(runtime, "secrets"), 0o500)
+      })
+      expect(r.status, r.stderr).toBe(78)
+      expect(r.stdout).toBe("")
+      expect(r.stderr).toBe(
+        "secrets: Local store unavailable (store-unavailable): the local store could not open or create its directory or a file in it; the secrets in it are left as they are\n",
+      )
+      expect(modeOf(join(r.runtime, "secrets"))).toBe(0o500)
+    },
+  )
+
   const looseStore = (runtime: string) => {
     mkdirSync(join(runtime, "secrets"), { mode: 0o700 })
     mkdirSync(join(runtime, "secrets", "store"))
