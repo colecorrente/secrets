@@ -123,9 +123,10 @@ export interface ApprovalConfig {
   readonly timeout?: Duration.Input
   /**
    * C6: whether everything earlier commands started is gone, looked at before
-   * each prompt (the guard's `cleared`). Default: always.
+   * each prompt (the guard's `cleared`). Required, so that it cannot be left out
+   * by mistake.
    */
-  readonly cleared?: Effect.Effect<boolean>
+  readonly cleared: Effect.Effect<boolean>
 }
 
 export const DEFAULT_APPROVAL_TIMEOUT = Duration.seconds(APPROVAL_TIMEOUT_DEFAULT_SECONDS)
@@ -189,10 +190,8 @@ export const decide = (reply: unknown): ApprovalDecision => {
   return notApproved("invalid-reply")
 }
 
-export const make = (config: ApprovalConfig = {}): ApprovalService => {
+export const make = (config: ApprovalConfig): ApprovalService => {
   const timeout = Duration.fromInputUnsafe(config.timeout ?? DEFAULT_APPROVAL_TIMEOUT)
-
-  const cleared = config.cleared ?? Effect.succeed(true)
   const gate = Semaphore.makeUnsafe(1)
 
   /** Asks at once: only for a caller that holds the gate. */
@@ -201,7 +200,7 @@ export const make = (config: ApprovalConfig = {}): ApprovalService => {
       const session = yield* McpSchema.McpServerClient
       if (!supportsFormElicitation(session.clientCapabilities)) return notApproved("unsupported")
       if (prompt.length > MAX_PROMPT_CHARS) return notApproved("too-long")
-      if (!(yield* cleared)) return notApproved("leftovers")
+      if (!(yield* config.cleared)) return notApproved("leftovers")
       const outcome = yield* elicit(session, approvalRequest(prompt, kind), timeout)
       switch (outcome._tag) {
         case "Replied":
@@ -240,5 +239,5 @@ export const make = (config: ApprovalConfig = {}): ApprovalService => {
 }
 
 /** Elicitation-based approval, with a gate of its own (C6: one per server). */
-export const layer = (config: ApprovalConfig = {}): Layer.Layer<Approval> =>
+export const layer = (config: ApprovalConfig): Layer.Layer<Approval> =>
   Layer.sync(Approval, () => make(config))

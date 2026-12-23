@@ -117,7 +117,7 @@ describe("askLinkApproval (L1)", () => {
     "L1 C6: a session that ends while its approval waits for the gate leaves the queue",
     () =>
       Effect.gen(function* () {
-        const approval = make()
+        const approval = make({ cleared: Effect.succeed(true) })
         const release = yield* Deferred.make<void>()
         const holder = yield* Effect.forkChild(approval.exclusively(() => Deferred.await(release)))
         const l = link()

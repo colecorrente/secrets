@@ -1,11 +1,69 @@
+import { NodeServices } from "@effect/platform-node"
 import { describe, expect, it } from "@effect/vitest"
-import { Effect, Layer } from "effect"
+import { Duration, Effect, Layer } from "effect"
+import { McpSchema } from "effect/ai"
 import { TestClock } from "effect/testing"
+import { vi } from "vitest"
+import { Approval } from "../approval/Approval.ts"
 import { LOCAL_SWEEP_INTERVAL_SECONDS } from "../domain/limits.ts"
+import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
 import * as Registry from "../provider/Registry.ts"
-import { localStoreDir, sweepLayer } from "./layers.ts"
+import type { ServerSettings } from "./config.ts"
+import { guarded, localStoreDir, sweepLayer } from "./layers.ts"
+
+/** The descendant sweep's answer: whether everything earlier commands started is gone. */
+const descendants = vi.hoisted(() => ({ gone: true }))
+vi.mock("../process/reaper.ts", () => ({
+  clearDescendants: () => Promise.resolve({ ok: descendants.gone }),
+}))
+
+/** 1Password only: the local store needs the per-user lock that `startup.ts` opens. */
+const SETTINGS: ServerSettings = {
+  providers: ["onepassword"],
+  defaultProvider: "onepassword",
+  localTtl: LOCAL_EXPIRY_POLICY,
+  vault: "Agents",
+  approvalTimeout: Duration.minutes(1),
+  intakeTtl: Duration.minutes(10),
+  intakeWait: Duration.seconds(0),
+  passEnv: [],
+  linkVaults: [],
+}
 
 describe("server wiring", () => {
+  it.effect(
+    "C6: the server's approval asks its own guard: with leftovers that cannot be stopped nobody is asked, until they are gone",
+    () => {
+      const shown: Array<string> = []
+      const client = {
+        clientCapabilities: { elicitation: { form: {} } },
+        getClient: Effect.succeed({
+          elicit: (request: { readonly message: string }) => {
+            shown.push(request.message)
+            return Effect.succeed({ action: "accept", content: { approve: true } })
+          },
+        }),
+      } as unknown as McpSchema.McpServerClient["Service"]
+      return Effect.gen(function* () {
+        const approval = yield* Approval
+        const secrets = yield* Registry.SecretRegistry
+        const ask = (prompt: string) =>
+          approval.ask(prompt).pipe(Effect.provideService(McpSchema.McpServerClient, client))
+        expect(yield* ask("before")).toEqual({ approved: true })
+        // The guard finds a leftover around another call, so `op` is not started.
+        descendants.gone = false
+        yield* Effect.ignore(secrets.list)
+        expect(yield* ask("beside a leftover")).toEqual({ approved: false, reason: "leftovers" })
+        descendants.gone = true
+        expect(yield* ask("after")).toEqual({ approved: true })
+        expect(shown).toEqual(["before", "after"])
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => (descendants.gone = true))),
+        Effect.provide(guarded(SETTINGS).pipe(Layer.provide(NodeServices.layer))),
+      )
+    },
+  )
+
   it("T1 X6: the local store is `store` inside the per-user lock directory, one level deeper in a runtime directory", () => {
     expect(localStoreDir({ path: "/run/user/1000", runtimeDir: true })).toBe(
       "/run/user/1000/secrets/store",

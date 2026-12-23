@@ -41,7 +41,7 @@ const session = (
   }) as unknown as McpSchema.McpServerClient["Service"]
 
 const ask = (elicit: Elicit, capabilities?: unknown) =>
-  make({ timeout: "1 minute" })
+  make({ timeout: "1 minute", cleared: NOTHING_LEFT })
     .ask("Run it?")
     .pipe(Effect.provideService(McpSchema.McpServerClient, session(elicit, capabilities)))
 
@@ -49,6 +49,9 @@ const reply =
   (r: unknown): Elicit =>
   () =>
     Effect.succeed(r as McpSchema.ElicitResult)
+
+/** C6: nothing an earlier command started is still alive. */
+const NOTHING_LEFT = Effect.succeed(true)
 
 const no = (reason: string): ApprovalDecision => ({ approved: false, reason }) as ApprovalDecision
 
@@ -173,7 +176,7 @@ describe("Approval", () => {
           sent.push(request)
           return Effect.succeed({ action: "accept", content: { approve: false } } as never)
         }
-        const decision = yield* make({ timeout: "1 minute" })
+        const decision = yield* make({ timeout: "1 minute", cleared: NOTHING_LEFT })
           .ask("Replace it?", OVERWRITE_APPROVAL)
           .pipe(Effect.provideService(McpSchema.McpServerClient, session(elicit)))
         expect(decision).toEqual(no("not-confirmed"))
@@ -229,7 +232,7 @@ describe("the approval gate (C6)", () => {
   it.effect("C6: one prompt of any kind is open at a time, first come, first served", () =>
     Effect.gen(function* () {
       const user = client()
-      const approval = make()
+      const approval = make({ cleared: NOTHING_LEFT })
       const call = as(user.elicit)
       const run = yield* Effect.forkChild(call(approval.ask("run")))
       yield* settle
@@ -257,7 +260,7 @@ describe("the approval gate (C6)", () => {
     () =>
       Effect.gen(function* () {
         const user = client()
-        const approval = make()
+        const approval = make({ cleared: NOTHING_LEFT })
         const call = as(user.elicit)
         const commandGone = yield* Deferred.make<void>()
         const run = yield* Effect.forkChild(
@@ -288,7 +291,7 @@ describe("the approval gate (C6)", () => {
   it.effect("C6: waiting for the gate is bounded and ends with nobody asked and nothing done", () =>
     Effect.gen(function* () {
       const user = client()
-      const approval = make()
+      const approval = make({ cleared: NOTHING_LEFT })
       const call = as(user.elicit)
       const first = yield* Effect.forkChild(call(approval.ask("first")))
       yield* settle
@@ -320,7 +323,7 @@ describe("the approval gate (C6)", () => {
     () =>
       Effect.gen(function* () {
         const user = client()
-        const approval = make()
+        const approval = make({ cleared: NOTHING_LEFT })
         const call = as(user.elicit)
         const first = yield* Effect.forkChild(call(approval.ask("first")))
         yield* settle
@@ -343,7 +346,7 @@ describe("the approval gate (C6)", () => {
     () =>
       Effect.gen(function* () {
         const user = client()
-        const approval = make()
+        const approval = make({ cleared: NOTHING_LEFT })
         const call = as(user.elicit)
         const events: Array<string> = []
         const cleanup = Effect.sync(() => events.push("cleaned up"))
@@ -392,7 +395,7 @@ describe("the approval gate (C6)", () => {
     () =>
       Effect.gen(function* () {
         const user = client()
-        const approval = make()
+        const approval = make({ cleared: NOTHING_LEFT })
         const call = as(user.elicit)
         const first = yield* Effect.forkChild(call(approval.ask("first")))
         yield* settle
@@ -431,9 +434,13 @@ describe("the approval gate (C6)", () => {
 
   it.effect("C3: a prompt of any kind over the limit is not shown, and not cut", () =>
     Effect.gen(function* () {
-      expect(yield* never({}, "x".repeat(MAX_PROMPT_CHARS + 1))).toEqual(no("too-long"))
+      expect(yield* never({ cleared: NOTHING_LEFT }, "x".repeat(MAX_PROMPT_CHARS + 1))).toEqual(
+        no("too-long"),
+      )
       const approve = reply({ action: "accept", content: { approve: true } })
-      expect(yield* as(approve)(make().ask("x".repeat(MAX_PROMPT_CHARS)))).toEqual(APPROVED)
+      expect(
+        yield* as(approve)(make({ cleared: NOTHING_LEFT }).ask("x".repeat(MAX_PROMPT_CHARS))),
+      ).toEqual(APPROVED)
     }),
   )
 })

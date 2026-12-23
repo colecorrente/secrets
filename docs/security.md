@@ -684,7 +684,8 @@ client's end of the pipe, and the second command does not run (Linux only, it
 needs `/proc`); neither an overwrite nor a link prompt opens while a command
 runs; guessed ids approve nothing); unit, with `TestClock`
 (`src/approval/Approval.test.ts`: order, bound, cancellation, release on every
-way out; `src/guard/Exclusive.test.ts`, `src/mcp/requestIds.test.ts`,
+way out; `src/guard/Exclusive.test.ts`; `src/cli/layers.test.ts`, that the
+server's approval asks its guard for leftovers; `src/mcp/requestIds.test.ts`,
 `src/mcp/run.test.ts`, `src/mcp/intake/link.test.ts`,
 `src/intake/IntakeSessions.test.ts`); redteam-mcp
 (`test/redteam/mcp/elicitation.redteam.test.ts`).
