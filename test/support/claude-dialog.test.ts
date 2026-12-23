@@ -40,6 +40,12 @@ describe("claudeDialog", () => {
     expect(row).toMatch(/^a\u240Aword .*\u2026$/)
   })
 
+  it("has 9 rows of its own: 4 rows of message and 8 of note fit in 21, and a window of 20 hides one", () => {
+    const prompt = { message: lines(4).join("\n"), note: lines(8).join("\n") }
+    expect(claudeDialog(prompt, { ...normal, rows: 21 }).hidden).toBe(0)
+    expect(claudeDialog(prompt, { ...normal, rows: 20 }).hidden).toBe(1)
+  })
+
   it("hides the top of a dialog taller than the window, never its end", () => {
     const prompt = { message: lines(3).join("\n"), note: lines(20).join("\n") }
     const tall = claudeDialog(prompt, normal)

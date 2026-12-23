@@ -13,12 +13,14 @@
  * - The checkbox's description is cut after 2,000 characters. Normal mode
  *   wraps it, about 52 columns wide in 80. Fullscreen shows one row of it, cut
  *   at the edge, a newline as an odd character.
+ * - The dialog has 9 rows of its own (title, blank lines, the box, buttons,
+ *   key hints): 4 rows of message and 8 of note need 21, and a window of 20
+ *   hides one.
  * - Normal mode: of a dialog taller than the window the top is hidden, with
  *   `N more lines` near the bottom. No key scrolls it, nor anything else here.
  *
- * Assumed: other widths keep the same distances to the edge, and the
- * dialog's own rows (title, blank lines, the box, buttons, key hints) are
- * `OWN_ROWS`.
+ * Assumed: other widths keep the same distances to the edge, and how the 9
+ * rows are spread (`OWN_ROWS`).
  */
 
 export interface DialogWindow {
@@ -36,7 +38,7 @@ export interface Screen {
 }
 
 /** The dialog's own rows: above the message, between it and the note, below the note. */
-const OWN_ROWS = { above: 2, between: 2, below: 6 }
+const OWN_ROWS = { above: 2, between: 2, below: 5 }
 
 const CUT = "\u2026"
 
@@ -83,8 +85,7 @@ export const claudeDialog = (
   const message = messageRows(prompt.message, window.columns)
   const note = noteRows(prompt.note, window)
   const total = OWN_ROWS.above + message.length + OWN_ROWS.between + note.length + OWN_ROWS.below
-  // The row that says how much is hidden takes one, too.
-  const hidden = total <= window.rows ? 0 : total - window.rows + 1
+  const hidden = Math.max(0, total - window.rows)
   const above = Math.max(0, hidden - OWN_ROWS.above)
   return {
     message: message.slice(above),
