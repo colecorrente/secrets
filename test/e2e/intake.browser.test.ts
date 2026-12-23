@@ -21,6 +21,7 @@ import {
   storeThroughApp,
   storeThroughLocalPage,
 } from "../support/e2e/local-store.ts"
+import { shortParts, shownPrompt } from "../support/e2e/prompt.ts"
 import { APPROVE, itemOf, linkTag, NODE, ok } from "../support/e2e/run-helpers.ts"
 import { scanForLeaks } from "../support/leak-scanner.ts"
 import {
@@ -136,7 +137,7 @@ describe(`secret intake in a real browser (${serverMode()})`, { timeout: 60_000 
               return { action: "accept" }
             },
             (params) => {
-              prompt = (params as { message: string }).message
+              prompt = shownPrompt(params).message
               return answer === "approve" ? APPROVE_REPLY : { action: "decline" }
             },
           ],
@@ -172,8 +173,9 @@ describe(`secret intake in a real browser (${serverMode()})`, { timeout: 60_000 
         await recorded.close()
       }
       const result = ok(await pending)
-      expect(prompt.split("\n")[0]).toBe("Link a secret to an existing item?")
-      expect(prompt).toContain(` \u25B8 token -> "${ref}"`)
+      expect(shortParts(prompt)?.[0]).toBe(
+        `LINK new secret \`BROWSER_LINK\` in 1Password \`"Agents"\` field \`token\` to \`"${ref}"\``,
+      )
       const status = (result.structuredContent as { status: string }).status
       const stored = itemOf(server, "BROWSER_LINK")
       if (answer === "approve") {

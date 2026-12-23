@@ -3,9 +3,10 @@
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
+import { ENVIRONMENT_NOTICE, parsePrompt } from "../../test/support/e2e/prompt.ts"
 import { RUN_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
 import type { LinkReference } from "../domain/reference.ts"
-import { LOCAL_STORE_TEXT, MAX_PROMPT_CHARS } from "./prompt.ts"
+import { MAX_PROMPT_CHARS } from "./layout.ts"
 import {
   type BindingState,
   checkRunRequest,
@@ -96,7 +97,12 @@ describe("freezeRunRequest", () => {
     for (const b of r.env) expect(Object.isFrozen(b)).toBe(true)
     expect(r.cwd).toBe("/srv/work")
     expect(r.timeoutSeconds).toBe(RUN_TIMEOUT_DEFAULT_SECONDS)
-    expect(r.prompt).toContain(' [1] "hi"')
+    expect(Object.isFrozen(r.prompt)).toBe(true)
+    expect(parsePrompt(r.prompt)).toMatchObject({
+      argv: ["echo", "hi"],
+      cwd: "/srv/work",
+      env: ['TOKEN <- GITHUB from 1Password "Agents"', 'DB <- db.password from 1Password "Agents"'],
+    })
   })
 
   it("C3 X4 X3 P2: hostile and malformed input is refused with a fixed reason", () => {
@@ -180,7 +186,18 @@ describe("freezeRunRequest", () => {
     expect(messages[0]).toContain("too large to show the user in full")
     expect(messages[0]).toContain("at most 3900 characters")
     expect(messages[0]).toContain("shorten the arguments, or bind fewer secrets")
-    expect(MAX_PROMPT_CHARS).toBeLessThan(4000)
+  })
+
+  it("C3: a prompt of 3,900 characters is shown in full; one more and the request is refused", () => {
+    expect(MAX_PROMPT_CHARS).toBe(3900)
+    const script = (n: number) => freeze({ command: ["sh", "-c", "x".repeat(n)] }, options)
+    // Every character of the script is one of the prompt's.
+    const others = Result.getOrThrow(script(3000)).prompt.message.length - 3000
+    const largest = Result.getOrThrow(script(3900 - others)).prompt
+    expect(largest.message).toHaveLength(3900)
+    expect(parsePrompt(largest).argv[2]).toBe("x".repeat(3900 - others))
+    const r = script(3901 - others)
+    expect(Result.isFailure(r) && r.failure.reason).toBe("too-large-to-display")
   })
 
   it("X7 C4: pass-through names are frozen, sorted and shown; bound, invalid and provider names are dropped", () => {
@@ -202,13 +219,12 @@ describe("freezeRunRequest", () => {
     )
     expect(r.passEnv).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
     expect(Object.isFrozen(r.passEnv)).toBe(true)
-    expect(r.prompt).toContain(
-      "PASSED THROUGH (your variables, not masked)\n \u25B8 AWS_PROFILE, SSH_AUTH_SOCK\n",
-    )
-    expect(r.prompt).not.toContain("OP_SESSION_x")
+    expect(parsePrompt(r.prompt).passedThrough).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
+    expect(r.prompt.message + r.prompt.note).not.toContain("OP_SESSION_x")
     const none = Result.getOrThrow(freeze({ command: ["true"] }, options))
     expect(none.passEnv).toEqual([])
-    expect(none.prompt).toContain("in a minimal environment")
+    expect(parsePrompt(none.prompt).passedThrough).toEqual([])
+    expect(none.prompt.note).toContain(ENVIRONMENT_NOTICE)
   })
 
   it("C3 C4: each bound field's link state is frozen with the request and shown on its line", () => {
@@ -228,10 +244,10 @@ describe("freezeRunRequest", () => {
       ["DB", "db.password", null],
     ])
     for (const b of r.env) expect(Object.isFrozen(b)).toBe(true)
-    expect(r.prompt).toContain(
-      ' \u25B8 NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"\n',
-    )
-    expect(r.prompt).toContain(' \u25B8 DB <- db.password from 1Password "Agents"\n')
+    expect(parsePrompt(r.prompt).env).toEqual([
+      'NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"',
+      'DB <- db.password from 1Password "Agents"',
+    ])
   })
 
   it("C4: a bound field whose link state is unknown or malformed is refused, never shown as a plain secret", () => {
@@ -270,21 +286,33 @@ describe("freezeRunRequest", () => {
       expiresAt,
     })
     expect(Object.isFrozen(b)).toBe(true)
-    expect(r.prompt).toContain(
-      " \u25B8 T <- NPM from local store, expires 2026-12-07 13:00 UTC (in 1 h 0 min)\n",
+    expect(parsePrompt(r.prompt)).toMatchObject({
+      form: "short",
+      env: ["T <- NPM from local store (1h 0m left)"],
+      localStoreNotice: true,
+    })
+    const long = Result.getOrThrow(
+      freezeWith({ command: ["true", "x".repeat(300)], env: { T: "NPM" } }, localState(expiresAt), {
+        now: NOW,
+        localStoreEnabled: true,
+      }),
     )
-    expect(r.prompt).toContain(LOCAL_STORE_TEXT)
+    expect(parsePrompt(long.prompt)).toMatchObject({
+      form: "long",
+      env: ["T <- NPM from local store, expires 2026-12-07 13:00 UTC (in 1 h 0 min)"],
+      localStoreNotice: true,
+    })
     const off = Result.getOrThrow(
       freezeWith({ command: ["true"], env: { T: "NPM" } }, stateOf(null), {
         now: NOW,
         localStoreEnabled: false,
       }),
     )
-    expect(off.prompt).not.toContain(LOCAL_STORE_TEXT)
+    expect(parsePrompt(off.prompt).localStoreNotice).toBe(false)
     const none = Result.getOrThrow(
       freezeWith({ command: ["true"] }, stateOf(null), { now: NOW, localStoreEnabled: true }),
     )
-    expect(none.prompt).toContain(LOCAL_STORE_TEXT)
+    expect(parsePrompt(none.prompt).localStoreNotice).toBe(true)
   })
 
   it("C4 T4: a secret that has expired when the request is frozen is refused before anyone is asked", () => {

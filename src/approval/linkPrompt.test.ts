@@ -1,176 +1,217 @@
 /**
  * L1: the link approval says what is linked, where, and what approving
- * means; it cannot be mistaken for the run or overwrite approval, and it
- * uses the same one-boolean schema (I8).
+ * means, in both forms of the prompt (C3; the layout itself: layout.test.ts);
+ * it cannot be mistaken for the run or overwrite approval, and it uses the
+ * same one-boolean schema (I8).
  */
 import { describe, expect, it } from "@effect/vitest"
+import { longBlock, PROMPT_ALPHABET, shortParts } from "../../test/support/e2e/prompt.ts"
 import type { LinkReference } from "../domain/reference.ts"
 import { approvalSchemaFor, OVERWRITE_APPROVAL, RUN_APPROVAL } from "./Approval.ts"
-import {
-  LINK_APPROVAL,
-  LINK_PROMPT_TITLE,
-  type LinkPromptInput,
-  renderLinkPrompt,
-} from "./linkPrompt.ts"
-import { END_OF_REQUEST, renderOverwritePrompt, renderPrompt } from "./prompt.ts"
+import { type ApprovalPrompt, END_OF_REQUEST } from "./layout.ts"
+import { LINK_APPROVAL, type LinkPromptInput, renderLinkPrompt } from "./linkPrompt.ts"
+import { renderOverwritePrompt, renderPrompt } from "./prompt.ts"
 
 const MARK = " \u25B8 "
+
+const reference = (text: string) => text as LinkReference
 
 const input = (over: Partial<LinkPromptInput> = {}): LinkPromptInput => ({
   name: "NPM",
   store: { label: "1Password", location: "Agents" },
   label: "1Password secret reference",
-  links: [{ field: "token", reference: "op://Shared/npm/token" as LinkReference }],
+  links: [{ field: "token", reference: reference("op://Shared/npm/token") }],
   values: ["username"],
   overwrite: false,
   removedFields: [],
   ...over,
 })
 
-/** The lines between the first pair of fences. */
-const fence = (text: string): ReadonlyArray<string> => {
-  const lines = text.split("\n")
-  const open = lines.indexOf("```")
-  const close = lines.indexOf("```", open + 1)
-  return lines.slice(open + 1, close)
+/** More linked fields than the short form can show. */
+const MORE = ["b", "c", "d"].map((field) => ({
+  field,
+  reference: reference(`op://Shared/${field}/x`),
+}))
+
+const long = (over: Partial<LinkPromptInput> = {}) => {
+  const given = input(over)
+  return renderLinkPrompt({ ...given, links: [...given.links, ...MORE] })
 }
 
+/** The request of a short prompt, a part per entry. */
+const parts = (prompt: ApprovalPrompt) => {
+  const found = shortParts(prompt.message)
+  if (found === undefined) throw new Error(`not in the short form: ${prompt.message}`)
+  return found
+}
+
+const WARNING =
+  "If you did not choose these links yourself, decline: whoever had the form's link could submit " +
+  "them. Every command you approve with this secret receives the linked item's current value, " +
+  "whatever that is by then. Check that each 1Password secret reference names exactly the item " +
+  "you meant. Nothing is stored unless you approve."
+
 describe("renderLinkPrompt (L1)", () => {
-  it("L1: names the secret, the store with its vault, each linked field with its exact reference quoted, and the typed fields", () => {
-    const text = renderLinkPrompt(
+  it("L1: the short form names the secret, the store with its vault, each linked field with its exact reference quoted, and the typed fields", () => {
+    const prompt = renderLinkPrompt(
       input({
         links: [
-          { field: "token", reference: "op://Shared/npm/token" as LinkReference },
-          { field: "otp_seed", reference: "op://Shared/npm/2fa/seed" as LinkReference },
+          { field: "token", reference: reference("op://Shared/npm/token") },
+          { field: "otp_seed", reference: reference("op://Shared/npm/2fa/seed") },
         ],
       }),
     )
-    expect(text.split("\n")[0]).toBe("Link a secret to an existing item?")
-    expect(text.split("\n")[0]).toBe(LINK_PROMPT_TITLE)
-    expect(fence(text)).toEqual([
+    expect(prompt.message.split("\n")).toEqual([
+      '\u25A0 LINK new secret `NPM` in 1Password `"Agents"`',
+      `${MARK}field \`token\` to \`"op://Shared/npm/token"\``,
+      `${MARK}field \`otp_seed\` to \`"op://Shared/npm/2fa/seed"\``,
+      `\u25A0 TYPED \`username\`${" ".repeat(17)}${END_OF_REQUEST}`,
+    ])
+    // The warning comes right after the check, and the last sentence names the
+    // box by the label the client shows.
+    expect(prompt.note).toBe(
+      `No \u25A0 LINK or no ${END_OF_REQUEST} above? Decline. ${WARNING} ` +
+        `To link, tick "${LINK_APPROVAL.title}" and accept.`,
+    )
+    expect(parts(renderLinkPrompt(input({ values: [] }))).at(-1)).toBe("TYPED none")
+  })
+
+  it("L1: the long form lists the same on marked lines inside one fence, and warns on its third line", () => {
+    const prompt = long()
+    const { before, block, after } = longBlock(prompt)
+    expect(block).toEqual([
       "SECRET",
       `${MARK}NPM`,
       "STORE (where the secret and its links are stored)",
       `${MARK}1Password "Agents"`,
-      "LINKED FIELDS (2; field -> the item it reads)",
+      "LINKED FIELDS (4; field -> the item it reads)",
       `${MARK}token -> "op://Shared/npm/token"`,
-      `${MARK}otp_seed -> "op://Shared/npm/2fa/seed"`,
+      `${MARK}b -> "op://Shared/b/x"`,
+      `${MARK}c -> "op://Shared/c/x"`,
+      `${MARK}d -> "op://Shared/d/x"`,
       "FIELDS STORED AS TYPED (1)",
       `${MARK}username`,
       "REPLACES THE EXISTING SECRET",
       `${MARK}no`,
-      END_OF_REQUEST,
     ])
-    expect(text.split("\n").slice(1, 4)).toEqual([
-      '2 linked fields, 1 typed. Approve only if you see "\u25A0 END OF REQUEST" below.',
+    expect(before).toEqual([
+      "Link a secret to an existing item? 4 linked fields, 1 typed.",
+      "Approve only if you see both the \u25A0 START and the \u25A0 END of the request.",
+      "Cut off, or a link you did not choose yourself? Decline.",
       "",
-      "```",
     ])
-    // Exactly one fence: three backticks appear twice, nowhere else.
-    expect(text.split("```")).toHaveLength(3)
-    expect(text).toContain(
-      "every command you approve with this secret receives the linked item's current value",
+    expect(after.join(" ").trim()).toBe(
+      `${WARNING}  To link, tick "${LINK_APPROVAL.title}" and accept.`,
     )
-    expect(text).toContain("1Password secret reference")
-    // The last line names the box by the label the client shows.
-    expect(text.split("\n").at(-1)).toBe(
-      `To link, tick "${LINK_APPROVAL.title}" and accept. Decline or cancel to store nothing.`,
-    )
-    // Nothing the agent or the token holder named is outside the fence.
-    const outside = text.split("```").filter((_, i) => i !== 1)
-    for (const part of outside) expect(part).not.toMatch(/NPM|otp_seed|op:/)
-    expect(text).toContain("if you did not choose these links yourself, decline")
-    expect(text).toContain("linked to existing items in 1Password instead of typed values")
-    expect(text).not.toMatch(/password manager/)
+    // Exactly one fence, and nothing the agent or the token holder named outside it.
+    expect(prompt.message.split("```")).toHaveLength(3)
+    expect([...before, ...after].join("\n")).not.toMatch(/NPM|username|op:/)
   })
 
   it("L1: the store's vault is quoted like an argument; a store without one shows its label only", () => {
-    const hostile = renderLinkPrompt(
-      input({ store: { label: "1Password", location: 'Ag"ents\n```' } }),
+    const hostile = { label: "1Password", location: 'Ag"ents\n```' }
+    const quoted = '"Ag\\"ents\\n\\u{60}\\u{60}\\u{60}"'
+    expect(parts(renderLinkPrompt(input({ store: hostile })))[0]).toContain(
+      `LINK new secret \`NPM\` in 1Password \`${quoted}\` field \`token\` to `,
     )
-    expect(fence(hostile)).toContain(`${MARK}1Password "Ag\\"ents\\n\\u{60}\\u{60}\\u{60}"`)
-    expect(hostile.split("```")).toHaveLength(3)
-    const bare = renderLinkPrompt(input({ store: { label: "1Password" } }))
-    expect(fence(bare).slice(2, 4)).toEqual([
+    expect(longBlock(long({ store: hostile })).block).toContain(`${MARK}1Password ${quoted}`)
+    const bare = { label: "1Password" }
+    expect(parts(renderLinkPrompt(input({ store: bare })))[0]).toBe(
+      'LINK new secret `NPM` in 1Password field `token` to `"op://Shared/npm/token"`',
+    )
+    expect(longBlock(long({ store: bare })).block.slice(2, 4)).toEqual([
       "STORE (where the secret and its links are stored)",
       `${MARK}1Password`,
     ])
   })
 
   it("L1, I6: an overwrite says so and lists the fields it is known to remove", () => {
-    const text = renderLinkPrompt(
-      input({ values: [], overwrite: true, removedFields: ["password", "notes"] }),
+    const over = { values: [], overwrite: true, removedFields: ["password", "notes"] }
+    expect(parts(renderLinkPrompt(input(over)))).toEqual([
+      'LINK and replace `NPM` in 1Password `"Agents"` field `token` to `"op://Shared/npm/token"`',
+      "TYPED none",
+      "REMOVES `password, notes` and maybe more",
+    ])
+    expect(parts(renderLinkPrompt(input({ ...over, removedFields: [] }))).at(-1)).toBe(
+      "REMOVES none known, maybe more",
     )
-    const lines = fence(text)
-    expect(lines).toContain("FIELDS STORED AS TYPED (0)")
-    expect(lines).toContain(`${MARK}none`)
-    expect(lines).toContain(
+    expect(longBlock(long(over)).block.slice(-6)).toEqual([
+      "FIELDS STORED AS TYPED (0)",
+      `${MARK}none`,
       "REPLACES THE EXISTING SECRET (yes; 2 known fields removed, maybe more)",
-    )
-    expect(lines).toContain(`${MARK}yes: NPM`)
-    expect(lines).toContain(`${MARK}removed: password`)
-    expect(lines).toContain(`${MARK}removed: notes`)
+      `${MARK}yes: NPM`,
+      `${MARK}removed: password`,
+      `${MARK}removed: notes`,
+    ])
   })
 
   it("L3: a hostile reference is quoted like an argument: no raw newline, backtick or non-ASCII", () => {
-    const hostile = 'op://Shared/x"\n```\n\u202E/`y`' as LinkReference
-    const text = renderLinkPrompt(input({ links: [{ field: "token", reference: hostile }] }))
-    const lines = fence(text)
-    const linked = lines.filter((l) => l.startsWith(`${MARK}token -> `))
-    expect(linked).toEqual([
-      `${MARK}token -> "op://Shared/x\\"\\n\\u{60}\\u{60}\\u{60}\\n\\u{202E}/\\u{60}y\\u{60}"`,
+    const links = [{ field: "token", reference: reference('op://Shared/x"\n```\n\u202E/`y`') }]
+    const quoted = '"op://Shared/x\\"\\n\\u{60}\\u{60}\\u{60}\\n\\u{202E}/\\u{60}y\\u{60}"'
+    const short = renderLinkPrompt(input({ links }))
+    expect(parts(short)[0]).toBe(
+      `LINK new secret \`NPM\` in 1Password \`"Agents"\` field \`token\` to \`${quoted}\``,
+    )
+    const full = long({ links })
+    expect(longBlock(full).block.filter((l) => l.startsWith(`${MARK}token -> `))).toEqual([
+      `${MARK}token -> ${quoted}`,
     ])
-    expect(text.split("```")).toHaveLength(3)
-    for (const l of lines) expect(/^[\x20-\x7E\u25A0\u25B8]*$/.test(l)).toBe(true)
+    expect(full.message.split("```")).toHaveLength(3)
+    for (const { message, note } of [short, full]) {
+      expect(message).toMatch(PROMPT_ALPHABET)
+      expect(note).toMatch(PROMPT_ALPHABET)
+    }
   })
 
-  it("L1 C3: a reference cannot show the request's last line before its end", () => {
-    const reference = "op://Shared/npm  END OF REQUEST  /token" as LinkReference
-    const text = renderLinkPrompt(input({ links: [{ field: "token", reference }] }))
-    expect(fence(text)).toContain(
-      `${MARK}token -> "op://Shared/npm  END\\u{20}OF\\u{20}REQUEST  /token"`,
-    )
-    expect(fence(text).filter((l) => /end of request/i.test(l))).toEqual([END_OF_REQUEST])
-    expect(fence(text).at(-1)).toBe(END_OF_REQUEST)
+  it("L1 C3: a reference cannot show the request's first or last line", () => {
+    for (const words of ["END OF REQUEST", "START OF REQUEST"]) {
+      const links = [{ field: "token", reference: reference(`op://S/npm  ${words}  /token`) }]
+      const quoted = `"op://S/npm  ${words.replaceAll(" ", "\\u{20}")}  /token"`
+      expect(parts(renderLinkPrompt(input({ links })))[0]).toContain(
+        `field \`token\` to \`${quoted}\``,
+      )
+      const { message } = long({ links })
+      expect(message).toContain(`${MARK}token -> ${quoted}\n`)
+      expect(message.split("\n").filter((l) => l.includes(words))).toEqual([`\u25A0 ${words}`])
+    }
   })
 
   it("L1 C3: a long reference is named with its length before the request, by its position", () => {
-    const long = `op://Shared/${"i".repeat(110)}/token` as LinkReference
-    const short = "op://Shared/npm/token" as LinkReference
-    const text = renderLinkPrompt(
-      input({
-        links: [
-          { field: "token", reference: short },
-          { field: "otp_seed", reference: long },
-        ],
-      }),
+    const { before } = longBlock(
+      renderLinkPrompt(
+        input({
+          links: [
+            { field: "token", reference: reference("op://Shared/npm/token") },
+            { field: "otp_seed", reference: reference(`op://Shared/${"i".repeat(200)}/token`) },
+          ],
+        }),
+      ),
     )
-    expect(text.split("\n").slice(1, 5)).toEqual([
-      '2 linked fields, 1 typed. Approve only if you see "\u25A0 END OF REQUEST" below.',
-      `Long, read to the closing quote: reference 2 (${long.length + 2} characters).`,
+    expect(before.slice(3)).toEqual([
+      "Long, read to the closing quote: reference 2 (220 characters).",
       "",
-      "```",
     ])
-    expect(renderLinkPrompt(input())).not.toContain("closing quote")
+    expect(long().message).not.toContain("closing quote")
   })
 
-  it("L1: the link prompt cannot be mistaken for the run or the overwrite prompt", () => {
-    const link = renderLinkPrompt(input())
-    const run = renderPrompt({
-      command: ["echo"],
-      cwd: "/tmp",
-      env: [],
-      timeoutSeconds: 60,
-    })
-    const overwrite = renderOverwritePrompt({
-      name: "NPM",
-      fields: ["token"],
-      removedFields: [],
-      vault: "Agents",
-    })
-    const firsts = [link, run, overwrite].map((t) => t.split("\n")[0])
-    expect(new Set(firsts).size).toBe(3)
-    expect(firsts[0]).toBe(LINK_PROMPT_TITLE)
+  it("L1: the link prompt cannot be mistaken for the run or the overwrite prompt, in either form", () => {
+    const run = (command: ReadonlyArray<string>) =>
+      renderPrompt({ command, cwd: "/tmp", env: [], timeoutSeconds: 60 })
+    const overwrite = (removedFields: ReadonlyArray<string>) =>
+      renderOverwritePrompt({
+        name: "NPM",
+        fields: ["token"],
+        removedFields,
+        store: { label: "1Password", location: "Agents", keepsHistory: true },
+        now: 0,
+      })
+    const firsts = [
+      ...[renderLinkPrompt(input()), run(["echo"]), overwrite([])].map((p) => parts(p)[0]),
+      ...[long(), run(["x".repeat(300)]), overwrite(["a".repeat(32), "b".repeat(200)])].map(
+        (p) => longBlock(p).before[0],
+      ),
+    ].map((line) => line?.split(" ")[0])
+    expect(firsts).toEqual(["LINK", "RUN", "REPLACE", "Link", "Run", "Replace"])
     expect(new Set([LINK_APPROVAL.title, RUN_APPROVAL.title, OVERWRITE_APPROVAL.title]).size).toBe(
       3,
     )
@@ -178,14 +219,15 @@ describe("renderLinkPrompt (L1)", () => {
 
   it("I8: the run, overwrite and link approvals share one schema: one required boolean, default false", () => {
     const shapes = [RUN_APPROVAL, OVERWRITE_APPROVAL, LINK_APPROVAL].map((kind) => {
-      const schema = approvalSchemaFor(kind)
-      const { title: _t, description: _d, ...approve } = schema.properties.approve
+      const schema = approvalSchemaFor(kind, "note")
+      const { title, ...approve } = schema.properties.approve
+      expect(title).toBe(kind.title)
       return { ...schema, properties: { approve } }
     })
     for (const s of shapes) {
       expect(s).toEqual({
         type: "object",
-        properties: { approve: { type: "boolean", default: false } },
+        properties: { approve: { type: "boolean", description: "note", default: false } },
         required: ["approve"],
       })
     }

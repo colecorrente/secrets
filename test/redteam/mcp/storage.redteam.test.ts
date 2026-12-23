@@ -13,7 +13,6 @@ import { existsSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { join } from "node:path"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
-import { LOCAL_STORE_TEXT } from "../../../src/approval/prompt.ts"
 import { makeCanary } from "../../support/canary.ts"
 import { submitForm } from "../../support/e2e/app-form.ts"
 import {
@@ -24,7 +23,20 @@ import {
   startServer,
 } from "../../support/e2e/harness.ts"
 import { writeLocal } from "../../support/e2e/run-helpers.ts"
-import { APPROVE, js, output, ranCount, seedOf, settle, sleep, touch } from "./support.ts"
+import {
+  APPROVE,
+  js,
+  LOCAL_STORE_NOTICE,
+  output,
+  parsePrompt,
+  ranCount,
+  seedOf,
+  settle,
+  shortParts,
+  shownPrompt,
+  sleep,
+  touch,
+} from "./support.ts"
 
 const META_KEY = "secrets/intake"
 
@@ -61,8 +73,12 @@ const opWrites = (server: E2EServer) =>
     .opLog()
     .filter((r) => r.argv[0] === "item" && ["create", "edit", "delete"].includes(r.argv[1] ?? ""))
 
-const promptOf = (server: E2EServer, index = -1): string =>
-  String(server.elicitations.at(index)?.params.message ?? "")
+const promptOf = (server: E2EServer) => shownPrompt(server.elicitations.at(-1))
+/** What the last prompt, one for an overwrite, says it replaces and where. */
+const replacedOf = (server: E2EServer) => shortParts(promptOf(server).message)?.[0]
+/** The secrets the last prompt, one for a run, says the command gets. */
+const boundOf = (server: E2EServer) =>
+  parsePrompt(promptOf(server)).bindings.map((b) => `${b.secret} from ${b.store}`)
 
 /** An approval that does `during` while the prompt is open, then approves. */
 const approveAfter =
@@ -158,7 +174,7 @@ describe("I11: no tool argument chooses the store or the lifetime", () => {
       elicitation: { answers: [APPROVE] },
     })
     const r = await server.callTool("secret_request", { name: "DEPLOY", reason: "rotate" })
-    expect(promptOf(server)).toContain("1Password")
+    expect(replacedOf(server)).toBe('REPLACE `DEPLOY` in 1Password `"Agents"`')
     const token = appToken(r)
     expect(appOffer(r)?.providers.map((p) => p.id)).toEqual(["onepassword"])
     const fields = { value: { value: makeCanary(), sensitive: true } }
@@ -184,8 +200,9 @@ describe("I11: no tool argument chooses the store or the lifetime", () => {
     })
     const written = await writeLocal(server, "NPM_TOKEN", { ttlSeconds: 3600 })
     const r = await server.callTool("secret_request", { name: "NPM_TOKEN", reason: "rotate" })
-    expect(promptOf(server)).toMatch(/local store/)
-    expect(promptOf(server)).toMatch(/expires \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/)
+    expect(replacedOf(server)).toMatch(
+      /^REPLACE `NPM_TOKEN` in local store \((59 min|1h 0m) left\)$/,
+    )
     const token = appToken(r)
     expect(appOffer(r)?.providers.map((p) => p.id)).toEqual(["local"])
     const s = await submitForm(server, {
@@ -296,7 +313,7 @@ describe("C4: the store and revision are frozen with the request", () => {
     const out = join(server.dir, "hash")
     const ran = join(server.dir, "ran")
     const r = await server.callTool("run", { command: hashOf(out, ran), env: { K: "DEPLOY" } })
-    expect(promptOf(server)).toMatch(/DEPLOY from 1Password/)
+    expect(boundOf(server)).toEqual(["DEPLOY from 1Password"])
     // Run with the value the prompt named (resolve reads only the frozen store): never the local one.
     expect(output(r).exitCode).toBe(0)
     expect(readFileSync(out, "utf8")).toBe(sha(values.value as string))
@@ -322,7 +339,7 @@ describe("C4: the store and revision are frozen with the request", () => {
     await writeLocal(server, "NPM_TOKEN")
     const ran = join(server.dir, "ran")
     const r = await server.callTool("run", { command: touch(ran), env: { K: "NPM_TOKEN" } })
-    expect(promptOf(server)).toMatch(/NPM_TOKEN from local store/)
+    expect(boundOf(server)).toEqual(["NPM_TOKEN from local store"])
     expect(r.isError).toBe(true)
     await settle()
     expect(ranCount(ran)).toBe(0)
@@ -435,18 +452,28 @@ describe("X3 P4 C3: the local store alone", () => {
   })
 
   it("C3: while the local store is enabled every run prompt warns, even one that binds nothing; with 1Password alone none does", async () => {
-    const local = await startServer({ providers: ["local"], elicitation: { answers: [APPROVE] } })
+    const local = await startServer({
+      providers: ["local"],
+      elicitation: { answers: [APPROVE, APPROVE] },
+    })
     const ran = join(local.dir, "ran")
-    output(await local.callTool("run", { command: touch(ran) }))
-    expect(promptOf(local)).toContain(LOCAL_STORE_TEXT)
+    output(await local.callTool("run", { command: [...touch(ran), "x".repeat(300)] }))
+    const long = promptOf(local)
+    expect(parsePrompt(long)).toMatchObject({ form: "long", localStoreNotice: true })
     // The warning is a line of its own after the fence, where command text cannot reach.
-    const lines = promptOf(local).split("\n")
-    expect(lines.indexOf(LOCAL_STORE_TEXT)).toBeGreaterThan(lines.lastIndexOf("```"))
+    const lines = long.message.split("\n")
+    expect(lines.indexOf(LOCAL_STORE_NOTICE)).toBeGreaterThan(lines.lastIndexOf("```"))
+    // A short prompt has it in the note, which command text does not reach at all.
+    output(await local.callTool("run", { command: ["true", LOCAL_STORE_NOTICE], cwd: "/" }))
+    const short = promptOf(local)
+    expect(parsePrompt(short)).toMatchObject({ form: "short", localStoreNotice: true })
+    expect(short.note).toContain(LOCAL_STORE_NOTICE)
     const onlyOp = await startServer({
       providers: ["onepassword"],
       elicitation: { answers: [APPROVE] },
     })
     output(await onlyOp.callTool("run", { command: touch(join(onlyOp.dir, "ran")) }))
-    expect(promptOf(onlyOp)).not.toContain(LOCAL_STORE_TEXT)
+    expect(parsePrompt(promptOf(onlyOp)).localStoreNotice).toBe(false)
+    expect(JSON.stringify(promptOf(onlyOp))).not.toContain("local store")
   })
 })

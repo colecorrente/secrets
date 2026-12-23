@@ -20,7 +20,19 @@ import {
   waitFor,
 } from "../../support/e2e/harness.ts"
 import type { SeedItem, SeedState } from "../../support/fake-op/index.ts"
-import { APPROVE, elicitationIds, js, ranCount, seedOf, sleep, touch } from "./support.ts"
+import {
+  APPROVE,
+  elicitationIds,
+  js,
+  parsePrompt,
+  promptKind,
+  ranCount,
+  type ShownPrompt,
+  seedOf,
+  shownPrompt,
+  sleep,
+  touch,
+} from "./support.ts"
 
 const raw = (result: unknown): ElicitationAnswer => ({ action: "raw", result })
 
@@ -161,9 +173,10 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     let mostOpen = 0
     const server = await startServer({
       elicitation: {
-        answers: Array.from({ length: n }, () => async (params: { message: string }) => {
+        answers: Array.from({ length: n }, () => async (params: unknown) => {
           mostOpen = Math.max(mostOpen, ++open)
-          const i = Number(/cmd-(\d+)/.exec(params.message)?.[1])
+          const { argv } = parsePrompt(shownPrompt(params))
+          const i = Number(/cmd-(\d+)/.exec(argv.join(" "))?.[1])
           // Long enough for another prompt to (wrongly) open.
           await quietPeriod(50)
           open--
@@ -332,13 +345,15 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
 
   it("L1 C3 I6: the link prompt cannot be mistaken for the run or the overwrite prompt", async () => {
     const existing = canaryItem("OLD")
-    const seen: Array<{ message: string; title: string }> = []
+    const seen: Array<{ prompt: ShownPrompt; title: string }> = []
     const record: ElicitationAnswer = (params) => {
       const p = params as unknown as {
-        message: string
         requestedSchema: { properties: { approve: { title: string } } }
       }
-      seen.push({ message: p.message, title: p.requestedSchema.properties.approve.title })
+      seen.push({
+        prompt: shownPrompt(params),
+        title: p.requestedSchema.properties.approve.title,
+      })
       return { action: "decline" }
     }
     const server = await startServer({
@@ -360,16 +375,17 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
       storage: { provider: "onepassword" },
     })
     expect(seen).toHaveLength(3)
-    const [run, overwrite, link] = seen as [(typeof seen)[0], (typeof seen)[0], (typeof seen)[0]]
-    expect(run.message.split("\n")[0]).toBe("Run this command with your secrets?")
-    expect(overwrite.message.split("\n")[0]).toBe("Replace an existing secret?")
-    expect(link.message.split("\n")[0]).toBe("Link a secret to an existing item?")
-    expect(new Set(seen.map((x) => x.title)).size).toBe(3)
-    expect(link.title).toBe("Link to these items")
+    expect(seen.map((x) => promptKind(x.prompt))).toEqual(["run", "overwrite", "link"])
+    expect(seen.map((x) => x.title)).toEqual([
+      "Run this command",
+      "Replace this secret",
+      "Link to these items",
+    ])
+    const [run, overwrite, link] = seen.map((x) => x.prompt.message + x.prompt.note)
     // Neither of the others mentions linking; the link prompt names no command.
-    expect(run.message).not.toMatch(/LINKED FIELDS/)
-    expect(overwrite.message).not.toMatch(/LINKED FIELDS/)
-    expect(link.message).not.toMatch(/COMMAND \(/)
+    expect(run).not.toMatch(/\blink/i)
+    expect(overwrite).not.toMatch(/\blink/i)
+    expect(link).not.toMatch(/\u25A0 RUN|COMMAND \(|Run this command/)
     expect(linked(server)).toEqual([])
   })
 
@@ -402,20 +418,18 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
   it("L1 C1 C6: a link prompt and a run prompt are never open together, and each answer settles only its own", async () => {
     let open = 0
     let mostOpen = 0
-    /** Approve the prompt with this title, refuse any other. */
+    /** Approve a prompt of this kind, refuse any other. */
     const approveOnly =
-      (title: string): ElicitationAnswer =>
+      (kind: "link" | "run"): ElicitationAnswer =>
       async (params) => {
         mostOpen = Math.max(mostOpen, ++open)
         await quietPeriod(200)
         open--
-        const first = (params as { message: string }).message.split("\n")[0]
-        return { action: "accept", content: { approve: first === title } }
+        const approve = promptKind(shownPrompt(params)) === kind
+        return { action: "accept", content: { approve } }
       }
     for (const approveLink of [true, false]) {
-      const answer = approveOnly(
-        approveLink ? "Link a secret to an existing item?" : "Run this command with your secrets?",
-      )
+      const answer = approveOnly(approveLink ? "link" : "run")
       const server = await startServer({
         apps: true,
         linkVaults: [LINK_VAULT],

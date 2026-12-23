@@ -28,7 +28,7 @@ import {
   waitFor,
 } from "../support/e2e/harness.ts"
 import * as Page from "../support/e2e/intake-page.ts"
-import { LAST_LINE, PROMPT_ALPHABET } from "../support/e2e/prompt.ts"
+import { LAST_LINE, longBlock, shortParts, shownPrompt } from "../support/e2e/prompt.ts"
 import { APPROVE, DECLINE, itemOf, js, linkTag, ok, sleep } from "../support/e2e/run-helpers.ts"
 import {
   isMetadataOnlyOpCall,
@@ -762,37 +762,25 @@ describe(`secret intake (${serverMode()})`, () => {
 
   const existing = () => canaryItem("EXISTING")
 
-  /** The overwrite prompt, parsed: its fenced block and checkbox label. */
+  /** The overwrite prompt: the whole request in the message, the explanations in the note. */
   const expectOverwritePrompt = (server: E2EServer) => {
     const [first] = server.elicitations
-    const params = first?.params as unknown as {
-      message: string
-      requestedSchema: { properties: { approve: { title: string } } }
-    }
-    const lines = params.message.split("\n")
-    expect(lines[0]).toBe("Replace an existing secret?")
-    const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
-    expect(fence).toHaveLength(2)
-    expect(lines.slice((fence[0] as number) + 1, fence[1])).toEqual([
-      "SECRET",
-      " \u25B8 EXISTING",
-      "STORE",
-      ' \u25B8 1Password "Agents"',
-      "FIELDS THE FORM WILL ASK FOR (1)",
-      " \u25B8 value",
-      "FIELDS THAT WILL BE REMOVED (0 known, maybe more)",
-      " \u25B8 none known",
-      LAST_LINE,
+    const { message, note } = shownPrompt(first)
+    expect(shortParts(message)).toEqual([
+      'REPLACE `EXISTING` in 1Password `"Agents"`',
+      "ASKS FOR `value`",
+      "REMOVES none known, maybe more",
     ])
-    expect(lines.slice(1, fence[0])).toEqual([
-      `1 field to type, 0 known to be removed. Approve only if you see "${LAST_LINE}" below.`,
-      "",
-    ])
-    expect(params.message).toContain("Submitting the form replaces the whole item")
-    expect(params.message).toContain('tick "Replace this secret" and accept')
-    expect(params.message).toContain("1Password keeps the previous version in the item's history.")
-    expect(params.message).toMatch(PROMPT_ALPHABET)
-    expect(params.requestedSchema.properties.approve.title).toBe("Replace this secret")
+    expect(note).toBe(
+      `No \u25A0 REPLACE or no ${LAST_LINE} above? Decline. ` +
+        "Submitting the form replaces the whole item: every other field on it is removed, also any not listed here. " +
+        "1Password keeps the previous version in the item's history. " +
+        "The agent wants new values: a form opens next. Nothing changes until you submit it. " +
+        'To allow this, tick "Replace this secret" and accept.',
+    )
+    expect(first?.params).toMatchObject({
+      requestedSchema: { properties: { approve: { title: "Replace this secret" } } },
+    })
   }
 
   it.each([
@@ -936,16 +924,12 @@ describe(`secret intake (${serverMode()})`, () => {
     const r = ok(
       await request(server, { name: "SITE_LOGIN", fields: ["password"], reason: "Rotated." }),
     )
-    const message = server.elicitations[0]?.params.message ?? ""
-    const lines = message.split("\n")
-    const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
-    expect(lines.slice((fence[0] as number) + 1, fence[1]).slice(-4)).toEqual([
-      " \u25B8 password",
-      "FIELDS THAT WILL BE REMOVED (1 known, maybe more)",
-      " \u25B8 username",
-      LAST_LINE,
+    const { message, note } = shownPrompt(server.elicitations[0])
+    expect(shortParts(message)?.slice(1)).toEqual([
+      "ASKS FOR `password`",
+      "REMOVES `username` and maybe more",
     ])
-    expect(message).toContain("Every other field on the item is removed")
+    expect(note).toContain("every other field on it is removed, also any not listed here")
     // Metadata only (S8): nothing was read to find the fields.
     for (const rec of server.opLog()) expect(isMetadataOnlyOpCall(rec.argv)).toBe(true)
     const session = appSession(r) as unknown as { overwrite: boolean; removedFields?: unknown }
@@ -1128,8 +1112,29 @@ describe(`secret links (${serverMode()})`, () => {
   }
 
   /**
+   * A link prompt's frame without the request, where the reference belongs:
+   * the message, and the note (the checkbox's description) of a long one,
+   * which repeats it (C3).
+   */
+  const withoutRequest = (frame: FrameLike) => {
+    const prompt = shownPrompt(frame.params)
+    const bare = structuredClone(frame) as {
+      params: {
+        message: string
+        requestedSchema: { properties: { approve: { description: string } } }
+      }
+    }
+    bare.params.message = ""
+    if (shortParts(prompt.message) === undefined) {
+      longBlock(prompt)
+      bare.params.requestedSchema.properties.approve.description = ""
+    }
+    return bare
+  }
+
+  /**
    * I2, L3: where the reference text appears in what the server emitted:
-   * only in a form-mode elicitation's message (the link prompt) is allowed.
+   * only in the request a form-mode elicitation (the link prompt) shows is it allowed.
    */
   const referenceElsewhere = (server: E2EServer, needle: string): ReadonlyArray<string> => {
     const problems: Array<string> = []
@@ -1138,7 +1143,7 @@ describe(`secret links (${serverMode()})`, () => {
       const frame = JSON.parse(line) as FrameLike
       const prompt =
         frame.method === "elicitation/create" && frame.params?.mode !== "url"
-          ? { ...frame, params: { ...frame.params, message: "" } }
+          ? withoutRequest(frame)
           : undefined
       if (prompt === undefined || JSON.stringify(prompt).includes(needle)) {
         problems.push(`reference in a frame: ${frame.method ?? "result"}`)
@@ -1257,13 +1262,13 @@ describe(`secret links (${serverMode()})`, () => {
     expect(submitted.structuredContent).toEqual(STORED_1P)
 
     const prompt = user.seen.prompt as Prompt
-    const lines = prompt.message.split("\n")
-    expect(lines[0]).toBe("Link a secret to an existing item?")
-    expect(lines).toContain(" \u25B8 NPM_LINK")
-    expect(lines).toContain(' \u25B8 1Password "Agents"')
-    expect(lines).toContain(` \u25B8 token -> "${ref}"`)
-    expect(lines).toContain(" \u25B8 username")
-    expect(prompt.message).toContain("receives the linked item's current value")
+    const { message, note } = shownPrompt(prompt)
+    expect(shortParts(message)).toEqual([
+      `LINK new secret \`NPM_LINK\` in 1Password \`"Agents"\` field \`token\` to \`"${ref}"\``,
+      "TYPED `username`",
+    ])
+    expect(note).toContain("If you did not choose these links yourself, decline")
+    expect(note).toContain("receives the linked item's current value")
     expect(prompt.requestedSchema.properties.approve.title).toBe("Link to these items")
     // L1: nothing was written, and no call touched the link vault, before the answer.
     const before = user.seen.opWhileOpen ?? []
@@ -1479,7 +1484,9 @@ describe(`secret links (${serverMode()})`, () => {
     expect(sent.raw.includes(item)).toBe(false)
     const result = ok(await pending)
     expect(status(result)).toBe("stored")
-    expect(user.seen.prompt?.message.split("\n")[0]).toBe("Link a secret to an existing item?")
+    expect(shortParts(user.seen.prompt?.message ?? "")?.[0]).toBe(
+      `LINK new secret \`URL_LINK\` in 1Password \`"Agents"\` field \`token\` to \`"${ref}"\``,
+    )
     expect(linkVaultCalls(user.seen.opWhileOpen ?? [])).toEqual([])
     expect(linkTags(server, "URL_LINK")).toEqual([linkTag("token", ref)])
     // I5: the spent token is gone, like any unknown one.
@@ -1774,11 +1781,9 @@ describe(`where a secret is kept (${serverMode()})`, () => {
     })
     // 1. Held by 1Password.
     const r = ok(await request(server, { name: "HELD_1P", reason: "Rotate." }))
-    const prompt = String(
-      (server.elicitations[0]?.params as { message?: unknown } | undefined)?.message,
-    )
-    expect(prompt).toContain(' \u25B8 1Password "Agents"')
-    expect(prompt).toContain("1Password keeps the previous version in the item's history.")
+    const prompt = shownPrompt(server.elicitations[0])
+    expect(shortParts(prompt.message)?.[0]).toBe('REPLACE `HELD_1P` in 1Password `"Agents"`')
+    expect(prompt.note).toContain("1Password keeps the previous version in the item's history.")
     expect(offerOf(r)).toEqual({
       providers: [{ id: "onepassword", label: "1Password", location: "Agents", links: false }],
       defaultProvider: "onepassword",
@@ -1808,12 +1813,12 @@ describe(`where a secret is kept (${serverMode()})`, () => {
       }),
     )
     const again = ok(await request(server, { name: "HELD_LOCAL", reason: "Rotate." }))
-    const localPrompt = String(
-      (server.elicitations[1]?.params as { message?: unknown } | undefined)?.message,
+    const localPrompt = shownPrompt(server.elicitations[1])
+    expect(shortParts(localPrompt.message)?.[0]).toMatch(
+      /^REPLACE `HELD_LOCAL` in local store \((59 min|1h 0m) left\)$/,
     )
-    expect(localPrompt).toMatch(/ \u25B8 local store, expires \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/)
-    expect(localPrompt).toContain("new lifetime")
-    expect(localPrompt).not.toContain("item's history")
+    expect(localPrompt.note).toContain("new lifetime")
+    expect(localPrompt.note).not.toContain("item's history")
     expect(offerOf(again)).toMatchObject({
       providers: [{ id: "local" }],
       defaultProvider: "local",

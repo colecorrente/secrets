@@ -78,7 +78,7 @@ describe("DEFAULT_PASS_ENV and MINIMAL_ENV_TEXT (X7)", () => {
   })
 
   it("X7: the prompt text mentions the LC_ family, and the list holds only exact LC_ names", () => {
-    expect(MINIMAL_ENV_TEXT).toContain("the LC_ locale variables")
+    expect(MINIMAL_ENV_TEXT).toContain(", LC_*")
     const lc = DEFAULT_PASS_ENV.filter((n) => n.startsWith("LC_"))
     expect(lc.length).toBeGreaterThan(0)
     for (const name of lc) expect(name, name).toMatch(/^LC_[A-Z]+$/)

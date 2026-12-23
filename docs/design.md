@@ -202,7 +202,7 @@ structure:
 | `provider` | The store port, its implementations, and the registry over the enabled ones. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutContent`, `checkExpectation`), `Registry.ts` (`SecretRegistry`, `make`), `local/LocalStore.ts` (`make`, `makeWithIo`), `local/format.ts`, `onepassword/OnePassword.ts` (`make`), `InMemory.ts` (tests only, P4) |
 | `masking` | Streaming redaction of values in command output, and the output cap. | `Masker.ts` (`make`, `Masker`, `MaskStream`), `cap.ts` (`OutputCap`) |
 | `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
-| `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation, one prompt at a time (C6). | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `linkPrompt.ts` (`renderLinkPrompt`), `kinds.ts` (the three forms' labels), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
+| `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation, one prompt at a time (C6). | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `linkPrompt.ts` (`renderLinkPrompt`), `layout.ts` (`layOut`: the short and the long form of every prompt), `kinds.ts` (the three forms' labels), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
 | `intake` | Intake sessions, their validation, and the localhost HTTP server. Knows nothing about the provider or the UI, only its ports. | `IntakeSessions.ts`, `IntakeServer.ts`, `http.ts` (`makeHandler`), `ports.ts` (`SecretSink`, `IntakePage`), `IntakeListener.ts` |
 | `ui` | The intake form (one React component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
 | `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
@@ -760,9 +760,10 @@ sequenceDiagram
    the prompt from the frozen values (each secret with its store, a local one
    with its expiry and time left, each link with its reference, and, while
    the local store is enabled, the sentence that the command can read every
-   local secret; C3), refuses a prompt longer than `MAX_PROMPT_CHARS` (3900)
-   and a secret already expired at `now`, and returns one `Object.freeze`d
-   object holding the values and the prompt text (C4).
+   local secret; C3), refuses a prompt whose message is longer than
+   `MAX_PROMPT_CHARS` (3900) and a secret already expired at `now`, and returns
+   one `Object.freeze`d object holding the values and the prompt's two texts
+   (C4).
 5. **Approval** (the `Ask` the gate hands out, C1, C5). See [4.2](#42-the-approval-prompt).
 6. **Resolve.** Each distinct reference is resolved once, through the guard,
    only now (C2), from the store frozen with the request only (the registry
@@ -818,7 +819,7 @@ flowchart TD
 | cwd ok? | The working directory does not exist or is not a directory. |
 | gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 60 seconds (C6). |
 | secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
-| prompt fits? | `freezeRunRequest` refuses: the prompt, links included, would exceed 3900 characters, or a bound secret has expired by the time it is frozen. |
+| prompt fits? | `freezeRunRequest` refuses: the prompt's message, links included, would exceed 3900 characters, or a bound secret has expired by the time it is frozen. |
 | approved? | Something an earlier command left behind cannot be killed, so nobody is asked (C6); the client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
 | values ok? | Resolving fails (not found, field not found, ambiguous, unusable, unavailable), a link or a local revision differs from what the prompt showed (`SecretChanged`), the entry expired while the prompt was open (`SecretExpired`), a link cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
 | lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
@@ -831,83 +832,131 @@ plus validated names. A command that exits non-zero or dies by a signal is a
 
 ### 4.2 The approval prompt
 
-The prompt is built by `renderPrompt` in `src/approval/prompt.ts` (C3). The
+A prompt is two texts (`ApprovalPrompt`): the elicitation's `message`, and
+the `note`, which is the description of the form's one checkbox (C3).
+`renderPrompt` in `src/approval/prompt.ts` says what a run's request holds;
+`layOut` in `src/approval/layout.ts` decides the form and writes both texts,
+for the overwrite prompt (`renderOverwritePrompt`) and the link prompt
+(`renderLinkPrompt`) too. The
 [user documentation](src/content/docs/start/how-it-works.md#approving-a-command)
-shows a full example. Its
-construction is what makes it hard to forge from inside a request:
+shows a full example.
 
-- **The request first, explanations after it.** Some clients cut off a long
-  form without a sign and without scrolling. The title and one line come
-  first, then everything the request decides (`COMMAND`, `SECRETS`, `WORKING
-  DIRECTORY`, `TIMEOUT`, `PASSED THROUGH`), so what is cut first is
-  explanation. A test crops realistic prompts to 24 rows of 80 columns.
-- **A cut request is noticeable.** The line under the title (`sizeLine`) counts
-  the arguments and secrets and says to approve only if `END_OF_REQUEST`
-  (`■ END OF REQUEST`) is visible: the last line inside the fence. Agent
-  text cannot show it early, because it cannot contain U+25A0: the glyph is
-  the proof. For a user who reads only the words, `breakEndPhrase` also
-  escapes the separators of the words in agent text
+**What a client shows.** Measured with Claude Code 2.1.357, a stand-in server
+and a virtual terminal, at every window height:
+
+| Text | Normal mode | Fullscreen mode |
+|---|---|---|
+| Message | Split at its newlines. Up to 4 lines are all shown; of 5 or more, the first 3 and a count of the rest. Each line is cut at the right edge, not wrapped: 74 characters fit in 80 columns. No key shows the rest. | The same. |
+| The box's description | Wrapped, about 52 columns wide in a window of 80, and cut after 2,000 characters. If the dialog is taller than the window, its top is hidden, with a count near the bottom; no key scrolls it. | One row, about 52 characters. A newline is an odd character. |
+| The box's title | One row, about 48 characters. | The same. |
+
+`ctrl+o` leaves the dialog for the transcript, which shows the call's arguments
+as the agent sent them, in full; `ctrl+o` again returns. It does not show the
+store, the expiry, a link's reference, a working directory or timeout the
+agent left out, or the request's last line, and it does not use the prompt's
+escapes. Codex CLI (read from its source) puts message, label and description
+below each other, wraps them and crops the bottom without a sign. Other
+clients may render the message as Markdown. A gateway can sit between the
+server and the client, so the client's name proves nothing: the prompt is the
+same for every client.
+
+**The short form.** If the whole request fits in 4 lines of 72 characters
+(`SHORT_LINES`, `SHORT_COLUMNS`), the message is the request and nothing else.
+Two of the 74 characters are left for terminals that draw the signs two
+columns wide.
+
+- Each part starts with `■` (U+25A0) and a fixed word: `RUN`, `SECRETS`,
+  `PASSED THROUGH`, `IN`. The last line ends with `■ END OF REQUEST`, moved
+  right until no line reaches further (`withEnd`), so a window too narrow for
+  any line cuts those words as well.
+- Text of the agent's, and every name, is in a code span. The lines are broken
+  here, never by the client (`fill`): after a space where one is near, else
+  after a whole character or escape. A name is never broken. The next row starts
+  with ` ▸ ` (U+25B8). No code span starts with a space, so Markdown, which
+  strips one from each end when both have one, strips none.
+- Everything there is to explain is in the note. It starts with
+  `No ■ RUN or no ■ END OF REQUEST above? Decline.`, because fullscreen
+  mode shows about 50 characters of it. An ordinary note has at most 400
+  characters, so the dialog fits a window of 80 by 24 in normal mode.
+
+**The long form.** Everything else.
+
+- The first three lines are fixed text and numbers, each at most 72
+  characters, because Claude Code shows no more: what is asked and how much the
+  request holds; to approve only if both ends are visible; what to do if it is
+  cut off. For a run that is to decline or to read all of it with `ctrl+o`; for
+  an overwrite and a link, where `ctrl+o` does not help, to decline, with the
+  most important warning.
+- Then the request, inside a code fence, from `■ START OF REQUEST` to
+  `■ END OF REQUEST`, one item per marked line; then the explanations. What a
+  client cuts from the end first is explanation.
+- The note is the same block again, because it is the only text that Claude
+  Code wraps instead of cutting. In a low window the top of the note is hidden
+  and its end is not, so its last line says that the START line must be
+  visible. If the note would be longer than 1,900 characters
+  (`MAX_NOTE_CHARS`), it is fixed text (`TOO_LONG_FOR_NOTE`): part of a request
+  could be taken for all of it.
+- **Long texts are named.** Each argument, working directory and link
+  reference longer than 100 characters as shown (`LONG_TEXT_CHARS`) is listed
+  with its length above the request (`longTextNotice`), for a client that cuts
+  lines at the right edge: it still shows the last line. The notice is outside
+  the fence, so it names a secret by its position, never by its name.
+
+A long request in Claude Code's fullscreen mode cannot be read in the dialog
+itself, only with `ctrl+o`. The three lines say so.
+
+**In both forms:**
+
+- **Only the signs prove structure.** Agent text cannot contain `■` or `▸`.
+  For a user who reads only the words, `breakEdgePhrases` also escapes the
+  separators of `START OF REQUEST` and `END OF REQUEST` in agent text
   (`END\u{20}OF\u{20}REQUEST`; any letter case, `.`, `_` and `-` between the
-  words, 0, 3 and 5 for O, E and S), which an argument could otherwise place
-  so that a client's soft wrapping puts them on a row of their own. It stops
-  there: a list of spellings is never complete (`END/OF/REQUEST`, `END OF THE
-  REQUEST`), and a broader rule would escape ordinary commands.
-- **Fixed frame, agent text inside a code fence.** The explanatory sentences
-  are fixed text. The command, working directory, bindings and timeout sit
-  inside a Markdown code fence, so a client that renders Markdown shows them
-  literally. No text the agent chose is outside it.
-- **Every agent-influenced line starts with a marker** (` ▸ `, U+25B8) that
-  escaped agent text can never contain, and the header states the argument
-  count (`COMMAND (4 arguments)`). A line that tries to pose as another
-  argument, through a client's soft wrapping for example, has no marker and
-  breaks the numbering.
+  words, 0, 3, 4 and 5 for O, E, A and S), which an argument could otherwise
+  place so that a client's soft wrapping puts them on a row of their own. It
+  stops there: a list of spellings is never complete (`END/OF/REQUEST`, `END OF
+  THE REQUEST`), and a broader rule would escape ordinary commands.
 - **Quoting** (`quoteForPrompt`). Each argument and the working directory is
   shown in double quotes. Everything outside printable ASCII becomes a visible
   escape: `\n`, `\t`, `\"`, `\\`, and `\u{HEX}` for controls, ESC, DEL, bidi
   overrides, zero-width and non-ASCII look-alikes. The backtick is escaped too,
-  so agent text can never open or close a fence. A run of three or more spaces
-  becomes `\s{N}`, so padding cannot push the tail of an argument out of view.
-- **Long texts are named.** Each argument, working directory and link
-  reference longer than 100 characters as shown (`LONG_TEXT_CHARS`) is listed
-  with its length above the request (`longTextNotice`), for a client that cuts
-  lines at the right edge: it still shows the last line. The line is outside
-  the fence, so it names a secret by its position, never by its name.
-- **Nothing is truncated.** A prompt over 3900 characters is refused before
+  so agent text can never open or close a code span or a fence. A run of three
+  or more spaces becomes `\s{N}`, so padding cannot push the tail of an
+  argument out of view. The escapes a request contains are explained (`legend`).
+- **Nothing is truncated.** A message over 3900 characters is refused before
   anyone is asked (Claude's documentation gives 4,000 for a form), and the
   agent is told to put a long script in a file the user can read, to shorten
   the arguments or to bind fewer secrets. About twenty secrets fit.
-  `Approval` checks the length again for every kind of prompt.
+  `Approval` checks both lengths again for every kind of prompt.
 - **Names are shown as they are** because they were validated first: env names
   (`[A-Za-z_][A-Za-z0-9_]*`) and references (`[A-Za-z0-9_.-]`).
-- **The environment is stated** (X7): "a minimal environment" with the
-  default variables listed (`MINIMAL_ENV_TEXT`). Any `SECRETS_PASS_ENV` names
-  that will pass through are part of the request, with the warning that they
-  are not masked.
-- **Where each secret comes from.** Each binding line names the store
-  (`from local store, expires 2026-12-08 14:05 UTC (in 23 h 59 min)` or
-  `from 1Password "Agents"`). Times are UTC, rounded down to the minute,
-  built from the listed number (never from text a store wrote); the time
-  left is relative to when the prompt was rendered. The vault is the user's
-  configuration, quoted anyway.
+- **The environment is stated** (X7): "minimal environment" with the default
+  variables listed (`MINIMAL_ENV_TEXT`). Any `SECRETS_PASS_ENV` names that will
+  pass through are part of the request, with the warning that they are not
+  masked.
+- **Where each secret comes from.** Each secret names its store: `from 1Password
+  "Agents"`, or `from local store` with the time left (`(23h 59m left)`) and in
+  the long form the expiry (`expires 2026-12-08 14:05 UTC (in 23 h 59 min)`).
+  Times are UTC, rounded down to the minute, built from the listed number (never
+  from text a store wrote); the time left is relative to when the prompt was
+  rendered. The vault is the user's configuration, quoted anyway.
 - **The local store's limit is stated.** While the local store is enabled,
-  every prompt, also one that binds no secret, carries `LOCAL_STORE_TEXT`
-  after the request: the command, like any program running as the user, can
-  read every secret in the local store, not only the ones listed.
+  every prompt, also one that binds no secret, carries `LOCAL_STORE_TEXT`: the
+  command, like any program running as the user, can read every secret in the
+  local store, listed or not. In the long form a client may cut it off with the
+  other explanations.
 - **No value, ever.** Only names, references, store labels and times.
-- **The box has its own name.** The last line says which box to tick by the
-  title in the form's schema (`kinds.ts`), which is what clients show: not
-  `approve`, the property's key.
+- **The box has its own name.** The last sentence on approving says which box to
+  tick by the title in the form's schema (`kinds.ts`), which is what clients
+  show: not `approve`, the property's key.
 
-The overwrite prompt (`renderOverwritePrompt`) and the link prompt
-(`renderLinkPrompt`) are built the same way, from the same helpers
-(`sizeLine`, `requestBlock`, `item`).
-
-When changing the prompt: what the request decides goes inside the fence, an
-explanation after it, and nothing between the title and the fence but the two
-fixed lines. The e2e and red-team parser (`test/support/e2e/prompt.ts`) fixes
-the whole structure; an e2e test asserts that the only backticks in the prompt
-are the two fence lines, so the fixed text uses none; and a unit test compares
-the sample in the user documentation with the renderer.
+When changing the prompt: what the request decides is a part (`Part`) with a
+short and a long text, an explanation is a fixed sentence after it, and the long
+form's first three lines stay at 72 characters. `src/approval/layout.test.ts`
+renders all three prompts into an emulation of the dialog
+(`test/support/claude-dialog.ts`): either the whole request is on the screen,
+or one of its ends is missing. The e2e and red-team parser
+(`test/support/e2e/prompt.ts`) fixes the whole structure of both forms, and a
+unit test compares the sample in the user documentation with the renderer.
 
 The reply is decided by `decide` in `src/approval/Approval.ts`. The form has
 one boolean, `approve`, with `default: false`, so a client that auto-accepts
@@ -926,9 +975,9 @@ than `McpServer.elicit`, which would turn a content mismatch into a
 `SchemaError` that quotes the reply (I8). The same
 `Approval` service, with a different checkbox label (`OVERWRITE_APPROVAL`),
 asks before an intake form may replace an existing secret (I6); that prompt
-(`renderOverwritePrompt`) names the store under `STORE`, with the current
-expiry for a local entry, and says whether the old version is kept (1Password's
-history) or not (the local store).
+(`renderOverwritePrompt`) names the store, with the current expiry for a local
+entry, and says whether the old version is kept (1Password's history) or not
+(the local store).
 
 ### 4.3 The approval gate
 
@@ -2444,7 +2493,8 @@ From `src/domain/limits.ts` unless another file is named:
 | Local store sweep interval | 10 minutes | T4 |
 | Runner sanity ceilings | 1 day, 64 MiB | X5 |
 | Arguments / argument length / cwd length / env bindings (`approval/request.ts`) | 64 / 4096 / 1024 / 32 | C3, X4 |
-| Approval prompt length (`approval/prompt.ts`) | 3900 characters | C3 |
+| Approval prompt: message / note (`approval/layout.ts`) | 3900 / 1900 characters | C3 |
+| Approval prompt, short form (`approval/layout.ts`) | 4 lines of 72 characters | C3 |
 | Kill grace / drain grace (`runner/Runner.ts`) | 2 s / 500 ms | X5 |
 | Descendant sweep timeout (`process/reaper.ts`) | 3 s | X5, X6 |
 | `op` call timeout / stdout / stderr (`provider/onepassword`) | 30 s / 32 MiB / 64 KiB | S6 |
@@ -2497,8 +2547,10 @@ the projects and files.
 **What is not proven yet** (details in
 [Known gaps in the proof](security.md#known-gaps-in-the-proof)): nothing has
 run against a real `op` or 1Password account; no real MCP client, MCP Apps
-host or URL-elicitation client has been used, so how hosts render the prompt,
-the store choice and `_meta` is unverified; macOS is covered by CI only, and
+host or URL-elicitation client has been used, so how hosts render the store
+choice and `_meta` is unverified, and how they render the prompt was measured
+for Claude Code only, with a stand-in server
+([4.2](#42-the-approval-prompt)); macOS is covered by CI only, and
 `secrets add`'s terminal handling there not at all (the pseudo-terminal
 tests are Linux only); the
 local store and the store commands have been run only by the test suite,
@@ -2633,6 +2685,9 @@ packages through `bun.lock` and the minimum release age.
 | Every `run` prompts; no approval caching (C5). | "Always allow this command" or a time-boxed grant. | A cached grant approves future requests the user has not seen. Cost: one prompt per run. |
 | One approval prompt at a time, and none while an approved command runs (C6). | Letting every pending call ask at once. | An approved command can answer a prompt that is open while it runs. Commands already take turns (X6), so parallel calls lose little: a second one waits up to 60 seconds, then is refused. |
 | The request comes before the explanations in a prompt (C3). | Explaining first. | Some clients cut a long form off without a sign. What is cut must not be the command. |
+| A request that fits in 4 short lines is the whole message (C3). | One layout for every request. | Claude Code shows 4 lines of a message and cuts longer ones to 3. Under a title and headings, no command would be visible there. |
+| A long request is repeated in the checkbox's description (C3). | The message alone; a description that explains. | The description is the only text Claude Code wraps instead of cutting. |
+| The same prompt for every client. | A layout per client, chosen by its name. | A gateway can sit in between, and a wrong guess hides the request. |
 | The prompt is refused when too long, never truncated (C3). | Showing the first N characters. | A truncated prompt approves text the user did not see. |
 | A denylist for env names, next to the prompt (X4). | An allowlist. | Legitimate names are arbitrary (`GITHUB_TOKEN`, `STRIPE_KEY`, `DATABASE_URL`). The denylist is a safety net; the prompt, which names every variable, is the control. |
 | Minimal child environment (X7). | Inheriting the server's environment. | MCP hosts often start servers with the user's whole shell environment (cloud keys, `SSH_AUTH_SOCK`); the prompt would not show those. Extra names are the user's explicit `SECRETS_PASS_ENV`. |

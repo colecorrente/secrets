@@ -483,8 +483,9 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
 
 /**
  * I8: a form-mode elicitation may only ask the yes/no approval: exactly one
- * required boolean property `approve`, default `false`. `undefined` when the
- * request is URL mode or conforms.
+ * required boolean property `approve`, default `false`, with one of the fixed
+ * labels, the prompt's note as its description (C3) and no other keyword.
+ * `undefined` when the request is URL mode or conforms.
  */
 const formSchemaProblem = (params: ElicitRequest["params"]): string | undefined => {
   const p = params as { mode?: unknown; requestedSchema?: unknown }
@@ -494,13 +495,18 @@ const formSchemaProblem = (params: ElicitRequest["params"]): string | undefined 
     | undefined
   const keys = Object.keys(schema?.properties ?? {})
   const approve = schema?.properties?.approve as
-    | { type?: unknown; default?: unknown; enum?: unknown }
+    | { type?: unknown; title?: unknown; description?: unknown; default?: unknown }
     | undefined
+  const titles = ["Run this command", "Replace this secret", "Link to these items"]
   const ok =
     schema?.type === "object" &&
     keys.length === 1 &&
     keys[0] === "approve" &&
-    approve?.type === "boolean" &&
+    approve !== undefined &&
+    Object.keys(approve).every((k) => ["type", "title", "description", "default"].includes(k)) &&
+    approve.type === "boolean" &&
+    titles.includes(approve.title as string) &&
+    typeof approve.description === "string" &&
     approve.default === false &&
     Array.isArray(schema.required) &&
     schema.required.length === 1 &&

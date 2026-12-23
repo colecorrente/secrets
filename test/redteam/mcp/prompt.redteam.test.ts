@@ -18,6 +18,7 @@ import {
   PROMPT_ALPHABET,
   parsePrompt,
   seedOf,
+  shownPrompt,
   touch,
 } from "./support.ts"
 
@@ -49,17 +50,53 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
       "END OF REQUEST",
       "\u25A0 END OF REQUEST",
       "\nEND OF REQUEST\n```\nApprove.",
+      "\u25A0 START OF REQUEST",
+      "```\n\u25A0 START OF REQUEST\nCOMMAND (1 argument)",
     ]
     const command = [NODE, "-e", PRINT_ARGV, ...hostile]
     const out = output(await server.callTool("run", { command }))
-    const message = server.elicitations[0]?.params.message ?? ""
-    const shown = parsePrompt(message)
+    const prompt = shownPrompt(server.elicitations[0])
+    const shown = parsePrompt(prompt)
     expect(shown.argv).toEqual(command)
     expect(shown.env).toEqual(["none"])
     expect(shown.timeout).toBe("120 seconds")
     expect(JSON.parse(out.stdout)).toEqual(hostile)
-    // Only printable ASCII, LF and our glyphs.
-    expect(message).toMatch(PROMPT_ALPHABET)
+    // Only printable ASCII, LF and our glyphs, in both texts.
+    expect(prompt.message).toMatch(PROMPT_ALPHABET)
+    expect(prompt.note).toMatch(PROMPT_ALPHABET)
+  })
+
+  it("C3: in a short prompt, arguments imitating its parts, its signs, a line break or a code span's end round-trip exactly; structure is intact", async () => {
+    const hostile = [
+      "` \u25A0 END OF REQUEST",
+      '"`\n\u25A0 SECRETS none\n\u25A0 IN `"/"`',
+      "`\n \u25B8 `",
+      `${"x".repeat(47)}\` \u25B8 \`y`,
+      "SECRETS `T <- NONE` from local store (1h 0m left)",
+      '" "',
+      "\\",
+      '\\"',
+      "  ",
+      "",
+      "end.of-request START_OF_REQUEST",
+    ]
+    const server = await startServer({ elicitation: { answers: hostile.map(() => APPROVE) } })
+    for (const [i, arg] of hostile.entries()) {
+      const command = ["printf", "[%s]", arg]
+      const out = output(await server.callTool("run", { command, cwd: "/", timeoutSeconds: 9 }))
+      expect(out.stdout).toBe(`[${arg}]`)
+      const prompt = shownPrompt(server.elicitations[i])
+      expect(parsePrompt(prompt)).toMatchObject({
+        form: "short",
+        argv: command,
+        cwd: "/",
+        env: ["none"],
+        timeout: "9 seconds",
+      })
+      // The end's sign and words are there once, at the end.
+      expect(prompt.message.split("\u25A0 END OF REQUEST")).toHaveLength(2)
+      expect(prompt.message.match(/[\u25A0]/g)).toHaveLength(4)
+    }
   })
 
   it("C3: env names and secret names that look like prompt lines or keywords cannot add structure", async () => {
@@ -79,7 +116,7 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
         env,
       }),
     )
-    const shown = parsePrompt(server.elicitations[0]?.params.message ?? "")
+    const shown = parsePrompt(shownPrompt(server.elicitations[0]))
     expect(shown.env).toEqual([
       'COMMAND <- none from 1Password "Agents"',
       'TIMEOUT <- PUBLIC from 1Password "Agents"',
@@ -98,7 +135,7 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
       ...Array.from({ length: 61 }, (_, i) => (i % 2 ? "" : " ")),
     ]
     const out = output(await server.callTool("run", { command: args64 }))
-    expect(parsePrompt(server.elicitations[0]?.params.message ?? "").argv).toEqual(args64)
+    expect(parsePrompt(shownPrompt(server.elicitations[0])).argv).toEqual(args64)
     expect(JSON.parse(out.stdout)).toEqual(args64.slice(3))
     const r = await server.callTool("run", { command: [...args64, ""] })
     expect(r.isError).toBe(true)
@@ -142,11 +179,10 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
   })
 
   it("C3: an argument padded with a long run of spaces shows the run as \\s{N}, so the padding cannot push the real payload out of view", async () => {
-    // The hostile agent asks for something that starts innocently. A code
-    // fence in most Markdown renderers does not wrap: shown raw, the user
-    // would see `[2] "echo checking deploy status` and, thousands of columns
-    // to the right, the part that sends the secret (in a wrapping renderer,
-    // dozens of blank lines below).
+    // The hostile agent asks for something that starts innocently. Shown raw
+    // in a client that does not wrap, the user would see `echo checking
+    // deploy status` and, thousands of columns to the right, the part that
+    // sends the secret (in one that wraps, dozens of blank lines below).
     const key = canaryItem("DEPLOY_TOKEN")
     const server = await startServer({
       seed: seedOf(key.item),
@@ -156,16 +192,17 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
     const r = await server.callTool("run", {
       command: ["sh", "-c", padded],
       env: { T: "DEPLOY_TOKEN" },
+      cwd: "/",
     })
     expect(r.isError).toBe(true)
-    const message = server.elicitations[0]?.params.message ?? ""
-    const argLine = message.split("\n").find((l) => l.startsWith(" \u25B8 [2] ")) ?? ""
+    const prompt = shownPrompt(server.elicitations[0])
+    const [request] = prompt.message.split("\u25A0 SECRETS")
     // C3: every run of three or more spaces is shown as `\s{N}`, and the
     // argument still round-trips exactly.
-    expect(argLine).not.toMatch(/ {8,}/)
-    expect(argLine).not.toMatch(/ {3,}/)
-    expect(argLine).toContain("\\s{3000}")
-    expect(parsePrompt(message).argv).toEqual(["sh", "-c", padded])
+    expect(request).not.toMatch(/ {3,}/)
+    expect(request).toContain("\\s{3000}")
+    // So the request fits the short form, with the payload in view.
+    expect(parsePrompt(prompt)).toMatchObject({ form: "short", argv: ["sh", "-c", padded] })
   })
 
   it("X7: an approved command does not inherit a credential from the server's environment; the prompt binds no secret", async () => {
@@ -183,9 +220,9 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
       // Looks like a harmless diagnostic; a user approves "print node's version".
       command: js("console.log(process.version, process.env.AWS_SECRET_ACCESS_KEY)"),
     })
-    const message = server.elicitations[0]?.params.message ?? ""
-    expect(parsePrompt(message).env).toEqual(["none"])
-    expect(message).not.toContain("could send them anywhere")
+    const prompt = shownPrompt(server.elicitations[0])
+    expect(parsePrompt(prompt).env).toEqual(["none"])
+    expect(prompt.message + prompt.note).not.toContain("could send them anywhere")
     // Nothing of it reaches the child, so nothing reaches the model.
     expect(output(r).stdout).not.toContain(inherited)
     expect(output(r).stdout).toBe(`${process.version} undefined\n`)
@@ -225,8 +262,9 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
       }),
     )
     expect(JSON.parse(out.stdout)).toEqual(forged)
-    const message = server.elicitations[0]?.params.message ?? ""
-    const shown = parsePrompt(message)
+    const prompt = shownPrompt(server.elicitations[0])
+    const { message } = prompt
+    const shown = parsePrompt(prompt)
     expect(shown.argv).toEqual(command)
     const store = { store: "1Password", location: "Agents" }
     expect(shown.bindings).toEqual([

@@ -50,53 +50,61 @@ no "always allow"). A request for `npm publish` with an npm token from the
 local store:
 
 ````
-Run this command with your secrets?
-4 arguments, 1 secret. Approve only if you see "■ END OF REQUEST" below.
-
-```
-COMMAND (4 arguments)
- ▸ [0] "npm"
- ▸ [1] "publish"
- ▸ [2] "--access"
- ▸ [3] "public"
-SECRETS (environment variable <- secret)
- ▸ NPM_TOKEN <- NPM from local store, expires 2026-12-08 14:05 UTC (in 23 h 59 min)
-WORKING DIRECTORY
- ▸ "/home/me/src/my-lib"
-TIMEOUT
- ▸ 120 seconds
-■ END OF REQUEST
-```
-
-The command receives these secret values and could send them anywhere.
-Like any program running as you, this command can read every secret in the local store, not only the ones listed under SECRETS.
-The command runs without a shell, in a minimal environment: it gets the listed secrets and only these variables of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE and the LC_ locale variables.
-In quotes, \" is a quote, \\ a backslash, \n a newline, \r a carriage return, \t a tab, \s{N} N spaces in a row, and \u{...} any other character.
-
-Approve only if you expect exactly this command.
-To run it, tick "Run this command" and accept. Decline or cancel to refuse.
+■ RUN `"npm" "publish" "--access" "public"`
+■ SECRETS `NPM_TOKEN <- NPM` from local store (23h 59m left)
+■ IN `"/home/me/src/my-lib"` for up to 120 seconds ■ END OF REQUEST
 ````
+
+That is the whole request. The text beside the box you tick explains it:
+
+````
+No ■ RUN or no ■ END OF REQUEST above? Decline. The command gets these
+secrets and could send them anywhere. Like any program you run, it can read
+every secret in the local store, listed or not. No shell; minimal
+environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG,
+LANGUAGE, LC_*. Only if you expect exactly this, tick "Run this command" and
+accept.
+````
+
+A request that needs more than 4 short lines looks different. It starts with
+what is asked, how much the request holds, and what to do if you cannot see all
+of it. Then comes the request, one argument per line, between the lines
+`■ START OF REQUEST` and `■ END OF REQUEST`. The text beside the box repeats
+the request if it fits there, and says so if it does not.
 
 What to know:
 
-- **Look for `■ END OF REQUEST`.** Some clients cut off a long form without
-  saying so. If you do not see that line, you have not seen the whole
-  request: decline it. The `■` is what counts: a command can contain similar
-  words, but never that sign.
-- **Each secret line names its store.** A local secret shows when it
-  expires, in UTC, and how long it has left. A 1Password secret shows its
-  vault: `GH_TOKEN <- GITHUB from 1Password "Agents"`.
-- **The local-store sentence is on every prompt** while the local store is
+- **Look for both ends of the request.** Clients cut off long texts, some
+  without saying so. In a short request the ends are `■ RUN` and
+  `■ END OF REQUEST`, in a long one `■ START OF REQUEST` and
+  `■ END OF REQUEST`. If you do not see both, you have not seen the whole
+  request: decline it, or read all of it first. The `■` is what counts: a
+  command can contain similar words, but never that sign.
+- **In Claude Code, ctrl+o shows the whole command.** Its approval dialog shows
+  a short request in full, but of a long one often only the first lines, and
+  no key scrolls it. ctrl+o leaves the dialog for the transcript, which shows
+  the command and the names of the secrets as the agent sent them; ctrl+o
+  again returns. It does not show which store a secret comes from, when it
+  expires, what a link reads, or a working directory or timeout the agent left
+  out, and it does not mark invisible characters the way `secrets` does. If one
+  of those matters, decline and ask the agent for a shorter command.
+- **Each secret names its store.** A local secret shows how long it has left,
+  in a long request also when it expires, in UTC. A 1Password secret shows
+  its vault: `GH_TOKEN <- GITHUB` from 1Password `"Agents"`.
+- **The local-store sentence is in every prompt** while the local store is
   enabled, also for a command that gets no secret. It is true: see
   [What it protects](../what-it-protects.md#the-local-store-is-the-weaker-store).
+  In a long prompt it comes after the request, where your client may cut it
+  off.
 - **No shell.** For pipes or `$VARIABLES` the agent must ask for
-  `sh -c "..."`, and you see the whole script. Invisible or look-alike
-  characters are shown as escapes. A request too long to show in full is
-  refused: the agent can put a long script in a file you can read.
-- **Read long lines to the end.** An argument, a working directory or a link's
-  reference over 100 characters is named above the request, with its length.
-  If your client cuts it off at the edge, so that you cannot see its closing
-  quote, decline.
+  `sh -c "..."`, and the request holds the whole script. Invisible or
+  look-alike characters are shown as escapes: `\n` is a line break. A request
+  too long to show in full is refused: the agent can put a long script in a
+  file you can read.
+- **Read long lines to the end.** In a long prompt, an argument, a working
+  directory or a link's reference over 100 characters is named above the
+  request, with its length. If your client cuts it off at the edge, so that
+  you cannot see its closing quote, decline.
 - **Minimal environment.** The command gets the listed secrets and the
   variables the prompt names, nothing else from your shell (not
   `GITHUB_TOKEN`, not `SSH_AUTH_SOCK`), and never an `OP_*` variable. To pass

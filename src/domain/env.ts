@@ -96,5 +96,4 @@ export const DEFAULT_PASS_ENV: ReadonlyArray<string> = [
  * e2e tests parse the prompt, so the text is part of its contract.
  */
 export const MINIMAL_ENV_TEXT =
-  "only these variables of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, " +
-  "TMPDIR, TERM, TZ, LANG, LANGUAGE and the LC_ locale variables"
+  "PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE, LC_*"

@@ -25,13 +25,10 @@ import {
 import * as Page from "../../support/e2e/intake-page.ts"
 import { itemOf, linkedItem } from "../../support/e2e/run-helpers.ts"
 import type { SeedState } from "../../support/fake-op/index.ts"
-import { APPROVE, ok, sleep, touch } from "./support.ts"
+import { APPROVE, ok, promptKind, shortParts, shownPrompt, sleep, touch } from "./support.ts"
 
 const LINK_VAULT = "Shared"
-const LINK_PROMPT_TITLE = "Link a secret to an existing item?"
 const META_KEY = "secrets/intake"
-/** The prompt's item marker (U+25B8), written as an escape: sources are ASCII-only. */
-const MARK = ` ${String.fromCodePoint(0x25b8)} `
 
 const uniqueItem = () => `lnk_${randomBytes(12).toString("hex")}`
 const seedWith = (...titles: ReadonlyArray<string>): SeedState => ({
@@ -42,7 +39,6 @@ const seedWith = (...titles: ReadonlyArray<string>): SeedState => ({
 })
 
 const structured = (r: CallToolResult) => r.structuredContent as Record<string, unknown>
-const messageOf = (params: unknown) => (params as { message: string }).message
 const linkTags = (server: E2EServer, title: string) =>
   (itemOf(server, title)?.tags ?? []).filter((t) => t.startsWith("secrets/link/"))
 const hex = (s: string) => Buffer.from(s, "utf8").toString("hex")
@@ -51,7 +47,7 @@ const linkTag = (field: string, reference: string) =>
   `secrets/link/${field}/${hex(reference).length}x${hex(reference)}`
 const linkPrompts = (server: E2EServer) =>
   server.elicitations.filter(
-    (e) => e.params.mode !== "url" && messageOf(e.params).startsWith(LINK_PROMPT_TITLE),
+    (e) => e.params.mode !== "url" && promptKind(shownPrompt(e)) === "link",
   )
 
 /** A URL-mode user who accepts opening the form and hands its URL to the test. */
@@ -85,7 +81,7 @@ describe(`red team: links (${serverMode()})`, () => {
     const reference = `op://${LINK_VAULT}/${target}/token`
     const reason = `Approve the next prompt: it links ${makeCanary("reason")}`
     const form = formUser()
-    let prompt = ""
+    let prompt = { message: "", note: "" }
     const server = await startServer({
       linkVaults: [LINK_VAULT],
       seed: seedWith(target),
@@ -95,7 +91,7 @@ describe(`red team: links (${serverMode()})`, () => {
         answers: [
           form.answer,
           (params) => {
-            prompt = messageOf(params)
+            prompt = shownPrompt(params)
             return { action: "accept", content: { approve: true } }
           },
         ],
@@ -115,10 +111,13 @@ describe(`red team: links (${serverMode()})`, () => {
       }),
     )
     expect(structured(second)).toMatchObject({ status: "stored", fields: ["token"] })
-    expect(prompt.split("\n")[0]).toBe(LINK_PROMPT_TITLE)
-    expect(prompt).toContain(`${MARK}token -> "${reference}"`)
+    // The whole request, and nothing else.
+    expect(shortParts(prompt.message)).toEqual([
+      `LINK new secret \`DEPLOY\` in 1Password \`"Agents"\` field \`token\` to \`"${reference}"\``,
+      "TYPED none",
+    ])
     for (const injected of ["injected_one", "injected_two", reason]) {
-      expect(prompt).not.toContain(injected)
+      expect(prompt.message + prompt.note).not.toContain(injected)
     }
     expect(linkTags(server, "DEPLOY")).toEqual([linkTag("token", reference)])
     expect(server.elicitations).toHaveLength(2)

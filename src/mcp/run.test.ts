@@ -10,6 +10,7 @@ import { Effect, Layer, Redacted } from "effect"
 import { McpSchema } from "effect/ai"
 import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
+import { ENVIRONMENT_NOTICE, parsePrompt } from "../../test/support/e2e/prompt.ts"
 import {
   Approval,
   ApprovalBusy,
@@ -17,7 +18,7 @@ import {
   type ApprovalService,
   type Ask,
 } from "../approval/Approval.ts"
-import { LOCAL_STORE_TEXT } from "../approval/prompt.ts"
+import type { ApprovalPrompt } from "../approval/layout.ts"
 import { DEFAULT_PASS_ENV } from "../domain/env.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
@@ -42,7 +43,7 @@ interface Recorded {
   readonly events: Array<string>
   /** What each `resolve` was told the prompt showed (C4). */
   readonly expectations: Array<ResolveExpectation>
-  prompt?: string
+  prompt?: ApprovalPrompt
   request?: RunRequest
   injections?: ReadonlyArray<Injection>
   options?: RunOptions
@@ -67,12 +68,18 @@ interface SetupOptions {
 
 /** An approval service whose gate is always free (the gate itself: Approval.test.ts). */
 const fakeApproval = (
-  ask: (prompt: string) => Effect.Effect<ApprovalDecision>,
+  ask: (prompt: ApprovalPrompt) => Effect.Effect<ApprovalDecision>,
   around: ApprovalService["exclusively"] = (body) => body(ask),
 ): ApprovalService => Approval.of({ ask: ask as Ask, exclusively: around })
 
+/** The prompt the user was shown, parsed back. */
+const shown = (rec: Recorded) => {
+  if (rec.prompt === undefined) throw new Error("nobody was asked")
+  return parsePrompt(rec.prompt)
+}
+
 const setup = (
-  decide: (prompt: string) => ApprovalDecision,
+  decide: (prompt: ApprovalPrompt) => ApprovalDecision,
   onAsk?: () => void,
   config: SetupOptions = {},
 ) => {
@@ -166,7 +173,7 @@ describe("run handler", () => {
         ["A", "ALPHA", value],
         ["B", "ALPHA", value],
       ])
-      expect(rec.prompt).not.toContain(value)
+      expect(JSON.stringify(rec.prompt)).not.toContain(value)
     }),
   )
 
@@ -198,7 +205,7 @@ describe("run handler", () => {
           },
         )
         yield* run({ command, env, timeoutSeconds: 7 })
-        expect(rec.prompt).toContain(' [1] "shown"')
+        expect(shown(rec).argv).toEqual(["echo", "shown"])
         expect(rec.request?.command).toEqual(["echo", "shown"])
         expect(Object.isFrozen(rec.request?.command)).toBe(true)
         expect(rec.request?.timeoutSeconds).toBe(7)
@@ -219,7 +226,7 @@ describe("run handler", () => {
             Effect.ensuring(Effect.sync(() => events.push("released"))),
           )
         const gated = {
-          ask: (prompt: string) =>
+          ask: (prompt: ApprovalPrompt) =>
             Effect.sync(() => {
               rec.events.push("ask")
               rec.prompt = prompt
@@ -273,9 +280,7 @@ describe("run handler", () => {
           parentEnv: { SSH_AUTH_SOCK: "/tmp/s", AWS_PROFILE: "dev", A: "x", OTHER: "y" },
         })
         yield* run({ command: ["git", "push"], env: { A: "ALPHA" } })
-        expect(rec.prompt).toContain(
-          "PASSED THROUGH (your variables, not masked)\n \u25B8 AWS_PROFILE, SSH_AUTH_SOCK\n",
-        )
+        expect(shown(rec).passedThrough).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
         expect(rec.options?.passEnv).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
         expect(rec.options?.childEnvDenylist).toEqual(["OP_SESSION_*"])
       }),
@@ -289,8 +294,10 @@ describe("run handler", () => {
           parentEnv: { AWS_SECRET_ACCESS_KEY: makeCanary("aws") },
         })
         yield* run({ command: ["true"] })
-        expect(rec.prompt).toContain("in a minimal environment: it gets no secrets")
-        expect(rec.prompt).not.toContain("AWS_SECRET_ACCESS_KEY")
+        // The parser is strict about the sentences on secrets and the environment.
+        expect(shown(rec)).toMatchObject({ bindings: [], passedThrough: [] })
+        expect(JSON.stringify(rec.prompt)).toContain(ENVIRONMENT_NOTICE)
+        expect(JSON.stringify(rec.prompt)).not.toContain("AWS_SECRET_ACCESS_KEY")
         expect(rec.options?.passEnv).toEqual([])
       }),
   )
@@ -355,13 +362,15 @@ describe("run handler", () => {
           "resolve ALPHA.value",
           "run",
         ])
-        expect(rec.prompt).toContain(
-          ' \u25B8 NPM_TOKEN <- NPM from 1Password linked to "mem://npm"\n',
-        )
-        expect(rec.prompt).toContain(" \u25B8 A <- ALPHA from 1Password\n")
-        // Only 1Password is enabled: no local-store sentence.
-        expect(rec.prompt).not.toContain(LOCAL_STORE_TEXT)
-        expect(rec.prompt).toContain("are read from other items in that store")
+        // Only 1Password is enabled: no local-store sentence. The parser
+        // expects the one on linked secrets.
+        expect(shown(rec)).toMatchObject({
+          env: [
+            'NPM_TOKEN <- NPM from 1Password linked to "mem://npm"',
+            "A <- ALPHA from 1Password",
+          ],
+          localStoreNotice: false,
+        })
         expect(rec.expectations).toEqual([
           { link: "mem://npm", revision: null },
           { link: null, revision: null },
@@ -370,7 +379,7 @@ describe("run handler", () => {
         const injected = rec.injections?.find((i) => i.env === "NPM_TOKEN")
         expect(injected?.sensitive).toBe(true)
         expect(injected === undefined ? undefined : Redacted.value(injected.value)).toBe(target)
-        expect(rec.prompt).not.toContain(target)
+        expect(JSON.stringify(rec.prompt)).not.toContain(target)
       }),
   )
 
@@ -554,14 +563,24 @@ describe("run handler", () => {
           local: (value) => [{ name: ALPHA, fields: { value } }],
           onepassword: (value) => [{ name: BETA, fields: { value } }],
         })
-        yield* run({ command: ["true"], env: { A: "ALPHA", B: "BETA" } })
         // The TestClock starts at 0; the local entry lives the default 24 hours.
-        expect(rec.prompt).toContain(
-          " \u25B8 A <- ALPHA from local store, expires 1970-01-02 00:00 UTC (in 1 d 0 h 0 min)\n",
-        )
-        expect(rec.prompt).toContain(" \u25B8 B <- BETA from 1Password\n")
-        const lines = (rec.prompt ?? "").split("\n")
-        expect(lines.indexOf(LOCAL_STORE_TEXT)).toBeGreaterThan(lines.lastIndexOf("```"))
+        const env = { A: "ALPHA", B: "BETA" }
+        yield* run({ command: ["true"], env, cwd: "/" })
+        expect(shown(rec)).toMatchObject({
+          form: "short",
+          env: ["A <- ALPHA from local store (1d 0h 0m left)", "B <- BETA from 1Password"],
+          localStoreNotice: true,
+        })
+        rec.events.length = 0
+        yield* run({ command: ["true", "x".repeat(300)], env, cwd: "/" })
+        expect(shown(rec)).toMatchObject({
+          form: "long",
+          env: [
+            "A <- ALPHA from local store, expires 1970-01-02 00:00 UTC (in 1 d 0 h 0 min)",
+            "B <- BETA from 1Password",
+          ],
+          localStoreNotice: true,
+        })
         expect(rec.events).toEqual([
           "list local",
           "list onepassword",
@@ -579,7 +598,7 @@ describe("run handler", () => {
       Effect.gen(function* () {
         const { rec, run } = setupStores({})
         yield* run({ command: ["true"] })
-        expect(rec.prompt).toContain(LOCAL_STORE_TEXT)
+        expect(shown(rec).localStoreNotice).toBe(true)
       }),
   )
 
@@ -640,7 +659,8 @@ describe("run handler", () => {
           local: (value) => [{ name: ALPHA, fields: { value }, expiresAt: 120_000 }],
           during: () => TestClock.adjust("2 minutes"),
         })
-        const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
+        const command = ["true", "x".repeat(300)]
+        const error = yield* Effect.flip(run({ command, env: { A: "ALPHA" } }))
         expect(error.message).toBe(
           "Secret ALPHA has expired; ask the user to store it again. Nothing was run.",
         )
@@ -650,7 +670,7 @@ describe("run handler", () => {
           "ask",
           "resolve local ALPHA.value",
         ])
-        expect(rec.prompt).toContain("expires 1970-01-01 00:02 UTC (in 2 min)")
+        expect(shown(rec).bindings).toMatchObject([{ expiresAt: 120_000, timeLeft: "2 min" }])
       }),
   )
 

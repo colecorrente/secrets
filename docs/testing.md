@@ -248,10 +248,18 @@ without waiting out the 60-second minimum);
 `ok(result)`, `output(result)` (the typed `run` result); `frames(server)`,
 `elicitationIds(server)`; `isLinux`, `hasPython`; `sleep(ms)` for pacing and
 `settle(ms)` to give something that must not happen the chance to.
-`test/support/e2e/prompt.ts`: `parsePrompt(message)` parses a `run` prompt
-back into argv, cwd, bindings and timeout independently of
-`src/approval/prompt.ts` and strictly about its structure; `unquote`;
-`LAST_LINE`; `PROMPT_ALPHABET`. `test/support/e2e/app-form.ts`:
+`test/support/e2e/prompt.ts`: `shownPrompt(elicitation)` takes the two texts
+of an approval prompt (message and note, C3) from an elicitation or its
+params; `parsePrompt(shown)` parses a `run` prompt in either form back into
+argv, cwd, bindings and timeout, independently of `src/approval/` and strictly
+about its structure and every fixed sentence; `shortParts(message)` and
+`longBlock(shown)` read the request of any prompt, `promptKind(shown)` says
+which of the three it is; `unquote`; `LAST_LINE`; `PROMPT_ALPHABET`.
+`test/support/claude-dialog.ts`: `claudeDialog(prompt, { columns, rows, mode })`
+gives the rows Claude Code's approval dialog shows of a prompt, by rules
+measured with one version (design.md 4.2; `claude-dialog.test.ts` pins them).
+When the dialog changes, measure again and change the rules there first.
+`test/support/e2e/app-form.ts`:
 `submitForm(server, { token, fields, storage })` sends `secret_submit` as the
 App does, sealed for the key the server gave out with that token
 (`sealedArguments` only makes the arguments). It seals with `sealFor`
@@ -645,7 +653,12 @@ A check that cannot fail proves nothing. These show the checks bite:
   arguments logged, or an extra field in the approval schema, e2e intake tests
   fail; with the form sending its submit in the clear, the server taking a
   plain one, or the token left out of the encryption's associated data, the I12
-  tests fail. A strengthened red-team test is confirmed to fail against a scratch
+  tests fail. For the approval prompt (C3), one at a time: the words of the
+  first and last line left whole in agent text, a line broken inside an escape
+  or before a space, the last line not moved right, the short form allowed 5
+  lines or 73 characters, a note over 1,900 characters or with part of a
+  request, the local-store sentence left out; `layout.test.ts` or
+  `prompt.test.ts` fails for each. A strengthened red-team test is confirmed to fail against a scratch
   copy of `src` with its protection removed.
 
 When adding a protection, do the same: remove it in a scratch copy, see the

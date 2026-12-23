@@ -22,7 +22,13 @@ import {
   waitFor,
   isolatedProcessEnv,
 } from "../support/e2e/harness.ts"
-import { PROMPT_ALPHABET, parsePrompt } from "../support/e2e/prompt.ts"
+import {
+  ENVIRONMENT_NOTICE,
+  PASSED_THROUGH_NOTICE,
+  PROMPT_ALPHABET,
+  parsePrompt,
+  shownPrompt,
+} from "../support/e2e/prompt.ts"
 import { APPROVE, js, linkedItem, NODE, output, seedOf, touch } from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall } from "../support/fake-op/index.ts"
 import { withoutOsInjected } from "../support/os-env.ts"
@@ -282,10 +288,12 @@ describe(`run execution (${serverMode()})`, () => {
     for (const n of names) {
       expect(DEFAULT_PASS_ENV, `${n} reached the child`).toContain(n)
     }
-    const message = server.elicitations[0]?.params.message ?? ""
-    expect(parsePrompt(message).env).toEqual(["none"])
-    expect(message).toContain("in a minimal environment: it gets no secrets")
-    expect(message).not.toContain("SECRETS_PASS_ENV")
+    const prompt = shownPrompt(server.elicitations[0])
+    expect(parsePrompt(prompt)).toMatchObject({ env: ["none"], passedThrough: [] })
+    const texts = prompt.message + prompt.note
+    expect(texts).toContain("The command gets no secrets.")
+    expect(texts).toContain(ENVIRONMENT_NOTICE)
+    expect(texts).not.toContain("SECRETS_PASS_ENV")
   })
 
   it("X7: SECRETS_PASS_ENV passes the user's extra names, which the prompt names as unmasked; others stay out", async () => {
@@ -312,12 +320,10 @@ describe(`run execution (${serverMode()})`, () => {
       unset: false,
       profile: profile.length,
     })
-    const message = server.elicitations[0]?.params.message ?? ""
-    expect(message).toContain(
-      "It also gets the variables under PASSED THROUGH, because your SECRETS_PASS_ENV setting says so: it can read and send their values, which are not masked in the output the agent sees.",
-    )
-    expect(message).toMatch(PROMPT_ALPHABET)
-    const shown = parsePrompt(message)
+    const prompt = shownPrompt(server.elicitations[0])
+    expect(prompt.message.split("\n")).toContain(PASSED_THROUGH_NOTICE)
+    expect(prompt.message).toMatch(PROMPT_ALPHABET)
+    const shown = parsePrompt(prompt)
     expect(shown.env).toEqual(["none"])
     expect(shown.passedThrough).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
   })

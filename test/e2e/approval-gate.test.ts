@@ -236,7 +236,7 @@ describe(`approval gate (${serverMode()})`, () => {
     ok(await overwrite)
     expect(server.elicitations).toHaveLength(2)
     expect(server.elicitations[1]?.params.message.split("\n")[0]).toBe(
-      "Replace an existing secret?",
+      '\u25A0 REPLACE `OLD` in 1Password `"Agents"`',
     )
   })
 

@@ -1,67 +1,43 @@
 /**
- * C3: the text of the approval prompt.
+ * C3: what the approval prompts for a run and for an overwrite say, and how
+ * text the agent chose is quoted in every prompt. Where it goes is
+ * `layout.ts`.
  *
  * The prompt must show exactly what will run, and hostile text in the
  * request must not be able to make it show anything else. The rules:
  *
  * - Every string the agent chose (each argument, the working directory) is
- *   shown in double quotes, one per line, with every character outside
- *   printable ASCII escaped visibly: `\"`, `\\`, `\n`, `\r`, `\t`, and
- *   `\u{HEX}` for everything else (control characters, ESC, DEL, bidi
- *   overrides, zero-width and non-ASCII look-alike characters). The backtick
- *   is escaped too, so agent text can never open or close a code span or a
- *   code fence. The agent therefore cannot produce a newline, a raw non-ASCII
- *   character, or a backtick in the prompt. A run of three or more spaces is
- *   shown as `\s{N}`, so padding cannot push the rest of an argument out of
- *   view, and every argument, working directory and link reference longer
- *   than `LONG_TEXT_CHARS` as shown is named with its length above the
- *   request (`longTextNotice`), so the user knows to read to its end.
+ *   shown in double quotes, with every character outside printable ASCII
+ *   escaped visibly: `\"`, `\\`, `\n`, `\r`, `\t`, and `\u{HEX}` for everything
+ *   else (control characters, ESC, DEL, bidi overrides, zero-width and
+ *   non-ASCII look-alike characters). The backtick is escaped too, so agent
+ *   text can never open or close a code span or a code fence. The agent
+ *   therefore cannot produce a newline, a raw non-ASCII character, or a
+ *   backtick in the prompt. A run of three or more spaces is shown as
+ *   `\s{N}`, so padding cannot push the rest of an argument out of view.
  * - Secret references and env var names are shown as they are: they are
  *   validated (`[A-Za-z0-9_.-]`) before rendering.
  * - A bound secret that is a link (L3) also shows the reference it reads,
- *   quoted like an argument (` linked to "op://..."`). The reference is
+ *   quoted like an argument (`linked to "op://..."`). The reference is
  *   hostile display input (anyone who can write the vault can write one), so
  *   it goes through `quoteForPrompt` although the grammar already keeps it to
- *   printable ASCII without a backtick. Fixed text after the request says
- *   that linked secrets are read from other items.
- * - All agent-influenced lines sit inside a fenced code block, and every one
- *   of them starts with fixed text (` U+25B8 [i] "`), so a client that renders
- *   Markdown shows them literally (no links, emphasis, headings or HTML), and
- *   a line can never start a fence or a heading. No agent text is outside the
- *   fence.
- * - Structural markers use non-ASCII glyphs (`U+25B8`, `U+25A0`) that escaped
- *   agent text can never contain, and the header states the argument count.
- *   Text that relies on a client's soft line wrapping to look like an extra
- *   argument line has no glyph and breaks the numbering.
+ *   printable ASCII without a backtick.
+ * - The first and the last line of a request carry a sign agent text cannot
+ *   contain: the sign is the proof. As a help for a user who reads only the
+ *   words, `quoteForPrompt` also escapes the spaces of those lines' words in
+ *   agent text (in any letter case, with `.`, `_` or `-` for a space, with 0,
+ *   3, 4 or 5 for O, E, A or S), which an argument could otherwise place so
+ *   that a client's soft wrapping puts them on a row of their own. Other
+ *   spellings ("END/OF/...", "END OF THE REQUEST") are shown as they are,
+ *   without the sign.
  * - Nothing is ever truncated. A request whose prompt would exceed
  *   `MAX_PROMPT_CHARS` is refused before anyone is asked (`request.ts`).
- *
- * The request comes first, the explanations after it: some clients crop a
- * long form without a sign and without scrolling, and what they cut must not
- * be the command. So agent text stands above fixed text, and a prompt cropped
- * at the bottom has to be noticeable:
- *
- * - The line under the title says how much the request holds and to approve
- *   only if `END_OF_REQUEST`, its fixed last line, is visible.
- * - Agent text cannot show that line early: it can never contain the glyph.
- *   The glyph is the proof. As a help for a user who reads only the words,
- *   `quoteForPrompt` also escapes the spaces of the phrase in agent text (in
- *   any letter case, with `.`, `_` or `-` for a space, with 0, 3 or 5 for O,
- *   E or S), which an argument could otherwise place so that a client's soft
- *   wrapping puts them on a row of their own. Other spellings ("END/OF/...",
- *   "END OF THE REQUEST") are shown as they are, without the glyph.
- *
- * The last line says nothing about a client that cuts each line at the right
- * edge: it still shows the last line. Only `longTextNotice` warns of that,
- * and only from `LONG_TEXT_CHARS` on.
- *
  * - Each bound secret's line names the store it is read from (C3): the
  *   store's fixed label (`PROVIDER_LABELS`), 1Password's vault quoted like an
  *   argument, and for a secret that expires, when, formatted here from a
  *   number (`formatExpiry`, `formatTimeLeft`): no text from the store.
- * - While the local store is enabled, fixed text after the request says that
- *   the command can read every secret in it (`LOCAL_STORE_TEXT`), whatever it
- *   binds.
+ * - While the local store is enabled, a fixed sentence says that the command
+ *   can read every secret in it (`LOCAL_STORE_TEXT`), whatever it binds.
  *
  * The prompt never contains a secret value: only names and references. It
  * says that the command runs in a minimal environment (X7) and lists, in the
@@ -72,12 +48,15 @@ import { type EnvVarName, refLabel, type SecretRef } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
 import { PROVIDER_LABELS, type ProviderId } from "../domain/storage.ts"
 import { OVERWRITE_APPROVAL, RUN_APPROVAL } from "./kinds.ts"
-
-/**
- * The longest prompt we show. Longer requests are refused, never cut. Below
- * 4,000, the length Claude's documentation gives for a form's message.
- */
-export const MAX_PROMPT_CHARS = 3900
+import {
+  type ApprovalPrompt,
+  layOut,
+  namesCode,
+  type Part,
+  plural,
+  quotedCode,
+  type Segment,
+} from "./layout.ts"
 
 /**
  * A run of this many spaces or more is shown as `\s{N}`. Raw, a long run is
@@ -85,13 +64,6 @@ export const MAX_PROMPT_CHARS = 3900
  * down, where the client wraps); two spaces stay readable as they are.
  */
 export const SPACE_RUN_MIN = 3
-
-/**
- * An argument, working directory or link reference whose quoted form is longer
- * than this is listed above the request with its length, so the user knows to
- * read to its end. High enough that an ordinary request has no such line.
- */
-export const LONG_TEXT_CHARS = 100
 
 // --- Quoting agent text -------------------------------------------------------
 
@@ -124,16 +96,16 @@ const spaceRunAt = (chars: ReadonlyArray<string>, i: number): number => {
 }
 
 /**
- * The words of `END_OF_REQUEST` in quoted text, also as they can be made to
- * look: any letter case, 0, 3 and 5 for O, E and S, and `.`, `_` or `-`
- * between the words. No separator here is ever part of an escape, and a
- * longer run of spaces is `\s{N}` by now.
+ * The words of `START_OF_REQUEST` and `END_OF_REQUEST` in quoted text, also
+ * as they can be made to look: any letter case, 0, 3, 4 and 5 for O, E, A and
+ * S, and `.`, `_` or `-` between the words. No separator here is ever part of
+ * an escape, and a longer run of spaces is `\s{N}` by now.
  */
-const END_PHRASE = /[e3]nd[ ._-]{1,3}[o0]f[ ._-]{1,3}r[e3]qu[e3][s5]t/gi
+const EDGE_PHRASE = /(?:[s5]t[a4]rt|[e3]nd)[ ._-]{1,3}[o0]f[ ._-]{1,3}r[e3]qu[e3][s5]t/gi
 
-/** C3: agent text cannot show the words of the request's last line: `END\u{20}OF\u{20}REQUEST`. */
-const breakEndPhrase = (quoted: string): string =>
-  quoted.replace(END_PHRASE, (phrase) =>
+/** C3: agent text cannot show the words of the request's first or last line: `END\u{20}OF\u{20}REQUEST`. */
+const breakEdgePhrases = (quoted: string): string =>
+  quoted.replace(EDGE_PHRASE, (phrase) =>
     phrase.replace(
       /[ ._-]/g,
       (ch) => `\\u{${(ch.codePointAt(0) as number).toString(16).toUpperCase()}}`,
@@ -143,8 +115,8 @@ const breakEndPhrase = (quoted: string): string =>
 /**
  * Quote a string for the prompt: each character through `escapeChar`, a run
  * of `SPACE_RUN_MIN` or more spaces as `\s{N}` (padding cannot push the rest
- * out of view), and the words of `END_OF_REQUEST` broken up
- * (`breakEndPhrase`). Iterates by code point, so an astral character is one
+ * out of view), and the words of the request's first and last line broken up
+ * (`breakEdgePhrases`). Iterates by code point, so an astral character is one
  * `\u{...}` escape.
  */
 export const quoteForPrompt = (s: string): string => {
@@ -162,43 +134,8 @@ export const quoteForPrompt = (s: string): string => {
       i += run - 1
     } else out += " "
   }
-  return `${breakEndPhrase(out)}"`
+  return `${breakEdgePhrases(out)}"`
 }
-
-// --- Layout -------------------------------------------------------------------
-
-/**
- * Starts every agent-influenced line inside the fence: fixed text with a
- * glyph escaped agent text can never contain, so no line can pose as another
- * item, start a fence or a heading.
- */
-export const MARK = " \u25B8 "
-
-/** One agent- or vault-influenced line inside the fence, behind `MARK`. */
-export const item = (text: string): string => `${MARK}${text}`
-
-/** A fenced code block: a Markdown client shows the lines literally. */
-const fenced = (lines: ReadonlyArray<string>): ReadonlyArray<string> => ["```", ...lines, "```"]
-
-export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
-
-/**
- * C3: the last line inside the fence of every prompt. Its glyph and its words
- * cannot be shown by agent text (`quoteForPrompt`), so a user who sees it has
- * the whole request on screen.
- */
-export const END_OF_REQUEST = "\u25A0 END OF REQUEST"
-
-/**
- * C3: the line under the title: how much the request holds, and how to tell
- * that the client cut it off. Counts only, so no agent text.
- */
-export const sizeLine = (...counts: ReadonlyArray<string>): string =>
-  `${counts.join(", ")}. Approve only if you see "${END_OF_REQUEST}" below.`
-
-/** The request part of a prompt: fenced, ending in `END_OF_REQUEST`. */
-export const requestBlock = (lines: ReadonlyArray<string>): ReadonlyArray<string> =>
-  fenced([...lines, END_OF_REQUEST])
 
 // --- The run prompt -------------------------------------------------------------
 
@@ -262,12 +199,12 @@ export const formatExpiry = (expiresAt: number): string => {
 }
 
 /**
- * C3: the time left, in whole minutes rounded down: `in 23 h 59 min`,
- * `in 6 d 0 h 5 min`, `in 7 min`, or `in less than 1 min`.
+ * C3: the time left, in whole minutes rounded down: `23 h 59 min`,
+ * `6 d 0 h 5 min`, `7 min`, or `less than 1 min`.
  */
 export const formatTimeLeft = (expiresAt: number, now: number): string => {
   const minutes = Math.floor((expiresAt - now) / 60_000)
-  if (minutes < 1) return "in less than 1 min"
+  if (minutes < 1) return "less than 1 min"
   const days = Math.floor(minutes / 1440)
   const hours = Math.floor((minutes % 1440) / 60)
   const parts = [
@@ -275,134 +212,165 @@ export const formatTimeLeft = (expiresAt: number, now: number): string => {
     ...(days > 0 || hours > 0 ? [`${hours} h`] : []),
     `${minutes % 60} min`,
   ]
-  return `in ${parts.join(" ")}`
+  return parts.join(" ")
 }
 
-/** X7: what the child's environment holds. */
-const environmentText = (secretCount: number): string =>
-  "The command runs without a shell, in a minimal environment: it gets " +
-  `${secretCount === 0 ? "no secrets" : "the listed secrets"} and ${MINIMAL_ENV_TEXT}.`
+/** X7: what the child's environment holds besides what the request lists. */
+const ENVIRONMENT_TEXT = `No shell; minimal environment: ${MINIMAL_ENV_TEXT}.`
 
 /** X7: said when `SECRETS_PASS_ENV` names variables that will reach the command. */
 export const PASSED_THROUGH_TEXT =
-  "It also gets the variables under PASSED THROUGH, because your SECRETS_PASS_ENV setting " +
-  "says so: it can read and send their values, which are not masked in the output the agent sees."
+  "Your SECRETS_PASS_ENV setting also gives it the variables at PASSED THROUGH: it can read and " +
+  "send their values, which are not masked in the output the agent sees."
 
-/** C3: said when the command gets secrets. */
-export const SECRETS_LEAVE_TEXT =
-  "The command receives these secret values and could send them anywhere."
+/** C3: said when the command gets secrets, and when it gets none. */
+export const SECRETS_LEAVE_TEXT = "The command gets these secrets and could send them anywhere."
+export const NO_SECRETS_TEXT = "The command gets no secrets."
 
 /**
  * C3: said whenever a bound secret is a link (L3), so the user knows what the
  * quoted reference on its line means.
  */
 export const LINKED_SECRETS_TEXT =
-  'Secrets "linked to" a reference are read from other items in that store when the command runs.'
+  'A secret "linked to" a reference is read from that other item when the command runs.'
 
 /**
  * C3: said on every run prompt while the local store is enabled, whatever
  * the command binds: the store is protected by file permissions only, so an
- * approved command can read all of it.
+ * approved command can read all of it. Follows a sentence about the command.
  */
 export const LOCAL_STORE_TEXT =
-  "Like any program running as you, this command can read every secret in the local store, " +
-  "not only the ones listed under SECRETS."
+  "Like any program you run, it can read every secret in the local store, listed or not."
 
-/** C3: ` from STORE "LOCATION", expires ... (in ...)`: where the secret is read from. */
-const sourceText = (b: PromptBinding, now: number | undefined): string =>
-  ` from ${PROVIDER_LABELS[b.provider]}` +
-  (b.location === undefined ? "" : ` ${quoteForPrompt(b.location)}`) +
-  (b.expiresAt === null || b.expiresAt === undefined
+/** `formatTimeLeft` for the short form, where every character counts: `23h 59m left`. */
+const timeLeftShort = (expiresAt: number, now: number): string =>
+  `${formatTimeLeft(expiresAt, now)
+    .replace(/ d /, "d ")
+    .replace(/ h (\d+) min$/, "h $1m")} left`
+
+/**
+ * Where a secret is, as the short form says it: the store's label, the vault
+ * in a code span, the time left (without `now`, when it expires).
+ */
+const whereShort = (
+  label: Segment,
+  location: string | undefined,
+  expiresAt: number | null | undefined,
+  now: number | undefined,
+): ReadonlyArray<Segment> => [
+  label,
+  ...(location === undefined ? [] : [quotedCode(quoteForPrompt(location))]),
+  ...(expiresAt === null || expiresAt === undefined
+    ? []
+    : [
+        now === undefined
+          ? `(expires ${formatExpiry(expiresAt)})`
+          : `(${timeLeftShort(expiresAt, now)})`,
+      ]),
+]
+
+/** The same in the long form: `STORE "LOCATION", expires ... (in ...)`. */
+const whereLong = (
+  label: string,
+  location: string | undefined,
+  expiresAt: number | null | undefined,
+  now: number | undefined,
+): string =>
+  label +
+  (location === undefined ? "" : ` ${quoteForPrompt(location)}`) +
+  (expiresAt === null || expiresAt === undefined
     ? ""
-    : `, expires ${formatExpiry(b.expiresAt)}` +
-      (now === undefined ? "" : ` (${formatTimeLeft(b.expiresAt, now)})`))
+    : `, expires ${formatExpiry(expiresAt)}` +
+      (now === undefined ? "" : ` (in ${formatTimeLeft(expiresAt, now)})`))
 
 /**
- * `ENV <- SECRET from STORE`, with the vault or the expiry, plus
- * ` linked to "REFERENCE"` for a link (C3).
+ * C3: `ENV <- SECRET from STORE`, with the vault or the expiry, plus
+ * ` linked to "REFERENCE"` for a link.
  */
-const bindingLine = (b: PromptBinding, now: number | undefined): string =>
-  item(
-    `${b.env} <- ${refLabel(b.ref)}${sourceText(b, now)}` +
-      (b.link === null || b.link === undefined ? "" : ` linked to ${quoteForPrompt(b.link)}`),
-  )
+const bindingItem = (b: PromptBinding, now: number | undefined): string =>
+  `${b.env} <- ${refLabel(b.ref)} from ` +
+  whereLong(PROVIDER_LABELS[b.provider], b.location, b.expiresAt, now) +
+  (b.link === null || b.link === undefined ? "" : ` linked to ${quoteForPrompt(b.link)}`)
 
-/** How to read the quoting (`quoteForPrompt`). */
-const QUOTING_LEGEND =
-  'In quotes, \\" is a quote, \\\\ a backslash, \\n a newline, \\r a carriage return, \\t a tab, ' +
-  "\\s{N} N spaces in a row, and \\u{...} any other character."
+const bindingShort = (
+  b: PromptBinding,
+  now: number | undefined,
+  at: number,
+): ReadonlyArray<Segment> => [
+  at === 0 ? "SECRETS" : "and",
+  namesCode(`${b.env} <- ${refLabel(b.ref)}`),
+  "from",
+  ...whereShort(PROVIDER_LABELS[b.provider], b.location, b.expiresAt, now),
+  ...(b.link === null || b.link === undefined
+    ? []
+    : ["linked to", quotedCode(quoteForPrompt(b.link))]),
+]
 
-/**
- * C3: names each quoted text longer than `LONG_TEXT_CHARS`, with its length,
- * so the user knows to read it to its closing quote (a client that cuts lines
- * at the right edge hides its tail). Empty when there is none. The line is
- * outside the fence, so `name` is fixed text with a number at most: a secret
- * is named by its position, not by a name the agent chose.
- */
-export const longTextNotice = (
-  texts: ReadonlyArray<{ readonly name: string; readonly quoted: string }>,
-): ReadonlyArray<string> => {
-  const long = texts.flatMap(({ name, quoted }) =>
-    quoted.length > LONG_TEXT_CHARS ? [`${name} (${quoted.length} characters)`] : [],
-  )
-  return long.length === 0 ? [] : [`Long, read to the closing quote: ${long.join(", ")}.`]
-}
-
-/**
- * Render the approval prompt: the title, how much follows, the whole request
- * in one fence, then the explanations and the decision. Pure; the caller
- * checks the length.
- */
-export const renderPrompt = (input: PromptInput): string => {
+/** Render the approval prompt of a run. Pure; the caller checks the length. */
+export const renderPrompt = (input: PromptInput): ApprovalPrompt => {
   const passEnv = input.passEnv ?? []
   const shown = input.command.map((arg) => quoteForPrompt(arg))
   const cwd = quoteForPrompt(input.cwd)
-  const linked = input.env.some((b) => b.link !== null && b.link !== undefined)
-  const localStore = input.localStoreEnabled ?? true
+  const timeout = plural(input.timeoutSeconds, "second", "seconds")
   const argumentCount = plural(shown.length, "argument", "arguments")
-  return [
-    "Run this command with your secrets?",
-    sizeLine(
-      argumentCount,
-      plural(input.env.length, "secret", "secrets"),
-      ...(passEnv.length === 0 ? [] : [`${passEnv.length} passed through`]),
-    ),
-    ...longTextNotice([
-      ...shown.map((quoted, i) => ({ name: `[${i}]`, quoted })),
-      ...input.env.flatMap((b, i) =>
-        b.link === null || b.link === undefined
-          ? []
-          : [{ name: `reference of secret ${i + 1}`, quoted: quoteForPrompt(b.link) }],
-      ),
-      { name: "working directory", quoted: cwd },
-    ]),
-    "",
-    ...requestBlock([
-      `COMMAND (${argumentCount})`,
-      ...shown.map((q, i) => item(`[${i}] ${q}`)),
-      "SECRETS (environment variable <- secret)",
-      ...(input.env.length === 0
-        ? [item("none")]
-        : input.env.map((b) => bindingLine(b, input.now))),
-      "WORKING DIRECTORY",
-      item(cwd),
-      "TIMEOUT",
-      item(plural(input.timeoutSeconds, "second", "seconds")),
-      ...(passEnv.length === 0
-        ? []
-        : ["PASSED THROUGH (your variables, not masked)", item(passEnv.join(", "))]),
-    ]),
-    "",
-    ...(input.env.length === 0 ? [] : [SECRETS_LEAVE_TEXT]),
-    ...(localStore ? [LOCAL_STORE_TEXT] : []),
-    ...(linked ? [LINKED_SECRETS_TEXT] : []),
-    environmentText(input.env.length),
-    ...(passEnv.length === 0 ? [] : [PASSED_THROUGH_TEXT]),
-    QUOTING_LEGEND,
-    "",
-    "Approve only if you expect exactly this command.",
-    `To run it, tick "${RUN_APPROVAL.title}" and accept. Decline or cancel to refuse.`,
-  ].join("\n")
+  const links = input.env.flatMap((b, i) =>
+    b.link === null || b.link === undefined
+      ? []
+      : [{ name: `reference of secret ${i + 1}`, text: quoteForPrompt(b.link) }],
+  )
+  const parts: ReadonlyArray<Part> = [
+    {
+      heading: `COMMAND (${argumentCount})`,
+      items: shown.map((q, i) => `[${i}] ${q}`),
+      short: [["RUN", quotedCode(shown.join(" "))]],
+    },
+    {
+      heading: "SECRETS (environment variable <- secret)",
+      items: input.env.length === 0 ? ["none"] : input.env.map((b) => bindingItem(b, input.now)),
+      short:
+        input.env.length === 0
+          ? [["SECRETS none"]]
+          : input.env.map((b, i) => bindingShort(b, input.now, i)),
+    },
+    ...(passEnv.length === 0
+      ? []
+      : [
+          {
+            heading: "PASSED THROUGH (your variables, not masked)",
+            items: [passEnv.join(", ")],
+            short: [["PASSED THROUGH", namesCode(passEnv.join(", ")), "(not masked)"]],
+          },
+        ]),
+    {
+      heading: "WORKING DIRECTORY",
+      items: [cwd],
+      short: [["IN", quotedCode(cwd), `for up to ${timeout}`]],
+    },
+    { heading: "TIMEOUT", items: [timeout], short: [] },
+  ]
+  const counts = [
+    argumentCount,
+    plural(input.env.length, "secret", "secrets"),
+    ...(passEnv.length === 0 ? [] : [`${passEnv.length} passed through`]),
+  ]
+  return layOut({
+    title: `Run this command? ${counts.join(", ")}.`,
+    cutOff: "Cut off? Decline or read it all (Claude Code: ctrl+o shows the command).",
+    parts,
+    quoted: [
+      ...shown.map((text, i) => ({ name: `[${i}]`, text })),
+      ...links,
+      { name: "working directory", text: cwd },
+    ],
+    explanations: [
+      input.env.length === 0 ? NO_SECRETS_TEXT : SECRETS_LEAVE_TEXT,
+      ...((input.localStoreEnabled ?? true) ? [LOCAL_STORE_TEXT] : []),
+      ...(links.length === 0 ? [] : [LINKED_SECRETS_TEXT]),
+      ...(passEnv.length === 0 ? [] : [PASSED_THROUGH_TEXT]),
+      ENVIRONMENT_TEXT,
+    ],
+    decision: `Only if you expect exactly this, tick "${RUN_APPROVAL.title}" and accept.`,
+  })
 }
 
 // --- The overwrite prompt (I6) ------------------------------------------------
@@ -419,7 +387,7 @@ export interface OverwriteStore {
   readonly keepsHistory: boolean
 }
 
-interface OverwritePromptBase {
+export interface OverwritePromptInput {
   /** Validated (P2): `[A-Za-z][A-Za-z0-9_-]*`. */
   readonly name: string
   /** Validated field names (P2): `[a-z][a-z0-9_]*`. */
@@ -430,83 +398,87 @@ interface OverwritePromptBase {
    * be incomplete, which the prompt says.
    */
   readonly removedFields: ReadonlyArray<string>
+  readonly store: OverwriteStore
+  /** Epoch ms when the prompt is rendered, for the time left. */
+  readonly now: number
 }
-
-/**
- * I6: either the store the secret is in (with `now`, for the time left), or,
- * as before there was more than one store, the configured 1Password vault.
- */
-export type OverwritePromptInput = OverwritePromptBase &
-  (
-    | {
-        /** The configured vault (the user's own setting, quoted anyway). */
-        readonly vault: string
-      }
-    | { readonly store: OverwriteStore; readonly now: number }
-  )
 
 const KNOWN_LABELS: ReadonlySet<string> = new Set(Object.values(PROVIDER_LABELS))
 
-/** I6: the `STORE` heading's line: the label, the vault, the current expiry. */
-const overwriteStoreLine = (store: OverwriteStore, now: number): string =>
-  (KNOWN_LABELS.has(store.label) ? store.label : quoteForPrompt(store.label)) +
-  (store.location === undefined ? "" : ` ${quoteForPrompt(store.location)}`) +
-  (store.expiresAt === undefined
-    ? ""
-    : `, expires ${formatExpiry(store.expiresAt)} (${formatTimeLeft(store.expiresAt, now)})`)
-
-/**
- * I6: what an overwrite does to fields the form does not ask for. Only this
- * prompt uses it; the intake form states the same fact in its own words.
- */
+/** I6: the most important fact about an overwrite. The intake form states it in its own words. */
 const OVERWRITE_REPLACES_TEXT =
-  "The agent asked you to type new values for this secret. Submitting the form replaces the " +
-  "whole item: afterwards it holds only the fields the form asks for. Every other field on the " +
-  "item is removed, also any the list above does not know about (it comes from the item's " +
-  "metadata and can be incomplete, for example for items made by hand)."
+  "Submitting the form replaces the whole item: every other field on it is removed, also any not " +
+  "listed here."
 
 /** I6: what becomes of the previous version, per store. */
-const historyText = (store: OverwriteStore | undefined): string =>
-  store === undefined || store.keepsHistory
+const historyText = (store: OverwriteStore): string =>
+  store.keepsHistory
     ? "1Password keeps the previous version in the item's history."
-    : "The previous values are not kept: the store keeps no history. The new values get a " +
-      "new lifetime, which you choose in the form."
+    : "The previous values are not kept, and the new ones get a new lifetime, which you choose in " +
+      "the form."
+
+/**
+ * I6: the fields an overwrite is known to remove, in the short form. The
+ * list comes from the item's metadata and can be incomplete, which it says.
+ */
+export const removedShort = (fields: ReadonlyArray<string>): ReadonlyArray<Segment> =>
+  fields.length === 0
+    ? ["REMOVES none known, maybe more"]
+    : ["REMOVES", namesCode(fields.join(", ")), "and maybe more"]
 
 /**
  * I6: the prompt that asks whether `secret_request` may replace an existing
- * secret. Same construction as `renderPrompt`: the title, how much follows,
- * the request in a code fence whose every item starts with the U+25B8 marker
- * and which ends in `END_OF_REQUEST`, then fixed text. The name and field
- * names are validated identifiers, so they cannot carry a newline, a backtick
- * or markup. The agent's free-text reason is deliberately not shown here (the
- * form shows it, as inert text); this prompt says only what will change,
- * including that the whole item is replaced and which fields are known to be
- * removed.
+ * secret. The name and field names are validated identifiers, so they cannot
+ * carry a newline, a backtick or markup. The agent's free-text reason is
+ * deliberately not shown here (the form shows it, as inert text); this prompt
+ * says only what will change, including that the whole item is replaced and
+ * which fields are known to be removed.
  */
-export const renderOverwritePrompt = (input: OverwritePromptInput): string => {
-  const store = "store" in input ? input.store : undefined
-  return [
-    "Replace an existing secret?",
-    sizeLine(
-      plural(input.fields.length, "field to type", "fields to type"),
-      `${input.removedFields.length} known to be removed`,
-    ),
-    "",
-    ...requestBlock([
-      "SECRET",
-      item(input.name),
-      ...("store" in input
-        ? ["STORE", item(overwriteStoreLine(input.store, input.now))]
-        : ["VAULT", item(quoteForPrompt(input.vault))]),
-      `FIELDS THE FORM WILL ASK FOR (${input.fields.length})`,
-      ...input.fields.map(item),
-      `FIELDS THAT WILL BE REMOVED (${input.removedFields.length} known, maybe more)`,
-      ...(input.removedFields.length === 0 ? [item("none known")] : input.removedFields.map(item)),
-    ]),
-    "",
-    `${OVERWRITE_REPLACES_TEXT} ${historyText(store)}`,
-    "If you approve, a form opens next. Nothing changes unless you then type the values and " +
-      "submit it.",
-    `To allow this, tick "${OVERWRITE_APPROVAL.title}" and accept. Decline or cancel to keep the secret as it is.`,
-  ].join("\n")
+export const renderOverwritePrompt = (input: OverwritePromptInput): ApprovalPrompt => {
+  const { name, fields, removedFields, store, now } = input
+  const known = KNOWN_LABELS.has(store.label)
+  const label = known ? store.label : quoteForPrompt(store.label)
+  const removed = `${removedFields.length} known`
+  return layOut({
+    title:
+      `Replace an existing secret? ${plural(fields.length, "field to type", "fields to type")}, ` +
+      `${removed} to be removed.`,
+    cutOff: "Cut off? Decline. The new values will replace the whole item.",
+    parts: [
+      {
+        heading: "SECRET",
+        items: [name],
+        short: [
+          [
+            "REPLACE",
+            namesCode(name),
+            "in",
+            ...whereShort(known ? label : quotedCode(label), store.location, store.expiresAt, now),
+          ],
+        ],
+      },
+      {
+        heading: "STORE",
+        items: [whereLong(label, store.location, store.expiresAt, now)],
+        short: [],
+      },
+      {
+        heading: `FIELDS THE FORM WILL ASK FOR (${fields.length})`,
+        items: fields,
+        short: [["ASKS FOR", namesCode(fields.join(", "))]],
+      },
+      {
+        heading: `FIELDS THAT WILL BE REMOVED (${removed}, maybe more)`,
+        items: removedFields.length === 0 ? ["none known"] : removedFields,
+        short: [removedShort(removedFields)],
+      },
+    ],
+    quoted: [],
+    explanations: [
+      OVERWRITE_REPLACES_TEXT,
+      historyText(store),
+      "The agent wants new values: a form opens next. Nothing changes until you submit it.",
+    ],
+    decision: `To allow this, tick "${OVERWRITE_APPROVAL.title}" and accept.`,
+  })
 }

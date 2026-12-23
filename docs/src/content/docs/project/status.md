@@ -15,8 +15,10 @@ Early; do not rely on it for anything important yet.
   documented behaviour, not a real 1Password account. That includes values
   of several lines: the 1Password app shows a concealed field on one line
   and may flatten its line breaks if you edit it there.
-- How real MCP clients display the approval prompt and the intake form is
-  unverified.
+- `secrets` has not been used with a real MCP client. How Claude Code's
+  approval dialog cuts off long texts was measured (version 2.1.357), and the
+  approval prompt is built for that. How other clients display the prompt, and
+  how any client displays the intake form, is unverified.
 - On macOS the automated tests pass in CI, but nobody has used it there by
   hand; treat it as best effort.
 - 1Password is the only supported password manager.

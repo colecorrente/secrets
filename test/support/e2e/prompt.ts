@@ -1,10 +1,34 @@
 /**
- * Parse a `run` approval prompt back into what it claims will run,
- * independently of the server's code (src/approval/prompt.ts), and strictly
- * about its structure: a test that compares the parsed argv with what the
- * child received proves the prompt shows exactly what runs (C3).
+ * Parse an approval prompt back into what it claims will run, independently
+ * of the server's code (src/approval/), and strictly about its structure: a
+ * test that compares the parsed argv with what the child received proves the
+ * prompt shows exactly what runs (C3).
+ *
+ * A prompt is a message and a note (the description of the form's checkbox),
+ * in one of two forms (docs/design.md, 4.2). `parsePrompt` reads both forms
+ * of a `run` prompt; `shortParts` and `longBlock` read the request of any
+ * prompt.
  */
 import { expect } from "vitest"
+
+/** The two texts of a prompt, as the client got them. */
+export interface ShownPrompt {
+  readonly message: string
+  readonly note: string
+}
+
+/** The texts of a form-mode elicitation: its params, or a recorded elicitation. */
+export const shownPrompt = (elicitation: unknown): ShownPrompt => {
+  const e = elicitation as { readonly params?: unknown } | undefined
+  const params = (e?.params ?? e) as {
+    readonly message?: unknown
+    readonly requestedSchema?: { properties?: { approve?: { description?: unknown } } }
+  }
+  const message = params?.message
+  const note = params?.requestedSchema?.properties?.approve?.description
+  if (typeof message !== "string" || typeof note !== "string") throw new Error("not a prompt")
+  return { message, note }
+}
 
 /** Parse one of the prompt's quoted strings back to the text it shows. */
 export const unquote = (quoted: string): string => {
@@ -43,10 +67,11 @@ export const unquote = (quoted: string): string => {
 export type ShownStore = "local store" | "1Password"
 
 /**
- * One `SECRETS` line, parsed (C3):
+ * One bound secret, parsed (C3). In the long form a line
  * `ENV <- SECRET from local store, expires YYYY-MM-DD HH:MM UTC (in ...)` or
  * `ENV <- SECRET from 1Password "VAULT"`, either optionally followed by
- * ` linked to "REF"`.
+ * ` linked to "REF"`; in the short form the same with code spans, and only the
+ * time left.
  */
 export interface ShownBinding {
   readonly env: string
@@ -55,9 +80,9 @@ export interface ShownBinding {
   readonly store: ShownStore
   /** 1Password's vault, unquoted; absent when the line names none. */
   readonly location?: string
-  /** The expiry as shown (`YYYY-MM-DD HH:MM`, UTC), as epoch ms; absent when none is shown. */
+  /** The expiry (`YYYY-MM-DD HH:MM`, UTC), as epoch ms; the long form only. */
   readonly expiresAt?: number
-  /** The time left as shown, after `in ` (`23 h 59 min`, `less than 1 min`). */
+  /** The time left as shown (`23 h 59 min`, in the short form `23h 59m`; `less than 1 min`). */
   readonly timeLeft?: string
   /** The reference a linked secret reads, unquoted; absent for a secret that is not a link. */
   readonly link?: string
@@ -66,6 +91,7 @@ export interface ShownBinding {
 /** A quoted string as the prompt writes it: no raw quote inside, every backslash escapes one character. */
 const QUOTED = String.raw`"(?:[^"\\]|\\.)*"`
 
+/** A `SECRETS` line of the long form. */
 const BINDING_LINE = new RegExp(
   String.raw`^([A-Za-z_][A-Za-z0-9_]*) <- ([A-Za-z][A-Za-z0-9_-]*(?:\.[a-z][a-z0-9_]*)?)` +
     String.raw` from (local store|1Password)(?: (${QUOTED}))?` +
@@ -73,7 +99,7 @@ const BINDING_LINE = new RegExp(
     String.raw`(?: linked to (${QUOTED}))?$`,
 )
 
-/** Parse one marked `SECRETS` line (without the marker). Strict: anything else fails. */
+/** Parse one marked `SECRETS` line of the long form (without the marker). Strict: anything else fails. */
 export const parseBinding = (line: string): ShownBinding => {
   const m = BINDING_LINE.exec(line)
   expect(m, line).not.toBeNull()
@@ -99,43 +125,210 @@ export const parseBinding = (line: string): ShownBinding => {
   }
 }
 
-/** The fixed sentence a prompt with a linked secret carries after the request (C3). */
+/** The fixed sentence a prompt with a linked secret carries (C3). */
 export const LINKED_NOTICE =
-  'Secrets "linked to" a reference are read from other items in that store when the command runs.'
+  'A secret "linked to" a reference is read from that other item when the command runs.'
 
 /**
- * The fixed sentence every run prompt carries after the request while the
- * local store is enabled (C3), written here independently of the server.
+ * The fixed sentence every run prompt carries while the local store is
+ * enabled (C3), written here independently of the server.
  */
 export const LOCAL_STORE_NOTICE =
-  "Like any program running as you, this command can read every secret in the local store, " +
-  "not only the ones listed under SECRETS."
+  "Like any program you run, it can read every secret in the local store, listed or not."
 
-/** The last line of the request in every prompt (C3), written here independently of the server. */
+/** The fixed sentence about what `SECRETS_PASS_ENV` passes through (X7). */
+export const PASSED_THROUGH_NOTICE =
+  "Your SECRETS_PASS_ENV setting also gives it the variables at PASSED THROUGH: it can read and " +
+  "send their values, which are not masked in the output the agent sees."
+
+/** What the command's environment is (X7). */
+export const ENVIRONMENT_NOTICE =
+  "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, " +
+  "LANGUAGE, LC_*."
+
+/** The first and the last line of a long request, and how a short one ends (C3). */
+export const FIRST_LINE = "\u25A0 START OF REQUEST"
 export const LAST_LINE = "\u25A0 END OF REQUEST"
+
+/** The first three lines of a long prompt after its title (C3). */
+export const SEE_BOTH =
+  "Approve only if you see both the \u25A0 START and the \u25A0 END of the request."
+
+/** The two notes a long prompt can have besides its request. */
+export const SEE_START = "Approve only if the START line is visible above, too."
+export const TOO_LONG_NOTE = "Too long for this box. Read the whole request first, or decline."
 
 /** `1 secret`, `2 secrets`. */
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
 
+/** The sentence that explains the escapes `request` contains; none when it has none. */
+const legendOf = (request: string): ReadonlyArray<string> => {
+  const meanings = {
+    '"': '\\" is a quote',
+    "\\": "\\\\ is a backslash",
+    n: "\\n is a newline",
+    r: "\\r is a carriage return",
+    t: "\\t is a tab",
+    s: "\\s{N} is N spaces",
+    u: "\\u{...} is another character",
+  }
+  const used = new Set<string>()
+  for (let i = 0; i < request.length; i++) if (request[i] === "\\") used.add(request[++i] as string)
+  const shown = Object.entries(meanings).flatMap(([ch, meaning]) => (used.has(ch) ? [meaning] : []))
+  expect([...used].every((ch) => ch in meanings)).toBe(true)
+  return shown.length === 0 ? [] : [`In quotes, ${shown.join(", ")}.`]
+}
+
+/** Whole characters and escapes only: what a piece of quoted text between two line breaks is. */
+const WHOLE = /^(?:[^\\]|\\(?:["\\nrt]|s\{[1-9][0-9]*\}|u\{[0-9A-F]{1,6}\}))*$/
+
 /**
- * The argv, cwd, env lines and timeout a `run` prompt shows. Strict about
- * the whole structure: the title; the line that counts what follows and
- * names the last line; one line naming every long argument, link reference and
- * working directory with its length, exactly when there is one; then exactly
- * one fenced block, which holds the headings in their order, items that all
- * carry the prompt's marker, and `LAST_LINE` at its end and nowhere else.
- * `bindings` parses each env line (`parseBinding`); a prompt that shows a link
- * must say after the block what links are, and one without must not.
- * `localStoreNotice` says whether the local-store sentence is after the block
- * (it may appear nowhere else).
+ * The parts of a short prompt's request, without their sign and with the
+ * line breaks undone; `undefined` when the message is not in the short form.
+ * Strict: at most 4 lines of 72 characters; each starts with one of the
+ * prompt's two signs, or holds the end alone; every code span holds whole
+ * escapes and starts with no space; `LAST_LINE` ends the message and stands as
+ * far right as any line reaches.
  */
-export const parsePrompt = (message: string) => {
+export const shortParts = (message: string): ReadonlyArray<string> | undefined => {
+  if (!/^\u25A0 (?:RUN|REPLACE|LINK) /.test(message)) return undefined
+  const lines = message.split("\n")
+  expect(lines.length).toBeLessThanOrEqual(4)
+  const longest = Math.max(...lines.map((l) => l.length))
+  expect(longest).toBeLessThanOrEqual(72)
+  const last = lines.pop() as string
+  expect(last.endsWith(` ${LAST_LINE}`), last).toBe(true)
+  expect(last).toHaveLength(longest)
+  const beforeEnd = last.slice(0, -LAST_LINE.length).trimEnd()
+  if (beforeEnd !== "") lines.push(beforeEnd)
+  for (const line of lines) {
+    expect(line).toMatch(/^(?:\u25A0| \u25B8) [^\u25A0\u25B8]+$/)
+    const spans = line.split("`")
+    expect(spans.length % 2, line).toBe(1)
+    for (const span of spans.filter((_, i) => i % 2 === 1)) {
+      expect(span).toMatch(WHOLE)
+      expect(span).toMatch(/^[^ ]/)
+    }
+  }
+  return lines
+    .join("\n")
+    .replaceAll("`\n \u25B8 `", "")
+    .replaceAll("\n \u25B8 ", " ")
+    .split("\n")
+    .map((part) => part.slice(2))
+}
+
+/**
+ * A long prompt's lines before, inside and after its one fence, the first and
+ * the last line of the request taken off. Strict about the note, too: the
+ * whole block again, or fixed text when that is over 1,900 characters.
+ */
+export const longBlock = ({ message, note }: ShownPrompt) => {
   const lines = message.split("\n")
   const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
-  expect(fence).toHaveLength(2)
+  expect(fence, message).toHaveLength(2)
   const [open, close] = fence as [number, number]
+  const fenced = lines.slice(open, close + 1).join("\n")
+  const again = `${fenced}\n${SEE_START}`
+  expect(note).toBe(again.length <= 1900 ? again : TOO_LONG_NOTE)
   const block = lines.slice(open + 1, close)
+  expect(block.shift()).toBe(FIRST_LINE)
   expect(block.pop()).toBe(LAST_LINE)
+  for (const line of lines.slice(0, 3)) expect(line.length).toBeLessThanOrEqual(72)
+  expect(lines[1]).toBe(SEE_BOTH)
+  return { before: lines.slice(0, open), block, after: lines.slice(close + 1) }
+}
+
+/** Which of the three prompts this is, from the first words of either form. */
+export const promptKind = (prompt: ShownPrompt): "run" | "overwrite" | "link" => {
+  const kinds = {
+    RUN: "run",
+    REPLACE: "overwrite",
+    LINK: "link",
+    "Run this command?": "run",
+    "Replace an existing secret?": "overwrite",
+    "Link a secret to an existing item?": "link",
+  } as const
+  const first = shortParts(prompt.message)?.[0] ?? longBlock(prompt).before[0] ?? ""
+  const found = Object.entries(kinds).filter(([words]) => first.startsWith(`${words} `))
+  expect(found, first).toHaveLength(1)
+  return (found[0] as (typeof found)[0])[1]
+}
+
+/** What a `run` prompt shows, in either form. */
+interface ShownRun {
+  readonly argv: ReadonlyArray<string>
+  readonly cwd: string
+  /** One text per bound secret as shown, without code spans; `["none"]` for none. */
+  readonly env: ReadonlyArray<string>
+  readonly bindings: ReadonlyArray<ShownBinding>
+  readonly timeout: string
+  readonly passedThrough: ReadonlyArray<string>
+}
+
+/** One bound secret of the short form. */
+const SHORT_BINDING = new RegExp(
+  String.raw`^\x60([A-Za-z_][A-Za-z0-9_]*) <- ([A-Za-z][A-Za-z0-9_-]*(?:\.[a-z][a-z0-9_]*)?)\x60` +
+    String.raw` from (local store|1Password)(?: \x60(${QUOTED})\x60)?` +
+    String.raw`(?: \((less than 1 min|(?:[1-9]\d*d )?\d+h \d+m|\d+ min) left\))?` +
+    String.raw`(?: linked to \x60(${QUOTED})\x60)?(?: and |$)`,
+)
+
+const parseShort = (parts: ReadonlyArray<string>): ShownRun => {
+  const others = [...parts]
+  const folder = others.pop()
+  const [run, secrets, passed, ...more] = others
+  expect(more).toEqual([])
+  const command = new RegExp(`^RUN \x60(${QUOTED}(?: ${QUOTED})*)\x60$`).exec(run ?? "")
+  expect(command, run).not.toBeNull()
+  const argv = ((command as RegExpExecArray)[1]?.match(new RegExp(QUOTED, "g")) ?? []).map(unquote)
+
+  expect(secrets).toMatch(/^SECRETS /)
+  let rest = (secrets as string).slice("SECRETS ".length)
+  const env: Array<string> = []
+  const bindings: Array<ShownBinding> = []
+  if (rest === "none") env.push("none")
+  else {
+    while (rest !== "") {
+      const m = SHORT_BINDING.exec(rest)
+      expect(m, rest).not.toBeNull()
+      const [all, name, secret, store, location, timeLeft, link] = m as unknown as [
+        string,
+        string,
+        string,
+        ShownStore,
+        ...Array<string | undefined>,
+      ]
+      env.push(all.replace(/ and $/, "").replaceAll("`", ""))
+      bindings.push({
+        env: name,
+        secret,
+        store,
+        ...(location === undefined ? {} : { location: unquote(location) }),
+        ...(timeLeft === undefined ? {} : { timeLeft }),
+        ...(link === undefined ? {} : { link: unquote(link) }),
+      })
+      rest = rest.slice(all.length)
+      if (rest === "") expect(all).not.toMatch(/ and $/)
+    }
+  }
+
+  const where = new RegExp(`^IN \x60(${QUOTED})\x60 for up to (\\d+ seconds?)$`).exec(folder ?? "")
+  expect(where, folder).not.toBeNull()
+  const [, cwd, timeout] = where as unknown as [string, string, string]
+  const names = /^PASSED THROUGH `([^`]+)` \(not masked\)$/.exec(passed ?? "")
+  if (passed !== undefined) expect(names, passed).not.toBeNull()
+  return {
+    argv,
+    cwd: unquote(cwd),
+    env,
+    bindings,
+    timeout,
+    passedThrough: names?.[1]?.split(", ") ?? [],
+  }
+}
+
+const parseLong = (block: ReadonlyArray<string>, before: ReadonlyArray<string>): ShownRun => {
   let at = 0
   /** The marked lines from `at` on, without the marker. */
   const items = (): ReadonlyArray<string> => {
@@ -162,17 +355,15 @@ export const parsePrompt = (message: string) => {
   heading("SECRETS (environment variable <- secret)")
   const env = items()
   const bindings = env.length === 1 && env[0] === "none" ? [] : env.map(parseBinding)
-  heading("WORKING DIRECTORY")
-  const folder = one()
-  const cwd = unquote(folder)
-  heading("TIMEOUT")
-  const timeout = one()
   let passedThrough: ReadonlyArray<string> = []
-  if (at < block.length) {
+  if (block[at] !== "WORKING DIRECTORY") {
     heading("PASSED THROUGH (your variables, not masked)")
     passedThrough = one().split(", ")
-    for (const name of passedThrough) expect(name).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/)
   }
+  heading("WORKING DIRECTORY")
+  const folder = one()
+  heading("TIMEOUT")
+  const timeout = one()
   expect(block.slice(at)).toEqual([])
 
   const quoted: ReadonlyArray<readonly [string, string | undefined]> = [
@@ -185,21 +376,54 @@ export const parsePrompt = (message: string) => {
   const long = quoted.flatMap(([name, q]) =>
     q !== undefined && q.length > 100 ? [`${name} (${q.length} characters)`] : [],
   )
-  expect(lines.slice(0, open)).toEqual([
-    "Run this command with your secrets?",
-    [
-      count(argv.length, "argument"),
-      count(bindings.length, "secret"),
-      ...(passedThrough.length === 0 ? [] : [`${passedThrough.length} passed through`]),
-    ].join(", ") + `. Approve only if you see "${LAST_LINE}" below.`,
+  const counts = [
+    count(argv.length, "argument"),
+    count(bindings.length, "secret"),
+    ...(passedThrough.length === 0 ? [] : [`${passedThrough.length} passed through`]),
+  ]
+  expect(before).toEqual([
+    `Run this command? ${counts.join(", ")}.`,
+    SEE_BOTH,
+    "Cut off? Decline or read it all (Claude Code: ctrl+o shows the command).",
     ...(long.length === 0 ? [] : [`Long, read to the closing quote: ${long.join(", ")}.`]),
     "",
   ])
-  const after = lines.slice(close + 1)
-  expect(after.includes(LINKED_NOTICE)).toBe(bindings.some((b) => b.link !== undefined))
-  const localStoreNotice = after.includes(LOCAL_STORE_NOTICE)
-  return { argv, cwd, env, bindings, timeout, passedThrough, localStoreNotice }
+  return { argv, cwd: unquote(folder), env, bindings, timeout, passedThrough }
 }
 
-/** Only printable ASCII, newline, and the prompt's own two glyphs. */
+/**
+ * What a `run` prompt shows, in either form (`form`). Strict about the whole
+ * structure (`shortParts`, `longBlock`), and about every fixed sentence: in
+ * the short form they are the note, in the long one they follow the request.
+ * `localStoreNotice` says whether the local-store sentence is among them; it
+ * is the only one the request itself does not decide.
+ */
+export const parsePrompt = (prompt: ShownPrompt) => {
+  const parts = shortParts(prompt.message)
+  const long = parts === undefined ? longBlock(prompt) : undefined
+  const shown =
+    parts === undefined ? parseLong(long?.block ?? [], long?.before ?? []) : parseShort(parts)
+  for (const name of shown.passedThrough) expect(name).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/)
+  const said = long === undefined ? prompt.note : long.after.join("\n")
+  const localStoreNotice = said.includes(LOCAL_STORE_NOTICE)
+  const sentences = [
+    shown.bindings.length === 0
+      ? "The command gets no secrets."
+      : "The command gets these secrets and could send them anywhere.",
+    ...(localStoreNotice ? [LOCAL_STORE_NOTICE] : []),
+    ...(shown.bindings.some((b) => b.link !== undefined) ? [LINKED_NOTICE] : []),
+    ...(shown.passedThrough.length === 0 ? [] : [PASSED_THROUGH_NOTICE]),
+    ENVIRONMENT_NOTICE,
+    ...legendOf(long === undefined ? prompt.message : long.block.join("\n")),
+  ]
+  const decision = 'Only if you expect exactly this, tick "Run this command" and accept.'
+  expect(said).toBe(
+    long === undefined
+      ? [`No \u25A0 RUN or no ${LAST_LINE} above? Decline.`, ...sentences, decision].join(" ")
+      : ["", ...sentences, "", decision].join("\n"),
+  )
+  return { form: long === undefined ? "short" : "long", ...shown, localStoreNotice } as const
+}
+
+/** Only printable ASCII, newline, and the prompt's own two signs. */
 export const PROMPT_ALPHABET = /^[\x20-\x7E\n\u25A0\u25B8]*$/

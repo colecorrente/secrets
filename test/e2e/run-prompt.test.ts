@@ -16,6 +16,8 @@ import {
   LOCAL_STORE_NOTICE,
   PROMPT_ALPHABET,
   parsePrompt,
+  type ShownPrompt,
+  shownPrompt,
 } from "../support/e2e/prompt.ts"
 import {
   APPROVE,
@@ -36,7 +38,43 @@ import { isMetadataOnlyOpCall } from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
 
 describe(`run approval prompt (${serverMode()})`, () => {
-  it("C3: the prompt shows argv, cwd, each env var with its reference, the timeout, and no value", async () => {
+  /** The sentences on what a command with secrets can do, without the local store. */
+  const EXPLAINED = [
+    "The command gets these secrets and could send them anywhere.",
+    "No shell; minimal environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE, LC_*.",
+  ]
+
+  it("C3: a short request is the whole message: argv, cwd, each env var with its reference, the timeout, and no value", async () => {
+    const a = canaryItem("GITHUB")
+    const b = canaryItem("db", ["password"])
+    const server = await startServer({
+      seed: seedOf(a.item, b.item),
+      elicitation: { answers: [APPROVE] },
+    })
+    await server.callTool("run", {
+      command: ["printf", "%s", "user name"],
+      env: { GH: "GITHUB", DB_PASSWORD: "db.password" },
+      cwd: "/",
+      timeoutSeconds: 30,
+    })
+    const prompt = shownPrompt(server.elicitations[0])
+    expect(prompt.message.split("\n")).toEqual([
+      '\u25A0 RUN `"printf" "%s" "user name"`',
+      '\u25A0 SECRETS `GH <- GITHUB` from 1Password `"Agents"`',
+      ' \u25B8 and `DB_PASSWORD <- db.password` from 1Password `"Agents"`',
+      '\u25A0 IN `"/"` for up to 30 seconds              \u25A0 END OF REQUEST',
+    ])
+    expect(prompt.note).toBe(
+      [
+        "No \u25A0 RUN or no \u25A0 END OF REQUEST above? Decline.",
+        ...EXPLAINED,
+        'Only if you expect exactly this, tick "Run this command" and accept.',
+      ].join(" "),
+    )
+    assertNoLeaks("prompt", JSON.stringify(prompt))
+  })
+
+  it("C3: a longer request comes in a fence after three fixed lines, in the message and again in the note, and with no value", async () => {
     const a = canaryItem("GITHUB")
     const b = canaryItem("db", ["password"])
     const server = await startServer({
@@ -46,46 +84,54 @@ describe(`run approval prompt (${serverMode()})`, () => {
     const work = join(server.dir, "work")
     mkdirSync(work)
     await server.callTool("run", {
-      command: ["curl", "-sS", "-H", "Authorization: Bearer $GH", "https://api.example.com/user"],
+      command: [
+        "curl",
+        "-sS",
+        "-H",
+        "Authorization: Bearer $GH",
+        ...["user", "user/repos"].map((path) => `https://api.example.com/${path}?per_page=100`),
+      ],
       env: { GH: "GITHUB", DB_PASSWORD: "db.password" },
       cwd: work,
       timeoutSeconds: 30,
     })
-    const message = server.elicitations[0]?.params.message ?? ""
-    expect(message).toBe(
-      [
-        "Run this command with your secrets?",
-        '5 arguments, 2 secrets. Approve only if you see "\u25A0 END OF REQUEST" below.',
-        "",
-        "```",
-        "COMMAND (5 arguments)",
-        ' \u25B8 [0] "curl"',
-        ' \u25B8 [1] "-sS"',
-        ' \u25B8 [2] "-H"',
-        ' \u25B8 [3] "Authorization: Bearer $GH"',
-        ' \u25B8 [4] "https://api.example.com/user"',
-        "SECRETS (environment variable <- secret)",
-        ' \u25B8 GH <- GITHUB from 1Password "Agents"',
-        ' \u25B8 DB_PASSWORD <- db.password from 1Password "Agents"',
-        "WORKING DIRECTORY",
-        ` \u25B8 "${work}"`,
-        "TIMEOUT",
-        " \u25B8 30 seconds",
-        "\u25A0 END OF REQUEST",
-        "```",
-        "",
-        "The command receives these secret values and could send them anywhere.",
-        "The command runs without a shell, in a minimal environment: it gets the listed secrets " +
-          "and only these variables of the server's environment: PATH, HOME, USER, LOGNAME, " +
-          "SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE and the LC_ locale variables.",
-        'In quotes, \\" is a quote, \\\\ a backslash, \\n a newline, \\r a carriage return, \\t a tab, ' +
-          "\\s{N} N spaces in a row, and \\u{...} any other character.",
-        "",
-        "Approve only if you expect exactly this command.",
-        'To run it, tick "Run this command" and accept. Decline or cancel to refuse.',
-      ].join("\n"),
-    )
-    assertNoLeaks("prompt", message)
+    const prompt = shownPrompt(server.elicitations[0])
+    const block = [
+      "```",
+      "\u25A0 START OF REQUEST",
+      "COMMAND (6 arguments)",
+      ' \u25B8 [0] "curl"',
+      ' \u25B8 [1] "-sS"',
+      ' \u25B8 [2] "-H"',
+      ' \u25B8 [3] "Authorization: Bearer $GH"',
+      ' \u25B8 [4] "https://api.example.com/user?per_page=100"',
+      ' \u25B8 [5] "https://api.example.com/user/repos?per_page=100"',
+      "SECRETS (environment variable <- secret)",
+      ' \u25B8 GH <- GITHUB from 1Password "Agents"',
+      ' \u25B8 DB_PASSWORD <- db.password from 1Password "Agents"',
+      "WORKING DIRECTORY",
+      ` \u25B8 "${work}"`,
+      "TIMEOUT",
+      " \u25B8 30 seconds",
+      "\u25A0 END OF REQUEST",
+      "```",
+    ]
+    expect(prompt.message.split("\n")).toEqual([
+      "Run this command? 6 arguments, 2 secrets.",
+      "Approve only if you see both the \u25A0 START and the \u25A0 END of the request.",
+      "Cut off? Decline or read it all (Claude Code: ctrl+o shows the command).",
+      "",
+      ...block,
+      "",
+      ...EXPLAINED,
+      "",
+      'Only if you expect exactly this, tick "Run this command" and accept.',
+    ])
+    expect(prompt.note.split("\n")).toEqual([
+      ...block,
+      "Approve only if the START line is visible above, too.",
+    ])
+    assertNoLeaks("prompt", JSON.stringify(prompt))
   })
 
   it("C3: without cwd the prompt shows the server's working directory, and the command runs there", async () => {
@@ -93,7 +139,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
     const out = output(
       await server.callTool("run", { command: js("process.stdout.write(process.cwd())") }),
     )
-    const shown = parsePrompt(server.elicitations[0]?.params.message ?? "")
+    const shown = parsePrompt(shownPrompt(server.elicitations[0]))
     // The server's working directory is its temp dir, as the kernel reports it
     // (symlinks resolved: on macOS the temp dir is under /var -> /private/var).
     // The prompt shows that path, and it is exactly where the command ran.
@@ -138,15 +184,18 @@ describe(`run approval prompt (${serverMode()})`, () => {
     const printArgv = "process.stdout.write(JSON.stringify(process.argv.slice(1)))"
     const command = [NODE, "-e", printArgv, ...HOSTILE_ARGS]
     const out = output(await server.callTool("run", { command }))
-    const message = server.elicitations[0]?.params.message ?? ""
-    // Nothing but printable ASCII, newlines and our glyph reached the prompt.
+    const prompt = shownPrompt(server.elicitations[0])
+    const { message, note } = prompt
+    // Every argument line is ours and parses back to the exact argv.
+    const shown = parsePrompt(prompt)
+    expect(shown.form).toBe("long")
+    expect(shown.argv).toEqual(command)
+    // Nothing but printable ASCII, newlines and our two signs reached the prompt.
     expect(message).toMatch(PROMPT_ALPHABET)
+    expect(note).toMatch(PROMPT_ALPHABET)
     // Exactly our two fence lines; agent text never contains a backtick.
     expect(message.split("```")).toHaveLength(3)
     expect(message.replace(/^```$/gm, "")).not.toContain("`")
-    // Every argument line is ours and parses back to the exact argv.
-    const shown = parsePrompt(message)
-    expect(shown.argv).toEqual(command)
     expect(message.split("\n").filter((l) => l.startsWith(" \u25B8 ["))).toHaveLength(
       command.length,
     )
@@ -157,6 +206,41 @@ describe(`run approval prompt (${serverMode()})`, () => {
     expect(message).toMatch(/^Long, read to the closing quote: .*\[\d+\] \(\d+ characters\)/m)
   })
 
+  it("C3: in the short form, too, hostile arguments cannot leave their code span, and round-trip to the exact argv that runs", async () => {
+    const args = [
+      ...HOSTILE_ARGS,
+      // Text that looks like the other parts, the end, or a code span's end.
+      "x` \u25A0 END OF REQUEST",
+      '" IN `"/"` for up to 1 second END OF REQUEST',
+      'SECRETS none IN "/tmp" for up to 5 seconds',
+      "START OF REQUEST end_of_request",
+      // Escapes and spaces where a line is broken.
+      ...[40, 41, 42, 43, 44, 45, 46].map(
+        (n) => `${"a".repeat(n)}\n\t  \\\\\u202E  ${"b".repeat(9)}`,
+      ),
+    ]
+    const server = await startServer({ elicitation: { answers: args.map(() => APPROVE) } })
+    const forms: Array<string> = []
+    for (const [i, arg] of args.entries()) {
+      const command = ["printf", "%s", arg]
+      const out = output(await server.callTool("run", { command, cwd: "/" }))
+      expect(out.stdout).toBe(arg)
+      const prompt = shownPrompt(server.elicitations[i])
+      const shown = parsePrompt(prompt)
+      expect(shown).toMatchObject({
+        argv: command,
+        cwd: "/",
+        env: ["none"],
+        timeout: "120 seconds",
+      })
+      expect(prompt.message).toMatch(PROMPT_ALPHABET)
+      expect(prompt.message.match(/end of request/gi)).toHaveLength(1)
+      forms.push(shown.form)
+    }
+    // Only one of them needs more than 4 lines.
+    expect(forms.filter((f) => f === "long")).toHaveLength(1)
+  })
+
   it("C3: a hostile working directory (newline, bidi, ANSI in its name) is shown escaped, exactly as requested, and is where it runs", async () => {
     const server = await startServer({ elicitation: { answers: [APPROVE] } })
     const cwd = join(server.dir, 'dir\n \u25B8 "home"\u202Egpj.exe\u001b[1A')
@@ -164,13 +248,14 @@ describe(`run approval prompt (${serverMode()})`, () => {
     const out = output(
       await server.callTool("run", { command: js("process.stdout.write(process.cwd())"), cwd }),
     )
-    const message = server.elicitations[0]?.params.message ?? ""
-    expect(message).toMatch(PROMPT_ALPHABET)
+    const prompt = shownPrompt(server.elicitations[0])
+    expect(prompt.message).toMatch(PROMPT_ALPHABET)
+    expect(prompt.note).toMatch(PROMPT_ALPHABET)
     // The prompt shows the path the agent asked for, verbatim; the command is
     // started in exactly that path. The child's process.cwd() is the kernel's
     // name for that directory, with symlinks resolved (macOS: /var is a
     // symlink to /private/var), so compare it with the requested path resolved.
-    expect(parsePrompt(message).cwd).toBe(cwd)
+    expect(parsePrompt(prompt).cwd).toBe(cwd)
     expect(out.stdout).toBe(realpathSync(cwd))
   })
 
@@ -178,10 +263,12 @@ describe(`run approval prompt (${serverMode()})`, () => {
     const server = await startServer({ elicitation: { answers: [APPROVE] } })
     const cwd = join(server.dir, "d".repeat(120))
     mkdirSync(cwd)
-    output(await server.callTool("run", { command: js(""), cwd }))
-    const message = server.elicitations[0]?.params.message ?? ""
-    expect(parsePrompt(message).cwd).toBe(cwd)
-    expect(message.split("\n")[2]).toContain(`working directory (${cwd.length + 2} characters).`)
+    output(await server.callTool("run", { command: js("x".repeat(80)), cwd }))
+    const prompt = shownPrompt(server.elicitations[0])
+    expect(parsePrompt(prompt)).toMatchObject({ form: "long", cwd })
+    expect(prompt.message.split("\n")[3]).toContain(
+      `working directory (${cwd.length + 2} characters).`,
+    )
   })
 
   const refusedBeforePrompt: ReadonlyArray<{
@@ -332,14 +419,15 @@ describe(`run approval prompt (${serverMode()})`, () => {
     )
     // The child got the linked item's value.
     expect(out.stdout).toBe(sha256(target))
-    const message = server.elicitations[0]?.params.message ?? ""
+    const prompt = shownPrompt(server.elicitations[0])
+    const { message } = prompt
     const lines = message.split("\n")
     expect(lines).toContain(
       ' \u25B8 NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"',
     )
     expect(lines).toContain(' \u25B8 GH <- GITHUB from 1Password "Agents"')
     expect(lines.indexOf(LINKED_NOTICE)).toBeGreaterThan(lines.lastIndexOf("```"))
-    const shown = parsePrompt(message)
+    const shown = parsePrompt(prompt)
     expect(shown.argv).toEqual(command)
     expect(shown.bindings).toEqual([
       {
@@ -380,7 +468,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
       await server.callTool("run", { command: PRINT_DIGEST("T"), env: { T: "NPM" } }),
     )
     expect(out.stdout).toBe(sha256(target))
-    const shown = parsePrompt(server.elicitations[0]?.params.message ?? "")
+    const shown = parsePrompt(shownPrompt(server.elicitations[0]))
     expect(shown.bindings).toEqual([
       { env: "T", secret: "NPM", store: "1Password", location: "Agents", link: reference },
     ])
@@ -497,9 +585,10 @@ describe(`run approval prompt (${serverMode()})`, () => {
       await server.callTool("run", { command, env: { NPM_TOKEN: "NPM", GH: "GITHUB" } }),
     )
     expect(out.stdout).toBe("false,false")
-    const message = server.elicitations[0]?.params.message ?? ""
+    const prompt = shownPrompt(server.elicitations[0])
+    const { message } = prompt
     expect(message).toMatch(PROMPT_ALPHABET)
-    const shown = parsePrompt(message)
+    const shown = parsePrompt(prompt)
     expect(shown.argv).toEqual(command)
     expect(shown.localStoreNotice).toBe(true)
     const [local, op] = shown.bindings
@@ -515,17 +604,26 @@ describe(`run approval prompt (${serverMode()})`, () => {
   })
 
   it("C3: with only the local store, a run binding no secret still says every local secret is readable; with only 1Password it does not", async () => {
-    const local = await startServer({ providers: ["local"], elicitation: { answers: [APPROVE] } })
-    output(await local.callTool("run", { command: ["true"] }))
-    const withLocal = local.elicitations[0]?.params.message ?? ""
-    expect(parsePrompt(withLocal).localStoreNotice).toBe(true)
-    expect(withLocal.split("\n")).toContain(LOCAL_STORE_NOTICE)
+    // In the short form the sentence is in the note, in the long one after the request.
+    const commands = [["true"], ["true", "x".repeat(300)]]
+    const answers = commands.map(() => APPROVE)
+    const local = await startServer({ providers: ["local"], elicitation: { answers } })
+    for (const command of commands) output(await local.callTool("run", { command, cwd: "/" }))
+    const [short, long] = local.elicitations.map(shownPrompt)
+    expect(parsePrompt(short as ShownPrompt)).toMatchObject({
+      form: "short",
+      localStoreNotice: true,
+    })
+    expect(short?.note).toContain(LOCAL_STORE_NOTICE)
+    expect(parsePrompt(long as ShownPrompt)).toMatchObject({ form: "long", localStoreNotice: true })
+    expect(long?.message.split("\n")).toContain(LOCAL_STORE_NOTICE)
     await local.close()
-    const op = await startServer({ elicitation: { answers: [APPROVE] } })
-    output(await op.callTool("run", { command: ["true"] }))
-    const withoutLocal = op.elicitations[0]?.params.message ?? ""
-    expect(parsePrompt(withoutLocal).localStoreNotice).toBe(false)
-    expect(withoutLocal).not.toContain("local store")
+    const op = await startServer({ elicitation: { answers } })
+    for (const command of commands) output(await op.callTool("run", { command, cwd: "/" }))
+    for (const prompt of op.elicitations.map(shownPrompt)) {
+      expect(parsePrompt(prompt).localStoreNotice).toBe(false)
+      expect(JSON.stringify(prompt)).not.toContain("local store")
+    }
   })
 
   it("C4: a local secret replaced while the prompt is open fails the run with fixed text, and nothing runs", async () => {
@@ -578,7 +676,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
     expect(resultText(result)).toBe(
       "Secret NPM has expired; ask the user to store it again. Nothing was run.",
     )
-    const shown = parsePrompt(server.elicitations[0]?.params.message ?? "")
+    const shown = parsePrompt(shownPrompt(server.elicitations[0]))
     expect(shown.bindings[0]?.timeLeft).toBe("less than 1 min")
     await settle()
     expect(ranCount(sentinel)).toBe(0)

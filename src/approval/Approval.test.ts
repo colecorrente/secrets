@@ -12,16 +12,18 @@ import {
   ApprovalBusy,
   type ApprovalConfig,
   type ApprovalDecision,
-  approvalSchema,
   approvalSchemaFor,
   decide,
   make,
   OVERWRITE_APPROVAL,
+  RUN_APPROVAL,
 } from "./Approval.ts"
 import { LINK_APPROVAL } from "./kinds.ts"
-import { MAX_PROMPT_CHARS } from "./prompt.ts"
+import { type ApprovalPrompt, MAX_NOTE_CHARS, MAX_PROMPT_CHARS } from "./layout.ts"
 
 type Elicit = McpSchema.McpReverseClient["elicit"]
+
+const prompt = (message: string, note = "note"): ApprovalPrompt => ({ message, note })
 
 const session = (
   elicit: Elicit,
@@ -42,7 +44,7 @@ const session = (
 
 const ask = (elicit: Elicit, capabilities?: unknown) =>
   make({ timeout: "1 minute", cleared: NOTHING_LEFT })
-    .ask("Run it?")
+    .ask(prompt("Run it?"))
     .pipe(Effect.provideService(McpSchema.McpServerClient, session(elicit, capabilities)))
 
 const reply =
@@ -161,14 +163,24 @@ describe("Approval", () => {
     }).pipe(Effect.provide(Layer.succeed(References.MinimumLogLevel, "All"))),
   )
 
-  it("the form asks for one boolean, required, defaulting to false", () => {
-    expect(approvalSchema.required).toEqual(["approve"])
-    expect(approvalSchema.properties.approve.default).toBe(false)
+  it("C1 I8: the form asks for one boolean, required, defaulting to false", () => {
+    expect(approvalSchemaFor(RUN_APPROVAL, "What the user reads.")).toEqual({
+      type: "object",
+      properties: {
+        approve: {
+          type: "boolean",
+          title: "Run this command",
+          description: "What the user reads.",
+          default: false,
+        },
+      },
+      required: ["approve"],
+    })
     expect(decide({ action: "accept", content: { approve: true } })).toEqual({ approved: true })
   })
 
   it.effect(
-    "I6/I8: the overwrite kind changes only the label; same boolean, same default, same rules",
+    "I6 I8 C3: the client gets the message and the note as rendered; the overwrite kind changes only the label",
     () =>
       Effect.gen(function* () {
         const sent: Array<unknown> = []
@@ -177,17 +189,17 @@ describe("Approval", () => {
           return Effect.succeed({ action: "accept", content: { approve: false } } as never)
         }
         const decision = yield* make({ timeout: "1 minute", cleared: NOTHING_LEFT })
-          .ask("Replace it?", OVERWRITE_APPROVAL)
+          .ask(prompt("Replace it?", "What is replaced."), OVERWRITE_APPROVAL)
           .pipe(Effect.provideService(McpSchema.McpServerClient, session(elicit)))
         expect(decision).toEqual(no("not-confirmed"))
-        const schema = (sent[0] as { requestedSchema: unknown }).requestedSchema
-        expect(schema).toEqual(approvalSchemaFor(OVERWRITE_APPROVAL))
-        const overwrite = approvalSchemaFor(OVERWRITE_APPROVAL)
-        expect(Object.keys(overwrite.properties)).toEqual(["approve"])
-        expect(overwrite.properties.approve.type).toBe("boolean")
-        expect(overwrite.properties.approve.default).toBe(false)
-        expect(overwrite.required).toEqual(["approve"])
-        expect(overwrite.properties.approve.title).not.toBe(approvalSchema.properties.approve.title)
+        expect(sent).toHaveLength(1)
+        expect(sent[0]).toMatchObject({ mode: "form", message: "Replace it?" })
+        const run = approvalSchemaFor(RUN_APPROVAL, "What is replaced.")
+        const { requestedSchema } = sent[0] as { requestedSchema: unknown }
+        expect(requestedSchema).toEqual({
+          ...run,
+          properties: { approve: { ...run.properties.approve, title: "Replace this secret" } },
+        })
       }),
   )
 })
@@ -234,11 +246,13 @@ describe("the approval gate (C6)", () => {
       const user = client()
       const approval = make({ cleared: NOTHING_LEFT })
       const call = as(user.elicit)
-      const run = yield* Effect.forkChild(call(approval.ask("run")))
+      const run = yield* Effect.forkChild(call(approval.ask(prompt("run"))))
       yield* settle
-      const overwrite = yield* Effect.forkChild(call(approval.ask("overwrite", OVERWRITE_APPROVAL)))
+      const overwrite = yield* Effect.forkChild(
+        call(approval.ask(prompt("overwrite"), OVERWRITE_APPROVAL)),
+      )
       yield* settle
-      const link = yield* Effect.forkChild(call(approval.ask("link", LINK_APPROVAL)))
+      const link = yield* Effect.forkChild(call(approval.ask(prompt("link"), LINK_APPROVAL)))
       yield* settle
       expect(user.shown).toEqual(["run"])
       yield* user.answer(0, true)
@@ -267,7 +281,7 @@ describe("the approval gate (C6)", () => {
           call(
             approval.exclusively((askHere) =>
               Effect.gen(function* () {
-                const decision = yield* askHere("run")
+                const decision = yield* askHere(prompt("run"))
                 yield* Deferred.await(commandGone)
                 return decision
               }),
@@ -276,7 +290,7 @@ describe("the approval gate (C6)", () => {
         )
         yield* settle
         yield* user.answer(0, true)
-        const next = yield* Effect.forkChild(call(approval.ask("next")))
+        const next = yield* Effect.forkChild(call(approval.ask(prompt("next"))))
         yield* TestClock.adjust("59 seconds")
         expect(user.shown).toEqual(["run"])
         yield* Deferred.succeed(commandGone, undefined)
@@ -293,10 +307,10 @@ describe("the approval gate (C6)", () => {
       const user = client()
       const approval = make({ cleared: NOTHING_LEFT })
       const call = as(user.elicit)
-      const first = yield* Effect.forkChild(call(approval.ask("first")))
+      const first = yield* Effect.forkChild(call(approval.ask(prompt("first"))))
       yield* settle
       let bodies = 0
-      const asked = yield* Effect.forkChild(call(approval.ask("second")))
+      const asked = yield* Effect.forkChild(call(approval.ask(prompt("second"))))
       const body = yield* Effect.forkChild(
         Effect.flip(approval.exclusively(() => Effect.sync(() => bodies++))),
       )
@@ -325,11 +339,11 @@ describe("the approval gate (C6)", () => {
         const user = client()
         const approval = make({ cleared: NOTHING_LEFT })
         const call = as(user.elicit)
-        const first = yield* Effect.forkChild(call(approval.ask("first")))
+        const first = yield* Effect.forkChild(call(approval.ask(prompt("first"))))
         yield* settle
-        const cancelled = yield* Effect.forkChild(call(approval.ask("cancelled")))
+        const cancelled = yield* Effect.forkChild(call(approval.ask(prompt("cancelled"))))
         yield* settle
-        const third = yield* Effect.forkChild(call(approval.ask("third")))
+        const third = yield* Effect.forkChild(call(approval.ask(prompt("third"))))
         yield* settle
         yield* Fiber.interrupt(cancelled)
         yield* user.answer(0, false)
@@ -375,7 +389,7 @@ describe("the approval gate (C6)", () => {
           const next = yield* Effect.forkChild(
             call(
               approval.exclusively((askHere) =>
-                Effect.suspend(() => (events.push("next"), askHere("p"))),
+                Effect.suspend(() => (events.push("next"), askHere(prompt("p")))),
               ),
             ),
           )
@@ -397,9 +411,9 @@ describe("the approval gate (C6)", () => {
         const user = client()
         const approval = make({ cleared: NOTHING_LEFT })
         const call = as(user.elicit)
-        const first = yield* Effect.forkChild(call(approval.ask("first")))
+        const first = yield* Effect.forkChild(call(approval.ask(prompt("first"))))
         yield* settle
-        const next = yield* Effect.forkChild(call(approval.ask("next")))
+        const next = yield* Effect.forkChild(call(approval.ask(prompt("next"))))
         yield* settle
         expect(user.shown).toEqual(["first"])
         expect(Exit.isSuccess(yield* Effect.exit(Fiber.interrupt(first)))).toBe(true)
@@ -411,36 +425,42 @@ describe("the approval gate (C6)", () => {
       }),
   )
 
-  const never = (config: ApprovalConfig, prompt: string) =>
+  const never = (config: ApprovalConfig, shown: ApprovalPrompt) =>
     Effect.gen(function* () {
       const user = client()
-      const decision = yield* as(user.elicit)(make(config).ask(prompt))
+      const decision = yield* as(user.elicit)(make(config).ask(shown))
       expect(user.shown).toEqual([])
       return decision
     })
 
   it.effect("C6: while something an earlier command started may be alive, nobody is asked", () =>
     Effect.gen(function* () {
-      expect(yield* never({ cleared: Effect.succeed(false) }, "run")).toEqual(no("leftovers"))
+      expect(yield* never({ cleared: Effect.succeed(false) }, prompt("run"))).toEqual(
+        no("leftovers"),
+      )
       // Looked at for every prompt, not once.
       let clear = false
       const approval = make({ cleared: Effect.sync(() => clear) })
       const approve = reply({ action: "accept", content: { approve: true } })
-      expect(yield* as(approve)(approval.ask("run"))).toEqual(no("leftovers"))
+      expect(yield* as(approve)(approval.ask(prompt("run")))).toEqual(no("leftovers"))
       clear = true
-      expect(yield* as(approve)(approval.ask("run"))).toEqual(APPROVED)
+      expect(yield* as(approve)(approval.ask(prompt("run")))).toEqual(APPROVED)
     }),
   )
 
-  it.effect("C3: a prompt of any kind over the limit is not shown, and not cut", () =>
-    Effect.gen(function* () {
-      expect(yield* never({ cleared: NOTHING_LEFT }, "x".repeat(MAX_PROMPT_CHARS + 1))).toEqual(
-        no("too-long"),
-      )
-      const approve = reply({ action: "accept", content: { approve: true } })
-      expect(
-        yield* as(approve)(make({ cleared: NOTHING_LEFT }).ask("x".repeat(MAX_PROMPT_CHARS))),
-      ).toEqual(APPROVED)
-    }),
+  it.effect(
+    "C3: a prompt of any kind whose message or note is over its limit is not shown, and not cut",
+    () =>
+      Effect.gen(function* () {
+        const message = "x".repeat(MAX_PROMPT_CHARS)
+        const note = "x".repeat(MAX_NOTE_CHARS)
+        for (const over of [prompt(`${message}x`, note), prompt(message, `${note}x`)]) {
+          expect(yield* never({ cleared: NOTHING_LEFT }, over)).toEqual(no("too-long"))
+        }
+        const approve = reply({ action: "accept", content: { approve: true } })
+        expect(
+          yield* as(approve)(make({ cleared: NOTHING_LEFT }).ask(prompt(message, note))),
+        ).toEqual(APPROVED)
+      }),
   )
 })

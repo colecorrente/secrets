@@ -17,7 +17,6 @@ import { createHash } from "node:crypto"
 import { readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
-import { LOCAL_STORE_TEXT } from "../../../src/approval/prompt.ts"
 import { makeCanary } from "../../support/canary.ts"
 import {
   type CliHome,
@@ -30,6 +29,7 @@ import {
   runPty,
 } from "../../support/e2e/cli.ts"
 import { REPO_ROOT, startServer } from "../../support/e2e/harness.ts"
+import { parsePrompt, shownPrompt } from "../../support/e2e/prompt.ts"
 import {
   APPROVE,
   hasPython,
@@ -85,9 +85,11 @@ describe("C3: an approved command and the local store", () => {
           `for(const f of fs.readdirSync(d).sort())console.log(f+" "+c.createHash("sha256").update(fs.readFileSync(d+"/"+f)).digest("hex"))`,
       ).concat([server.storeDir]),
     })
-    const prompt = String(server.elicitations[0]?.params.message ?? "")
-    expect(prompt).toContain(LOCAL_STORE_TEXT)
-    expect(prompt.indexOf(LOCAL_STORE_TEXT)).toBeGreaterThan(prompt.lastIndexOf("```"))
+    // Among the server's own sentences, not in what the agent wrote.
+    expect(parsePrompt(shownPrompt(server.elicitations[0]))).toMatchObject({
+      env: ["none"],
+      localStoreNotice: true,
+    })
     const expected = readdirSync(server.storeDir)
       .sort()
       .map((f) => `${f} ${sha(readFileSync(join(server.storeDir, f)))}`)

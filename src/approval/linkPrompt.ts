@@ -3,10 +3,8 @@
  * nothing until the user accepts this prompt (form-mode elicitation, the
  * same one-boolean schema as the run and overwrite approvals, I8).
  *
- * Same construction as the other prompts (`prompt.ts`): the title, how much
- * follows, the request in a code fence whose every item starts with the
- * U+25B8 marker and which ends in `END_OF_REQUEST`, then fixed text, with
- * nothing the agent or the token holder chose outside the fence. The secret's
+ * Laid out like the other prompts (`layout.ts`), with nothing the agent or
+ * the token holder chose outside a code span or the fence. The secret's
  * name and field names are validated identifiers (P2). Each reference was
  * parsed by the provider's strict grammar (L3), but it is hostile display
  * input all the same (it is what the token holder typed), so it is shown
@@ -21,12 +19,10 @@
  */
 import type { LinkReference } from "../domain/reference.ts"
 import { LINK_APPROVAL } from "./kinds.ts"
-import { item, longTextNotice, plural, quoteForPrompt, requestBlock, sizeLine } from "./prompt.ts"
+import { type ApprovalPrompt, layOut, namesCode, plural, quotedCode } from "./layout.ts"
+import { quoteForPrompt, removedShort } from "./prompt.ts"
 
 export { LINK_APPROVAL } from "./kinds.ts"
-
-/** The first line: tells this prompt apart from the run and overwrite prompts. */
-export const LINK_PROMPT_TITLE = "Link a secret to an existing item?"
 
 export interface LinkPromptInput {
   /** Validated (P2). */
@@ -49,57 +45,68 @@ export interface LinkPromptInput {
   readonly removedFields: ReadonlyArray<string>
 }
 
-/** How to read a quoted reference. */
-const quotingLegend = (label: string) =>
-  `Each reference is a ${label}, in double quotes; \\" is a quote, \\\\ a backslash, and ` +
-  "\\u{...} any character outside printable ASCII."
-
-const replaces = (input: LinkPromptInput): ReadonlyArray<string> =>
-  input.overwrite
-    ? [
-        `REPLACES THE EXISTING SECRET (yes; ${input.removedFields.length} known fields removed, maybe more)`,
-        item(`yes: ${input.name}`),
-        ...input.removedFields.map((f) => item(`removed: ${f}`)),
-      ]
-    : ["REPLACES THE EXISTING SECRET", item("no")]
-
 /** L1: render the link approval. Pure; the input holds names and parsed references only. */
-export const renderLinkPrompt = (input: LinkPromptInput): string =>
-  [
-    LINK_PROMPT_TITLE,
-    sizeLine(
-      plural(input.links.length, "linked field", "linked fields"),
-      `${input.values.length} typed`,
-    ),
-    ...longTextNotice(
-      input.links.map((l, i) => ({
-        name: `reference ${i + 1}`,
-        quoted: quoteForPrompt(l.reference),
-      })),
-    ),
-    "",
-    ...requestBlock([
-      "SECRET",
-      item(input.name),
-      "STORE (where the secret and its links are stored)",
-      item(
-        input.store.location === undefined
-          ? input.store.label
-          : `${input.store.label} ${quoteForPrompt(input.store.location)}`,
-      ),
-      `LINKED FIELDS (${input.links.length}; field -> the item it reads)`,
-      ...input.links.map((l) => item(`${l.field} -> ${quoteForPrompt(l.reference)}`)),
-      `FIELDS STORED AS TYPED (${input.values.length})`,
-      ...(input.values.length === 0 ? [item("none")] : input.values.map(item)),
-      ...replaces(input),
-    ]),
-    "",
-    "The form for this secret was submitted with fields linked to existing items in " +
-      `${input.store.label} instead of typed values. Whoever had the form's link could submit it: ` +
-      "if you did not choose these links yourself, decline. Nothing is stored unless you approve.",
-    "If you approve, every command you approve with this secret receives the linked item's " +
-      "current value, whatever that item holds when the command runs. Approve only if each " +
-      "reference names exactly the item you meant.",
-    quotingLegend(input.label),
-    `To link, tick "${LINK_APPROVAL.title}" and accept. Decline or cancel to store nothing.`,
-  ].join("\n")
+export const renderLinkPrompt = (input: LinkPromptInput): ApprovalPrompt => {
+  const { name, store, links, values, overwrite, removedFields } = input
+  const vault = store.location === undefined ? undefined : quoteForPrompt(store.location)
+  const references = links.map((l) => quoteForPrompt(l.reference))
+  return layOut({
+    title:
+      `Link a secret to an existing item? ${plural(links.length, "linked field", "linked fields")}, ` +
+      `${values.length} typed.`,
+    cutOff: "Cut off, or a link you did not choose yourself? Decline.",
+    parts: [
+      {
+        heading: "SECRET",
+        items: [name],
+        short: [
+          [
+            overwrite ? "LINK and replace" : "LINK new secret",
+            namesCode(name),
+            "in",
+            store.label,
+            ...(vault === undefined ? [] : [quotedCode(vault)]),
+          ],
+          ...links.map((l, i) => [
+            "field",
+            namesCode(l.field),
+            "to",
+            quotedCode(references[i] as string),
+          ]),
+        ],
+      },
+      {
+        heading: "STORE (where the secret and its links are stored)",
+        items: [vault === undefined ? store.label : `${store.label} ${vault}`],
+        short: [],
+      },
+      {
+        heading: `LINKED FIELDS (${links.length}; field -> the item it reads)`,
+        items: links.map((l, i) => `${l.field} -> ${references[i]}`),
+        short: [],
+      },
+      {
+        heading: `FIELDS STORED AS TYPED (${values.length})`,
+        items: values.length === 0 ? ["none"] : values,
+        short: [values.length === 0 ? ["TYPED none"] : ["TYPED", namesCode(values.join(", "))]],
+      },
+      overwrite
+        ? {
+            heading: `REPLACES THE EXISTING SECRET (yes; ${removedFields.length} known fields removed, maybe more)`,
+            items: [`yes: ${name}`, ...removedFields.map((f) => `removed: ${f}`)],
+            short: [removedShort(removedFields)],
+          }
+        : { heading: "REPLACES THE EXISTING SECRET", items: ["no"], short: [] },
+    ],
+    quoted: references.map((text, i) => ({ name: `reference ${i + 1}`, text })),
+    explanations: [
+      "If you did not choose these links yourself, decline: whoever had the form's link could " +
+        "submit them.",
+      "Every command you approve with this secret receives the linked item's current value, " +
+        "whatever that is by then.",
+      `Check that each ${input.label} names exactly the item you meant.`,
+      "Nothing is stored unless you approve.",
+    ],
+    decision: `To link, tick "${LINK_APPROVAL.title}" and accept.`,
+  })
+}

@@ -39,7 +39,8 @@ import {
   REVISION_PATTERN,
 } from "../domain/storage.ts"
 import { hasLoneSurrogate, hasUnsafeText } from "../domain/unicode.ts"
-import { MAX_PROMPT_CHARS, renderPrompt } from "./prompt.ts"
+import { type ApprovalPrompt, MAX_PROMPT_CHARS } from "./layout.ts"
+import { renderPrompt } from "./prompt.ts"
 
 /** Most arguments a command may have. */
 export const MAX_ARGS = 64
@@ -150,8 +151,8 @@ export interface CheckedRunRequest {
  */
 export interface FrozenRunRequest extends CheckedRunRequest {
   readonly env: ReadonlyArray<EnvBinding>
-  /** The exact approval prompt text. */
-  readonly prompt: string
+  /** The exact texts of the approval prompt. */
+  readonly prompt: ApprovalPrompt
 }
 
 /** The key of a bound field in the state map `freezeRunRequest` takes. */
@@ -394,6 +395,6 @@ export const freezeRunRequest = (
       now: context.now,
       localStoreEnabled: context.localStoreEnabled,
     })
-    if (prompt.length > MAX_PROMPT_CHARS) return yield* fail("too-large-to-display")
-    return Object.freeze({ ...shown, prompt })
+    if (prompt.message.length > MAX_PROMPT_CHARS) return yield* fail("too-large-to-display")
+    return Object.freeze({ ...shown, prompt: Object.freeze(prompt) })
   })

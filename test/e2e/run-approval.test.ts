@@ -22,6 +22,7 @@ import {
   startServer,
   waitFor,
 } from "../support/e2e/harness.ts"
+import { parsePrompt, shownPrompt } from "../support/e2e/prompt.ts"
 import {
   APPROVE,
   js,
@@ -84,6 +85,9 @@ describe(`run approval (${serverMode()})`, () => {
     expect(server.elicitations).toHaveLength(1)
     const params = server.elicitations[0]?.params
     expect(params?.mode ?? "form").toBe("form")
+    // The description is the prompt's note (C3), which the parser reads.
+    const { note } = shownPrompt(params)
+    expect(parsePrompt(shownPrompt(params)).argv).toEqual(touch(sentinel))
     expect(
       params !== undefined && "requestedSchema" in params ? params.requestedSchema : undefined,
     ).toEqual({
@@ -92,7 +96,7 @@ describe(`run approval (${serverMode()})`, () => {
         approve: {
           type: "boolean",
           title: "Run this command",
-          description: "Set to true, then accept, to run the command exactly as shown.",
+          description: note,
           default: false,
         },
       },
@@ -436,24 +440,27 @@ describe(`run approval (${serverMode()})`, () => {
     expect(isError(await server.callTool("run", args))).toBe(true)
     expect(isError(await server.callTool("run", args))).toBe(false)
     expect(server.elicitations).toHaveLength(3)
-    const messages = new Set(server.elicitations.map((e) => e.params.message))
-    expect(messages.size).toBe(1)
+    const prompts = new Set(server.elicitations.map((e) => JSON.stringify(shownPrompt(e))))
+    expect(prompts.size).toBe(1)
     expect(readFileSync(sentinel, "utf8")).toBe("ran\nran\n")
   })
 
   it("C1 C4: concurrent runs each get their own prompt and only the approved one runs", async () => {
     const key = canaryItem("API_KEY")
+    /** Whether the prompt shows exactly this command. */
+    const asksFor = (params: unknown, command: ReadonlyArray<string>) =>
+      JSON.stringify(parsePrompt(shownPrompt(params)).argv) === JSON.stringify(command)
     const server = await startServer({
       seed: seedOf(key.item),
       elicitation: {
         answers: [
           (params) => ({
             action: "accept",
-            content: { approve: params.message.includes("first") },
+            content: { approve: asksFor(params, touch(first)) },
           }),
           (params) => ({
             action: "accept",
-            content: { approve: params.message.includes("first") },
+            content: { approve: asksFor(params, touch(first)) },
           }),
         ],
       },

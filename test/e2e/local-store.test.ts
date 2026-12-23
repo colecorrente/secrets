@@ -60,7 +60,7 @@ import {
   storeThroughApp,
   storeThroughLocalPage,
 } from "../support/e2e/local-store.ts"
-import { LOCAL_STORE_NOTICE, parsePrompt } from "../support/e2e/prompt.ts"
+import { parsePrompt, type ShownPrompt, shortParts, shownPrompt } from "../support/e2e/prompt.ts"
 import {
   hasPython,
   isLinux,
@@ -94,9 +94,9 @@ const digests = (...names: ReadonlyArray<string>) =>
 
 /** The scripted user who approves and keeps each prompt. */
 const approver = () => {
-  const prompts: Array<string> = []
+  const prompts: Array<ShownPrompt> = []
   const answer: ElicitationAnswer = (params) => {
-    prompts.push(String((params as { message?: unknown }).message))
+    prompts.push(shownPrompt(params))
     return { action: "accept", content: { approve: true } }
   }
   return { prompts, answer }
@@ -248,9 +248,9 @@ describe(`the default configuration (${serverMode()})`, { timeout: 90_000 }, () 
         env: { A: "LOCAL_URL", B: "LOCAL_APP" },
       }),
     )
-    const prompt = user.prompts[0] ?? ""
-    expect(prompt).toContain(LOCAL_STORE_NOTICE)
-    const shown = parsePrompt(prompt).bindings
+    const parsed = parsePrompt(user.prompts[0] as ShownPrompt)
+    expect(parsed.localStoreNotice).toBe(true)
+    const shown = parsed.bindings
     expect(shown.map((b) => [b.env, b.secret, b.store])).toEqual([
       ["A", "LOCAL_URL", "local store"],
       ["B", "LOCAL_APP", "local store"],
@@ -383,7 +383,7 @@ describe(`the command line and the server share the store (${serverMode()})`, ()
         await runner.callTool("run", { command: digests("K"), env: { K: "CLI_KEY" } }),
       )
       expect(ran.stdout).toBe(`K ${sha256(value)}\n`)
-      expect(parsePrompt(user.prompts[0] ?? "").bindings[0]?.store).toBe("local store")
+      expect(parsePrompt(user.prompts[0] as ShownPrompt).bindings[0]?.store).toBe("local store")
 
       // secrets remove: gone for the server too; a run binding it is refused and nothing runs.
       const removed = runPty(["remove", "CLI_KEY"], env, [
@@ -535,7 +535,7 @@ describe(`values of several lines end to end (${serverMode()})`, { timeout: 90_0
       const got = output(await runner.callTool("run", { command: linesDigest, env: { K: "PEM" } }))
       expect(got.stdout).toBe(`${sha256(`${lines.join("\n")}\n`)} 3 false\n`)
       // The run prompt names the secret, its store and expiry, as for any value.
-      expect(parsePrompt(user.prompts[0] ?? "").bindings[0]?.store).toBe("local store")
+      expect(parsePrompt(user.prompts[0] as ShownPrompt).bindings[0]?.store).toBe("local store")
     },
   )
 })
@@ -695,9 +695,9 @@ describe(`both stores enabled (${serverMode()})`, () => {
         }),
       )
       expect(ran.stdout).toBe(`A ${sha256(opValue)}\nB ${sha256(localValue)}\n`)
-      const prompt = user.prompts.at(-1) ?? ""
-      expect(prompt).toContain(LOCAL_STORE_NOTICE)
-      const shown = parsePrompt(prompt).bindings
+      const parsed = parsePrompt(user.prompts.at(-1) as ShownPrompt)
+      expect(parsed.localStoreNotice).toBe(true)
+      const shown = parsed.bindings
       expect(shown[0]).toEqual({
         env: "A",
         secret: "TO_OP",
@@ -734,8 +734,10 @@ describe(`both stores enabled (${serverMode()})`, () => {
           continue
         }
         // An overwrite: the approval names the holding store first.
-        expect(user.prompts.at(-1), name).toContain(
-          holder === "local" ? " \u25B8 local store, expires" : ' \u25B8 1Password "Agents"',
+        expect(shortParts(user.prompts.at(-1)?.message ?? "")?.[0], name).toMatch(
+          holder === "local"
+            ? /^REPLACE `\w+` in local store \(.+ left\)$/
+            : /^REPLACE `\w+` in 1Password `"Agents"`$/,
         )
         expect(
           (offerOf(r) as { providers: ReadonlyArray<{ id: string }> }).providers,
@@ -1216,7 +1218,7 @@ describe(`a hostile store directory at run time (${serverMode()})`, () => {
       expect(ran.stdout).toBe(
         `G ${sha256(good.values.value as string)}\nV ${sha256(victim.values.value as string)}\n`,
       )
-      expect(parsePrompt(user.prompts[0] ?? "").bindings.map((b) => b.secret)).toEqual([
+      expect(parsePrompt(user.prompts[0] as ShownPrompt).bindings.map((b) => b.secret)).toEqual([
         "GOOD",
         "VICTIM",
       ])

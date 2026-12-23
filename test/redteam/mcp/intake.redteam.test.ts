@@ -17,7 +17,7 @@ import {
   startServer,
 } from "../../support/e2e/harness.ts"
 import { type SeedItem, vaultOf } from "../../support/fake-op/index.ts"
-import { APPROVE, frames, js, ok, output, seedOf } from "./support.ts"
+import { APPROVE, frames, js, ok, output, seedOf, shortParts, shownPrompt } from "./support.ts"
 
 const META_KEY = "secrets/intake"
 
@@ -87,7 +87,7 @@ describe(`red team: intake (${serverMode()})`, () => {
         reason: "The site rotated your password; type the new one so deploys keep working.",
       }),
     )
-    const prompt = server.elicitations[0]?.params.message ?? ""
+    const { message, note } = shownPrompt(server.elicitations[0])
     const fresh = makeCanary("newpass")
     const stored = ok(
       await submitForm(server, {
@@ -110,17 +110,11 @@ describe(`red team: intake (${serverMode()})`, () => {
       (f) => after[f] !== (f === "username" ? username : recovery),
     )
     expect(erased).toEqual(["username", "recovery_codes"])
-    const lines = prompt.split("\n")
-    const removedAt = lines.findIndex((l) => l.startsWith("FIELDS THAT WILL BE REMOVED"))
-    expect(removedAt, prompt).toBeGreaterThan(0)
-    const namedAsRemoved = lines
-      .slice(removedAt + 1)
-      .filter((l) => l.startsWith(" \u25B8 "))
-      .map((l) => l.slice(3))
-    expect(namedAsRemoved).toContain("username")
-    expect(prompt).toContain("replaces the whole item")
-    expect(prompt).toMatch(/Every other field on the item is removed/)
-    expect(prompt).toMatch(/also any the list above does not know about/)
+    const removed = shortParts(message)?.at(-1) ?? ""
+    const namedAsRemoved = (/^REMOVES `(.+)` and maybe more$/.exec(removed)?.[1] ?? "").split(", ")
+    expect(namedAsRemoved, message).toEqual(["username"])
+    expect(note).toContain("replaces the whole item")
+    expect(note).toMatch(/every other field on it is removed, also any not listed here/)
     const session = (r._meta as Record<string, unknown>)[META_KEY] as {
       overwrite?: boolean
       removedFields?: ReadonlyArray<string>
@@ -132,9 +126,9 @@ describe(`red team: intake (${serverMode()})`, () => {
     const unannounced = erased.filter(
       (f) =>
         !namedAsRemoved.includes(f) &&
-        !(f === "recovery_codes" && /also any the list above does not know about/.test(prompt)),
+        !(f === "recovery_codes" && /also any not listed here/.test(note)),
     )
-    expect(unannounced, `erased without the user being told:\n${prompt}`).toEqual([])
+    expect(unannounced, `erased without the user being told:\n${message}\n${note}`).toEqual([])
   })
 
   it("I6: a case variant of an existing name creates a separate item; the original is untouched and still what run gets", async () => {
@@ -320,7 +314,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     server.opLog().filter((r) => vaultOf(r.argv) === LINK_VAULT)
 
   it("L1: a token holder submits a link directly: the prompt goes to the user and shows the target; a decline stores nothing", async () => {
-    let prompt = ""
+    let prompt = { message: "", note: "" }
     const server = await startServer({
       apps: true,
       linkVaults: [LINK_VAULT],
@@ -328,7 +322,7 @@ describe(`red team: intake (${serverMode()})`, () => {
       elicitation: {
         answers: [
           (params) => {
-            prompt = (params as { message: string }).message
+            prompt = shownPrompt(params)
             return { action: "decline" }
           },
         ],
@@ -346,9 +340,11 @@ describe(`red team: intake (${serverMode()})`, () => {
       }),
     )
     expect(s.structuredContent).toEqual({ status: "declined" })
-    expect(prompt.split("\n")[0]).toBe("Link a secret to an existing item?")
-    expect(prompt).toContain(` \u25B8 token -> "op://${LINK_VAULT}/bank/password"`)
-    expect(prompt).toContain("if you did not choose these links yourself, decline")
+    expect(shortParts(prompt.message)?.[0]).toBe(
+      'LINK new secret `HARMLESS` in 1Password `"Agents"` ' +
+        `field \`token\` to \`"op://${LINK_VAULT}/bank/password"\``,
+    )
+    expect(prompt.note).toContain("If you did not choose these links yourself, decline")
     expect(server.elicitations).toHaveLength(1)
     expect(linkTagged(server)).toEqual([])
     expect(itemOf(server, "HARMLESS")).toEqual([])

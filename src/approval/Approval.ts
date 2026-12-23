@@ -22,8 +22,8 @@
  * - `busy`: the gate below was not free in time; nobody was asked.
  * - `leftovers`: something an earlier command started may still be alive, so
  *   nobody was asked (C6).
- * - `too-long`: the prompt is over `MAX_PROMPT_CHARS`, so a client might cut
- *   it; nobody was asked (C3).
+ * - `too-long`: the prompt is over `MAX_PROMPT_CHARS`, or its note over
+ *   `MAX_NOTE_CHARS`, so a client might cut it; nobody was asked (C3).
  *
  * The round trip itself is `elicit.ts`. Nothing the client sent is logged or
  * kept (I8): only the fixed reason leaves this module.
@@ -48,7 +48,7 @@ import { McpSchema } from "effect/ai"
 import { APPROVAL_GATE_WAIT_SECONDS, APPROVAL_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
 import { elicit } from "./elicit.ts"
 import { type ApprovalKind, APPROVE_FIELD, RUN_APPROVAL } from "./kinds.ts"
-import { MAX_PROMPT_CHARS } from "./prompt.ts"
+import { type ApprovalPrompt, MAX_NOTE_CHARS, MAX_PROMPT_CHARS } from "./layout.ts"
 
 export { type ApprovalKind, OVERWRITE_APPROVAL, RUN_APPROVAL } from "./kinds.ts"
 
@@ -97,7 +97,7 @@ export class ApprovalBusy extends Schema.TaggedError<ApprovalBusy>()("ApprovalBu
  * fail-closed rule are the same for every kind.
  */
 export type Ask = (
-  prompt: string,
+  prompt: ApprovalPrompt,
   kind?: ApprovalKind,
 ) => Effect.Effect<ApprovalDecision, never, McpSchema.McpServerClient>
 
@@ -135,23 +135,21 @@ export const DEFAULT_APPROVAL_TIMEOUT = Duration.seconds(APPROVAL_TIMEOUT_DEFAUL
 /**
  * The form: one boolean the user must set. `default: false` so "accept with
  * defaults" refuses. The only form-mode schema this server ever sends (I8).
+ * Its label is fixed text; its description is the prompt's note (C3).
  */
-export const approvalSchemaFor = (kind: ApprovalKind) =>
+export const approvalSchemaFor = (kind: ApprovalKind, note: string) =>
   ({
     type: "object",
     properties: {
       [APPROVE_FIELD]: {
         type: "boolean",
         title: kind.title,
-        description: kind.description,
+        description: note,
         default: false,
       },
     },
     required: [APPROVE_FIELD],
   }) as const
-
-/** The `run` approval form. */
-export const approvalSchema = approvalSchemaFor(RUN_APPROVAL)
 
 const notApproved = (reason: NotApprovedReason): ApprovalDecision => ({ approved: false, reason })
 
@@ -164,12 +162,13 @@ export const supportsFormElicitation = (capabilities: McpSchema.ClientCapabiliti
 }
 
 /** The form-mode elicitation that shows `prompt` with the `kind` checkbox. */
-const approvalRequest = (prompt: string, kind: ApprovalKind) =>
+const approvalRequest = (prompt: ApprovalPrompt, kind: ApprovalKind) =>
   new McpSchema.ElicitRequestFormParams({
     mode: "form",
-    message: prompt,
+    message: prompt.message,
     requestedSchema: approvalSchemaFor(
       kind,
+      prompt.note,
     ) as unknown as McpSchema.ElicitRequestFormParams["requestedSchema"],
   })
 
@@ -200,7 +199,9 @@ export const make = (config: ApprovalConfig): ApprovalService => {
     Effect.gen(function* () {
       const session = yield* McpSchema.McpServerClient
       if (!supportsFormElicitation(session.clientCapabilities)) return notApproved("unsupported")
-      if (prompt.length > MAX_PROMPT_CHARS) return notApproved("too-long")
+      if (prompt.message.length > MAX_PROMPT_CHARS || prompt.note.length > MAX_NOTE_CHARS) {
+        return notApproved("too-long")
+      }
       if (!(yield* config.cleared)) return notApproved("leftovers")
       const outcome = yield* elicit(session, approvalRequest(prompt, kind), timeout)
       switch (outcome._tag) {

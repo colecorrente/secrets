@@ -32,8 +32,8 @@ And it is the default. Be clear about what it is:
   encrypted. Any program running as your user can read them: every command
   you approve, an agent that has its own shell, and anything else you run.
 - **Approving one command lets it read every local secret,** not only the
-  ones listed in the prompt, and also when it was given none. The prompt says
-  so every time.
+  ones listed in the prompt, and also when it was given none. Every prompt
+  says so (in a long one, your client may cut that sentence off).
 - **Expiry limits how long a value sits there; it is not access control.**
   Until it expires, a secret is as readable as any other file of yours. Your
   user account can also change the files: replace a value, or plant an entry

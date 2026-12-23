@@ -107,7 +107,8 @@ src/
               (op), InMemory (tests only)
   masking/    streaming redaction of command output; the output cap
   runner/     spawns one argv in a minimal env; masks, caps, kills its group
-  approval/   freezes a run request, renders prompts, asks the user: one
+  approval/   freezes a run request, renders prompts (layout.ts: a message
+              and a note, in a short or a long form, C3), asks the user: one
               prompt at a time, none while a command runs (the gate, C6)
   intake/     intake sessions, validation, proofs, localhost HTTP handler
   ui/         the intake form (React, shadcn/ui base-mira, Tailwind): MCP App
@@ -195,7 +196,7 @@ One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
 - E2E: `startServer()` (`test/support/e2e/harness.ts`), helpers in
   `run-helpers.ts` (`APPROVE`, `touch`, `output`, `writeLocal`),
   `app-form.ts` (`submitForm`: `secret_submit` as the App sends it) and
-  `prompt.ts` (`parsePrompt`). Every e2e test is scanned for leaks
+  `prompt.ts` (`parsePrompt`, `shownPrompt`). Every e2e test is scanned for leaks
   automatically. `startServer` enables `providers: ["onepassword"]` unless
   told otherwise; pass `["local"]` (store at `server.storeDir`) or
   `"unset"` (the user's true default). The commands: `runCli`, `runPty` in

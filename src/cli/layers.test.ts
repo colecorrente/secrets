@@ -47,8 +47,10 @@ describe("server wiring", () => {
       return Effect.gen(function* () {
         const approval = yield* Approval
         const secrets = yield* Registry.SecretRegistry
-        const ask = (prompt: string) =>
-          approval.ask(prompt).pipe(Effect.provideService(McpSchema.McpServerClient, client))
+        const ask = (message: string) =>
+          approval
+            .ask({ message, note: "note" })
+            .pipe(Effect.provideService(McpSchema.McpServerClient, client))
         expect(yield* ask("before")).toEqual({ approved: true })
         // The guard finds a leftover around another call, so `op` is not started.
         descendants.gone = false

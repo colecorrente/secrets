@@ -556,68 +556,103 @@ the prompt (`test/e2e/run-approval.test.ts`); unit (`src/mcp/run.test.ts`,
 
 The approval prompt shows the exact argv, the working directory, the timeout,
 and each env var with the secret bound to it, and says which environment the
-command gets (X7). It contains no secret value. All of that comes before any
-explanation, and a request that a client cuts off at the bottom lacks its
-fixed last line. Lines cut at the right edge are only partly covered (below).
+command gets (X7). It contains no secret value. A user who does not see all of
+the request can tell: its first or its last line is missing. Lines cut at the
+right edge are only partly covered in the long form (below).
 
-- The order is the same in the run, overwrite (I6) and link (L1) prompts: the
-  title; one line that counts what the request holds and says to approve only
-  if `■ END OF REQUEST` is visible; the request, whose last line that is;
-  then the explanations. Some clients cut off a long form without a sign and
-  without scrolling. The explanations, the local-store warning included, can
-  then be missing without a sign; the request cannot, since it would lack its
-  last line.
-- Agent text cannot show that last line early, because it cannot contain the
-  `■`: that sign is what counts, not the words. As a help for a user who
+- A prompt is two texts: the elicitation's message, and the note, which is
+  the description of the form's one checkbox. The run, overwrite (I6) and link
+  (L1) prompts are laid out by the same rules, in one of two forms
+  ([design.md 4.2](design.md#42-the-approval-prompt)). Which form does not
+  depend on the client.
+- **The short form**, for every request that fits in 4 lines of 72
+  characters. The message is the whole request and nothing else. It starts
+  with `■ RUN` (`■ REPLACE`, `■ LINK`) and ends with `■ END OF REQUEST`,
+  which stands as far right as the longest line, so a window too narrow for
+  any line cuts it too. The note says first to decline if either is missing,
+  then what the command can do, then how to approve.
+- **The long form**, for every other request. The message starts with three
+  fixed lines of at most 72 characters: what is asked and how much the request
+  holds; to approve only if both ends are visible; what to do if it is cut
+  off. The request follows, from `■ START OF REQUEST` to `■ END OF REQUEST`,
+  then the explanations. The note repeats the whole request if it fits in
+  1,900 characters, and says that the START line must be visible too. If it
+  does not fit, the note is fixed text that says so: a note never holds a part
+  of a request.
+- Agent text cannot show the first or the last line, because it cannot contain
+  the `■`: that sign is what counts, not the words. As a help for a user who
   reads only the words, they are also broken up in agent text
-  (`END\u{20}OF`, in any letter case, with 0, 3 and 5 for O, E and S, and up
-  to three spaces, `.`, `_` or `-` between the words), so a client's line
-  wrapping cannot put them on a row of their own. Other spellings
+  (`END\u{20}OF`, in any letter case, with 0, 3, 4 and 5 for O, E, A and S,
+  and up to three spaces, `.`, `_` or `-` between the words), so a client's
+  line wrapping cannot put them on a row of their own. Other spellings
   (`END/OF/REQUEST`, `END OF THE REQUEST`) are shown as they are, without
   the `■`. A secret or variable may be named `END_OF_REQUEST`: it is shown
-  as an item, with the item marker.
-- A whole prompt is at most 3,900 characters, below the 4,000 that Claude's
-  documentation gives for a form.
+  as a name, without the `■`.
+- A message is at most 3,900 characters, below the 4,000 that Claude's
+  documentation gives for a form, and a note at most 1,900, below the 2,000
+  where Claude Code cuts one.
 - Every character outside printable ASCII is shown as a visible escape, and
   every run of three or more spaces as `\s{N}`, so padding cannot push part of
   an argument out of view.
-- Each agent-supplied item sits on its own prefixed line inside a code fence,
-  so hostile text cannot add lines, close the fence, render as Markdown or
-  reorder what is shown.
-- Every argument, working directory and link reference longer than 100
-  characters as shown is listed with its length before the request, also in
-  the link prompt (L1). This is the only sign of a client that cuts each line
-  at the right edge instead of wrapping it: such a client still shows the last
-  line. What it cuts from a shorter text, or from a secret's line because of
-  long names, is not announced.
+- Agent text and names are only ever inside a code span (short form) or on
+  their own marked line inside a code fence (long form), so hostile text cannot
+  add lines, leave the code, render as Markdown or reorder what is shown.
+- In the short form `secrets` breaks long lines itself. A break is never
+  inside an escape or a name, the next line starts with a sign agent text
+  cannot contain, and the pieces joined are the exact text.
+- In the long form, every argument, working directory and link reference longer
+  than 100 characters as shown is listed with its length before the request.
+  This is the only sign of a client that cuts each line at the right edge
+  instead of wrapping it: such a client still shows the last line. What it
+  cuts from a shorter text, or from a secret's line because of long names, is
+  not announced.
 - A request too large to show in full is refused, never truncated, and the
   agent is told to put a long script in a file the user can read.
-- The last line of each prompt names the box to tick by the label the client
-  shows ("Run this command", "Replace this secret", "Link to these items").
-- Each secret line names the store the secret is read from: 1Password with
-  its vault, or the local store with its expiry in UTC and the time left when
-  the prompt was rendered, for example
+- The last sentence about approving names the box to tick by the label the
+  client shows ("Run this command", "Replace this secret", "Link to these
+  items").
+- Each secret names the store it is read from: 1Password with its vault, or
+  the local store with the time left when the prompt was rendered. The long
+  form also gives the expiry in UTC, for example
   `NPM_TOKEN <- NPM from local store, expires 2026-12-08 14:05 UTC (in 23 h 59 min)`.
-- For a secret that is a link, the line also shows the reference it reads,
-  quoted like an argument, for example
+- A secret that is a link also shows the reference it reads, quoted like an
+  argument, for example
   `NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"`.
-  Fixed text after the request says that linked secrets are read from other
-  items. The secrets are listed before the prompt is rendered, so the prompt
-  shows each link as the listing found it; a bound field whose stored link is
-  invalid (L3) refuses the run before anyone is asked.
+  Fixed text says that linked secrets are read from other items. The secrets
+  are listed before the prompt is rendered, so the prompt shows each link as
+  the listing found it; a bound field whose stored link is invalid (L3) refuses
+  the run before anyone is asked.
 - While the local store is enabled, every run prompt, including one that
-  binds no secret, carries fixed text after the request saying that the
-  command, like any program run as you, can read every secret in the local
-  store, not only the ones listed.
+  binds no secret, says in fixed text that the command, like any program run
+  as you, can read every secret in the local store, listed or not. In the
+  short form that is in the note, in the long form after the request.
 
-**Proof:** unit, including a quoting round-trip property
-(`src/approval/prompt.test.ts`, which also crops realistic prompts to 24 rows
-of 80 columns, cuts lines at the right edge, tries to show the last line early
-at every wrapping width, and compares the sample in the user documentation
-with the renderer;
-`src/approval/linkPrompt.test.ts`, `src/approval/request.test.ts`,
-`src/approval/Approval.test.ts`, `src/mcp/run.test.ts`); e2e, where
-the prompt is parsed back independently (`test/support/e2e/prompt.ts`) and
+What stays uncovered:
+
+- **A long request in Claude Code.** Its dialog shows the first three lines of
+  the message. In normal mode it shows the note in full, or only the end of it
+  in a window that is too low. In fullscreen mode it shows one row of the note,
+  so the request cannot be read in the dialog at all. The three lines say so,
+  and that ctrl+o shows the command. The transcript that opens has the
+  command and the names of the secrets, but not the stores, expiries,
+  references or `■ END OF REQUEST`. It shows them as the client writes them,
+  not with the escapes above: how it shows an invisible or look-alike
+  character was not measured.
+- **The explanations.** A client can cut them off without a sign, the
+  local-store sentence included. Claude Code never shows those of a long
+  request, and in fullscreen mode only the first 50 or so characters of a short
+  one's note: the check that both ends are visible.
+
+**Proof:** unit: the layout in both forms, at every limit, and against an
+emulation of Claude Code's dialog (`test/support/claude-dialog.ts`) and of a
+client that wraps and crops, for all three prompts, with hostile text as
+properties (`src/approval/layout.test.ts`); the texts and the quoting, with a
+round-trip property, and the sample in the user documentation compared with
+the renderer (`src/approval/prompt.test.ts`,
+`src/approval/linkPrompt.test.ts`); the limits
+(`src/approval/request.test.ts`, `src/approval/Approval.test.ts`) and the run
+handler (`src/mcp/run.test.ts`); e2e, where the prompt is parsed back
+independently in both forms (`test/support/e2e/prompt.ts`) and
 compared with the argv the child received (`test/e2e/run-prompt.test.ts`),
 and the store, expiry and local-store sentence in the prompt
 (`test/e2e/local-store.test.ts`);
@@ -1233,8 +1268,9 @@ that says so.
   expiry), the fields the form asks for, and the item's other fields as far
   as its metadata shows them.
 - It says the overwrite replaces the whole item, so every field not asked for
-  is removed, including fields the metadata does not show; the form says the
-  same before anything is submitted.
+  is removed, including fields the metadata does not show: first among the
+  explanations, and in a long prompt also on its third line (C3). The form says
+  the same before anything is submitted.
 - The session then offers only that store (I11): an overwrite never moves a
   secret to the other store.
 - The approval waits for its turn (C6), and the secret is looked up again
@@ -1275,11 +1311,13 @@ A secret value is never collected through form-mode elicitation. Values enter
 only through the MCP App form or the localhost page. Form-mode elicitation is
 used for yes/no approvals only, and a malformed reply is handled without
 logging its content. There are three approvals (run, overwrite, link), all
-with the same schema.
+with the same schema: one boolean, whose label is fixed text per approval and
+whose description is the prompt's note (C3).
 
 **Proof:** e2e, redteam-mcp and redteam-process: the harness checks every
 form-mode elicitation of every test for exactly one required boolean
-`approve` with default false (`formSchemaProblem` in
+`approve` with default false and one of the fixed labels
+(`formSchemaProblem` in
 `test/support/e2e/harness.ts`), plus `test/e2e/intake.test.ts`; unit
 (`src/approval/Approval.test.ts`, `src/approval/elicit.test.ts`,
 `src/approval/linkPrompt.test.ts`).
@@ -1547,8 +1585,10 @@ form and then accepts a form-mode approval. The approval names the secret,
 the store the link is stored in (1Password with its vault), each linked field
 with its exact reference,
 the fields stored as typed values, and whether it replaces an existing
-secret. It says that every command the user approves with that secret
-receives the linked item's current value.
+secret. It says to decline links the user did not choose, first among the
+explanations and in a long prompt also on its third line (C3), and that every
+command the user approves with that secret receives the linked item's current
+value.
 
 - No tool argument creates, changes or names a link target.
 - The approval comes after the submit; the token is spent by then. Before it,
@@ -2049,11 +2089,13 @@ never the user's NAME").
   rewritten"). That a real `op` keeps the line breaks of a concealed field
   is unverified. The 1Password app shows a concealed field on one line and
   may flatten its line breaks when the field is edited there.
-- No real MCP client has been used: how clients render the approval form,
-  whether they render Markdown in it, and how hosts treat `_meta` are
-  unverified. That some cut a long form off is read from a client's source
-  (Codex CLI); the tests crop the text at 80 columns and 24 rows themselves
-  (C3).
+- `secrets` has not been used with a real MCP client. How a client cuts off an
+  approval form was measured for one: Claude Code 2.1.357, with a stand-in
+  server in a virtual terminal. The tests emulate those rules
+  (`test/support/claude-dialog.ts`, C3); that the dialog has 10 rows of its own
+  is assumed, not measured, and another version may differ. That Codex CLI wraps
+  a form and crops its end is read from its source. Whether clients render
+  Markdown in a form, and how hosts treat `_meta`, are unverified.
 - The attack that C6's gate stops is reproduced on Linux only. On macOS the
   gate is the same code, but a process that calls `setsid` survives the run
   (X5) and could answer a later prompt.
