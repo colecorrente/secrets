@@ -407,7 +407,7 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
   })
 
   for (const [status, heading] of [
-    ["declined", "Not stored: the link was declined"],
+    ["declined", "Not stored: the link was not approved"],
     ["failed", "Not stored"],
   ] as const) {
     it(`L1: a ${status} result ends the form, says nothing was stored and tells the conversation nothing`, async () => {

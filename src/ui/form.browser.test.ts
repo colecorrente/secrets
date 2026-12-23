@@ -514,7 +514,7 @@ describe("final outcomes", { timeout: 60_000 }, () => {
 
   for (const [title, status] of [
     ["Stored", "stored"],
-    ["Not stored: the link was declined", "declined"],
+    ["Not stored: the link was not approved", "declined"],
     ["Not stored", "failed"],
   ] as const) {
     it(`I9: in the MCP App "${title}" leaves every input and textarea empty`, async () => {

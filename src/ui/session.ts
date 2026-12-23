@@ -168,8 +168,9 @@ export type FieldProblems = typeof FieldProblems.Type
  * - `Confirming`: a submit with a link was accepted and the token is spent;
  *   it is stored only if the user approves the link prompt in their MCP
  *   client (L1). Final for the form.
- * - `Declined`: the link prompt was declined (or not answered); nothing was
- *   stored. MCP App only (the answer comes back from the same call).
+ * - `Declined`: the link was not approved (declined, not answered, or the
+ *   prompt could not be shown); nothing was stored. MCP App only (the answer
+ *   comes back from the same call).
  * - `Failed`: the link approval was given but the store failed; nothing was
  *   stored. MCP App only.
  */

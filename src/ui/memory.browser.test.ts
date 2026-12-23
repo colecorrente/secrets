@@ -142,7 +142,7 @@ describe("the MCP App's memory", { timeout: 60_000 }, () => {
   }
   for (const [title, last, config] of [
     ["Stored", "Store secret", answer({ status: "stored" })],
-    ["Not stored: the link was declined", "Store secret", answer({ status: "declined" })],
+    ["Not stored: the link was not approved", "Store secret", answer({ status: "declined" })],
     ["Not stored", "Store secret", answer({ status: "failed" })],
     ["Approve the link in your MCP client", "Store secret", answer({ status: "confirming" })],
     ["This request is no longer valid", "Store secret", answer({ error: "gone" })],

@@ -120,13 +120,14 @@ export const LINK_TEXT = {
   pending: "Approve the link prompt in your client",
   pendingButton: `Waiting for approval${ELLIPSIS}`,
   pendingDetail:
-    "Your MCP client is asking you to approve the link. The secret is stored only if you approve it there.",
+    "Your MCP client will ask you to approve the link, once any other approval or command has finished. The secret is stored only if you approve.",
   /** Final states. */
   confirmingTitle: "Approve the link in your MCP client",
   confirmingBody:
     "Submitted. Approve the link in your MCP client to finish; it is stored only if you approve. The reference will be shown in that prompt: check it there.",
-  declinedTitle: "Not stored: the link was declined",
-  declinedBody: "The link prompt was declined or not answered, so nothing was stored for ",
+  declinedTitle: "Not stored: the link was not approved",
+  declinedBody:
+    "The link prompt was declined, not answered or could not be shown, so nothing was stored for ",
   failedTitle: "Not stored",
   failedBody:
     "The link was approved, but secrets couldn't store it (the item may be missing, or its vault isn't one links may point into). Nothing was stored for ",

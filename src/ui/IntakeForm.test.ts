@@ -440,6 +440,19 @@ describe("links", () => {
     expect(confirming.all("input")).toEqual([])
   })
 
+  it("L1, C6: says nothing false while the link's prompt waits for its turn, or never comes", () => {
+    const s = show(linkable)
+    const waiting = s.send(changed("value", reference()), chose("value", "link"), SUBMIT)
+    const pending = textOf(waiting.one(".callout-info"))
+    expect(pending).toContain("Your MCP client will ask you to approve the link")
+    expect(pending).not.toMatch(/is asking/)
+    const declined = s.send(came(cases.Declined.make({})))
+    expect(headings(declined)).toEqual(["Not stored: the link was not approved"])
+    expect(outcome(declined)).toContain(
+      "The link prompt was declined, not answered or could not be shown, so nothing was stored for ",
+    )
+  })
+
   it("L2: the offer's label and example are shown as inert text", () => {
     const view = show({
       ...token,
