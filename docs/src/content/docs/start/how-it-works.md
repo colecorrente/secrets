@@ -30,9 +30,9 @@ is on.
 - **The local store** (the default). One file per secret, readable and
   writable only by your user account, in a private directory of `secrets`'
   own. Files are not encrypted. **Every entry expires**: you choose 1 hour,
-  24 hours or 7 days when you save it, and on Linux the system usually clears
-  the directory earlier if you log out or restart. Details, including where
-  the directory is, in [The local store](../guides/local-store.md).
+  24 hours or 7 days when you save it. On Linux the system may delete it
+  earlier, when you log out or restart. Details, including where the directory
+  is, in [The local store](../guides/local-store.md).
 - **1Password**, opt-in. One item per secret, in one vault you choose. Items
   do not expire. See [1Password](../guides/1password.md).
 

@@ -75,14 +75,14 @@ describe("secrets list: the text", () => {
 })
 
 describe("secrets add: the success line", () => {
-  it("T9: names the secret, its fields and until when; in a runtime directory, also that it may be gone sooner", () => {
+  it("T9: names the secret, its fields and until when; in a runtime directory, also that it may be deleted earlier, never that it will be", () => {
     const line = (runtimeDir: boolean) =>
       storedLine(secretName("DB"), ["user", "password"] as never, NOW + 3600_000, NOW, runtimeDir)
     expect(line(false)).toBe(
       "Stored DB (fields user, password) in the local store until 2026-12-07 13:00 UTC (in 1 hour).",
     )
     expect(line(true)).toBe(
-      "Stored DB (fields user, password) in the local store until 2026-12-07 13:00 UTC (in 1 hour), or until you log out or restart if that is sooner.",
+      "Stored DB (fields user, password) in the local store until 2026-12-07 13:00 UTC (in 1 hour). The system may delete it earlier, when you log out or restart.",
     )
   })
 })

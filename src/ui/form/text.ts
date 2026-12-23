@@ -180,7 +180,7 @@ export const STORE_TEXT = {
   /** I11: what the local store means; shown whenever it is the selected store. */
   localStart: "Kept on this computer for up to ",
   localEnd:
-    ". On Linux it is usually deleted earlier if you log out or restart. Any program running as you can read it, including every command you approve and an AI agent with its own shell.",
+    ". On Linux the system may delete it earlier, when you log out or restart. Any program running as you can read it, including every command you approve and an AI agent with its own shell.",
   /** Added when 1Password is offered too. */
   localPreferOnePassword: " For a credential that would do real harm if leaked, choose 1Password.",
   /** What 1Password means, with and without a vault name. */

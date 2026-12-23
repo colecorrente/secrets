@@ -74,7 +74,7 @@ describe(`secrets add (${serverMode()})`, () => {
       expect(r.probes).toEqual([{ echo: false, icanon: false }])
       expect({ echo: r.echo, icanon: r.icanon }).toEqual({ echo: true, icanon: true })
       const stored =
-        /Stored NPM_TOKEN \(field value\) in the local store until \d{4}-\d\d-\d\d \d\d:\d\d UTC \(in (1 day|23 hours 59 min)\), or until you log out or restart if that is sooner\./
+        /Stored NPM_TOKEN \(field value\) in the local store until \d{4}-\d\d-\d\d \d\d:\d\d UTC \(in (1 day|23 hours 59 min)\)\. The system may delete it earlier, when you log out or restart\./
       expect(r.text).toMatch(stored)
       // Nor is the value's length. Not looked for in that line, whose time can hold any number.
       const rest = r.text.replace(stored, "") + r.stderr.toString()

@@ -22,10 +22,16 @@ private directory of `secrets`' own:
 | Linux without a runtime directory (some containers and minimal systems) | `~/.local/state/secrets/store` |
 | macOS | `~/Library/Application Support/secrets/store` |
 
-**On Linux a secret can be gone before its time.** The system clears the
-runtime directory when you log out of your last session (an SSH session
+**On Linux a secret can be gone before its time.** The system usually clears
+the runtime directory when you log out of your last session (an SSH session
 counts) or restart, whatever lifetime you chose. In the other two
 directories, secrets are kept until they expire.
+
+**Do not count on a logout to delete one.** With another session still open,
+with lingering turned on (`loginctl enable-linger`), or with
+`XDG_RUNTIME_DIR` set to a directory of your own, the secret stays. To be
+sure it is deleted, use
+[`secrets remove`](#managing-the-local-store-from-a-terminal).
 
 The location cannot be changed, but it follows `XDG_RUNTIME_DIR`, also on
 macOS if you set it: a program started with a different value uses a
@@ -35,9 +41,9 @@ different store. Files are not encrypted.
 
 **Every entry expires**: you choose 1 hour, 24 hours or 7 days when you save
 it in the form (24 hours is preselected), or any lifetime from 1 minute to
-7 days with `secrets add --ttl`. That is the longest it is kept: on Linux the
-directory is usually [cleared earlier](#where-secrets-are-kept) if you log
-out or restart.
+7 days with `secrets add --ttl`. That is the longest it can be used: on Linux
+the system may [delete it earlier](#where-secrets-are-kept), when you log out
+or restart.
 
 **When a local secret expires** it can no longer be used and disappears from
 `secrets_list`. When it was saved, the agent was told until when it is kept
@@ -66,9 +72,9 @@ secrets remove NAME
   name is already in the local store, it asks before replacing it (default
   No); if it is in 1Password, it refuses. It prints the name, the fields and
   until when it is kept:
-  `Stored NPM_TOKEN (field value) in the local store until 2026-12-08 14:05 UTC (in 1 day), or until you log out or restart if that is sooner.`
-  The last part appears only where the system may clear the directory
-  earlier.
+  `Stored NPM_TOKEN (field value) in the local store until 2026-12-08 14:05 UTC (in 1 day). The system may delete it earlier, when you log out or restart.`
+  The last sentence appears only where
+  [that can happen](#where-secrets-are-kept).
 - **`secrets add NAME --multiline`** takes values of several lines, such as
   a private key: paste it (or type it) at the prompt and finish with
   **Ctrl-D**. Nothing is shown while you do, not even the number of lines.

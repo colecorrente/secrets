@@ -185,7 +185,7 @@ describe(`the default configuration (${serverMode()})`, { timeout: 90_000 }, () 
         expect(await offered(lifetimeSelect(p))).toEqual(["1 hour", "24 hours", "7 days"])
         expect(await chosen(lifetimeSelect(p))).toBe("24 hours")
         expect(await p.locator(".store-note").textContent()).toContain(
-          "Kept on this computer for up to 24 hours. On Linux it is usually deleted earlier if you log out or restart. Any program running as you can read it",
+          "Kept on this computer for up to 24 hours. On Linux the system may delete it earlier, when you log out or restart. Any program running as you can read it",
         )
       },
     )

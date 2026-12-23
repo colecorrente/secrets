@@ -95,10 +95,13 @@ State each of these plainly in user documentation.
   forgeries. A forger can also use JSON quirks such as duplicate keys; that
   is not defended either. Filling the store directory with files makes the
   store unavailable (T6): denial of service, nothing more.
-- **A secret in the local store can be gone early.** On Linux the store
-  normally sits in the per-user runtime directory (T1), which the system
-  removes when the user's last session ends and at a restart. A lifetime is
-  the longest an entry is kept, not a promise to keep it.
+- **A secret in the local store can be gone early, or outlive a logout.** On
+  Linux the store normally sits in the per-user runtime directory (T1), which
+  the system usually removes when the user's last session ends and at a
+  restart. A lifetime is not a promise to keep an entry. Nor is a logout sure
+  to delete one: with systemd lingering, another session still open, or
+  `XDG_RUNTIME_DIR` naming another private directory, the store stays. Only
+  `secrets remove` deletes an entry when the user wants it gone.
 - **Expired and deleted values can survive.** "Kept for 24 hours" means
   usable for up to 24 hours, not erased after them. An expired entry stays in
   its file until the next sweep or until it is next looked at, and a
@@ -1654,7 +1657,7 @@ The store is `store` inside the per-user lock directory (X6), never a path
 of its own (`localStoreDir` in `src/cli/layers.ts`). When the lock anchors
 in a runtime directory it is `<runtime dir>/secrets/store`: the runtime
 directory is `$XDG_RUNTIME_DIR` when that is a private directory (on any
-platform), else, on Linux, `/run/user/<uid>` (normally memory-backed,
+platform), else, on Linux, `/run/user/<uid>` (normally memory-backed, usually
 cleared at logout and reboot). Otherwise it is `~/.local/state/secrets/store`
 (Linux) or `~/Library/Application Support/secrets/store` (macOS), under the
 home directory from the user database. `XDG_RUNTIME_DIR` is not a setting of
@@ -1837,8 +1840,8 @@ argument or the environment, and none prints one.
 - Overwriting with `secrets add` needs a confirmation whose default is No,
   and is refused when another store has the name (P5).
 - `secrets add` ends by saying until when the entry is kept. When the store
-  is in a runtime directory (T1), which the system may clear earlier, it says
-  that too: `..., or until you log out or restart if that is sooner.`
+  is in a runtime directory (T1), it adds `The system may delete it earlier,
+  when you log out or restart.`: may, since a logout does not always do it.
 - `secrets remove` works on the local store only and needs a confirmation
   whose default is No.
 - The commands run the same hardening as the server and take the per-user

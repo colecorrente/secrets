@@ -149,7 +149,8 @@ export const formatExpiry = (expiresAtMs: number, nowMs: number): string =>
 /**
  * T9: what `secrets add` prints once the entry is stored. `runtimeDir`: the
  * store is in a runtime directory (T1), which the system may clear before the
- * lifetime ends.
+ * lifetime ends. Only "may": with a session still open, with lingering, or in
+ * another directory the user chose, it outlives a logout.
  */
 export const storedLine = (
   name: SecretName,
@@ -160,7 +161,7 @@ export const storedLine = (
 ): string =>
   `Stored ${describeSecret(name, fields)} in the local store until ` +
   `${formatExpiry(expiresAtMs, nowMs)}` +
-  `${runtimeDir ? ", or until you log out or restart if that is sooner" : ""}.`
+  `.${runtimeDir ? " The system may delete it earlier, when you log out or restart." : ""}`
 
 /** `NAME (field value)` / `NAME (fields a, b)`. */
 export const describeSecret = (name: SecretName, fields: ReadonlyArray<FieldName>): string =>

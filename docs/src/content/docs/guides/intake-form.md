@@ -25,8 +25,9 @@ The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.
   default (`SECRETS_DEFAULT_PROVIDER`) is preselected.
 - **Choose how long to keep it,** for the local store: 1 hour, 24 hours or
   7 days (and your `SECRETS_LOCAL_TTL_SECONDS` default if it is another
-  value). On Linux it is usually [deleted earlier](./local-store.md#where-secrets-are-kept)
-  if you log out or restart.
+  value). On Linux the system may
+  [delete it earlier](./local-store.md#where-secrets-are-kept), when you log
+  out or restart.
 
 The agent cannot pick the store or the lifetime: you choose here, and the
 form says what each choice means.

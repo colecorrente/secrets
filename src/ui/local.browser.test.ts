@@ -735,7 +735,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       // I11: what the local store means is visible without any interaction.
       expect(await storeNote(page).isVisible()).toBe(true)
       expect(await storeNote(page).textContent()).toContain(
-        "Kept on this computer for up to 24 hours. On Linux it is usually deleted earlier if you log out or restart. Any program running as you can read it",
+        "Kept on this computer for up to 24 hours. On Linux the system may delete it earlier, when you log out or restart. Any program running as you can read it",
       )
       await lifetimeSelect(page).selectOption({ label: "1 hour" })
       expect(await chosen(lifetimeSelect(page))).toBe("1 hour")

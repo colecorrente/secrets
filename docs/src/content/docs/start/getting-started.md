@@ -130,8 +130,8 @@ What the client must support:
 Ask your agent for something that needs a credential: "I need a Stripe test
 key for this; ask me for it." A form opens in the chat (or a link to a page
 on `127.0.0.1`). Type the key there, choose how long to keep it, and save.
-On Linux, logging out or restarting usually clears the local store before
-that time is up ([Where secrets are kept](../guides/local-store.md#where-secrets-are-kept)).
+On Linux the system may delete it earlier, when you log out or restart
+([Where secrets are kept](../guides/local-store.md#where-secrets-are-kept)).
 The [intake form](../guides/intake-form.md) page has the details.
 
 Or store it yourself from a terminal (see
