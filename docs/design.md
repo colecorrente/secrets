@@ -2486,7 +2486,8 @@ flowchart TD
   `scripts/release-smoke.sh` checks `--version`, an MCP handshake and
   `tools/list` with only JSON-RPC on stdout, and that `.env` and `bunfig.toml`
   in the working directory are ignored) → `attest` (GitHub build provenance)
-  → a **draft** release that a maintainer publishes.
+  → a **draft** release that a maintainer publishes
+  ([releasing.md](releasing.md)).
 - **Install** (`scripts/install.sh`). Picks the asset for the machine,
   downloads it and `SHA256SUMS`, refuses on a mismatch or when no checksum
   tool exists, runs the binary with `--version`, and moves it to

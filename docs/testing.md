@@ -3,7 +3,8 @@
 How the test suites are organised, what each proves, and the helpers to use
 when writing a test. Which test proves which invariant is in
 [security.md](security.md) (each invariant's **Proof** line); how the code
-works is in [design.md](design.md).
+works is in [design.md](design.md). The manual test in a real client, and the
+steps of a release, are in [releasing.md](releasing.md).
 
 Everything runs under [Vitest](https://vitest.dev) on **Node**, the runtime
 Vitest supports. The shipped binary runs on Bun, so whatever must be shown on
@@ -633,7 +634,8 @@ Conventions:
 - `redteam-process` scans every process's `/proc` entries for canaries, so it
   runs one file at a time, after every other project.
 - New attacks go in the file for the area and invariant they target.
-  Repeat an independent review before a release.
+  Repeat an independent review before a [release](releasing.md).
+
 ## Platform notes
 
 - **Finding Bun.** Tests that launch Bun (the source server, the Bun runner

@@ -126,8 +126,8 @@ scripts/      UI (build-ui.ts; ui-safety.ts: what its scripts may not
               the pinned Bun and gitleaks for CI (ci-install-*.sh),
               runtime-notices.ts (THIRD_PARTY_NOTICES_RUNTIME.md),
               screenshots.ts (the intake form, for the docs)
-docs/         security.md, design.md, testing.md and effect-notes.md stay
-              here; the rest is the documentation site (Starlight), a
+docs/         security.md, design.md, testing.md, releasing.md and effect-notes.md
+              stay here; the rest is the documentation site (Starlight), a
               package of its own (package.json, bun.lock, bunfig.toml), not
               a workspace of the root: astro.config.ts (the sidebar);
               src/content/docs/ the pages (start/, guides/, reference/,
@@ -257,7 +257,7 @@ run against a real `op`.
   documentation (install, setup, the stores, configuration, troubleshooting,
   limits), plain `.md` pages in folders that match the sidebar, which also
   read on GitHub. Link pages with relative `.md` links. The rest of `docs/`
-  besides the four documents below is the Starlight site that builds them
+  besides the contributor documents below is the Starlight site that builds them
   ([docs/README.md](docs/README.md)): its own package, not a workspace of
   the root (`docs/package.json`, `bun.lock`, `bunfig.toml`: exact versions,
   14 days old, no exceptions), so the tool's lockfile never holds Astro's
@@ -271,6 +271,9 @@ run against a real `op`.
   `docs/security.md` as the policy.
 - [docs/design.md](docs/design.md): how it works, and why.
 - [docs/testing.md](docs/testing.md): running and writing tests.
+- [docs/releasing.md](docs/releasing.md): the steps of a release (tagging and
+  publishing need the owner's explicit go-ahead), the manual test in a real
+  client, and the statements to change on release day.
 - [docs/effect-notes.md](docs/effect-notes.md): verified Effect and Bun facts.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): the copyright notices
   and licenses of every package and font in the intake form and the server;

@@ -8,6 +8,8 @@ Two things live here.
   the test that proves each invariant.
 - [design.md](design.md): how it works, and why.
 - [testing.md](testing.md): running and writing tests.
+- [releasing.md](releasing.md): the steps of a release, and the manual test
+  before it.
 - [effect-notes.md](effect-notes.md): verified Effect and Bun facts.
 
 **The documentation site** for users, built with
