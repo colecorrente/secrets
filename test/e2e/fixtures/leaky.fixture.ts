@@ -38,6 +38,12 @@ it("leak: plain submit", async () => {
   await server.callTool("secret_submit", { token: "t", fields: { value: makeCanary() } })
 })
 
+/** The same without a canary in it: the server refuses it, so its test proves nothing. */
+it("plain: a submit that is not sealed", async () => {
+  const server = await startServer()
+  await server.callTool("secret_submit", { token: "t", fields: { value: { reference: "r" } } })
+})
+
 it("unexpected: unused elicitation answer", async () => {
   await startServer({
     command: [

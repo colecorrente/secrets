@@ -178,7 +178,7 @@ byte of stdout and stderr before any parsing.
 | `failMode` | A fake `op` failure mode for every command. |
 | `elicitation` | `{ supported?, modes?, applyDefaults?, answers?, allowUnused? }`: whether the client declares elicitation (default yes), which modes (default `["form"]`; add `"url"` for URL mode), whether `form.applyDefaults` is declared, the scripted user, and whether leftover answers are allowed. |
 | `apps` | Declare the MCP Apps extension (`io.modelcontextprotocol/ui` with `text/html;profile=mcp-app`), so the client acts as an App host: read `ui://secrets/intake`, take the session from a result's `_meta["secrets/intake"]`, submit with `submitForm` (below). |
-| `plainSubmits` | The test sends `secret_submit` with canaries in the clear, to see it refused: leave those frames out of the scan (I12). Default `false`. |
+| `plainSubmits` | The test sends `secret_submit` with canaries in the clear, to see it refused: leave those frames out of the checks (I12). Default `false`. |
 | `logLevel` | Pass `--log-level <level>` (for example `"all"`). |
 | `command` | Run this argv instead of `secrets mcp` (fixtures only). |
 
@@ -209,7 +209,8 @@ example `fakeOp.setFailMode("crash", "item get")` to fail only resolves),
 fails on
 
 - a canary, in any form the scanner knows, in stdout or stderr;
-- a canary in a `secret_submit` the client sent (I12; unless `plainSubmits`);
+- a canary in a `secret_submit` the client sent, or one that is not sealed (I12;
+  unless `plainSubmits`);
 - a canary in any `op` argv;
 - any byte on stdout that is not part of a JSON-RPC frame (a JSON-RPC 2.0
   parse-error reply with `id: null` counts as JSON-RPC);

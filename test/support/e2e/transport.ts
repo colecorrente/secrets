@@ -16,6 +16,9 @@ export interface TranscriptChunk {
   readonly bytes: Buffer
 }
 
+/** The arguments of `secret_submit`. Written out, not imported. */
+const APP_ARGUMENTS: ReadonlySet<string> = new Set(["token", "sealed", "cancel"])
+
 export class Transcript {
   readonly chunks: Array<TranscriptChunk> = []
 
@@ -72,6 +75,22 @@ export class Transcript {
       .toString("utf8")
       .split("\n")
       .filter((line) => line.includes("secret_submit"))
+  }
+
+  /**
+   * How many of `submitFrames()` have an argument that no App sends: anything
+   * but the token, what is sealed, and a cancel (I12). The server refuses such
+   * a submit, so a test that sends one by mistake proves nothing.
+   */
+  plainSubmitCount(): number {
+    return this.submitFrames().filter((line) => {
+      try {
+        const frame = JSON.parse(line) as { params?: { arguments?: object } }
+        return Object.keys(frame.params?.arguments ?? {}).some((key) => !APP_ARGUMENTS.has(key))
+      } catch {
+        return false
+      }
+    }).length
   }
 
   /** All stdout frames, parsed (only valid once `frameProblems()` is empty). */

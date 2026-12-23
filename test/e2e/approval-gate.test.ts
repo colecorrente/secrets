@@ -12,6 +12,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
+import { submitForm } from "../support/e2e/app-form.ts"
 import {
   canaryItem,
   type E2EServer,
@@ -242,6 +243,7 @@ describe(`approval gate (${serverMode()})`, () => {
   it("C6 L1: while an approved command runs, no link prompt opens and nothing is stored", async () => {
     const server = await startServer({
       apps: true,
+      logLevel: "debug",
       linkVaults: ["Shared"],
       seed: {
         vaults: { Agents: [], Shared: [canaryItem("npm", ["token"]).item] },
@@ -258,13 +260,18 @@ describe(`approval gate (${serverMode()})`, () => {
     const gate = join(server.dir, "gate")
     const run = server.callTool("run", { command: untilGate(started, gate) })
     expect(await waitFor(() => existsSync(started), 10_000)).toBe(true)
-    const submitted = server.callTool("secret_submit", {
+    const submitted = submitForm(server, {
       token,
       fields: { token: { reference: "op://Shared/npm/token" } },
       storage: { provider: "onepassword" },
     })
+    // The server took the link and is about to ask: only the gate holds it back.
+    expect(
+      await waitFor(() => server.transcript.stderr().includes("waits for its link approval")),
+    ).toBe(true)
     await settle(500)
     expect(server.elicitations).toHaveLength(1)
+    expect(server.opLog().some((l) => l.argv[1] === "create")).toBe(false)
     writeFileSync(gate, "")
     output(await run)
     expect(ok(await submitted).structuredContent).toEqual({

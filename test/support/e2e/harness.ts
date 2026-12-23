@@ -16,11 +16,11 @@
  * - Every byte the server writes to stdout and stderr is recorded.
  * - After every test (see ./setup.ts), each server started in that test is
  *   closed and its transcript checked: no canary in any S2 form on stdout or
- *   stderr, in a `secret_submit` the client sent (I12; `plainSubmits` turns
- *   this one off) or in any `op` argv, stdout holds only JSON-RPC frames, and
- *   every scripted elicitation answer was used, and (for the real server) every
- *   form-mode elicitation asked only for the boolean `approve` (I8). Any
- *   problem fails the test.
+ *   stderr, in a `secret_submit` the client sent (I12; that one must also be
+ *   sealed; `plainSubmits` turns both off) or in any `op` argv, stdout holds only
+ *   JSON-RPC frames, every scripted elicitation answer was used, and (for the
+ *   real server) every form-mode elicitation asked only for the boolean
+ *   `approve` (I8). Any problem fails the test.
  *
  * Elicitation: pass `elicitation.answers` to script the user's replies in
  * order. A request that arrives with no answer left is declined (fail closed)
@@ -166,7 +166,7 @@ export interface StartOptions {
   readonly apps?: boolean
   /**
    * The test sends `secret_submit` frames with canaries in the clear, as no
-   * App does, to see them refused: do not scan those frames (I12). Default
+   * App does, to see them refused: do not check those frames (I12). Default
    * `false`: a submit is sealed (`submitForm` in `./app-form.ts`).
    */
   readonly plainSubmits?: boolean
@@ -456,6 +456,8 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
   describeLeaks("server stderr", server.transcript.bytes("stderr"))
   if (entry.scanSubmits) {
     describeLeaks("a secret_submit the client sent", server.transcript.submitFrames().join("\n"))
+    const plain = server.transcript.plainSubmitCount()
+    if (plain > 0) problems.push(`PLAIN SUBMIT: ${plain} secret_submit call(s) not sealed (I12)`)
   }
   for (const rec of server.opLog())
     describeLeaks(`op argv ${JSON.stringify(rec.argv[0])}`, rec.argv.join("\0"))
