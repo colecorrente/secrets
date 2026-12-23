@@ -41,14 +41,27 @@ other vault. To use a different one, set `SECRETS_VAULT`.
   session could probably reuse that authorization for up to ten minutes
   (inferred from 1Password's documentation, not tested).
 
-**3. Add the server**, here with a service account, both stores, and another
-vault:
+**3. Add the server**, here with both stores and another vault, for all your
+projects (`--scope user`):
 
 ```sh
-claude mcp add secrets -e SECRETS_PROVIDERS=local,onepassword -e OP_SERVICE_ACCOUNT_TOKEN=ops_... -e SECRETS_VAULT=Work-Agents -- secrets mcp
+claude mcp add --scope user secrets -e SECRETS_PROVIDERS=local,onepassword -e SECRETS_VAULT=Work-Agents -- secrets mcp
 ```
 
-In a JSON configuration: `"env": { "SECRETS_PROVIDERS": "onepassword" }`.
+**With a service account,** do not put the token in that command: it would
+stay in your shell's history. Run the command, close Claude Code, and add the
+token in an editor, in the `env` block of `secrets` under `mcpServers` in
+`~/.claude.json`:
+
+```json
+"env": {
+  "SECRETS_PROVIDERS": "local,onepassword",
+  "SECRETS_VAULT": "Work-Agents",
+  "OP_SERVICE_ACCOUNT_TOKEN": "ops_..."
+}
+```
+
+Other clients that read a JSON configuration take the same `env` block.
 
 ## 1Password variables without a store choice
 

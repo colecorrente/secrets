@@ -50,8 +50,11 @@ bun run install:local    # builds it and installs ~/.local/bin/secrets
 Add it to your MCP client. With Claude Code:
 
 ```sh
-claude mcp add secrets -- secrets mcp
+claude mcp add --scope user secrets -- secrets mcp
 ```
+
+`--scope user` makes it available in all your projects, not only in the
+current directory.
 
 Then ask your agent for something that needs a credential: "I need a Stripe
 test key for this; ask me for it." Type the key into the form that opens,

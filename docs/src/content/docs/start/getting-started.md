@@ -82,8 +82,8 @@ refuses it, because it is not notarized. After checking the checksum:
 
 ### Uninstall
 
-Remove the server from your client (`claude mcp remove secrets`, or its
-configuration file), delete the binary, and delete the local store's
+Remove the server from your client (`claude mcp remove secrets --scope user`,
+or its configuration file), delete the binary, and delete the local store's
 directory ([Where secrets are kept](../guides/local-store.md#where-secrets-are-kept)).
 
 ## Add the server to your MCP client
@@ -91,14 +91,19 @@ directory ([Where secrets are kept](../guides/local-store.md#where-secrets-are-k
 With Claude Code:
 
 ```sh
-claude mcp add secrets -- secrets mcp
+claude mcp add --scope user secrets -- secrets mcp
 ```
 
-Settings go in the server's environment: `-e NAME=value` with `claude mcp
-add`, for example `-e SECRETS_LOCAL_TTL_SECONDS=3600` to preselect 1 hour in
-the form (every setting is in [Configuration](../reference/configuration.md)). Clients
-that read a JSON configuration (use the full path if the client does not see
-your shell's `PATH`):
+`--scope user` makes it available in all your projects, not only in the
+current directory.
+
+Settings go in the server's environment: with `claude mcp add`, put
+`-e NAME=value` after the name `secrets`, for example
+`-e SECRETS_LOCAL_TTL_SECONDS=3600` to preselect 1 hour in the form (every
+setting is in [Configuration](../reference/configuration.md)).
+
+Clients that read a JSON configuration (use the full path if the client does
+not see your shell's `PATH`):
 
 ```json
 {

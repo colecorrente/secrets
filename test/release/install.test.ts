@@ -281,7 +281,7 @@ describe("install.sh", () => {
       expect(r.stdout).toContain(`Installed secrets v0.1.0 to ${dest()}`)
       // One next step, and what to read before relying on it.
       expect(r.stdout.slice(r.stdout.lastIndexOf("\nNext, "))).toMatch(
-        /^\nNext, add the server to Claude Code:\n {2}claude mcp add secrets -- \S+ mcp\n\nRead what .*:\n {2}https:\/\/\S+\/what-it-protects\.md\n$/,
+        /^\nNext, add the server to Claude Code \(--scope user: in all your projects\):\n {2}claude mcp add --scope user secrets -- \S+ mcp\n\nRead what .*:\n {2}https:\/\/\S+\/what-it-protects\.md\n$/,
       )
       expectClean()
     })
@@ -710,7 +710,7 @@ describe("install.sh", () => {
       expect(r.code).toBe(0)
       expect(existsSync(dest())).toBe(true)
       expect(r.stdout).toContain(`export PATH="${installDir}:$PATH"`)
-      expect(r.stdout).toContain(`claude mcp add secrets -- ${dest()} mcp`)
+      expect(r.stdout).toContain(`claude mcp add --scope user secrets -- ${dest()} mcp`)
     })
 
     it("install: no PATH hint, and the short command, when the directory is on PATH", async () => {
@@ -719,7 +719,7 @@ describe("install.sh", () => {
       const r = await install({ extraPath: [installDir] })
       expect(r.code).toBe(0)
       expect(r.stdout).not.toContain("not on your PATH")
-      expect(r.stdout).toContain("claude mcp add secrets -- secrets mcp")
+      expect(r.stdout).toContain("claude mcp add --scope user secrets -- secrets mcp")
     })
 
     it("install: SECRETS_INSTALL_DIR overrides it", async () => {

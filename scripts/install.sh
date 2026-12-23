@@ -368,8 +368,8 @@ main() {
   esac
 
   say ""
-  say "Next, add the server to Claude Code:"
-  say "  claude mcp add secrets -- $cmd mcp"
+  say "Next, add the server to Claude Code (--scope user: in all your projects):"
+  say "  claude mcp add --scope user secrets -- $cmd mcp"
   say ""
   say "Read what secrets protects and what it does not before relying on it:"
   say "  https://github.com/$SECRETS_REPO/blob/main/docs/src/content/docs/what-it-protects.md"
