@@ -356,7 +356,8 @@ describe(`X5: stopped servers and terminating signals (${serverMode()})`, () => 
           process.kill(process.ppid, "SIGCONT")
           setInterval(() => fs.writeFileSync(${JSON.stringify(heartbeat)}, String(Date.now())), 50)
         `),
-        timeoutSeconds: 1,
+        // Time for Node to start and stop the server, less than the scan takes.
+        timeoutSeconds: 3,
       })
       expect(await waitFor(() => existsSync(pidFile), 10_000)).toBe(true)
       const child = Number(readFileSync(pidFile, "utf8"))

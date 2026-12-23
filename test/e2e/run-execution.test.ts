@@ -415,15 +415,17 @@ describe(`run execution (${serverMode()})`, () => {
   // X5: timeout, cancellation, stdin
   // -------------------------------------------------------------------------
 
-  /** A child that ignores SIGTERM and leaves a SIGTERM-ignoring grandchild; records both pids. */
-  const stubborn = (pidFile: string) =>
-    js(`
-      const { spawn } = require("child_process")
-      const g = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: "ignore" })
-      process.on("SIGTERM", () => {})
-      require("fs").writeFileSync(${JSON.stringify(pidFile)}, JSON.stringify([process.pid, g.pid]))
-      setInterval(() => {}, 1000)
-    `)
+  /**
+   * A child that ignores SIGTERM and leaves a SIGTERM-ignoring grandchild; records both pids.
+   * In `sh`: on a busy machine Node may not even have started when the run ends after a second.
+   */
+  const stubborn = (pidFile: string) => [
+    "sh",
+    "-c",
+    `trap '' TERM; sleep 600 </dev/null >/dev/null 2>&1 & echo "[$$,$!]" > "$1"; wait`,
+    "sh",
+    pidFile,
+  ]
 
   const readPids = (pidFile: string): ReadonlyArray<number> =>
     JSON.parse(readFileSync(pidFile, "utf8")) as ReadonlyArray<number>

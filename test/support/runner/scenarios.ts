@@ -111,23 +111,24 @@ const waitForFile = (path: string, waitMs = 5000) =>
   })
 
 /**
- * Node source for a child that starts a grandchild in its own process group,
- * writes both pids to `argv[1]`, and (optionally) ignores SIGTERM itself.
- * The grandchild always ignores SIGTERM, so only SIGKILL stops it.
+ * A command that starts a process in its own process group and writes the
+ * PIDs of both to `pidFile`, then waits or exits. Both ignore SIGTERM from
+ * their first instruction, so only SIGKILL stops them. In `sh`, which starts
+ * in milliseconds: some of these runs end after a second, and on a busy
+ * machine Node takes that long to start.
  */
-const spawnGrandchild = (opts: { ignoreTerm: boolean; exitAfter?: number }) =>
-  [
-    "const { spawn } = require('node:child_process');",
-    "const fs = require('node:fs');",
-    opts.ignoreTerm ? "process.on('SIGTERM', () => {});" : "",
-    "const g = spawn(process.execPath, ['-e', \"process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)\"], { stdio: 'ignore' });",
-    "fs.writeFileSync(process.argv[1] + '.tmp', JSON.stringify({ child: process.pid, grandchild: g.pid }));",
-    "fs.renameSync(process.argv[1] + '.tmp', process.argv[1]);",
-    "console.log('started');",
-    opts.exitAfter === undefined
-      ? "setInterval(() => {}, 1000);"
-      : `setTimeout(() => process.exit(0), ${opts.exitAfter});`,
-  ].join("\n")
+const stubbornPair = (pidFile: string, then: "wait" | "exit 0") => [
+  "sh",
+  "-c",
+  `trap '' TERM
+  sleep 60 </dev/null >/dev/null 2>&1 &
+  printf '{"child":%d,"grandchild":%d}' $$ $! > "$1.tmp"
+  mv "$1.tmp" "$1"
+  echo started
+  ${then}`,
+  "sh",
+  pidFile,
+]
 
 const pidsOf = (path: string): { child: number; grandchild: number } =>
   JSON.parse(readFileSync(path, "utf8"))
@@ -258,13 +259,8 @@ export const scenarios: Record<string, Scenario> = {
     ),
 
   /** X5: a timeout kills the command and is reported, with output so far. */
-  "X5-timeout": (ctx) =>
-    observeRun(
-      req([ctx.node, "-e", "console.log('before'); setInterval(() => {}, 1000)"], {
-        timeoutSeconds: 0.5,
-      }),
-      [],
-    ),
+  "X5-timeout": () =>
+    observeRun(req(["sh", "-c", "echo before; exec sleep 60"], { timeoutSeconds: 1 }), []),
 
   /**
    * X5: on timeout the whole process group dies, including a grandchild that
@@ -274,7 +270,7 @@ export const scenarios: Record<string, Scenario> = {
     Effect.gen(function* () {
       const pidFile = join(ctx.tmp, "timeout-pids.json")
       const run = yield* observeRun(
-        req([ctx.node, "-e", spawnGrandchild({ ignoreTerm: true }), pidFile], {
+        req(stubbornPair(pidFile, "wait"), {
           timeoutSeconds: 1,
         }),
         [],
@@ -295,7 +291,7 @@ export const scenarios: Record<string, Scenario> = {
       const runner = yield* makeRunner(TEST_CONFIG)
       const fiber = yield* Effect.forkChild(
         runner.run(
-          req([ctx.node, "-e", spawnGrandchild({ ignoreTerm: true }), pidFile], {
+          req(stubbornPair(pidFile, "wait"), {
             timeoutSeconds: 60,
           }),
           [inject("SOME_SECRET", ctx.canaries[3] as string)],
@@ -324,7 +320,7 @@ export const scenarios: Record<string, Scenario> = {
     Effect.gen(function* () {
       const pidFile = join(ctx.tmp, "exit-pids.json")
       const run = yield* observeRun(
-        req([ctx.node, "-e", spawnGrandchild({ ignoreTerm: false, exitAfter: 50 }), pidFile], {
+        req(stubbornPair(pidFile, "exit 0"), {
           timeoutSeconds: 10,
         }),
         [],
