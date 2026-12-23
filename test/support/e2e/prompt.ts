@@ -120,13 +120,14 @@ const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`
 /**
  * The argv, cwd, env lines and timeout a `run` prompt shows. Strict about
  * the whole structure: the title; the line that counts what follows and
- * names the last line; one line naming every long argument with its length,
- * exactly when there is one; then exactly one fenced block, which holds the
- * headings in their order, items that all carry the prompt's marker, and
- * `LAST_LINE` at its end and nowhere else. `bindings` parses each env line
- * (`parseBinding`); a prompt that shows a link must say after the block what
- * links are, and one without must not. `localStoreNotice` says whether the
- * local-store sentence is after the block (it may appear nowhere else).
+ * names the last line; one line naming every long argument, link reference and
+ * working directory with its length, exactly when there is one; then exactly
+ * one fenced block, which holds the headings in their order, items that all
+ * carry the prompt's marker, and `LAST_LINE` at its end and nowhere else.
+ * `bindings` parses each env line (`parseBinding`); a prompt that shows a link
+ * must say after the block what links are, and one without must not.
+ * `localStoreNotice` says whether the local-store sentence is after the block
+ * (it may appear nowhere else).
  */
 export const parsePrompt = (message: string) => {
   const lines = message.split("\n")
@@ -162,7 +163,8 @@ export const parsePrompt = (message: string) => {
   const env = items()
   const bindings = env.length === 1 && env[0] === "none" ? [] : env.map(parseBinding)
   heading("WORKING DIRECTORY")
-  const cwd = unquote(one())
+  const folder = one()
+  const cwd = unquote(folder)
   heading("TIMEOUT")
   const timeout = one()
   let passedThrough: ReadonlyArray<string> = []
@@ -173,7 +175,16 @@ export const parsePrompt = (message: string) => {
   }
   expect(block.slice(at)).toEqual([])
 
-  const long = shown.flatMap((q, i) => (q.length > 100 ? [`[${i}] (${q.length} characters)`] : []))
+  const quoted: ReadonlyArray<readonly [string, string | undefined]> = [
+    ...shown.map((q, i) => [`[${i}]`, q] as const),
+    ...env.map(
+      (l, i) => [`reference of secret ${i + 1}`, / linked to (".*")$/.exec(l)?.[1]] as const,
+    ),
+    ["working directory", folder],
+  ]
+  const long = quoted.flatMap(([name, q]) =>
+    q !== undefined && q.length > 100 ? [`${name} (${q.length} characters)`] : [],
+  )
   expect(lines.slice(0, open)).toEqual([
     "Run this command with your secrets?",
     [

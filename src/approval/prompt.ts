@@ -13,9 +13,9 @@
  *   code fence. The agent therefore cannot produce a newline, a raw non-ASCII
  *   character, or a backtick in the prompt. A run of three or more spaces is
  *   shown as `\s{N}`, so padding cannot push the rest of an argument out of
- *   view, and every argument longer than `LONG_ARGUMENT_CHARS` as shown is
- *   named with its length above the command, so the user knows to read to
- *   its end.
+ *   view, and every argument, working directory and link reference longer
+ *   than `LONG_TEXT_CHARS` as shown is named with its length above the
+ *   request (`longTextNotice`), so the user knows to read to its end.
  * - Secret references and env var names are shown as they are: they are
  *   validated (`[A-Za-z0-9_.-]`) before rendering.
  * - A bound secret that is a link (L3) also shows the reference it reads,
@@ -38,16 +38,22 @@
  *
  * The request comes first, the explanations after it: some clients crop a
  * long form without a sign and without scrolling, and what they cut must not
- * be the command. So agent text stands above fixed text, and a cropped prompt
- * has to be noticeable:
+ * be the command. So agent text stands above fixed text, and a prompt cropped
+ * at the bottom has to be noticeable:
  *
  * - The line under the title says how much the request holds and to approve
  *   only if `END_OF_REQUEST`, its fixed last line, is visible.
- * - Agent text cannot show that line early: it cannot contain the glyph, and
- *   `quoteForPrompt` escapes the spaces of the phrase in it (in any letter
- *   case, with `.`, `_` or `-` for a space, with 0, 3 or 5 for O, E or S).
- *   Otherwise an argument could place the words so that a client's soft
- *   wrapping puts them on a row of their own.
+ * - Agent text cannot show that line early: it can never contain the glyph.
+ *   The glyph is the proof. As a help for a user who reads only the words,
+ *   `quoteForPrompt` also escapes the spaces of the phrase in agent text (in
+ *   any letter case, with `.`, `_` or `-` for a space, with 0, 3 or 5 for O,
+ *   E or S), which an argument could otherwise place so that a client's soft
+ *   wrapping puts them on a row of their own. Other spellings ("END/OF/...",
+ *   "END OF THE REQUEST") are shown as they are, without the glyph.
+ *
+ * The last line says nothing about a client that cuts each line at the right
+ * edge: it still shows the last line. Only `longTextNotice` warns of that,
+ * and only from `LONG_TEXT_CHARS` on.
  *
  * - Each bound secret's line names the store it is read from (C3): the
  *   store's fixed label (`PROVIDER_LABELS`), 1Password's vault quoted like an
@@ -81,10 +87,11 @@ export const MAX_PROMPT_CHARS = 3900
 export const SPACE_RUN_MIN = 3
 
 /**
- * An argument whose quoted form is longer than this is listed above the
- * command with its length, so the user knows to read to its end.
+ * An argument, working directory or link reference whose quoted form is longer
+ * than this is listed above the request with its length, so the user knows to
+ * read to its end. High enough that an ordinary request has no such line.
  */
-export const LONG_ARGUMENT_CHARS = 100
+export const LONG_TEXT_CHARS = 100
 
 // --- Quoting agent text -------------------------------------------------------
 
@@ -326,13 +333,17 @@ const QUOTING_LEGEND =
   "\\s{N} N spaces in a row, and \\u{...} any other character."
 
 /**
- * Names each argument longer than `LONG_ARGUMENT_CHARS` as shown, with its
- * length, so the user knows to read it to its closing quote (a long argument
- * can hide its tail past the screen edge). Empty when there is none.
+ * C3: names each quoted text longer than `LONG_TEXT_CHARS`, with its length,
+ * so the user knows to read it to its closing quote (a client that cuts lines
+ * at the right edge hides its tail). Empty when there is none. The line is
+ * outside the fence, so `name` is fixed text with a number at most: a secret
+ * is named by its position, not by a name the agent chose.
  */
-const longArgumentNotice = (shown: ReadonlyArray<string>): ReadonlyArray<string> => {
-  const long = shown.flatMap((q, i) =>
-    q.length > LONG_ARGUMENT_CHARS ? [`[${i}] (${q.length} characters)`] : [],
+export const longTextNotice = (
+  texts: ReadonlyArray<{ readonly name: string; readonly quoted: string }>,
+): ReadonlyArray<string> => {
+  const long = texts.flatMap(({ name, quoted }) =>
+    quoted.length > LONG_TEXT_CHARS ? [`${name} (${quoted.length} characters)`] : [],
   )
   return long.length === 0 ? [] : [`Long, read to the closing quote: ${long.join(", ")}.`]
 }
@@ -345,6 +356,7 @@ const longArgumentNotice = (shown: ReadonlyArray<string>): ReadonlyArray<string>
 export const renderPrompt = (input: PromptInput): string => {
   const passEnv = input.passEnv ?? []
   const shown = input.command.map((arg) => quoteForPrompt(arg))
+  const cwd = quoteForPrompt(input.cwd)
   const linked = input.env.some((b) => b.link !== null && b.link !== undefined)
   const localStore = input.localStoreEnabled ?? true
   const argumentCount = plural(shown.length, "argument", "arguments")
@@ -355,7 +367,15 @@ export const renderPrompt = (input: PromptInput): string => {
       plural(input.env.length, "secret", "secrets"),
       ...(passEnv.length === 0 ? [] : [`${passEnv.length} passed through`]),
     ),
-    ...longArgumentNotice(shown),
+    ...longTextNotice([
+      ...shown.map((quoted, i) => ({ name: `[${i}]`, quoted })),
+      ...input.env.flatMap((b, i) =>
+        b.link === null || b.link === undefined
+          ? []
+          : [{ name: `reference of secret ${i + 1}`, quoted: quoteForPrompt(b.link) }],
+      ),
+      { name: "working directory", quoted: cwd },
+    ]),
     "",
     ...requestBlock([
       `COMMAND (${argumentCount})`,
@@ -365,7 +385,7 @@ export const renderPrompt = (input: PromptInput): string => {
         ? [item("none")]
         : input.env.map((b) => bindingLine(b, input.now))),
       "WORKING DIRECTORY",
-      item(quoteForPrompt(input.cwd)),
+      item(cwd),
       "TIMEOUT",
       item(plural(input.timeoutSeconds, "second", "seconds")),
       ...(passEnv.length === 0

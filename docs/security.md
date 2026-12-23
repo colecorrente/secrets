@@ -556,7 +556,8 @@ the prompt (`test/e2e/run-approval.test.ts`); unit (`src/mcp/run.test.ts`,
 The approval prompt shows the exact argv, the working directory, the timeout,
 and each env var with the secret bound to it, and says which environment the
 command gets (X7). It contains no secret value. All of that comes before any
-explanation, and a client that cuts the prompt off cannot make it look whole.
+explanation, and a request that a client cuts off at the bottom lacks its
+fixed last line. Lines cut at the right edge are only partly covered (below).
 
 - The order is the same in the run, overwrite (I6) and link (L1) prompts: the
   title; one line that counts what the request holds and says to approve only
@@ -565,11 +566,15 @@ explanation, and a client that cuts the prompt off cannot make it look whole.
   without scrolling. The explanations, the local-store warning included, can
   then be missing without a sign; the request cannot, since it would lack its
   last line.
-- Agent text cannot show that last line early. It cannot contain the
-  `■`, and the words themselves are broken up in it (`END\u{20}OF`, in
-  any letter case and with the usual look-alikes), so a client's line wrapping
-  cannot put them on a row of their own. A secret or variable may be named
-  `END_OF_REQUEST`: it is shown as an item, with the item marker.
+- Agent text cannot show that last line early, because it cannot contain the
+  `■`: that sign is what counts, not the words. As a help for a user who
+  reads only the words, they are also broken up in agent text
+  (`END\u{20}OF`, in any letter case, with 0, 3 and 5 for O, E and S, and up
+  to three spaces, `.`, `_` or `-` between the words), so a client's line
+  wrapping cannot put them on a row of their own. Other spellings
+  (`END/OF/REQUEST`, `END OF THE REQUEST`) are shown as they are, without
+  the `■`. A secret or variable may be named `END_OF_REQUEST`: it is shown
+  as an item, with the item marker.
 - A whole prompt is at most 3,900 characters, below the 4,000 that Claude's
   documentation gives for a form.
 - Every character outside printable ASCII is shown as a visible escape, and
@@ -578,8 +583,12 @@ explanation, and a client that cuts the prompt off cannot make it look whole.
 - Each agent-supplied item sits on its own prefixed line inside a code fence,
   so hostile text cannot add lines, close the fence, render as Markdown or
   reorder what is shown.
-- Every argument longer than 100 characters as shown is listed with its length
-  before the command.
+- Every argument, working directory and link reference longer than 100
+  characters as shown is listed with its length before the request, also in
+  the link prompt (L1). This is the only sign of a client that cuts each line
+  at the right edge instead of wrapping it: such a client still shows the last
+  line. What it cuts from a shorter text, or from a secret's line because of
+  long names, is not announced.
 - A request too large to show in full is refused, never truncated, and the
   agent is told to put a long script in a file the user can read.
 - The last line of each prompt names the box to tick by the label the client
@@ -602,8 +611,9 @@ explanation, and a client that cuts the prompt off cannot make it look whole.
 
 **Proof:** unit, including a quoting round-trip property
 (`src/approval/prompt.test.ts`, which also crops realistic prompts to 24 rows
-of 80 columns, tries to show the last line early at every wrapping width, and
-compares the sample in the user documentation with the renderer;
+of 80 columns, cuts lines at the right edge, tries to show the last line early
+at every wrapping width, and compares the sample in the user documentation
+with the renderer;
 `src/approval/linkPrompt.test.ts`, `src/approval/request.test.ts`,
 `src/approval/Approval.test.ts`, `src/mcp/run.test.ts`); e2e, where
 the prompt is parsed back independently (`test/support/e2e/prompt.ts`) and

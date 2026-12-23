@@ -134,6 +134,26 @@ describe("renderLinkPrompt (L1)", () => {
     expect(fence(text).at(-1)).toBe(END_OF_REQUEST)
   })
 
+  it("L1 C3: a long reference is named with its length before the request, by its position", () => {
+    const long = `op://Shared/${"i".repeat(110)}/token` as LinkReference
+    const short = "op://Shared/npm/token" as LinkReference
+    const text = renderLinkPrompt(
+      input({
+        links: [
+          { field: "token", reference: short },
+          { field: "otp_seed", reference: long },
+        ],
+      }),
+    )
+    expect(text.split("\n").slice(1, 5)).toEqual([
+      '2 linked fields, 1 typed. Approve only if you see "\u25A0 END OF REQUEST" below.',
+      `Long, read to the closing quote: reference 2 (${long.length + 2} characters).`,
+      "",
+      "```",
+    ])
+    expect(renderLinkPrompt(input())).not.toContain("closing quote")
+  })
+
   it("L1: the link prompt cannot be mistaken for the run or the overwrite prompt", () => {
     const link = renderLinkPrompt(input())
     const run = renderPrompt({

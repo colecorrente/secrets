@@ -21,7 +21,7 @@
  */
 import type { LinkReference } from "../domain/reference.ts"
 import { LINK_APPROVAL } from "./kinds.ts"
-import { item, plural, quoteForPrompt, requestBlock, sizeLine } from "./prompt.ts"
+import { item, longTextNotice, plural, quoteForPrompt, requestBlock, sizeLine } from "./prompt.ts"
 
 export { LINK_APPROVAL } from "./kinds.ts"
 
@@ -70,6 +70,12 @@ export const renderLinkPrompt = (input: LinkPromptInput): string =>
     sizeLine(
       plural(input.links.length, "linked field", "linked fields"),
       `${input.values.length} typed`,
+    ),
+    ...longTextNotice(
+      input.links.map((l, i) => ({
+        name: `reference ${i + 1}`,
+        quoted: quoteForPrompt(l.reference),
+      })),
     ),
     "",
     ...requestBlock([

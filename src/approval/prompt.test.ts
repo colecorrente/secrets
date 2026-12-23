@@ -15,7 +15,7 @@ import {
   formatTimeLeft,
   LINKED_SECRETS_TEXT,
   LOCAL_STORE_TEXT,
-  LONG_ARGUMENT_CHARS,
+  LONG_TEXT_CHARS,
   MAX_PROMPT_CHARS,
   type PromptInput,
   quoteForPrompt,
@@ -192,7 +192,7 @@ describe("approval prompt", () => {
   })
 
   it("C3: every argument longer than the display threshold is named with its length before the command", () => {
-    const long = "x".repeat(LONG_ARGUMENT_CHARS)
+    const long = "x".repeat(LONG_TEXT_CHARS)
     const prompt = renderPrompt({
       command: ["a", long, "short", `${long}\n`],
       cwd: "/w",
@@ -203,10 +203,78 @@ describe("approval prompt", () => {
     const note = prompt.slice(0, fence)
     // Quoted lengths: the long ones are 102 and 104 characters as shown.
     expect(note).toContain(
-      `\nLong, read to the closing quote: [1] (${LONG_ARGUMENT_CHARS + 2} characters), [3] (${LONG_ARGUMENT_CHARS + 4} characters).\n`,
+      `\nLong, read to the closing quote: [1] (${LONG_TEXT_CHARS + 2} characters), [3] (${LONG_TEXT_CHARS + 4} characters).\n`,
     )
     const short = renderPrompt({ command: ["a", "b"], cwd: "/w", env: [], timeoutSeconds: 5 })
     expect(short).not.toContain("closing quote")
+  })
+
+  it("C3: a long working directory and a long link reference are named with their length too, a secret by its position", () => {
+    const at = LONG_TEXT_CHARS - 2 // As shown, with its quotes, exactly the threshold.
+    const linkOf = (length: number) => `op://a/${"i".repeat(length - 9)}/f` as LinkReference
+    const prompt = (cwd: string, link: LinkReference) =>
+      renderPrompt({
+        command: ["true"],
+        cwd,
+        env: [
+          { ...bind("FIRST", "A"), provider: "local", expiresAt: NOW + 60_000 },
+          { ...bind("SECOND", "B"), provider: "onepassword", location: "Agents", link },
+        ],
+        timeoutSeconds: 5,
+        now: NOW,
+      })
+    const third = (text: string) => text.split("\n")[2]
+    const short = `/${"d".repeat(at - 1)}`
+    expect(third(prompt(short, linkOf(at)))).toBe("")
+    expect(third(prompt(`${short}/`, linkOf(at)))).toBe(
+      `Long, read to the closing quote: working directory (${LONG_TEXT_CHARS + 1} characters).`,
+    )
+    // A newline is shown as two characters: what counts is the text as shown.
+    expect(third(prompt(`${short.slice(1)}\n`, linkOf(at + 1)))).toBe(
+      `Long, read to the closing quote: reference of secret 2 (${LONG_TEXT_CHARS + 1} characters), ` +
+        `working directory (${LONG_TEXT_CHARS + 1} characters).`,
+    )
+  })
+
+  it("C3: a client that cuts lines at the right edge still shows the last line, so what it hides is named above", () => {
+    const hidden = "/rm-me"
+    const prompt = renderPrompt({
+      command: ["sh", "-c", `${"echo ok; ".repeat(12)}${hidden}`],
+      cwd: `/srv${"/a".repeat(60)}${hidden}`,
+      env: [
+        {
+          ...bind("T", "NPM"),
+          provider: "onepassword",
+          location: "Agents",
+          link: `op://a/${"i".repeat(110)}${hidden}` as LinkReference,
+        },
+      ],
+      timeoutSeconds: 5,
+      now: NOW,
+    })
+    const { lines, fence } = fenceOf(prompt)
+    const clipped = lines.slice(fence[0], fence[1]).map((l) => l.slice(0, 100))
+    expect(clipped.at(-1)).toBe(END_OF_REQUEST)
+    expect(clipped.join("\n")).not.toContain(hidden)
+    expect(lines[2]).toMatch(
+      /^Long, read to the closing quote: \[2\] \(\d+ characters\), reference of secret 1 \(\d+ characters\), working directory \(\d+ characters\)\.$/,
+    )
+  })
+
+  it("C3: near copies of the last line's words never carry its glyph", () => {
+    for (const text of [
+      "END -- OF -- REQUEST",
+      "END OF THE REQUEST",
+      "END/OF/REQUEST",
+      "E N D  O F  R E Q U E S T",
+      "\u25A0 END/OF/REQUEST",
+      "\u25AA END OF THE REQUEST",
+      "\u25A0\uFE0F END -- OF -- REQUEST",
+    ]) {
+      const shown = quoteForPrompt(text)
+      expect(shown).toMatch(/^[\x20-\x7E]*$/)
+      expect(unquote(shown)).toBe(text)
+    }
   })
 
   it("X7 C3: the prompt says the command runs in a minimal environment, with or without secrets", () => {

@@ -81,7 +81,8 @@ What to know:
 
 - **Look for `■ END OF REQUEST`.** Some clients cut off a long form without
   saying so. If you do not see that line, you have not seen the whole
-  request: decline it.
+  request: decline it. The `■` is what counts: a command can contain similar
+  words, but never that sign.
 - **Each secret line names its store.** A local secret shows when it
   expires, in UTC, and how long it has left. A 1Password secret shows its
   vault: `GH_TOKEN <- GITHUB from 1Password "Agents"`.
@@ -90,9 +91,12 @@ What to know:
   [What it protects](../what-it-protects.md#the-local-store-is-the-weaker-store).
 - **No shell.** For pipes or `$VARIABLES` the agent must ask for
   `sh -c "..."`, and you see the whole script. Invisible or look-alike
-  characters are shown as escapes, an argument over 100 characters is named
-  above the command, and a request too long to show in full is refused: the
-  agent can put a long script in a file you can read.
+  characters are shown as escapes. A request too long to show in full is
+  refused: the agent can put a long script in a file you can read.
+- **Read long lines to the end.** An argument, a working directory or a link's
+  reference over 100 characters is named above the request, with its length.
+  If your client cuts it off at the edge, so that you cannot see its closing
+  quote, decline.
 - **Minimal environment.** The command gets the listed secrets and the
   variables the prompt names, nothing else from your shell (not
   `GITHUB_TOKEN`, not `SSH_AUTH_SOCK`), and never an `OP_*` variable. To pass

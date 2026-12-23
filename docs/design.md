@@ -841,11 +841,14 @@ construction is what makes it hard to forge from inside a request:
 - **A cut request is noticeable.** The line under the title (`sizeLine`) counts
   the arguments and secrets and says to approve only if `END_OF_REQUEST`
   (`■ END OF REQUEST`) is visible: the last line inside the fence. Agent
-  text cannot show it early: it cannot contain U+25A0, and `breakEndPhrase`
-  escapes the separators of the words in it (`END\u{20}OF\u{20}REQUEST`; any
-  letter case, `.`, `_` and `-` between the words, 0, 3 and 5 for O, E and S).
-  Otherwise an argument could place the words so that a client's soft wrapping
-  puts them on a row of their own.
+  text cannot show it early, because it cannot contain U+25A0: the glyph is
+  the proof. For a user who reads only the words, `breakEndPhrase` also
+  escapes the separators of the words in agent text
+  (`END\u{20}OF\u{20}REQUEST`; any letter case, `.`, `_` and `-` between the
+  words, 0, 3 and 5 for O, E and S), which an argument could otherwise place
+  so that a client's soft wrapping puts them on a row of their own. It stops
+  there: a list of spellings is never complete (`END/OF/REQUEST`, `END OF THE
+  REQUEST`), and a broader rule would escape ordinary commands.
 - **Fixed frame, agent text inside a code fence.** The explanatory sentences
   are fixed text. The command, working directory, bindings and timeout sit
   inside a Markdown code fence, so a client that renders Markdown shows them
@@ -861,8 +864,11 @@ construction is what makes it hard to forge from inside a request:
   overrides, zero-width and non-ASCII look-alikes. The backtick is escaped too,
   so agent text can never open or close a fence. A run of three or more spaces
   becomes `\s{N}`, so padding cannot push the tail of an argument out of view.
-- **Long arguments are named.** Each argument longer than 100 characters as
-  shown (`LONG_ARGUMENT_CHARS`) is listed with its length above the command.
+- **Long texts are named.** Each argument, working directory and link
+  reference longer than 100 characters as shown (`LONG_TEXT_CHARS`) is listed
+  with its length above the request (`longTextNotice`), for a client that cuts
+  lines at the right edge: it still shows the last line. The line is outside
+  the fence, so it names a secret by its position, never by its name.
 - **Nothing is truncated.** A prompt over 3900 characters is refused before
   anyone is asked (Claude's documentation gives 4,000 for a form), and the
   agent is told to put a long script in a file the user can read, to shorten

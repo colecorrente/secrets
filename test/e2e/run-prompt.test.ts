@@ -174,6 +174,16 @@ describe(`run approval prompt (${serverMode()})`, () => {
     expect(out.stdout).toBe(realpathSync(cwd))
   })
 
+  it("C3: a long working directory is named with its length before the request", async () => {
+    const server = await startServer({ elicitation: { answers: [APPROVE] } })
+    const cwd = join(server.dir, "d".repeat(120))
+    mkdirSync(cwd)
+    output(await server.callTool("run", { command: js(""), cwd }))
+    const message = server.elicitations[0]?.params.message ?? ""
+    expect(parsePrompt(message).cwd).toBe(cwd)
+    expect(message.split("\n")[2]).toContain(`working directory (${cwd.length + 2} characters).`)
+  })
+
   const refusedBeforePrompt: ReadonlyArray<{
     readonly title: string
     readonly args: Record<string, unknown>
