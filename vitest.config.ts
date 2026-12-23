@@ -47,6 +47,11 @@ const excluding = (globs: ReadonlyArray<string>) => [...configDefaults.exclude, 
 /** Closes each test's servers and fails it on any leak in what they wrote (test/support/e2e/setup.ts). */
 const E2E_SETUP = ["test/support/e2e/setup.ts"]
 
+/**
+ * A limit ends a test that hangs; it says nothing about speed. Many tests
+ * start processes or a browser, which take seconds on a busy machine.
+ */
+const TIMEOUTS = { testTimeout: 30_000, hookTimeout: 30_000 }
 const RED_TEAM_TIMEOUTS = { testTimeout: 60_000, hookTimeout: 60_000 }
 
 export default defineConfig({
@@ -59,12 +64,14 @@ export default defineConfig({
           // nothing of the site's own dependencies, so it is tested here.
           include: ["src/**/*.test.ts", "test/support/**/*.test.ts", "docs/src/md-links.test.ts"],
           exclude: excluding(INTEGRATION),
+          ...TIMEOUTS,
         },
       },
       {
         test: {
           name: "integration",
           include: INTEGRATION,
+          ...TIMEOUTS,
         },
       },
       {
@@ -73,8 +80,7 @@ export default defineConfig({
           include: ["test/e2e/**/*.test.ts"],
           exclude: excluding(binaryMode ? MODE_INDEPENDENT : []),
           setupFiles: E2E_SETUP,
-          testTimeout: 30_000,
-          hookTimeout: 30_000,
+          ...TIMEOUTS,
         },
       },
       {
@@ -124,7 +130,7 @@ export default defineConfig({
         test: {
           name: "release",
           include: ["test/release/**/*.test.ts"],
-          testTimeout: 30_000,
+          ...TIMEOUTS,
         },
       },
     ],

@@ -132,27 +132,36 @@ describe(`red team: robustness (${serverMode()})`, () => {
     expect(listed.structuredContent).toEqual({ secrets: [] })
   })
 
-  it("X6: 400 concurrent calls (lists, refused runs, bad submits) all get answers and leave the lock free", async () => {
-    const key = canaryItem("K")
-    const server = await startServer({
-      apps: true,
-      seed: seedOf(key.item),
-      elicitation: { answers: [APPROVE] },
-    })
-    const calls: Array<Promise<unknown>> = []
-    for (let i = 0; i < 400; i++) {
-      if (i % 4 === 0) calls.push(server.callTool("secrets_list"))
-      else if (i % 4 === 1) calls.push(server.callTool("run", { command: [""] }))
-      else if (i % 4 === 2)
-        calls.push(server.callTool("run", { command: ["x"], env: { K: "MISSING" } }))
-      else calls.push(server.callTool("secret_submit", { token: `t${i}`, cancel: true }))
-    }
-    const results = await Promise.allSettled(calls)
-    expect(results.filter((r) => r.status === "rejected")).toEqual([])
-    const sentinel = join(server.dir, "ran")
-    ok(await server.callTool("run", { command: touch(sentinel), env: { K: "K" } }))
-    expect(ranCount(sentinel)).toBe(1)
-  })
+  it(
+    "X6: 400 concurrent calls (lists, refused runs, bad submits) all get answers and leave the lock free",
+    {
+      timeout: 180_000,
+    },
+    async () => {
+      const key = canaryItem("K")
+      const server = await startServer({
+        apps: true,
+        seed: seedOf(key.item),
+        elicitation: { answers: [APPROVE] },
+      })
+      // Half of them queue for the lock. On a slow machine the server refuses, as an
+      // answer, those that waited a minute: just when the client gives up by default.
+      const call = (name: string, args: Record<string, unknown>) =>
+        server.callTool(name, args, { timeout: 150_000 })
+      const calls: Array<Promise<unknown>> = []
+      for (let i = 0; i < 400; i++) {
+        if (i % 4 === 0) calls.push(call("secrets_list", {}))
+        else if (i % 4 === 1) calls.push(call("run", { command: [""] }))
+        else if (i % 4 === 2) calls.push(call("run", { command: ["x"], env: { K: "MISSING" } }))
+        else calls.push(call("secret_submit", { token: `t${i}`, cancel: true }))
+      }
+      const results = await Promise.allSettled(calls)
+      expect(results.filter((r) => r.status === "rejected")).toEqual([])
+      const sentinel = join(server.dir, "ran")
+      ok(await server.callTool("run", { command: touch(sentinel), env: { K: "K" } }))
+      expect(ranCount(sentinel)).toBe(1)
+    },
+  )
 
   it("C1 X5: stdin closing while an approval is open runs nothing, resolves nothing and the server exits", async () => {
     const key = canaryItem("K")

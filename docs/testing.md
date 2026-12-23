@@ -121,6 +121,13 @@ realistic credential, so the leak scanner looks for it. Characters such as
 U+202E are written as `\u202E` or `String.fromCodePoint(...)` escapes, never
 literally (sources are ASCII-only).
 
+**Time.** CI and a developer's machine are often busy, so no test may
+depend on speed. A test's time limit only ends one that hangs: leave the
+project's (30 s, or 60 s in the red-team projects), or set a longer one for a
+test that starts many processes. To bound how much work something is, measure
+CPU time (`measureCpu`, `test/support/cpu.ts`) or compare two sizes, never
+the time on the clock.
+
 **Proving a test bites.** A test for a new protection should be shown to fail
 with the protection removed ([Negative controls](#negative-controls)).
 
