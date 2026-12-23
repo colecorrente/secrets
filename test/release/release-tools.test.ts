@@ -424,7 +424,8 @@ describe("third-party notices (what the binaries contain)", () => {
     if (versions.bun !== readPins().version) skip("this Bun is not the pinned version")
     const runtime = read("THIRD_PARTY_NOTICES_RUNTIME.md")
     expect(runtime).toContain(`<https://github.com/oven-sh/bun/tree/${revision}>`)
-    expect(runtime).toContain(`### ICU ${versions.icu}\n`)
+    // On macOS Bun uses the system's ICU (libicucore), so this is macOS's version there.
+    if (process.platform !== "darwin") expect(runtime).toContain(`### ICU ${versions.icu}\n`)
     // `zig` is a compiler, not a library in the binary.
     const commits = Object.entries(versions).filter(
       ([name, v]) => name !== "zig" && /^[0-9a-f]{40}$/.test(v),
