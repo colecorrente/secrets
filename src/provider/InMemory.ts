@@ -50,7 +50,8 @@ import {
   SecretProvider,
 } from "./SecretProvider.ts"
 
-export const IN_MEMORY_PROVIDER_MARKER = "secrets-in-memory-provider-do-not-ship"
+/** In every bundle that uses the provider: `make` leads to it (`memReferenceSyntax`). */
+export const IN_MEMORY_PROVIDER_MARKER = "In-memory test reference"
 
 /** A seeded field: a plain string is a sensitive value. */
 export type SeedField = string | { readonly value: string; readonly sensitive: boolean }
@@ -110,7 +111,7 @@ const BLOCKED_PREFIX = "blocked-"
 
 /** `mem://<key>`: the key's grammar, then the allowlist (keys not starting with `blocked-`). */
 export const memReferenceSyntax: ReferenceSyntax = {
-  label: "In-memory test reference",
+  label: IN_MEMORY_PROVIDER_MARKER,
   prefix: MEM_REFERENCE_PREFIX,
   example: "mem://npm",
   parse: (text) => {
@@ -349,6 +350,3 @@ const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 
 export const layer = (seed: ReadonlyArray<SeedSecret> = [], options: InMemoryOptions = {}) =>
   Layer.effect(SecretProvider, make(seed, options))
-
-/** Referenced so bundlers keep the marker string with this module. */
-export const marker = () => IN_MEMORY_PROVIDER_MARKER

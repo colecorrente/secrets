@@ -7,7 +7,7 @@
  * cannot pass by accident.
  */
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { afterAll, describe, expect, it } from "vitest"
@@ -30,8 +30,13 @@ const bundle = (entry: string): Buffer => {
 const contains = (haystack: Buffer, needle: string) => haystack.indexOf(Buffer.from(needle)) !== -1
 
 describe(`shipped artifact (${serverMode()})`, () => {
-  it("P4: control: a bundle that imports InMemory contains its marker", () => {
-    expect(contains(bundle("src/provider/InMemory.ts"), IN_MEMORY_PROVIDER_MARKER)).toBe(true)
+  it("P4: control: a bundle that uses InMemory contains its marker", () => {
+    // Uses it as the CLI would. With the module itself as the entry, a string
+    // that nothing uses would be there too.
+    const entry = join(dir, "uses.ts")
+    const provider = JSON.stringify(join(REPO_ROOT, "src/provider/InMemory.ts"))
+    writeFileSync(entry, `import { layer } from ${provider}\nconsole.log(layer())\n`)
+    expect(contains(bundle(entry), IN_MEMORY_PROVIDER_MARKER)).toBe(true)
   })
 
   it("P4: the CLI bundle does not contain the in-memory provider", () => {
