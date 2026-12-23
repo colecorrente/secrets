@@ -9,6 +9,7 @@ import { OutputCap } from "../../../src/masking/cap.ts"
 import { concatSegments, type Masker, make } from "../../../src/masking/Masker.ts"
 import { OutputCollector } from "../../../src/runner/output.ts"
 import { makeCanary, registerCanary } from "../../support/canary.ts"
+import { measureCpu } from "../../support/cpu.ts"
 import { scanForLeaks } from "../../support/leak-scanner.ts"
 
 const enc = new TextEncoder()
@@ -237,9 +238,7 @@ describe("S2: masking time stays linear in the output", () => {
       }).join(""),
     ]
     for (const text of inputs) {
-      const t = performance.now()
-      m.mask(enc.encode(text))
-      expect(performance.now() - t).toBeLessThan(2000)
+      expect(measureCpu(() => m.mask(enc.encode(text))).cpuMs).toBeLessThan(2000)
     }
   })
 })

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Redacted, Result } from "effect"
 import { makeCanary, registerCanary } from "../../test/support/canary.ts"
+import { measureCpu } from "../../test/support/cpu.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import { MAX_MASKABLE_TOTAL_BYTES, MAX_MASKABLE_VALUE_BYTES } from "../domain/limits.ts"
 import { OutputCap, utf8SafeCut } from "./cap.ts"
@@ -408,9 +409,9 @@ describe("Masker: hard inputs", () => {
 describe("Masker: size bound", () => {
   it("S5: a value over 16 KiB, or over 32 KiB in all, is refused quickly with a typed error", () => {
     const big = registerCanary(`${makeCanary()}${"x".repeat(MAX_MASKABLE_VALUE_BYTES)}`)
-    const t = performance.now()
-    expect(refusal(["K", big])).toMatchObject({ _tag: "SecretTooLargeToMask", label: "K" })
-    expect(performance.now() - t).toBeLessThan(100)
+    const { result, cpuMs } = measureCpu(() => refusal(["K", big]))
+    expect(result).toMatchObject({ _tag: "SecretTooLargeToMask", label: "K" })
+    expect(cpuMs).toBeLessThan(100)
     // Bytes, not characters: 3-byte characters count three times.
     const wide = "\u5bc6".repeat(Math.floor(MAX_MASKABLE_VALUE_BYTES / 3) + 1)
     expect(refusal(["W", wide])._tag).toBe("SecretTooLargeToMask")
@@ -432,9 +433,8 @@ describe("Masker: size bound", () => {
       )
     const a = value(makeCanary(), 7919)
     const b = value(makeCanary(), 104729)
-    const t = performance.now()
-    const m = build(["A", a], ["B", b])
-    expect(performance.now() - t).toBeLessThan(3000)
+    const { result: m, cpuMs } = measureCpu(() => build(["A", a], ["B", b]))
+    expect(cpuMs).toBeLessThan(3000)
     expect(maskText(m, `${b} ${a.slice(100, 140)}`)).toBe("[secret:B] [secret:A]")
   })
 })
@@ -561,17 +561,13 @@ describe("Masker: performance", () => {
       bytes(pem),
       bytes(Buffer.from(secrets[1]?.[1] ?? "").toString("base64")),
     ])
-    const time = (data: Uint8Array) => {
-      const started = performance.now()
-      const out = m.mask(data)
-      return { out, ms: performance.now() - started }
-    }
+    const time = (data: Uint8Array) => measureCpu(() => m.mask(data))
     time(input.subarray(0, 1 << 20)) // warm up the JIT
     const small = time(input.subarray(0, 1 << 20))
-    const { out, ms } = time(input)
-    // ~8x the input; allow generous slack for a loaded CI machine but not quadratic growth.
-    expect(ms).toBeLessThan(15_000)
-    expect(ms).toBeLessThan(Math.max(2_000, small.ms * 40))
+    const { result: out, cpuMs } = time(input)
+    // ~8x the input; generous slack, but not for quadratic growth.
+    expect(cpuMs).toBeLessThan(15_000)
+    expect(cpuMs).toBeLessThan(Math.max(2_000, small.cpuMs * 40))
     const outBuf = Buffer.from(out)
     // The scanner's 16-char windows of the PEM would make the oracle itself slow on 8 MiB,
     // so the PEM is checked by its lines and whole value; the canaries by the scanner.

@@ -5,6 +5,7 @@
 import { describe, expect, it } from "@effect/vitest"
 import { Redacted, Result } from "effect"
 import fc from "fast-check"
+import { measureCpu } from "../../test/support/cpu.ts"
 import { scanForLeaks } from "../../test/support/leak-scanner.ts"
 import { concatSegments, type Masker, make } from "./Masker.ts"
 
@@ -313,9 +314,7 @@ describe("Masker properties", () => {
         (values, input, cuts) => {
           const m = build(values.map((v, i) => [`S${i}`, v] as const))
           if (m === undefined) return
-          const started = performance.now()
-          streamed(m, input, cuts)
-          expect(performance.now() - started).toBeLessThan(2000)
+          expect(measureCpu(() => streamed(m, input, cuts)).cpuMs).toBeLessThan(2000)
         },
       ),
       { numRuns: 300 },

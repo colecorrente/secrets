@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest"
 import fc from "fast-check"
+import { measureCpu } from "../../test/support/cpu.ts"
 import { canonicalValue, isMultiline, lineCount } from "./lines.ts"
 
 // Sources are ASCII-only (AGENTS.md): these are built, never written literally.
@@ -110,8 +111,8 @@ describe("canonical form of a value (I9, T9)", () => {
 
   it("I9 T9: a long run of line breaks before other text is handled in linear time", () => {
     const v = `${"\n".repeat(200_000)}x${"\r".repeat(200_000)}`
-    const start = performance.now()
-    expect(lineCount(v)).toBe(200_001)
-    expect(performance.now() - start).toBeLessThan(2000)
+    const { result, cpuMs } = measureCpu(() => lineCount(v))
+    expect(result).toBe(200_001)
+    expect(cpuMs).toBeLessThan(2000)
   })
 })
