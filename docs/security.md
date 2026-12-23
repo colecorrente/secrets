@@ -525,8 +525,23 @@ the prompt (`test/e2e/run-approval.test.ts`); unit (`src/mcp/run.test.ts`,
 
 The approval prompt shows the exact argv, the working directory, the timeout,
 and each env var with the secret bound to it, and says which environment the
-command gets (X7). It contains no secret value.
+command gets (X7). It contains no secret value. All of that comes before any
+explanation, and a client that cuts the prompt off cannot make it look whole.
 
+- The order is the same in the run, overwrite (I6) and link (L1) prompts: the
+  title; one line that counts what the request holds and says to approve only
+  if `■ END OF REQUEST` is visible; the request, whose last line that is;
+  then the explanations. Some clients cut off a long form without a sign and
+  without scrolling. The explanations, the local-store warning included, can
+  then be missing without a sign; the request cannot, since it would lack its
+  last line.
+- Agent text cannot show that last line early. It cannot contain the
+  `■`, and the words themselves are broken up in it (`END\u{20}OF`, in
+  any letter case and with the usual look-alikes), so a client's line wrapping
+  cannot put them on a row of their own. A secret or variable may be named
+  `END_OF_REQUEST`: it is shown as an item, with the item marker.
+- A whole prompt is at most 3,900 characters, below the 4,000 that Claude's
+  documentation gives for a form.
 - Every character outside printable ASCII is shown as a visible escape, and
   every run of three or more spaces as `\s{N}`, so padding cannot push part of
   an argument out of view.
@@ -535,7 +550,10 @@ command gets (X7). It contains no secret value.
   reorder what is shown.
 - Every argument longer than 100 characters as shown is listed with its length
   before the command.
-- A request too large to show in full is refused, never truncated.
+- A request too large to show in full is refused, never truncated, and the
+  agent is told to put a long script in a file the user can read.
+- The last line of each prompt names the box to tick by the label the client
+  shows ("Run this command", "Replace this secret", "Link to these items").
 - Each secret line names the store the secret is read from: 1Password with
   its vault, or the local store with its expiry in UTC and the time left when
   the prompt was rendered, for example
@@ -543,18 +561,21 @@ command gets (X7). It contains no secret value.
 - For a secret that is a link, the line also shows the reference it reads,
   quoted like an argument, for example
   `NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"`.
-  Fixed text before the fence says that linked secrets are read from other
+  Fixed text after the request says that linked secrets are read from other
   items. The secrets are listed before the prompt is rendered, so the prompt
   shows each link as the listing found it; a bound field whose stored link is
   invalid (L3) refuses the run before anyone is asked.
 - While the local store is enabled, every run prompt, including one that
-  binds no secret, carries fixed text before the fence saying that the
+  binds no secret, carries fixed text after the request saying that the
   command, like any program run as you, can read every secret in the local
   store, not only the ones listed.
 
 **Proof:** unit, including a quoting round-trip property
-(`src/approval/prompt.test.ts`, `src/approval/request.test.ts`,
-`src/mcp/run.test.ts`); e2e, where
+(`src/approval/prompt.test.ts`, which also crops realistic prompts to 24 rows
+of 80 columns, tries to show the last line early at every wrapping width, and
+compares the sample in the user documentation with the renderer;
+`src/approval/linkPrompt.test.ts`, `src/approval/request.test.ts`,
+`src/approval/Approval.test.ts`, `src/mcp/run.test.ts`); e2e, where
 the prompt is parsed back independently (`test/support/e2e/prompt.ts`) and
 compared with the argv the child received (`test/e2e/run-prompt.test.ts`),
 and the store, expiry and local-store sentence in the prompt

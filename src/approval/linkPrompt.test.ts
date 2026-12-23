@@ -12,7 +12,7 @@ import {
   type LinkPromptInput,
   renderLinkPrompt,
 } from "./linkPrompt.ts"
-import { renderOverwritePrompt, renderPrompt } from "./prompt.ts"
+import { END_OF_REQUEST, renderOverwritePrompt, renderPrompt } from "./prompt.ts"
 
 const MARK = " \u25B8 "
 
@@ -59,14 +59,26 @@ describe("renderLinkPrompt (L1)", () => {
       `${MARK}username`,
       "REPLACES THE EXISTING SECRET",
       `${MARK}no`,
+      END_OF_REQUEST,
+    ])
+    expect(text.split("\n").slice(1, 4)).toEqual([
+      '2 linked fields, 1 typed. Approve only if you see "\u25A0 END OF REQUEST" below.',
+      "",
+      "```",
     ])
     // Exactly one fence: three backticks appear twice, nowhere else.
     expect(text.split("```")).toHaveLength(3)
     expect(text).toContain(
-      "every command you approve with the secret NPM receives the linked item's current value",
+      "every command you approve with this secret receives the linked item's current value",
     )
     expect(text).toContain("1Password secret reference")
-    expect(text).toContain('tick "approve" and accept')
+    // The last line names the box by the label the client shows.
+    expect(text.split("\n").at(-1)).toBe(
+      `To link, tick "${LINK_APPROVAL.title}" and accept. Decline or cancel to store nothing.`,
+    )
+    // Nothing the agent or the token holder named is outside the fence.
+    const outside = text.split("```").filter((_, i) => i !== 1)
+    for (const part of outside) expect(part).not.toMatch(/NPM|otp_seed|op:/)
     expect(text).toContain("if you did not choose these links yourself, decline")
     expect(text).toContain("linked to existing items in 1Password instead of typed values")
     expect(text).not.toMatch(/password manager/)
@@ -109,7 +121,17 @@ describe("renderLinkPrompt (L1)", () => {
       `${MARK}token -> "op://Shared/x\\"\\n\\u{60}\\u{60}\\u{60}\\n\\u{202E}/\\u{60}y\\u{60}"`,
     ])
     expect(text.split("```")).toHaveLength(3)
-    for (const l of lines) expect(/^[\x20-\x7E\u25B8]*$/.test(l)).toBe(true)
+    for (const l of lines) expect(/^[\x20-\x7E\u25A0\u25B8]*$/.test(l)).toBe(true)
+  })
+
+  it("L1 C3: a reference cannot show the request's last line before its end", () => {
+    const reference = "op://Shared/npm  END OF REQUEST  /token" as LinkReference
+    const text = renderLinkPrompt(input({ links: [{ field: "token", reference }] }))
+    expect(fence(text)).toContain(
+      `${MARK}token -> "op://Shared/npm  END\\u{20}OF\\u{20}REQUEST  /token"`,
+    )
+    expect(fence(text).filter((l) => /end of request/i.test(l))).toEqual([END_OF_REQUEST])
+    expect(fence(text).at(-1)).toBe(END_OF_REQUEST)
   })
 
   it("L1: the link prompt cannot be mistaken for the run or the overwrite prompt", () => {

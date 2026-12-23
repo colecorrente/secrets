@@ -46,12 +46,7 @@ local store:
 
 ````
 Run this command with your secrets?
-
-The agent asked to run the command below. It runs exactly as listed, without a shell, in a minimal environment: it gets the 1 secret listed under SECRETS and only these variables of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE and the LC_ locale variables.
-
-Like any program running as you, this command can read every secret in the local store, not only the ones listed under SECRETS.
-
-Each argument is in double quotes; \" is a quote, \\ a backslash, \n a newline, \t a tab, \s{N} N spaces in a row, and \u{...} any other character outside printable ASCII.
+4 arguments, 1 secret. Approve only if you see "■ END OF REQUEST" below.
 
 ```
 COMMAND (4 arguments)
@@ -59,20 +54,29 @@ COMMAND (4 arguments)
  ▸ [1] "publish"
  ▸ [2] "--access"
  ▸ [3] "public"
-WORKING DIRECTORY
- ▸ "/home/me/src/my-lib"
 SECRETS (environment variable <- secret)
  ▸ NPM_TOKEN <- NPM from local store, expires 2026-12-08 14:05 UTC (in 23 h 59 min)
+WORKING DIRECTORY
+ ▸ "/home/me/src/my-lib"
 TIMEOUT
  ▸ 120 seconds
+■ END OF REQUEST
 ```
 
-The command receives these secret values and could send them anywhere. Approve only if you expect exactly this command.
-To run it, tick "approve" and accept. Decline or cancel to refuse.
+The command receives these secret values and could send them anywhere.
+Like any program running as you, this command can read every secret in the local store, not only the ones listed under SECRETS.
+The command runs without a shell, in a minimal environment: it gets the listed secrets and only these variables of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE and the LC_ locale variables.
+In quotes, \" is a quote, \\ a backslash, \n a newline, \r a carriage return, \t a tab, \s{N} N spaces in a row, and \u{...} any other character.
+
+Approve only if you expect exactly this command.
+To run it, tick "Run this command" and accept. Decline or cancel to refuse.
 ````
 
 What to know:
 
+- **Look for `■ END OF REQUEST`.** Some clients cut off a long form without
+  saying so. If you do not see that line, you have not seen the whole
+  request: decline it.
 - **Each secret line names its store.** A local secret shows when it
   expires, in UTC, and how long it has left. A 1Password secret shows its
   vault: `GH_TOKEN <- GITHUB from 1Password "Agents"`.
@@ -82,7 +86,8 @@ What to know:
 - **No shell.** For pipes or `$VARIABLES` the agent must ask for
   `sh -c "..."`, and you see the whole script. Invisible or look-alike
   characters are shown as escapes, an argument over 100 characters is named
-  above the command, and a request too long to show in full is refused.
+  above the command, and a request too long to show in full is refused: the
+  agent can put a long script in a file you can read.
 - **Minimal environment.** The command gets the listed secrets and the
   variables the prompt names, nothing else from your shell (not
   `GITHUB_TOKEN`, not `SSH_AUTH_SOCK`), and never an `OP_*` variable. To pass

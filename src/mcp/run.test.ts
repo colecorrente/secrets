@@ -209,7 +209,7 @@ describe("run handler", () => {
         })
         yield* run({ command: ["git", "push"], env: { A: "ALPHA" } })
         expect(rec.prompt).toContain(
-          "because your SECRETS_PASS_ENV setting passes them through: AWS_PROFILE, SSH_AUTH_SOCK.",
+          "PASSED THROUGH (your variables, not masked)\n \u25B8 AWS_PROFILE, SSH_AUTH_SOCK\n",
         )
         expect(rec.options?.passEnv).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
         expect(rec.options?.childEnvDenylist).toEqual(["OP_SESSION_*"])
@@ -497,8 +497,7 @@ describe("run handler", () => {
         )
         expect(rec.prompt).toContain(" \u25B8 B <- BETA from 1Password\n")
         const lines = (rec.prompt ?? "").split("\n")
-        expect(lines.indexOf(LOCAL_STORE_TEXT)).toBeGreaterThan(0)
-        expect(lines.indexOf(LOCAL_STORE_TEXT)).toBeLessThan(lines.indexOf("```"))
+        expect(lines.indexOf(LOCAL_STORE_TEXT)).toBeGreaterThan(lines.lastIndexOf("```"))
         expect(rec.events).toEqual([
           "list local",
           "list onepassword",

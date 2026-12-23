@@ -28,7 +28,9 @@ import { Context, Duration, Effect, Layer } from "effect"
 import { McpSchema } from "effect/ai"
 import { APPROVAL_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
 import { elicit } from "./elicit.ts"
-import { APPROVE_FIELD } from "./prompt.ts"
+import { type ApprovalKind, APPROVE_FIELD, RUN_APPROVAL } from "./kinds.ts"
+
+export { type ApprovalKind, OVERWRITE_APPROVAL, RUN_APPROVAL } from "./kinds.ts"
 
 export type NotApprovedReason =
   | "unsupported"
@@ -42,28 +44,6 @@ export type NotApprovedReason =
 export type ApprovalDecision =
   | { readonly approved: true }
   | { readonly approved: false; readonly reason: NotApprovedReason }
-
-/**
- * What the single `approve` checkbox says. Fixed text chosen by the caller
- * (never agent text): the prompt itself carries the request.
- */
-export interface ApprovalKind {
-  readonly title: string
-  readonly description: string
-}
-
-/** `run` (C1): the default. */
-export const RUN_APPROVAL: ApprovalKind = {
-  title: "Run this command",
-  description: "Set to true, then accept, to run the command exactly as shown.",
-}
-
-/** `secret_request` on an existing secret (I6). */
-export const OVERWRITE_APPROVAL: ApprovalKind = {
-  title: "Replace this secret",
-  description:
-    "Set to true, then accept, to let the form that opens next replace the secret named above.",
-}
 
 export interface ApprovalService {
   /**

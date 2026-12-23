@@ -27,6 +27,7 @@ import {
   waitFor,
 } from "../support/e2e/harness.ts"
 import * as Page from "../support/e2e/intake-page.ts"
+import { LAST_LINE, PROMPT_ALPHABET } from "../support/e2e/prompt.ts"
 import { APPROVE, DECLINE, itemOf, js, linkTag, ok, sleep } from "../support/e2e/run-helpers.ts"
 import {
   isMetadataOnlyOpCall,
@@ -695,10 +696,16 @@ describe(`secret intake (${serverMode()})`, () => {
       " \u25B8 value",
       "FIELDS THAT WILL BE REMOVED (0 known, maybe more)",
       " \u25B8 none known",
+      LAST_LINE,
     ])
-    expect(params.message).toContain("This replaces the whole item")
+    expect(lines.slice(1, fence[0])).toEqual([
+      `1 field to type, 0 known to be removed. Approve only if you see "${LAST_LINE}" below.`,
+      "",
+    ])
+    expect(params.message).toContain("Submitting the form replaces the whole item")
+    expect(params.message).toContain('tick "Replace this secret" and accept')
     expect(params.message).toContain("1Password keeps the previous version in the item's history.")
-    expect(/^[\x20-\x7E\n\u25B8]*$/.test(params.message)).toBe(true)
+    expect(params.message).toMatch(PROMPT_ALPHABET)
     expect(params.requestedSchema.properties.approve.title).toBe("Replace this secret")
   }
 
@@ -846,10 +853,11 @@ describe(`secret intake (${serverMode()})`, () => {
     const message = server.elicitations[0]?.params.message ?? ""
     const lines = message.split("\n")
     const fence = lines.flatMap((l, i) => (l === "```" ? [i] : []))
-    expect(lines.slice((fence[0] as number) + 1, fence[1]).slice(-3)).toEqual([
+    expect(lines.slice((fence[0] as number) + 1, fence[1]).slice(-4)).toEqual([
       " \u25B8 password",
       "FIELDS THAT WILL BE REMOVED (1 known, maybe more)",
       " \u25B8 username",
+      LAST_LINE,
     ])
     expect(message).toContain("Every other field on the item is removed")
     // Metadata only (S8): nothing was read to find the fields.

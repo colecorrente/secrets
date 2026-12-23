@@ -22,41 +22,56 @@
  *   quoted like an argument (` linked to "op://..."`). The reference is
  *   hostile display input (anyone who can write the vault can write one), so
  *   it goes through `quoteForPrompt` although the grammar already keeps it to
- *   printable ASCII without a backtick. Fixed text before the fence says
+ *   printable ASCII without a backtick. Fixed text after the request says
  *   that linked secrets are read from other items.
  * - All agent-influenced lines sit inside a fenced code block, and every one
  *   of them starts with fixed text (` U+25B8 [i] "`), so a client that renders
  *   Markdown shows them literally (no links, emphasis, headings or HTML), and
- *   a line can never start a fence or a heading.
- * - Structural markers use a non-ASCII glyph (`U+25B8`) that escaped agent text
- *   can never contain, and the header states the argument count. Text that
- *   relies on a client's soft line wrapping to look like an extra argument
- *   line has no glyph and breaks the numbering.
+ *   a line can never start a fence or a heading. No agent text is outside the
+ *   fence.
+ * - Structural markers use non-ASCII glyphs (`U+25B8`, `U+25A0`) that escaped
+ *   agent text can never contain, and the header states the argument count.
+ *   Text that relies on a client's soft line wrapping to look like an extra
+ *   argument line has no glyph and breaks the numbering.
  * - Nothing is ever truncated. A request whose prompt would exceed
  *   `MAX_PROMPT_CHARS` is refused before anyone is asked (`request.ts`).
+ *
+ * The request comes first, the explanations after it: some clients crop a
+ * long form without a sign and without scrolling, and what they cut must not
+ * be the command. So agent text stands above fixed text, and a cropped prompt
+ * has to be noticeable:
+ *
+ * - The line under the title says how much the request holds and to approve
+ *   only if `END_OF_REQUEST`, its fixed last line, is visible.
+ * - Agent text cannot show that line early: it cannot contain the glyph, and
+ *   `quoteForPrompt` escapes the spaces of the phrase in it (in any letter
+ *   case, with `.`, `_` or `-` for a space, with 0, 3 or 5 for O, E or S).
+ *   Otherwise an argument could place the words so that a client's soft
+ *   wrapping puts them on a row of their own.
  *
  * - Each bound secret's line names the store it is read from (C3): the
  *   store's fixed label (`PROVIDER_LABELS`), 1Password's vault quoted like an
  *   argument, and for a secret that expires, when, formatted here from a
  *   number (`formatExpiry`, `formatTimeLeft`): no text from the store.
- * - While the local store is enabled, fixed text before the fence says that
+ * - While the local store is enabled, fixed text after the request says that
  *   the command can read every secret in it (`LOCAL_STORE_TEXT`), whatever it
  *   binds.
  *
  * The prompt never contains a secret value: only names and references. It
- * says that the command runs in a minimal environment (X7) and names the
- * extra variables the user's `SECRETS_PASS_ENV` passes through.
+ * says that the command runs in a minimal environment (X7) and lists, in the
+ * request, the extra variables the user's `SECRETS_PASS_ENV` passes through.
  */
 import { MINIMAL_ENV_TEXT } from "../domain/env.ts"
 import { type EnvVarName, refLabel, type SecretRef } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
 import { PROVIDER_LABELS, type ProviderId } from "../domain/storage.ts"
+import { OVERWRITE_APPROVAL, RUN_APPROVAL } from "./kinds.ts"
 
-/** The longest prompt we show. Longer requests are refused, never cut. */
-export const MAX_PROMPT_CHARS = 8000
-
-/** The form field the user must set to `true` to approve. */
-export const APPROVE_FIELD = "approve"
+/**
+ * The longest prompt we show. Longer requests are refused, never cut. Below
+ * 4,000, the length Claude's documentation gives for a form's message.
+ */
+export const MAX_PROMPT_CHARS = 3900
 
 /**
  * A run of this many spaces or more is shown as `\s{N}`. Raw, a long run is
@@ -102,9 +117,27 @@ const spaceRunAt = (chars: ReadonlyArray<string>, i: number): number => {
 }
 
 /**
- * Quote a string for the prompt: each character through `escapeChar`, and a
- * run of `SPACE_RUN_MIN` or more spaces as `\s{N}` (padding cannot push the
- * rest out of view). Iterates by code point, so an astral character is one
+ * The words of `END_OF_REQUEST` in quoted text, also as they can be made to
+ * look: any letter case, 0, 3 and 5 for O, E and S, and `.`, `_` or `-`
+ * between the words. No separator here is ever part of an escape, and a
+ * longer run of spaces is `\s{N}` by now.
+ */
+const END_PHRASE = /[e3]nd[ ._-]{1,3}[o0]f[ ._-]{1,3}r[e3]qu[e3][s5]t/gi
+
+/** C3: agent text cannot show the words of the request's last line: `END\u{20}OF\u{20}REQUEST`. */
+const breakEndPhrase = (quoted: string): string =>
+  quoted.replace(END_PHRASE, (phrase) =>
+    phrase.replace(
+      /[ ._-]/g,
+      (ch) => `\\u{${(ch.codePointAt(0) as number).toString(16).toUpperCase()}}`,
+    ),
+  )
+
+/**
+ * Quote a string for the prompt: each character through `escapeChar`, a run
+ * of `SPACE_RUN_MIN` or more spaces as `\s{N}` (padding cannot push the rest
+ * out of view), and the words of `END_OF_REQUEST` broken up
+ * (`breakEndPhrase`). Iterates by code point, so an astral character is one
  * `\u{...}` escape.
  */
 export const quoteForPrompt = (s: string): string => {
@@ -122,7 +155,7 @@ export const quoteForPrompt = (s: string): string => {
       i += run - 1
     } else out += " "
   }
-  return `${out}"`
+  return `${breakEndPhrase(out)}"`
 }
 
 // --- Layout -------------------------------------------------------------------
@@ -138,13 +171,27 @@ export const MARK = " \u25B8 "
 export const item = (text: string): string => `${MARK}${text}`
 
 /** A fenced code block: a Markdown client shows the lines literally. */
-export const fenced = (lines: ReadonlyArray<string>): ReadonlyArray<string> => [
-  "```",
-  ...lines,
-  "```",
-]
+const fenced = (lines: ReadonlyArray<string>): ReadonlyArray<string> => ["```", ...lines, "```"]
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+
+/**
+ * C3: the last line inside the fence of every prompt. Its glyph and its words
+ * cannot be shown by agent text (`quoteForPrompt`), so a user who sees it has
+ * the whole request on screen.
+ */
+export const END_OF_REQUEST = "\u25A0 END OF REQUEST"
+
+/**
+ * C3: the line under the title: how much the request holds, and how to tell
+ * that the client cut it off. Counts only, so no agent text.
+ */
+export const sizeLine = (...counts: ReadonlyArray<string>): string =>
+  `${counts.join(", ")}. Approve only if you see "${END_OF_REQUEST}" below.`
+
+/** The request part of a prompt: fenced, ending in `END_OF_REQUEST`. */
+export const requestBlock = (lines: ReadonlyArray<string>): ReadonlyArray<string> =>
+  fenced([...lines, END_OF_REQUEST])
 
 // --- The run prompt -------------------------------------------------------------
 
@@ -224,35 +271,31 @@ export const formatTimeLeft = (expiresAt: number, now: number): string => {
   return `in ${parts.join(" ")}`
 }
 
-/** X7: what the child's environment holds, including the pass-through names. */
-const environmentSentence = (secretCount: number, passEnv: ReadonlyArray<string>): string => {
-  const secrets =
-    secretCount === 0
-      ? "no secrets"
-      : `the ${plural(secretCount, "secret", "secrets")} listed under SECRETS`
-  return (
-    "The agent asked to run the command below. It runs exactly as listed, without a shell, " +
-    `in a minimal environment: it gets ${secrets} and ${MINIMAL_ENV_TEXT}.` +
-    (passEnv.length === 0
-      ? ""
-      : " It also gets these variables, because your SECRETS_PASS_ENV setting passes them " +
-        `through: ${passEnv.join(", ")}. They are not secrets of this tool: their values are ` +
-        "not masked in the output the agent sees.")
-  )
-}
+/** X7: what the child's environment holds. */
+const environmentText = (secretCount: number): string =>
+  "The command runs without a shell, in a minimal environment: it gets " +
+  `${secretCount === 0 ? "no secrets" : "the listed secrets"} and ${MINIMAL_ENV_TEXT}.`
+
+/** X7: said when `SECRETS_PASS_ENV` names variables that will reach the command. */
+export const PASSED_THROUGH_TEXT =
+  "It also gets the variables under PASSED THROUGH, because your SECRETS_PASS_ENV setting " +
+  "says so: it can read and send their values, which are not masked in the output the agent sees."
+
+/** C3: said when the command gets secrets. */
+export const SECRETS_LEAVE_TEXT =
+  "The command receives these secret values and could send them anywhere."
 
 /**
- * C3: said before the fence whenever a bound secret is a link (L3), so the
- * user knows what the quoted reference on its line means.
+ * C3: said whenever a bound secret is a link (L3), so the user knows what the
+ * quoted reference on its line means.
  */
 export const LINKED_SECRETS_TEXT =
-  'Secrets shown as "linked to" a reference are read from other items in that store: the ' +
-  "command gets the current value of the field each quoted reference names."
+  'Secrets "linked to" a reference are read from other items in that store when the command runs.'
 
 /**
- * C3: said before the fence on every run prompt while the local store is
- * enabled, whatever the command binds: the store is protected by file
- * permissions only, so an approved command can read all of it.
+ * C3: said on every run prompt while the local store is enabled, whatever
+ * the command binds: the store is protected by file permissions only, so an
+ * approved command can read all of it.
  */
 export const LOCAL_STORE_TEXT =
   "Like any program running as you, this command can read every secret in the local store, " +
@@ -279,8 +322,8 @@ const bindingLine = (b: PromptBinding, now: number | undefined): string =>
 
 /** How to read the quoting (`quoteForPrompt`). */
 const QUOTING_LEGEND =
-  'Each argument is in double quotes; \\" is a quote, \\\\ a backslash, \\n a newline, \\t a tab, ' +
-  "\\s{N} N spaces in a row, and \\u{...} any other character outside printable ASCII."
+  'In quotes, \\" is a quote, \\\\ a backslash, \\n a newline, \\r a carriage return, \\t a tab, ' +
+  "\\s{N} N spaces in a row, and \\u{...} any other character."
 
 /**
  * Names each argument longer than `LONG_ARGUMENT_CHARS` as shown, with its
@@ -291,60 +334,54 @@ const longArgumentNotice = (shown: ReadonlyArray<string>): ReadonlyArray<string>
   const long = shown.flatMap((q, i) =>
     q.length > LONG_ARGUMENT_CHARS ? [`[${i}] (${q.length} characters)`] : [],
   )
-  return long.length === 0
-    ? []
-    : [
-        "",
-        "Some arguments are long and may run past the edge of the screen or wrap far down; " +
-          `read each one to its closing quote: ${long.join(", ")}.`,
-      ]
+  return long.length === 0 ? [] : [`Long, read to the closing quote: ${long.join(", ")}.`]
 }
 
-/** What the command can do with what it gets, then the decision. */
-const warning = (secretCount: number, passEnv: ReadonlyArray<string>): string =>
-  [
-    secretCount === 0
-      ? null
-      : "The command receives these secret values and could send them anywhere.",
-    passEnv.length === 0
-      ? null
-      : "It can also read and send the values of the variables SECRETS_PASS_ENV passes through.",
-    "Approve only if you expect exactly this command.",
-  ]
-    .filter((t) => t !== null)
-    .join(" ")
-
-/** Render the approval prompt. Pure; the caller checks the length. */
+/**
+ * Render the approval prompt: the title, how much follows, the whole request
+ * in one fence, then the explanations and the decision. Pure; the caller
+ * checks the length.
+ */
 export const renderPrompt = (input: PromptInput): string => {
   const passEnv = input.passEnv ?? []
   const shown = input.command.map((arg) => quoteForPrompt(arg))
   const linked = input.env.some((b) => b.link !== null && b.link !== undefined)
   const localStore = input.localStoreEnabled ?? true
+  const argumentCount = plural(shown.length, "argument", "arguments")
   return [
     "Run this command with your secrets?",
-    "",
-    environmentSentence(input.env.length, passEnv),
-    ...(localStore ? ["", LOCAL_STORE_TEXT] : []),
-    ...(linked ? ["", LINKED_SECRETS_TEXT] : []),
-    "",
-    QUOTING_LEGEND,
+    sizeLine(
+      argumentCount,
+      plural(input.env.length, "secret", "secrets"),
+      ...(passEnv.length === 0 ? [] : [`${passEnv.length} passed through`]),
+    ),
     ...longArgumentNotice(shown),
     "",
-    ...fenced([
-      `COMMAND (${plural(shown.length, "argument", "arguments")})`,
+    ...requestBlock([
+      `COMMAND (${argumentCount})`,
       ...shown.map((q, i) => item(`[${i}] ${q}`)),
-      "WORKING DIRECTORY",
-      item(quoteForPrompt(input.cwd)),
       "SECRETS (environment variable <- secret)",
       ...(input.env.length === 0
         ? [item("none")]
         : input.env.map((b) => bindingLine(b, input.now))),
+      "WORKING DIRECTORY",
+      item(quoteForPrompt(input.cwd)),
       "TIMEOUT",
       item(plural(input.timeoutSeconds, "second", "seconds")),
+      ...(passEnv.length === 0
+        ? []
+        : ["PASSED THROUGH (your variables, not masked)", item(passEnv.join(", "))]),
     ]),
     "",
-    warning(input.env.length, passEnv),
-    `To run it, tick "${APPROVE_FIELD}" and accept. Decline or cancel to refuse.`,
+    ...(input.env.length === 0 ? [] : [SECRETS_LEAVE_TEXT]),
+    ...(localStore ? [LOCAL_STORE_TEXT] : []),
+    ...(linked ? [LINKED_SECRETS_TEXT] : []),
+    environmentText(input.env.length),
+    ...(passEnv.length === 0 ? [] : [PASSED_THROUGH_TEXT]),
+    QUOTING_LEGEND,
+    "",
+    "Approve only if you expect exactly this command.",
+    `To run it, tick "${RUN_APPROVAL.title}" and accept. Decline or cancel to refuse.`,
   ].join("\n")
 }
 
@@ -403,10 +440,10 @@ const overwriteStoreLine = (store: OverwriteStore, now: number): string =>
  * prompt uses it; the intake form states the same fact in its own words.
  */
 const OVERWRITE_REPLACES_TEXT =
-  "Submitting the form replaces the whole item: afterwards it holds only the fields the form " +
-  "asks for. Every other field on the item is removed, both the ones listed as removed and " +
-  "any field that list does not know about (it comes from the item's metadata and can be " +
-  "incomplete, for example for items made by hand)."
+  "The agent asked you to type new values for this secret. Submitting the form replaces the " +
+  "whole item: afterwards it holds only the fields the form asks for. Every other field on the " +
+  "item is removed, also any the list above does not know about (it comes from the item's " +
+  "metadata and can be incomplete, for example for items made by hand)."
 
 /** I6: what becomes of the previous version, per store. */
 const historyText = (store: OverwriteStore | undefined): string =>
@@ -417,10 +454,11 @@ const historyText = (store: OverwriteStore | undefined): string =>
 
 /**
  * I6: the prompt that asks whether `secret_request` may replace an existing
- * secret. Same construction as `renderPrompt`: fixed text, then a code fence
- * whose every line starts with the U+25B8 marker. The name and field names
- * are validated identifiers, so they cannot carry a newline, a backtick or
- * markup. The agent's free-text reason is deliberately not shown here (the
+ * secret. Same construction as `renderPrompt`: the title, how much follows,
+ * the request in a code fence whose every item starts with the U+25B8 marker
+ * and which ends in `END_OF_REQUEST`, then fixed text. The name and field
+ * names are validated identifiers, so they cannot carry a newline, a backtick
+ * or markup. The agent's free-text reason is deliberately not shown here (the
  * form shows it, as inert text); this prompt says only what will change,
  * including that the whole item is replaced and which fields are known to be
  * removed.
@@ -429,12 +467,12 @@ export const renderOverwritePrompt = (input: OverwritePromptInput): string => {
   const store = "store" in input ? input.store : undefined
   return [
     "Replace an existing secret?",
+    sizeLine(
+      plural(input.fields.length, "field to type", "fields to type"),
+      `${input.removedFields.length} known to be removed`,
+    ),
     "",
-    "The agent asked you to type new values for a secret that already exists in " +
-      (store === undefined ? "your password manager" : "the store below") +
-      ". This replaces the whole item, not just the fields it asks for.",
-    "",
-    ...fenced([
+    ...requestBlock([
       "SECRET",
       item(input.name),
       ...("store" in input
@@ -449,6 +487,6 @@ export const renderOverwritePrompt = (input: OverwritePromptInput): string => {
     `${OVERWRITE_REPLACES_TEXT} ${historyText(store)}`,
     "If you approve, a form opens next. Nothing changes unless you then type the values and " +
       "submit it.",
-    `To allow this, tick "${APPROVE_FIELD}" and accept. Decline or cancel to keep the secret as it is.`,
+    `To allow this, tick "${OVERWRITE_APPROVAL.title}" and accept. Decline or cancel to keep the secret as it is.`,
   ].join("\n")
 }

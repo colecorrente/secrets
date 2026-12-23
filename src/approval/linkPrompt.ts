@@ -3,8 +3,10 @@
  * nothing until the user accepts this prompt (form-mode elicitation, the
  * same one-boolean schema as the run and overwrite approvals, I8).
  *
- * Same construction as the other prompts (`prompt.ts`): fixed text, then a
- * code fence whose every line starts with the U+25B8 marker. The secret's
+ * Same construction as the other prompts (`prompt.ts`): the title, how much
+ * follows, the request in a code fence whose every item starts with the
+ * U+25B8 marker and which ends in `END_OF_REQUEST`, then fixed text, with
+ * nothing the agent or the token holder chose outside the fence. The secret's
  * name and field names are validated identifiers (P2). Each reference was
  * parsed by the provider's strict grammar (L3), but it is hostile display
  * input all the same (it is what the token holder typed), so it is shown
@@ -18,14 +20,10 @@
  * current value.
  */
 import type { LinkReference } from "../domain/reference.ts"
-import type { ApprovalKind } from "./Approval.ts"
-import { APPROVE_FIELD, fenced, item, plural, quoteForPrompt } from "./prompt.ts"
+import { LINK_APPROVAL } from "./kinds.ts"
+import { item, plural, quoteForPrompt, requestBlock, sizeLine } from "./prompt.ts"
 
-/** The checkbox of the link approval: fixed text. */
-export const LINK_APPROVAL: ApprovalKind = {
-  title: "Link to these items",
-  description: "Set to true, then accept, to make the secret named above read the items listed.",
-}
+export { LINK_APPROVAL } from "./kinds.ts"
 
 /** The first line: tells this prompt apart from the run and overwrite prompts. */
 export const LINK_PROMPT_TITLE = "Link a secret to an existing item?"
@@ -69,15 +67,12 @@ const replaces = (input: LinkPromptInput): ReadonlyArray<string> =>
 export const renderLinkPrompt = (input: LinkPromptInput): string =>
   [
     LINK_PROMPT_TITLE,
+    sizeLine(
+      plural(input.links.length, "linked field", "linked fields"),
+      `${input.values.length} typed`,
+    ),
     "",
-    `The form for the secret ${input.name} was submitted with ` +
-      `${plural(input.links.length, "field", "fields")} linked to existing items in ` +
-      `${input.store.label} instead of typed values. Whoever had the form's link could submit it: ` +
-      "if you did not choose these links yourself, decline. Nothing is stored unless you approve.",
-    "",
-    quotingLegend(input.label),
-    "",
-    ...fenced([
+    ...requestBlock([
       "SECRET",
       item(input.name),
       "STORE (where the secret and its links are stored)",
@@ -93,8 +88,12 @@ export const renderLinkPrompt = (input: LinkPromptInput): string =>
       ...replaces(input),
     ]),
     "",
-    `If you approve, every command you approve with the secret ${input.name} receives the ` +
-      "linked item's current value, whatever that item holds when the command runs. Approve " +
-      "only if each reference names exactly the item you meant.",
-    `To link, tick "${APPROVE_FIELD}" and accept. Decline or cancel to store nothing.`,
+    "The form for this secret was submitted with fields linked to existing items in " +
+      `${input.store.label} instead of typed values. Whoever had the form's link could submit it: ` +
+      "if you did not choose these links yourself, decline. Nothing is stored unless you approve.",
+    "If you approve, every command you approve with this secret receives the linked item's " +
+      "current value, whatever that item holds when the command runs. Approve only if each " +
+      "reference names exactly the item you meant.",
+    quotingLegend(input.label),
+    `To link, tick "${LINK_APPROVAL.title}" and accept. Decline or cancel to store nothing.`,
   ].join("\n")

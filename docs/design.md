@@ -738,7 +738,7 @@ sequenceDiagram
    the prompt from the frozen values (each secret with its store, a local one
    with its expiry and time left, each link with its reference, and, while
    the local store is enabled, the sentence that the command can read every
-   local secret; C3), refuses a prompt longer than `MAX_PROMPT_CHARS` (8000)
+   local secret; C3), refuses a prompt longer than `MAX_PROMPT_CHARS` (3900)
    and a secret already expired at `now`, and returns one `Object.freeze`d
    object holding the values and the prompt text (C4).
 5. **Approval** (`Approval.ask`, C1, C5). See [4.2](#42-the-approval-prompt).
@@ -810,10 +810,23 @@ The prompt is built by `renderPrompt` in `src/approval/prompt.ts` (C3). The
 shows a full example. Its
 construction is what makes it hard to forge from inside a request:
 
+- **The request first, explanations after it.** Some clients cut off a long
+  form without a sign and without scrolling. The title and one line come
+  first, then everything the request decides (`COMMAND`, `SECRETS`, `WORKING
+  DIRECTORY`, `TIMEOUT`, `PASSED THROUGH`), so what is cut first is
+  explanation. A test crops realistic prompts to 24 rows of 80 columns.
+- **A cut request is noticeable.** The line under the title (`sizeLine`) counts
+  the arguments and secrets and says to approve only if `END_OF_REQUEST`
+  (`■ END OF REQUEST`) is visible: the last line inside the fence. Agent
+  text cannot show it early: it cannot contain U+25A0, and `breakEndPhrase`
+  escapes the separators of the words in it (`END\u{20}OF\u{20}REQUEST`; any
+  letter case, `.`, `_` and `-` between the words, 0, 3 and 5 for O, E and S).
+  Otherwise an argument could place the words so that a client's soft wrapping
+  puts them on a row of their own.
 - **Fixed frame, agent text inside a code fence.** The explanatory sentences
   are fixed text. The command, working directory, bindings and timeout sit
   inside a Markdown code fence, so a client that renders Markdown shows them
-  literally.
+  literally. No text the agent chose is outside it.
 - **Every agent-influenced line starts with a marker** (` ▸ `, U+25B8) that
   escaped agent text can never contain, and the header states the argument
   count (`COMMAND (4 arguments)`). A line that tries to pose as another
@@ -827,13 +840,17 @@ construction is what makes it hard to forge from inside a request:
   becomes `\s{N}`, so padding cannot push the tail of an argument out of view.
 - **Long arguments are named.** Each argument longer than 100 characters as
   shown (`LONG_ARGUMENT_CHARS`) is listed with its length above the command.
-- **Nothing is truncated.** A prompt over 8000 characters is refused before
-  anyone is asked.
+- **Nothing is truncated.** A prompt over 3900 characters is refused before
+  anyone is asked (Claude's documentation gives 4,000 for a form), and the
+  agent is told to put a long script in a file the user can read, to shorten
+  the arguments or to bind fewer secrets. About twenty secrets fit.
+  `Approval` checks the length again for every kind of prompt.
 - **Names are shown as they are** because they were validated first: env names
   (`[A-Za-z_][A-Za-z0-9_]*`) and references (`[A-Za-z0-9_.-]`).
 - **The environment is stated** (X7): "a minimal environment" with the
-  default variables listed (`MINIMAL_ENV_TEXT`), and any `SECRETS_PASS_ENV`
-  names that will pass through, with the warning that they are not masked.
+  default variables listed (`MINIMAL_ENV_TEXT`). Any `SECRETS_PASS_ENV` names
+  that will pass through are part of the request, with the warning that they
+  are not masked.
 - **Where each secret comes from.** Each binding line names the store
   (`from local store, expires 2026-12-08 14:05 UTC (in 23 h 59 min)` or
   `from 1Password "Agents"`). Times are UTC, rounded down to the minute,
@@ -842,19 +859,23 @@ construction is what makes it hard to forge from inside a request:
   configuration, quoted anyway.
 - **The local store's limit is stated.** While the local store is enabled,
   every prompt, also one that binds no secret, carries `LOCAL_STORE_TEXT`
-  before the fence: the command, like any program running as the user, can
+  after the request: the command, like any program running as the user, can
   read every secret in the local store, not only the ones listed.
 - **No value, ever.** Only names, references, store labels and times.
+- **The box has its own name.** The last line says which box to tick by the
+  title in the form's schema (`kinds.ts`), which is what clients show: not
+  `approve`, the property's key.
 
-`SECRETS_PASS_ENV` names appear in the prose, not in the fence. They are the
-user's own validated names (`[A-Za-z0-9_]`); one with a leading `_` may render
-as emphasis in a Markdown client.
+The overwrite prompt (`renderOverwritePrompt`) and the link prompt
+(`renderLinkPrompt`) are built the same way, from the same helpers
+(`sizeLine`, `requestBlock`, `item`).
 
-When changing the prompt, put nothing new inside the fence: the e2e and
-red-team parsers (`test/support/e2e/prompt.ts`) fix its structure (`COMMAND`,
-the arguments, `WORKING DIRECTORY`, `SECRETS`, `TIMEOUT`), and an e2e test
-asserts that the only backticks in the prompt are the two fence lines, so the
-fixed text uses none.
+When changing the prompt: what the request decides goes inside the fence, an
+explanation after it, and nothing between the title and the fence but the two
+fixed lines. The e2e and red-team parser (`test/support/e2e/prompt.ts`) fixes
+the whole structure; an e2e test asserts that the only backticks in the prompt
+are the two fence lines, so the fixed text uses none; and a unit test compares
+the sample in the user documentation with the renderer.
 
 The reply is decided by `decide` in `src/approval/Approval.ts`. The form has
 one boolean, `approve`, with `default: false`, so a client that auto-accepts
@@ -2260,7 +2281,7 @@ From `src/domain/limits.ts` unless another file is named:
 | Local store sweep interval | 10 minutes | T4 |
 | Runner sanity ceilings | 1 day, 64 MiB | X5 |
 | Arguments / argument length / cwd length / env bindings (`approval/request.ts`) | 64 / 4096 / 1024 / 32 | C3, X4 |
-| Approval prompt length (`approval/prompt.ts`) | 8000 characters | C3 |
+| Approval prompt length (`approval/prompt.ts`) | 3900 characters | C3 |
 | Kill grace / drain grace (`runner/Runner.ts`) | 2 s / 500 ms | X5 |
 | Descendant sweep timeout (`process/reaper.ts`) | 3 s | X5, X6 |
 | `op` call timeout / stdout / stderr (`provider/onepassword`) | 30 s / 32 MiB / 64 KiB | S6 |

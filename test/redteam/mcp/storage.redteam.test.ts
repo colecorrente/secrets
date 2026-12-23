@@ -438,9 +438,9 @@ describe("X3 P4 C3: the local store alone", () => {
     const ran = join(local.dir, "ran")
     output(await local.callTool("run", { command: touch(ran) }))
     expect(promptOf(local)).toContain(LOCAL_STORE_TEXT)
-    // The warning sits before the fence, where command text cannot reach.
-    const fence = promptOf(local).indexOf("```")
-    expect(promptOf(local).indexOf(LOCAL_STORE_TEXT)).toBeLessThan(fence)
+    // The warning is a line of its own after the fence, where command text cannot reach.
+    const lines = promptOf(local).split("\n")
+    expect(lines.indexOf(LOCAL_STORE_TEXT)).toBeGreaterThan(lines.lastIndexOf("```"))
     const onlyOp = await startServer({
       providers: ["onepassword"],
       elicitation: { answers: [APPROVE] },

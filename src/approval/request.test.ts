@@ -5,7 +5,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
 import { RUN_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
 import type { LinkReference } from "../domain/reference.ts"
-import { LOCAL_STORE_TEXT } from "./prompt.ts"
+import { LOCAL_STORE_TEXT, MAX_PROMPT_CHARS } from "./prompt.ts"
 import {
   type BindingState,
   checkRunRequest,
@@ -166,6 +166,23 @@ describe("freezeRunRequest", () => {
     }
   })
 
+  it("C3: a request too long to show is refused with the limit and what to do about it", () => {
+    const messages = [
+      { command: ["sh", "-c", "echo step; ".repeat(330)] },
+      { command: ["sh", "-c", "x".repeat(4097)] },
+    ].map((input) => {
+      const r = freeze(input, options)
+      return Result.isFailure(r) ? r.failure.message : "accepted"
+    })
+    for (const message of messages) {
+      expect(message).toContain("put a long script in a file the user can read and run that file")
+    }
+    expect(messages[0]).toContain("too large to show the user in full")
+    expect(messages[0]).toContain("at most 3900 characters")
+    expect(messages[0]).toContain("shorten the arguments, or bind fewer secrets")
+    expect(MAX_PROMPT_CHARS).toBeLessThan(4000)
+  })
+
   it("X7 C4: pass-through names are frozen, sorted and shown; bound, invalid and provider names are dropped", () => {
     const r = Result.getOrThrow(
       freeze(
@@ -185,7 +202,9 @@ describe("freezeRunRequest", () => {
     )
     expect(r.passEnv).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
     expect(Object.isFrozen(r.passEnv)).toBe(true)
-    expect(r.prompt).toContain("passes them through: AWS_PROFILE, SSH_AUTH_SOCK.")
+    expect(r.prompt).toContain(
+      "PASSED THROUGH (your variables, not masked)\n \u25B8 AWS_PROFILE, SSH_AUTH_SOCK\n",
+    )
     expect(r.prompt).not.toContain("OP_SESSION_x")
     const none = Result.getOrThrow(freeze({ command: ["true"] }, options))
     expect(none.passEnv).toEqual([])

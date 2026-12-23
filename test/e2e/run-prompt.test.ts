@@ -11,7 +11,12 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
 import { canaryItem, resultText, serverMode, startServer } from "../support/e2e/harness.ts"
-import { LOCAL_STORE_NOTICE, PROMPT_ALPHABET, parsePrompt } from "../support/e2e/prompt.ts"
+import {
+  LINKED_NOTICE,
+  LOCAL_STORE_NOTICE,
+  PROMPT_ALPHABET,
+  parsePrompt,
+} from "../support/e2e/prompt.ts"
 import {
   APPROVE,
   js,
@@ -50,14 +55,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
     expect(message).toBe(
       [
         "Run this command with your secrets?",
-        "",
-        "The agent asked to run the command below. It runs exactly as listed, without a shell, " +
-          "in a minimal environment: it gets the 2 secrets listed under SECRETS and only these " +
-          "variables of the server's environment: PATH, HOME, USER, LOGNAME, SHELL, TMPDIR, TERM, " +
-          "TZ, LANG, LANGUAGE and the LC_ locale variables.",
-        "",
-        'Each argument is in double quotes; \\" is a quote, \\\\ a backslash, \\n a newline, \\t a tab, ' +
-          "\\s{N} N spaces in a row, and \\u{...} any other character outside printable ASCII.",
+        '5 arguments, 2 secrets. Approve only if you see "\u25A0 END OF REQUEST" below.',
         "",
         "```",
         "COMMAND (5 arguments)",
@@ -66,18 +64,25 @@ describe(`run approval prompt (${serverMode()})`, () => {
         ' \u25B8 [2] "-H"',
         ' \u25B8 [3] "Authorization: Bearer $GH"',
         ' \u25B8 [4] "https://api.example.com/user"',
-        "WORKING DIRECTORY",
-        ` \u25B8 "${work}"`,
         "SECRETS (environment variable <- secret)",
         ' \u25B8 GH <- GITHUB from 1Password "Agents"',
         ' \u25B8 DB_PASSWORD <- db.password from 1Password "Agents"',
+        "WORKING DIRECTORY",
+        ` \u25B8 "${work}"`,
         "TIMEOUT",
         " \u25B8 30 seconds",
+        "\u25A0 END OF REQUEST",
         "```",
         "",
-        "The command receives these secret values and could send them anywhere. " +
-          "Approve only if you expect exactly this command.",
-        'To run it, tick "approve" and accept. Decline or cancel to refuse.',
+        "The command receives these secret values and could send them anywhere.",
+        "The command runs without a shell, in a minimal environment: it gets the listed secrets " +
+          "and only these variables of the server's environment: PATH, HOME, USER, LOGNAME, " +
+          "SHELL, TMPDIR, TERM, TZ, LANG, LANGUAGE and the LC_ locale variables.",
+        'In quotes, \\" is a quote, \\\\ a backslash, \\n a newline, \\r a carriage return, \\t a tab, ' +
+          "\\s{N} N spaces in a row, and \\u{...} any other character.",
+        "",
+        "Approve only if you expect exactly this command.",
+        'To run it, tick "Run this command" and accept. Decline or cancel to refuse.',
       ].join("\n"),
     )
     assertNoLeaks("prompt", message)
@@ -149,7 +154,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
     expect(JSON.parse(out.stdout)).toEqual(HOSTILE_ARGS)
     // C3: no run of padding spaces in the prompt; the long argument is named with its length.
     expect(message).not.toMatch(/ {3}/)
-    expect(message).toMatch(/read each one to its closing quote: .*\[\d+\] \(\d+ characters\)/)
+    expect(message).toMatch(/^Long, read to the closing quote: .*\[\d+\] \(\d+ characters\)/m)
   })
 
   it("C3: a hostile working directory (newline, bidi, ANSI in its name) is shown escaped, exactly as requested, and is where it runs", async () => {
@@ -298,7 +303,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
       `process.stdout.write(require("crypto").createHash("sha256").update(process.env.${env} ?? "", "utf8").digest("hex"))`,
     )
 
-  it("C3: a linked secret's line shows the quoted reference, fixed text before the fence says what links are, and the prompt parses back exactly", async () => {
+  it("C3: a linked secret's line shows the quoted reference, fixed text after the request says what links are, and the prompt parses back exactly", async () => {
     const target = makeCanary("npmtarget")
     const gh = canaryItem("GITHUB")
     const server = await startServer({
@@ -323,13 +328,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
       ' \u25B8 NPM_TOKEN <- NPM from 1Password "Agents" linked to "op://Personal/npm/token"',
     )
     expect(lines).toContain(' \u25B8 GH <- GITHUB from 1Password "Agents"')
-    const fence = lines.indexOf("```")
-    const notice = lines.indexOf(
-      'Secrets shown as "linked to" a reference are read from other items in that store: the ' +
-        "command gets the current value of the field each quoted reference names.",
-    )
-    expect(notice).toBeGreaterThan(0)
-    expect(notice).toBeLessThan(fence)
+    expect(lines.indexOf(LINKED_NOTICE)).toBeGreaterThan(lines.lastIndexOf("```"))
     const shown = parsePrompt(message)
     expect(shown.argv).toEqual(command)
     expect(shown.bindings).toEqual([
@@ -453,7 +452,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
   /** The minute an expiry is shown at (rounded down), as epoch ms. */
   const minuteOf = (ms: number) => Math.floor(ms / 60_000) * 60_000
 
-  it("C3: with both stores, each secret line names its store (the local one with its expiry in UTC), the local-store sentence is before the fence, and the command gets the values", async () => {
+  it("C3: with both stores, each secret line names its store (the local one with its expiry in UTC), the local-store sentence follows the request, and the command gets the values", async () => {
     const gh = canaryItem("GITHUB")
     const server = await startServer({
       providers: ["local", "onepassword"],

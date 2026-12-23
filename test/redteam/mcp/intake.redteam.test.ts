@@ -119,7 +119,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     expect(namedAsRemoved).toContain("username")
     expect(prompt).toContain("replaces the whole item")
     expect(prompt).toMatch(/Every other field on the item is removed/)
-    expect(prompt).toMatch(/any field that list does not know about/)
+    expect(prompt).toMatch(/also any the list above does not know about/)
     const session = (r._meta as Record<string, unknown>)[META_KEY] as {
       overwrite?: boolean
       removedFields?: ReadonlyArray<string>
@@ -131,7 +131,7 @@ describe(`red team: intake (${serverMode()})`, () => {
     const unannounced = erased.filter(
       (f) =>
         !namedAsRemoved.includes(f) &&
-        !(f === "recovery_codes" && /any field that list does not know about/.test(prompt)),
+        !(f === "recovery_codes" && /also any the list above does not know about/.test(prompt)),
     )
     expect(unannounced, `erased without the user being told:\n${prompt}`).toEqual([])
   })

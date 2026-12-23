@@ -50,13 +50,16 @@ export const MAX_CWD_LENGTH = 1024
 /** Most environment variables one run may bind. */
 export const MAX_ENV = 32
 
+/** What the agent can do about a script that is too long to show. */
+const USE_A_FILE = "put a long script in a file the user can read and run that file"
+
 const REASONS = {
   "invalid-command": "command must be a non-empty array of strings",
   "too-many-arguments": `command may have at most ${MAX_ARGS} arguments`,
   "empty-executable": "command[0] (the executable) must not be empty",
   "argument-nul": "an argument contains a NUL character",
   "argument-invalid-unicode": "an argument contains an unpaired UTF-16 surrogate",
-  "argument-too-long": `an argument is longer than ${MAX_ARG_LENGTH} characters`,
+  "argument-too-long": `an argument is longer than ${MAX_ARG_LENGTH} characters; ${USE_A_FILE}`,
   "invalid-env": "env must be an object mapping environment variable names to secret references",
   "too-many-env": `env may bind at most ${MAX_ENV} variables`,
   "invalid-env-name":
@@ -72,7 +75,7 @@ const REASONS = {
   "unknown-link-state": "whether a secret is a link could not be determined",
   "unknown-store": "which store holds a secret, or when it expires, could not be determined",
   "secret-expired": "a secret has expired; ask the user to store it again",
-  "too-large-to-display": `the request is too large to show the user in full (the approval prompt may be at most ${MAX_PROMPT_CHARS} characters); split it or shorten the arguments`,
+  "too-large-to-display": `the request is too large to show the user in full (the approval prompt, with its fixed text, may be at most ${MAX_PROMPT_CHARS} characters); ${USE_A_FILE}, shorten the arguments, or bind fewer secrets`,
 } as const
 
 export type InvalidRunInputReason = keyof typeof REASONS

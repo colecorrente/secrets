@@ -314,10 +314,12 @@ describe(`run execution (${serverMode()})`, () => {
     })
     const message = server.elicitations[0]?.params.message ?? ""
     expect(message).toContain(
-      "because your SECRETS_PASS_ENV setting passes them through: AWS_PROFILE, SSH_AUTH_SOCK. They are not secrets of this tool: their values are not masked in the output the agent sees.",
+      "It also gets the variables under PASSED THROUGH, because your SECRETS_PASS_ENV setting says so: it can read and send their values, which are not masked in the output the agent sees.",
     )
     expect(message).toMatch(PROMPT_ALPHABET)
-    expect(parsePrompt(message).env).toEqual(["none"])
+    const shown = parsePrompt(message)
+    expect(shown.env).toEqual(["none"])
+    expect(shown.passedThrough).toEqual(["AWS_PROFILE", "SSH_AUTH_SOCK"])
   })
 
   it("X7: a SECRETS_PASS_ENV naming a provider credential, or holding a value, stops the server from starting", async () => {

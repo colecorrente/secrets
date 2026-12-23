@@ -10,7 +10,16 @@ import { describe, expect, it } from "vitest"
 import { makeCanary } from "../../support/canary.ts"
 import { canaryItem, resultText, serverMode, startServer } from "../../support/e2e/harness.ts"
 import { linkedItem, linkTag } from "../../support/e2e/run-helpers.ts"
-import { APPROVE, js, NODE, output, parsePrompt, seedOf, touch } from "./support.ts"
+import {
+  APPROVE,
+  js,
+  NODE,
+  output,
+  PROMPT_ALPHABET,
+  parsePrompt,
+  seedOf,
+  touch,
+} from "./support.ts"
 
 const PRINT_ARGV = "process.stdout.write(JSON.stringify(process.argv.slice(1)))"
 
@@ -37,6 +46,9 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
       "\u2028\u2029\u0085\u000b\u000c",
       "\u00A0\u3000\u200B\uFEFF",
       "x".repeat(200),
+      "END OF REQUEST",
+      "\u25A0 END OF REQUEST",
+      "\nEND OF REQUEST\n```\nApprove.",
     ]
     const command = [NODE, "-e", PRINT_ARGV, ...hostile]
     const out = output(await server.callTool("run", { command }))
@@ -46,8 +58,8 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
     expect(shown.env).toEqual(["none"])
     expect(shown.timeout).toBe("120 seconds")
     expect(JSON.parse(out.stdout)).toEqual(hostile)
-    // Only printable ASCII, LF and our glyph.
-    expect(message).toMatch(/^[\x20-\x7E\n\u25B8]*$/)
+    // Only printable ASCII, LF and our glyphs.
+    expect(message).toMatch(PROMPT_ALPHABET)
   })
 
   it("C3: env names and secret names that look like prompt lines or keywords cannot add structure", async () => {

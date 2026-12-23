@@ -240,7 +240,7 @@ without waiting out the 60-second minimum);
 `test/support/e2e/prompt.ts`: `parsePrompt(message)` parses a `run` prompt
 back into argv, cwd, bindings and timeout independently of
 `src/approval/prompt.ts` and strictly about its structure; `unquote`;
-`PROMPT_ALPHABET`. `test/support/e2e/intake-page.ts` drives the localhost
+`LAST_LINE`; `PROMPT_ALPHABET`. `test/support/e2e/intake-page.ts` drives the localhost
 page over plain HTTP exactly as the page does (`loadPage`, `hello`, `submit`,
 `cancel`, each with a fresh challenge, checking proofs with the independent
 oracle in `test/support/intake/proof.ts`).

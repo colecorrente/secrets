@@ -23,4 +23,4 @@ export {
   settle,
   touch,
 } from "../../support/e2e/run-helpers.ts"
-export { parsePrompt, unquote } from "../../support/e2e/prompt.ts"
+export { PROMPT_ALPHABET, parsePrompt, unquote } from "../../support/e2e/prompt.ts"

@@ -75,7 +75,7 @@ const startMcp = (env: Record<string, string>) => {
 }
 
 describe("C3: an approved command and the local store", () => {
-  it("C3: an approved command that binds no secret can read every local entry (documented), and its prompt said so before the fence", async () => {
+  it("C3: an approved command that binds no secret can read every local entry (documented), and its prompt said so", async () => {
     const server = await startServer({ providers: ["local"], elicitation: { answers: [APPROVE] } })
     await writeLocal(server, "NPM_TOKEN")
     await writeLocal(server, "DEPLOY_KEY", { fields: ["user", "password"] })
@@ -87,7 +87,7 @@ describe("C3: an approved command and the local store", () => {
     })
     const prompt = String(server.elicitations[0]?.params.message ?? "")
     expect(prompt).toContain(LOCAL_STORE_TEXT)
-    expect(prompt.indexOf(LOCAL_STORE_TEXT)).toBeLessThan(prompt.indexOf("```"))
+    expect(prompt.indexOf(LOCAL_STORE_TEXT)).toBeGreaterThan(prompt.lastIndexOf("```"))
     const expected = readdirSync(server.storeDir)
       .sort()
       .map((f) => `${f} ${sha(readFileSync(join(server.storeDir, f)))}`)
