@@ -106,13 +106,17 @@ const ModeChoice = ({
   const ids = fieldIds(session, field)
   const shownName = displayName(field)
   const label = displayText(session.link?.label ?? "", MAX_LINK_LABEL_DISPLAY).text
-  const option = (choice: LinkChoice, text: string) => (
+  const undecided = mode === "undecided" && invalid
+  const option = (choice: LinkChoice, text: string, id?: string) => (
     <Label className="cursor-pointer font-normal">
       <RadioGroupItem
+        id={id}
         name={ids.mode}
         value={choice}
         required
         checked={mode === choice}
+        aria-describedby={undecided ? ids.error : undefined}
+        aria-invalid={undecided ? true : undefined}
         disabled={submitting}
         onChange={(event) => {
           if (event.currentTarget.checked)
@@ -133,8 +137,8 @@ const ModeChoice = ({
       )}
     >
       <FieldSet
-        aria-describedby={invalid ? ids.error : undefined}
-        aria-invalid={mode === "undecided" && invalid ? true : undefined}
+        aria-describedby={invalid && !undecided ? ids.error : undefined}
+        aria-invalid={undecided ? true : undefined}
       >
         <FieldLegend variant="label">
           {LINK_TEXT.legendStart}
@@ -143,7 +147,7 @@ const ModeChoice = ({
           <ForScreenReaders> ({shownName})</ForScreenReaders>
         </FieldLegend>
         <RadioGroup className="gap-2">
-          {option("link", LINK_TEXT.chooseLink)}
+          {option("link", LINK_TEXT.chooseLink, ids.choice)}
           {option("value", LINK_TEXT.chooseValue)}
         </RadioGroup>
       </FieldSet>

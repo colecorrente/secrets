@@ -37,6 +37,8 @@ The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.
   value). On Linux the system may
   [delete it earlier](./local-store.md#where-secrets-are-kept), when you log
   out or restart.
+- **Store it.** If a field is empty or its value cannot be accepted, nothing
+  is stored: the form goes to the first such field and says what to change.
 
 The agent cannot pick the store or the lifetime: you choose here, and the
 form says what each choice means.

@@ -78,6 +78,13 @@ const Reason = ({ session }: Pick<PartProps, "session">) => {
   )
 }
 
+/**
+ * For the buttons under the fields: a mouse press leaves the focus where it
+ * is. If it left a field, that field's problem would be drawn and push the
+ * button from under the pointer before the release: no click, and no answer.
+ */
+const keepFocus = (event: React.MouseEvent) => event.preventDefault()
+
 type ViewProps = PartProps & { readonly readValue: ReadValue }
 
 /** Editing and submitting: the reason, the warning, the form and what the live region says. */
@@ -130,6 +137,7 @@ const Editor = ({
                 size="lg"
                 aria-describedby={session.overwrite ? IDS.overwrite : undefined}
                 disabled={submitting}
+                onMouseDown={keepFocus}
                 onClick={() => send(IntakeFormMessage.SubmittedForm())}
               >
                 {linking ? LINK_TEXT.pendingButton : submitting ? `Storing${ELLIPSIS}` : action}
@@ -138,6 +146,7 @@ const Editor = ({
                 variant="outline"
                 size="lg"
                 disabled={submitting}
+                onMouseDown={keepFocus}
                 onClick={() => send(IntakeFormMessage.ClickedCancel())}
               >
                 Cancel

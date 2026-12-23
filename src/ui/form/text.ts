@@ -64,6 +64,13 @@ export const formatExpiry = (expiresAt: number): string => {
 }
 
 /**
+ * Announced when the form refuses a submit. Not "not stored" (I10): an
+ * earlier submit without an answer may have stored.
+ */
+export const refusedText = (fields: number): string =>
+  `Not sent: ${fields} ${fields === 1 ? "field needs" : "fields need"} attention.`
+
+/**
  * I9: values of several lines (a private key, a JSON key file). A paste of
  * several lines into a value field makes it a multi-line field; these are
  * its fixed texts. Only the line count, never any part of the value, is

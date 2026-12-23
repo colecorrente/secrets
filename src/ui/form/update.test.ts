@@ -48,6 +48,7 @@ const secret = (value: string) => Redacted.make(value)
 const FOCUS_OUTCOME = FormEffect.Focus({ target: { on: "outcome" } })
 const FOCUS_NOTICE = FormEffect.Focus({ target: { on: "notice" } })
 const focusField = (field: string) => FormEffect.Focus({ target: { on: "field", field } })
+const focusChoice = (field: string) => FormEffect.Focus({ target: { on: "choice", field } })
 const emit = (tag: IntakeFormEvent["_tag"]) => FormEffect.Emit({ event: IntakeFormEvent[tag]() })
 
 /** Every renderer a log or a debugger would use finds no canary in `thing`. */
@@ -60,7 +61,7 @@ const expectRedacted = (thing: unknown) => {
 describe("validation", () => {
   it("S5: a sensitive value shorter than 8 characters is refused; no submit runs", () => {
     const s = drive(token).send(changed("value", "1234567"), SUBMIT)
-    expect(s.effects).toEqual([])
+    expect(s.effects).toEqual([focusField("value")])
     expect(s.model).toMatchObject({ phase: "editing", attempted: true })
     submission(s.send(changed("value", "12345678"), SUBMIT))
     s.send(came(cases.Stored.make({})))
@@ -78,7 +79,7 @@ describe("validation", () => {
     const s = drive(login)
     expect(s.model.secret).toEqual({ username: true, password: true })
     s.send(changed("password", "long enough"), changed("username", "a"), SUBMIT)
-    expect(s.effects).toEqual([])
+    expect(s.effects).toEqual([focusField("username")])
     const { fields } = submission(s.send(untick("username"), untick("ghost"), SUBMIT))
     expect(s.model.secret).toEqual({ username: false, password: true })
     expect(asValue(fields.username).sensitive).toBe(false)
@@ -121,7 +122,7 @@ describe("field names", () => {
       expect(field).toMatchObject({ mode: "plain", secret: true, problem: undefined, written: 0 })
     }
     // Empty: refused, by the client's check and not by an inherited "rejection".
-    expect(s.send(SUBMIT).effects).toEqual([])
+    expect(s.send(SUBMIT).effects).toEqual([focusField("constructor")])
     const problems = () => viewState(session, s.model).fields.map(({ problem }) => problem)
     expect(problems()).toEqual(INHERITED.map(() => "required"))
 
@@ -144,7 +145,7 @@ describe("field names", () => {
       const only = () => viewState(session, s.model).fields[0]!
       s.send(changed(name, reference()))
       expect(only().mode).toBe("undecided")
-      expect(s.send(SUBMIT).effects).toEqual([])
+      expect(s.send(SUBMIT).effects).toEqual([focusChoice(name)])
       submission(s.send(chose(name, "link"), SUBMIT))
       const rejected = Object.fromEntries([[name, "invalid_reference" as const]])
       s.send(came(cases.Rejected.make({ fields: rejected })))
@@ -257,10 +258,10 @@ describe("outcomes", () => {
     const s = submitted(makeCanary()).send(
       came(cases.Rejected.make({ fields: { password: "too_long", ghost: "unexpected" } })),
     )
-    expect(s.effects).toEqual([FOCUS_NOTICE])
+    expect(s.effects).toEqual([focusField("password")])
     expect(s.model).toMatchObject({ phase: "editing", notice: "rejected" })
     expect(s.model.rejected).toEqual({ password: "too_long" })
-    expect(s.send(SUBMIT).effects).toEqual([])
+    expect(s.send(SUBMIT).effects).toEqual([focusField("password")])
     s.send(changed("password", "different and long"))
     expect(s.model.rejected).toEqual({})
     submission(s.send(SUBMIT))
@@ -315,6 +316,100 @@ describe("outcomes", () => {
   })
 })
 
+describe("a refused submit", () => {
+  const { PastedLinesIntoReference } = IntakeFormMessage
+  const LONG = "x".repeat(10)
+
+  for (const [problem, messages, target] of [
+    ["empty", [], focusField("value")],
+    ["too short", [changed("value", "short")], focusField("value")],
+    ["too long", [changed("value", "x".repeat(16_385))], focusField("value")],
+    ["a NUL", [changed("value", `${LONG}\u0000`)], focusField("value")],
+    ["several lines, too short", [pasted("value", "a\nb\n")], focusField("value")],
+    ["an undecided link", [changed("value", "op://v/i/f")], focusChoice("value")],
+    [
+      "an invalid reference",
+      [changed("value", "op://"), chose("value", "link")],
+      focusField("value"),
+    ],
+    [
+      "a refused paste into a reference",
+      [
+        changed("value", "op://v/i/f"),
+        chose("value", "link"),
+        PastedLinesIntoReference({ field: "value" }),
+      ],
+      focusField("value"),
+    ],
+  ] as const) {
+    it(`moves the focus to what has to change and announces it: ${problem}`, () => {
+      const s = drive(linkable).send(...messages, SUBMIT)
+      expect(s.effects).toEqual([target])
+      expect(s.model).toMatchObject({ phase: "editing", announced: { on: "refused", fields: 1 } })
+      // Focusing a link choice makes none (L2).
+      if (problem === "an undecided link") expect(s.model.mode).toEqual({})
+      expect(s.send(changed("value", LONG)).model.announced).toBeNull()
+    })
+  }
+
+  it("goes to the first field with a problem, in the order they are drawn, and counts them all", () => {
+    const session = { ...linkable, fields: ["one", "two", "three", "four"] }
+    const s = drive(session).send(
+      changed("four", "short"),
+      changed("three", "op://v/i/f"),
+      changed("one", LONG),
+      SUBMIT,
+    )
+    expect(s.effects).toEqual([focusField("two")])
+    expect(viewState(session, s.model).announcement).toBe("Not sent: 3 fields need attention.")
+    expect(s.send(changed("two", LONG), SUBMIT).effects).toEqual([focusChoice("three")])
+    expect(viewState(session, s.model).announcement).toBe("Not sent: 2 fields need attention.")
+    expect(s.send(chose("three", "link")).model.announced).toBeNull()
+    expect(s.send(SUBMIT).effects).toEqual([focusField("four")])
+    expect(viewState(session, s.model).announcement).toBe("Not sent: 1 field needs attention.")
+    submission(s.send(changed("four", LONG), SUBMIT))
+  })
+
+  it("by the server goes to the first refused field, or to the notice when it names none of the form's", () => {
+    const refusedBy = (fields: Parameters<typeof cases.Rejected.make>[0]["fields"]) =>
+      drive({ ...login, fields: ["one", "two", "three"] }).send(
+        ...["one", "two", "three"].map((field) => changed(field, LONG)),
+        SUBMIT,
+        came(cases.Rejected.make({ fields })),
+      )
+    const s = refusedBy({ three: "too_long", two: "invalid_characters" })
+    expect(s.effects).toEqual([focusField("two")])
+    // The notice says it, as an alert: nothing else is announced.
+    expect(s.model).toMatchObject({ notice: "rejected", announced: null })
+    // Sent again unchanged, the form itself refuses it, for the same field.
+    expect(s.send(SUBMIT).effects).toEqual([focusField("two")])
+    expect(refusedBy({ ghost: "unexpected" }).effects).toEqual([FOCUS_NOTICE])
+    expect(refusedBy({}).effects).toEqual([FOCUS_NOTICE])
+  })
+
+  it("I9: neither the request for the focus nor the announcement has any of a value", () => {
+    const session = { ...linkable, fields: ["one", "two"] }
+    const s = drive(session).send(changed("one", `${makeCanary()}\u0000`), SUBMIT)
+    expect(s.effects).toEqual([focusField("one")])
+    expectRedacted(s.effects)
+    s.send(changed("one", reference()), SUBMIT)
+    expect(s.effects).toEqual([focusChoice("one")])
+    expectRedacted([s.effects, s.model.announced, viewState(session, s.model)])
+  })
+
+  it("I10: after an unconfirmed submit, a refused one does not say that nothing was stored", () => {
+    const s = drive(token).send(
+      changed("value", LONG),
+      SUBMIT,
+      came(cases.Unconfirmed.make({})),
+      changed("value", ""),
+      SUBMIT,
+    )
+    expect(s.model).toMatchObject({ uncertain: true })
+    expect(viewState(token, s.model).announcement).toMatch(/^Not sent: /)
+  })
+})
+
 describe("values of several lines", () => {
   /** One canary per line. */
   const lines = (n = 3) => Array.from({ length: n }, () => makeCanary())
@@ -325,7 +420,10 @@ describe("values of several lines", () => {
     const s = drive(token).send(pasted("value", `${a}\n${b}\n${c}\n`))
     expect(s.effects).toEqual([focusField("value")])
     s.send(pasted("ghost", "a\nb\n"))
-    expect(s.model).toMatchObject({ multiline: ["value"], announced: "value" })
+    expect(s.model).toMatchObject({
+      multiline: ["value"],
+      announced: { on: "pasted", field: "value" },
+    })
     expect(values(s.model)).toEqual({ value: `${a}\n${b}\n${c}\n` })
     // Edited in the textarea: CR LF, no final line break. Still multi-line.
     s.send(changed("value", `${a}\r\n${b}`))
@@ -361,7 +459,7 @@ describe("values of several lines", () => {
     )
     expect(s.model).toMatchObject({ refusedPaste: ["value"], multiline: [] })
     expect(values(s.model)).toEqual({ value: ref })
-    expect(s.send(SUBMIT).effects).toEqual([])
+    expect(s.send(SUBMIT).effects).toEqual([focusField("value")])
     s.send(changed("value", `${ref}x`))
     expect(s.model.refusedPaste).toEqual([])
 
@@ -385,7 +483,7 @@ describe("links", () => {
   it("L2: no default: text with the prefix blocks submit until the user chooses", () => {
     const ref = reference()
     const s = drive(linkable).send(changed("value", ref), SUBMIT)
-    expect(s.effects).toEqual([])
+    expect(s.effects).toEqual([focusChoice("value")])
     expect(s.model).toMatchObject({ mode: {}, phase: "editing" })
     expect(fieldMode(LINK, s.model, "value")).toBe("undecided")
     const entry = submission(s.send(chose("value", "link"), SUBMIT)).fields.value!
@@ -414,7 +512,7 @@ describe("links", () => {
     expect(fieldMode(LINK, s.model, "value")).toBe("plain")
     s.send(changed("value", reference()))
     expect(fieldMode(LINK, s.model, "value")).toBe("undecided")
-    expect(s.send(SUBMIT).effects).toEqual([])
+    expect(s.send(SUBMIT).effects).toEqual([focusChoice("value")])
     // A choice made for some text does not survive the page being hidden.
     s.send(chose("value", "link"), HIDE)
     expect(s.model.mode).toEqual({})
@@ -470,7 +568,7 @@ describe("links", () => {
 
   it("S5: a short reference passes in link mode; the same text as a value must be 8+", () => {
     const s = drive(linkable).send(changed("value", "op://ab"), chose("value", "value"), SUBMIT)
-    expect(s.effects).toEqual([])
+    expect(s.effects).toEqual([focusField("value")])
     submission(s.send(chose("value", "link"), SUBMIT))
   })
 
@@ -504,7 +602,7 @@ describe("links", () => {
     submission(s)
     s.send(came(cases.Rejected.make({ fields: { value: "link_not_allowed" } })))
     expect(s.model.rejected).toEqual({ value: "link_not_allowed" })
-    expect(s.send(SUBMIT).effects).toEqual([])
+    expect(s.send(SUBMIT).effects).toEqual([focusField("value")])
     s.send(chose("value", "value"))
     expect(s.model.rejected).toEqual({})
     expectValue(s.send(SUBMIT), ref)
@@ -590,7 +688,7 @@ describe("where and for how long", () => {
     expect(s.model.mode).toEqual({})
     s.send(choseStore("onepassword"))
     expect(fieldMode(LINK, s.model, "value")).toBe("undecided")
-    expect(s.send(SUBMIT).effects).toEqual([])
+    expect(s.send(SUBMIT).effects).toEqual([focusChoice("value")])
     s.send(chose("value", "link"))
     expect(s.model.mode).toEqual({ value: "link" })
     s.send(choseStore("local"))

@@ -41,6 +41,8 @@ export const fieldIds = (session: IntakeFormProps, field: string) => {
     summary: `${base}-summary`,
     error: `${base}-error`,
     mode: `${base}-mode`,
+    /** The link choice's first option. */
+    choice: `${base}-choice`,
   } as const
 }
 
@@ -53,6 +55,8 @@ export const focusId = (session: IntakeFormProps, target: FocusTarget): string =
       return IDS.notice
     case "field":
       return fieldIds(session, target.field).control
+    case "choice":
+      return fieldIds(session, target.field).choice
   }
 }
 

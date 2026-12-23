@@ -1790,6 +1790,18 @@ values in heap snapshots of both documents.
 valid one. What the Model keeps per field is read with `own` (`model.ts`),
 never by plain indexing, which would find what every object inherits.
 
+**A refused submit.** Whether the form's own checks or the server refuse it,
+`update` asks for the focus on the first field with a problem, in the order
+they are drawn, by the field's name only: on its control or, for an open link
+choice, on the first option (which chooses nothing, L2). The control has
+`aria-invalid` and names its error in `aria-describedby`, so a screen reader
+reads both there. The live region also says how many fields need attention,
+since after Enter in such a field the focus does not move; the server's
+refusal shows a notice, which is an alert. A mouse press on Store or Cancel
+does not take the focus (`keepFocus`): leaving a field shows its problem, which
+would move the button away before the click. The focus is the page's own
+affair: the App sends its host nothing about it.
+
 **Behaviour.** Every field starts as
 "Secret" (masked, at least 8 characters); the user can untick it for a
 username. Agent-written text (name, field names, reason) is rendered only as

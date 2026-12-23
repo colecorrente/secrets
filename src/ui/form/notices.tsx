@@ -79,7 +79,7 @@ const NoticeText = ({
         </>
       )
     case "rejected":
-      return "Some values weren't accepted. Nothing was stored. Fix the fields marked below."
+      return "Some values weren't accepted. Nothing was stored. Fix the marked fields."
   }
 }
 

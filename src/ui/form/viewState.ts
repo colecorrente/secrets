@@ -22,7 +22,7 @@ import {
 } from "./checks.ts"
 import { type IntakeFormModel, isSecret, own, valueIn } from "./model.ts"
 import { linkOfferFor } from "./storage.ts"
-import { MULTILINE_TEXT } from "./text.ts"
+import { MULTILINE_TEXT, refusedText } from "./text.ts"
 
 /** One field, as it is drawn. */
 export interface FieldView {
@@ -47,7 +47,10 @@ export interface ViewState extends Pick<
   readonly fields: ReadonlyArray<FieldView>
   /** L1: whether what is submitted carries a link: the user then has a prompt to answer. */
   readonly linking: boolean
-  /** I9: what the live region says after a paste of several lines: the line count only. */
+  /**
+   * What the live region says. I9: after a paste of several lines the line
+   * count only, after a refused submit how many fields have a problem.
+   */
   readonly announcement: string
   /** S5: the fields the user marked as not secret and did not link. */
   readonly notSecret: ReadonlyArray<string>
@@ -57,8 +60,11 @@ const linesIn = (model: IntakeFormModel, field: string): number =>
   isMultilineField(model, field) ? lineCount(Redacted.value(valueIn(model, field))) : 1
 
 const announcement = (model: IntakeFormModel): string => {
-  const field = model.announced
-  if (field === null || !isMultilineField(model, field)) return ""
+  const { announced } = model
+  if (announced === null) return ""
+  if (announced.on === "refused") return refusedText(announced.fields)
+  const { field } = announced
+  if (!isMultilineField(model, field)) return ""
   const lines = linesIn(model, field)
   return isSecret(model, field) && !model.revealed.includes(field)
     ? MULTILINE_TEXT.pastedHidden(lines)

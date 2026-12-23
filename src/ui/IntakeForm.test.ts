@@ -102,7 +102,7 @@ describe("the form", () => {
     const s = show(login)
     expect(s.send(untick("username"), changed("password", "short")).all(".error")).toEqual([])
     const view = s.send(SUBMIT)
-    expect(s.driver.effects).toEqual([])
+    expect(s.driver.effects.map(({ _tag }) => _tag)).toEqual(["Focus"])
     const errors = view.all(".error")
     expect(errors).toHaveLength(2)
     for (const [index, name] of ["username", "password"].entries()) {
@@ -344,17 +344,17 @@ describe("values of several lines", () => {
     const error = () => textOf(s.now.one(".error"))
     // "ab\ncd\n": 6 characters, too short for a secret.
     s.send(pasted("value", "ab\ncd\n"), SUBMIT)
-    expect(s.driver.effects).toEqual([])
+    expect(s.driver.effects.map(({ _tag }) => _tag)).toEqual(["Focus"])
     expect(error()).toContain("at least 8 characters")
     expect(s.now.one(".multiline-summary").attrs["aria-invalid"]).toBe("true")
     // 16 384 characters with the final line break: just fits.
     const line = "x".repeat(8191)
     submission(s.driver.send(pasted("value", `${line}\n${line}\n`), SUBMIT))
     s.send(came(cases.Unavailable.make({})), pasted("value", `${line}\n${line}x\n`), SUBMIT)
-    expect(s.driver.effects).toEqual([])
+    expect(s.driver.effects.map(({ _tag }) => _tag)).toEqual(["Focus"])
     expect(error()).toBe("This value is too long.")
     s.send(pasted("value", `${makeCanary()}\n\u0000${makeCanary()}\n`), SUBMIT)
-    expect(s.driver.effects).toEqual([])
+    expect(s.driver.effects.map(({ _tag }) => _tag)).toEqual(["Focus"])
     expect(error()).toContain("null character")
   })
 
@@ -401,8 +401,20 @@ describe("links", () => {
     expect(first!.attrs.name).toBe(second!.attrs.name)
     expect(first!.attrs.required).toBe("")
     const tried = s.send(SUBMIT)
-    expect(s.driver.effects).toEqual([])
-    expect(textOf(tried.one(".error"))).toMatch(/Choose whether to link/)
+    expect(s.driver.effects.map(({ _tag }) => _tag)).toEqual(["Focus"])
+    const error = tried.one(".error")
+    expect(textOf(error)).toMatch(/Choose whether to link/)
+    for (const radio of radios(tried)) {
+      expect(idsIn(radio, "aria-describedby")).toEqual([error.attrs.id])
+      expect(radio.attrs["aria-invalid"]).toBe("true")
+    }
+    expect(textOf(tried.one((el) => el.attrs.role === "status"))).toBe(
+      "Not sent: 1 field needs attention.",
+    )
+    for (const radio of radios(s.send(chose("value", "link")))) {
+      expect(radio.attrs).not.toHaveProperty("aria-describedby")
+      expect(radio.attrs).not.toHaveProperty("aria-invalid")
+    }
   })
 
   it("S5: link mode hides the Secret switch, shows plain text and says what linking means", () => {

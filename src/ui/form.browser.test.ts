@@ -355,6 +355,104 @@ describe("a password manager's fill, and names", { timeout: 30_000 }, () => {
   }
 })
 
+describe("a refused submit", { timeout: 60_000 }, () => {
+  type Target = ReturnType<Frame["locator"]>
+
+  /** That `target` has the focus, is marked invalid, and is described by a text that matches `error`. */
+  const expectFocused = async (target: Target, error: RegExp) => {
+    await expect.poll(() => target.evaluate((el) => el === document.activeElement)).toBe(true)
+    expect(await target.getAttribute("aria-invalid")).toBe("true")
+    const described = await target.evaluate((el) =>
+      (el.getAttribute("aria-describedby") ?? "")
+        .split(" ")
+        .map((id) => document.getElementById(id)?.textContent),
+    )
+    expect(described).toContainEqual(expect.stringMatching(error))
+  }
+
+  for (const [where, open] of HOSTS) {
+    it(`in ${where} moves the focus to the first field that needs attention, described by its error, and is announced: empty, too short, several lines, an undecided link, an invalid reference`, async () => {
+      await open({ ...linkable, fields: ["one", "two"] }, async (form, page) => {
+        const one = control(form, "one")
+        const status = form.getByRole("status")
+        /** Chooses Store by the keyboard, as someone who cannot see the errors does. */
+        const refused = async (target: Target, error: RegExp, problems = 2) => {
+          await form.getByRole("button", { name: "Store secret" }).focus()
+          await page.keyboard.press("Enter")
+          await expectFocused(target, error)
+          expect(await status.textContent()).toBe(
+            `Not sent: ${problems} ${problems === 1 ? "field needs" : "fields need"} attention.`,
+          )
+        }
+        await refused(one, /^Enter a value\.$/)
+        await page.keyboard.type("short")
+        expect(await status.textContent()).toBe("")
+        // Enter in the field itself: the focus is already there.
+        await page.keyboard.press("Enter")
+        await expectFocused(one, /at least 8 characters/)
+        expect(await status.textContent()).toBe("Not sent: 2 fields need attention.")
+        await refused(one, /at least 8 characters/)
+
+        await paste(one, "a\nb\n")
+        await refused(summary(form), /at least 8 characters/)
+        await press(form, "Show one")
+        await refused(form.locator("textarea"), /at least 8 characters/)
+        await press(form, "Clear one")
+
+        await one.fill("op://Private/npm/token")
+        await refused(linkRadio(form, "one"), /^Choose whether to link/)
+        // The focus chose nothing (L2).
+        expect(await form.getByRole("radio", { checked: true }).count()).toBe(0)
+        await page.keyboard.press("Space")
+        expect(await linkRadio(form, "one").isChecked()).toBe(true)
+        await one.fill("op://")
+        await refused(one, /reference/)
+
+        await one.fill(makeCanary())
+        await refused(control(form, "two"), /^Enter a value\.$/, 1)
+        await page.keyboard.type(makeCanary())
+        await page.keyboard.press("Enter")
+        await heading(form, "Stored")
+      })
+    })
+
+    it(`in ${where} a click on Store or Cancel counts though the field the user was in has a problem, which appears above the buttons`, async () => {
+      await open({ fields: ["one", "two"] }, async (form, page) => {
+        await control(form, "two").focus()
+        await page.keyboard.type("short")
+        await press(form, "Store secret")
+        await expectFocused(control(form, "one"), /^Enter a value\.$/)
+      })
+      await open({}, async (form, page) => {
+        await control(form, "value").focus()
+        await page.keyboard.type("short")
+        await press(form, "Cancel")
+        await heading(form, "Cancelled")
+      })
+    })
+
+    it(`S5: in ${where} a field the server refuses gets the focus, with its value, and the notice is an alert`, async () => {
+      const value = makeCanary()
+      const refused = { error: "invalid", fields: { two: "invalid_characters" } }
+      const result = { content: [{ type: "text", text: "no" }], structuredContent: refused }
+      const run = async (form: Frame) => {
+        await control(form, "one").fill(makeCanary())
+        await control(form, "two").fill(value)
+        await press(form, "Store secret")
+        await expectFocused(control(form, "two"), /can't be stored safely/)
+        expect(await form.getByRole("alert").textContent()).toBe(
+          "Some values weren't accepted. Nothing was stored. Fix the marked fields.",
+        )
+        expect(await control(form, "two").inputValue()).toBe(value)
+      }
+      const page = { fields: ["one", "two"] }
+      if (open === onLocalPage) {
+        await onLocalPage(page, run, (s) => s.respondWith({ status: 400, body: refused }))
+      } else await inTheApp(page, run, { toolCallResults: [result] })
+    })
+  }
+})
+
 describe("where a typed value is", { timeout: 60_000 }, () => {
   for (const [where, open] of HOSTS) {
     it(`I9: in ${where} a typed value is only in its control's own text: in no attribute, text node or markup, and React's props and state hold neither it nor a Redacted, for a secret, a revealed, a plain, a link-mode and a multi-line field`, async () => {

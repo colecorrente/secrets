@@ -56,6 +56,18 @@ const copy = async (page: Page, text: string) => {
   await page.bringToFront()
 }
 
+/** Presses Enter on Store with the field still empty: the focus is then on the field, which its error describes. */
+const refusedByKeyboard = async (page: Page, form: Page | Frame) => {
+  await form.getByRole("button", { name: "Store secret" }).focus()
+  await page.keyboard.press("Enter")
+  const value = form.getByLabel("value", { exact: true })
+  await expect.poll(() => value.evaluate((el) => el === document.activeElement)).toBe(true)
+  expect(await value.getAttribute("aria-invalid")).toBe("true")
+  expect((await value.getAttribute("aria-describedby"))!.split(" ")).toContain(
+    await form.locator(".error").getAttribute("id"),
+  )
+}
+
 describe.each(["firefox", "webkit"] as const)(
   "the real page against the real server in %s",
   { timeout: 60_000 },
@@ -135,6 +147,19 @@ describe.each(["firefox", "webkit"] as const)(
         const canonical = lines.map((line) => `${line}\n`).join("")
         expect((await t.stored()).stored.map((stored) => stored.fields)).toEqual([
           [{ name: "value", sensitive: true, sha256: sha256(canonical) }],
+        ])
+      })
+    })
+
+    it("a submit refused for an empty field moves the focus there from Store, by keyboard alone; Enter then stores what is typed", async (context) => {
+      await withForm(context, async ({ t, page, ends }) => {
+        await refusedByKeyboard(page, page)
+        const value = makeCanary()
+        await page.keyboard.type(value)
+        await page.keyboard.press("Enter")
+        await ends("Stored")
+        expect((await t.stored()).stored.map((stored) => stored.fields)).toEqual([
+          [{ name: "value", sensitive: true, sha256: sha256(value) }],
         ])
       })
     })
@@ -261,6 +286,17 @@ describe.each(["firefox", "webkit"] as const)(
         await ends("Stored")
         const canonical = lines.map((line) => `${line}\n`).join("")
         expect(await sent()).toEqual([{ fields: { value: { value: canonical, sensitive: true } } }])
+      })
+    })
+
+    it("a submit refused for an empty field moves the focus there from Store, by keyboard alone; Enter then stores what is typed", async (context) => {
+      await withApp(context, { engine, status: "stored" }, async ({ page, form, ends, sent }) => {
+        await refusedByKeyboard(page, form)
+        const value = makeCanary()
+        await page.keyboard.type(value)
+        await page.keyboard.press("Enter")
+        await ends("Stored")
+        expect(await sent()).toEqual([{ fields: { value: { value, sensitive: true } } }])
       })
     })
 

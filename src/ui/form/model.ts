@@ -88,6 +88,13 @@ export type IntakeFormEvent = Data.TaggedEnum<{
 }>
 export const IntakeFormEvent = Data.taggedEnum<IntakeFormEvent>()
 
+/** A change that assistive technology would not notice by itself. */
+export type Announcement =
+  /** I9: a paste of several lines into `field` was taken. */
+  | { readonly on: "pasted"; readonly field: string }
+  /** The form refused a submit: how many fields have a problem. */
+  | { readonly on: "refused"; readonly fields: number }
+
 export interface IntakeFormModel {
   readonly values: Readonly<Record<string, Secret>>
   /**
@@ -116,8 +123,8 @@ export interface IntakeFormModel {
   readonly multiline: ReadonlyArray<string>
   /** I9: link-mode fields whose last paste was refused for having several lines, until edited. */
   readonly refusedPaste: ReadonlyArray<string>
-  /** I9: the field whose paste of several lines is announced to assistive technology, if any. */
-  readonly announced: string | null
+  /** What is announced to assistive technology, if anything, until the next edit. */
+  readonly announced: Announcement | null
   readonly phase: Phase
   readonly notice: Notice | null
   /** An earlier submit was sent without a trustworthy answer: it may have stored. */
@@ -160,14 +167,17 @@ export type SubmitFields = Readonly<Record<string, SubmitEntry>>
 export type FocusTarget =
   /** The result heading, when a final outcome replaces the form. */
   | { readonly on: "outcome" }
-  /** The notice above the actions, when a retryable problem appears. */
+  /** The notice above the actions, when a problem appears that is no field's. */
   | { readonly on: "notice" }
   /**
-   * The field's control, whichever it has now (I9): its single-line input
-   * after "Clear"; after a paste of several lines its summary row (which
-   * takes a paste) or, for a field that is not secret, its textarea.
+   * The field's control, whichever it has now (I9): its single-line input;
+   * for a value of several lines its summary row (which takes a paste) or,
+   * revealed or not secret, its textarea. After such a paste, after "Clear",
+   * and when a submit was refused because of the field.
    */
   | { readonly on: "field"; readonly field: string }
+  /** L2: the first option of the field's link choice. Focusing it chooses nothing. */
+  | { readonly on: "choice"; readonly field: string }
 
 /** What a change asks for beside the next Model. Data only: `store.ts` runs it. */
 export type FormEffect = Data.TaggedEnum<{

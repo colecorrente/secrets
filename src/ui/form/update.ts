@@ -142,7 +142,24 @@ const withoutLinkProblems = (rejected: FieldProblems): FieldProblems =>
     Object.entries(rejected).filter(([, problem]) => !LINK_PROBLEMS.includes(problem)),
   )
 
-const submitted = (model: IntakeFormModel, outcome: SubmitOutcome): Next => {
+/** The fields that keep the form from being submitted, in the order they are drawn, and why. */
+const problems = (props: IntakeFormProps, model: IntakeFormModel) => {
+  const link = linkOfferFor(props, model)
+  return props.fields.flatMap((field) => {
+    const problem = own(model.rejected, field) ?? checkEntry(link, model, field)
+    return problem === undefined ? [] : [{ field, problem }]
+  })
+}
+
+/** The focus goes to what the user has to change: a control's name and its error are read out there. */
+const focusProblem = ({ field, problem }: ReturnType<typeof problems>[number]): FormEffect =>
+  focus({ on: problem === "undecided" ? "choice" : "field", field })
+
+const submitted = (
+  props: IntakeFormProps,
+  model: IntakeFormModel,
+  outcome: SubmitOutcome,
+): Next => {
   switch (outcome._tag) {
     case "Stored": {
       // I2: an expiry the server reports, only for the store the user chose.
@@ -176,7 +193,10 @@ const submitted = (model: IntakeFormModel, outcome: SubmitOutcome): Next => {
       const rejected = Object.fromEntries(
         Object.entries(outcome.fields).filter(([name]) => Object.hasOwn(model.values, name)),
       )
-      return next({ ...model, phase: "editing", rejected, notice: "rejected" }, FOCUS_NOTICE)
+      const refused: IntakeFormModel = { ...model, phase: "editing", rejected, notice: "rejected" }
+      // The notice is an alert, so it is announced wherever the focus goes.
+      const first = problems(props, refused)[0]
+      return next(refused, first === undefined ? FOCUS_NOTICE : focusProblem(first))
     }
     case "Unavailable":
       return next({ ...model, phase: "editing", notice: "unavailable" }, FOCUS_NOTICE)
@@ -230,7 +250,7 @@ const edited = (
           refusedPaste: minus(model.refusedPaste, field),
           // A pasted secret starts hidden: no text control holds it.
           revealed: minus(model.revealed, field),
-          announced: field,
+          announced: { on: "pasted", field },
         },
         focus({ on: "field", field }),
       )
@@ -286,11 +306,12 @@ const edited = (
         mode: { ...model.mode, [field]: mode },
         revealed: minus(model.revealed, field),
         rejected: without(model.rejected, field),
+        announced: null,
       })
     }
     case "ChoseStore": {
       if (!canChooseStore(props, message.provider)) return next(model)
-      const chosen = { ...model, provider: message.provider }
+      const chosen: IntakeFormModel = { ...model, provider: message.provider, announced: null }
       // L2: a store without links takes every link choice (and its rejections) away.
       return next(
         linkOfferFor(props, chosen) !== undefined
@@ -307,13 +328,13 @@ const edited = (
           })
     case "SubmittedForm": {
       const attempted: IntakeFormModel = { ...model, attempted: true, notice: null }
+      const refusing = problems(props, attempted)
+      if (refusing[0] !== undefined) {
+        // Announced too: after Enter in the field, the focus is already there.
+        const announced = { on: "refused", fields: refusing.length } as const
+        return next({ ...attempted, announced }, focusProblem(refusing[0]))
+      }
       const link = linkOfferFor(props, model)
-      const invalid = props.fields.some(
-        (field) =>
-          own(attempted.rejected, field) !== undefined ||
-          checkEntry(link, attempted, field) !== undefined,
-      )
-      if (invalid) return next(attempted)
       // L2: `{ reference }` only for a field the user put in link mode.
       const entry = (field: string): SubmitEntry =>
         fieldMode(link, attempted, field) === "link"
@@ -356,7 +377,7 @@ const countWritten = (
 const step = (props: IntakeFormProps, model: IntakeFormModel, message: IntakeFormMessage): Next => {
   switch (message._tag) {
     case "Submitted":
-      return model.phase === "submitting" ? submitted(model, message.outcome) : next(model)
+      return model.phase === "submitting" ? submitted(props, model, message.outcome) : next(model)
     case "FinishedCancel":
       return model.phase === "cancelling"
         ? next(

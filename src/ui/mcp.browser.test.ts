@@ -311,6 +311,45 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
     )
   })
 
+  it("I9: a refused submit, which moves the focus, tells the host nothing but the frame's size", async () => {
+    await withHost(
+      {
+        toolInput: {},
+        toolResult: toolResult(session({ fields: ["one", "two"], link: LINK })),
+      },
+      async (page, frame) => {
+        const store = frame.getByRole("button", { name: "Store secret" })
+        const link = frame.getByRole("radio", { name: "Link to the existing item (one)" })
+        await field(frame, "one").fill(`op://${makeCanary()}/a/b`)
+        const before = (await log(page)).length
+        for (const target of [link, field(frame, "one"), field(frame, "two")]) {
+          await store.click()
+          await expect.poll(() => target.evaluate((el) => el === document.activeElement)).toBe(true)
+          if (target === link) {
+            await link.check()
+            await field(frame, "one").fill(`op://${makeCanary()}/\u00E9`)
+          } else await field(frame, "one").fill(makeCanary())
+        }
+        // A message sent for the last one has arrived when the answer to a later one has.
+        await field(frame, "two").fill(makeCanary())
+        await store.click()
+        await waitForMethod(page, "tools/call")
+        const sent = (await log(page)).slice(before)
+        const refused = sent.slice(
+          0,
+          sent.findIndex((m) => m.method === "tools/call"),
+        )
+        // The errors make the form taller.
+        expect(new Set(refused.map((m) => m.method))).toEqual(
+          new Set(["ui/notifications/size-changed"]),
+        )
+        for (const { params } of refused) {
+          expect(Object.keys(params as object).sort()).toEqual(["height", "width"])
+        }
+      },
+    )
+  })
+
   it("I5: gone ends the form without telling the conversation anything was stored", async () => {
     await withHost(
       {
