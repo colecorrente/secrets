@@ -119,6 +119,15 @@ found through it). If your client starts the server with a different
 directories. Run `secrets list` with the client's settings, or add the
 secret through the form instead.
 
+## The form in the chat
+
+**This chat app can't encrypt what you type**. The form encrypts what you
+type so that the chat app can't read it from its messages or logs, and this
+chat app shows it in a way that gives it no encryption (outside a secure
+context) or passed on no usable key. So the form asks for nothing. Store the
+secret the way it says: with `secrets add NAME` in a terminal, or in
+1Password if that is your only store.
+
 ## Starting the server
 
 **`refusing to start: process hardening failed` (exit code 78).** `secrets`

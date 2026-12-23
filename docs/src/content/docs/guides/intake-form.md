@@ -36,6 +36,20 @@ form says what each choice means.
 Open intake links only from your client's own prompt, never from the agent's
 messages. A form stays valid for 10 minutes (`SECRETS_INTAKE_TTL_SECONDS`).
 
+## In the chat
+
+What you type in the in-chat form is encrypted before it leaves the form, so
+the chat app can't read it from its messages or logs. Only the `secrets`
+process that asked for it can decrypt it. The chat app sees that you sent the
+form, roughly how much you typed (in steps of 4 KiB) and whether a value was
+refused, for example as too short. It still draws the form, so use one you
+trust.
+
+If the chat app shows the form in a way that gives it no encryption, the form
+says "This chat app can't encrypt what you type" and asks for nothing. It
+then tells you how to store the secret yourself, usually with
+[`secrets add`](./local-store.md) in a terminal.
+
 ## A value of several lines
 
 A private key, a JSON key file, a certificate chain: paste it into the

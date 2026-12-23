@@ -17,7 +17,9 @@ only into that command's environment. The agent never sees a value.
 | `secret_request` | Asks you to type a new secret into a form. The value goes straight to the store you choose there; the agent learns only whether it was stored. |
 
 A fourth tool, `secret_submit`, is how the in-chat form sends what you typed;
-clients hide it from the agent, and it needs the form's one-time token.
+clients hide it from the agent, and it needs the form's one-time token. What
+you type is encrypted before it leaves the form, so the chat app that passes
+it on can't read it from its messages or logs.
 
 ## Where secrets are kept
 

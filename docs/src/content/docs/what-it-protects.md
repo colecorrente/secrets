@@ -18,6 +18,9 @@ proves it, is in [docs/security.md](../../../security.md).
   you allowed, or any file outside the local store's directory.
 - Values in process arguments or error messages, and on disk anywhere but
   the local store's files.
+- What you type into the in-chat form being read from the chat app's messages
+  or logs: the form encrypts it before it leaves the form, and only the
+  `secrets` process that asked for it can decrypt it.
 - A web page in your browser submitting, replaying or reading a secret
   through the local intake page.
 
@@ -79,8 +82,11 @@ And it is the default. Be clear about what it is:
   including something an approved command leaves behind or starts elsewhere (a
   scheduled job, another chat's server), can answer an approval prompt in your
   place.
-- **A malicious or compromised MCP client.** It shows the prompts, and values
-  typed into the in-chat form travel through it.
+- **A malicious or compromised MCP client.** It shows the prompts and the
+  in-chat form. The form's encryption keeps your values out of what an honest
+  client passes on and logs; a client that wants to steal them could show you
+  a form of its own. If you link a field to a 1Password item, the client also
+  shows you that link to approve.
 - **Persuasion and look-alike pages.** The agent writes the names and reasons
   you see, and may use them to talk you into the local store, a longer
   lifetime, or unticking "Secret". Open intake links only from your client's
