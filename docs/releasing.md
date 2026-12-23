@@ -178,11 +178,15 @@ system and the result of every step.
      *Expect three lines that say what is asked, to approve only if both ends
      are visible, and what to do if it is cut off. In normal mode the text at
      the box shows the request again, with its end, and with its start or a
-     sign that rows above are hidden.* Decline.
+     sign that rows above are hidden, and says last to decline unless both ends
+     are visible.* Decline.
    - A long one: `sh -c` with 151 lines, `: line 001` to `: line 150`, then
      `touch END`. *Expect the same three lines, and in normal mode a text at the
-     box that says it is too long. In Claude Code, ctrl+o reaches every number
-     and `touch END`, and ctrl+o again returns to the dialog.* Decline.
+     box that says the request is too long for it. In Claude Code, the third line
+     offers ctrl+o for the command only: it reaches every number and
+     `touch END`, and ctrl+o again returns to the dialog.* Decline.
+   - The same with a no-break space in the script. *Expect a third line that
+     says to ask for a shorter request, and no mention of ctrl+o.* Decline.
    - The same with 400 numbered lines. *Expect a refusal without any prompt: a
      prompt is always shorter than 4,000 characters.*
 
