@@ -6,10 +6,11 @@
  *
  * Output (dist/release/, emptied first so nothing stale is shipped):
  *   secrets-linux-x64  secrets-linux-arm64  secrets-darwin-arm64  secrets-darwin-x64
- *   THIRD_PARTY_NOTICES.md  the copyright notices and licenses of the packages
- *                      and fonts the intake form embeds, copied from the repository root
+ *   THIRD_PARTY_NOTICES.md  THIRD_PARTY_NOTICES_RUNTIME.md
+ *                      the copyright notices and licenses of what the binaries
+ *                      contain, copied from the repository root
  *   SHA256SUMS         (`sha256sum` format: "<hex>  <file>", sorted by file name;
- *                      the binaries and THIRD_PARTY_NOTICES.md),
+ *                      the binaries and the notices),
  *                      written only once every darwin binary is validly signed
  *   UNSIGNED           instead of SHA256SUMS when built where `codesign` is
  *                      not available (Linux): lists the darwin binaries to sign
@@ -49,7 +50,7 @@ import {
   COMPILE_FLAGS,
   DARWIN_FILES,
   hostTarget,
-  NOTICES_FILE,
+  NOTICES_FILES,
   outDir,
   TARGETS,
   writeSums,
@@ -110,8 +111,8 @@ const main = async () => {
 
   rmSync(outDir, { recursive: true, force: true })
   mkdirSync(outDir, { recursive: true })
-  // The fonts' license (OFL-1.1) must accompany every copy of the binaries.
-  copyFileSync(join(repoRoot, NOTICES_FILE), join(outDir, NOTICES_FILE))
+  // The licenses of what the binaries contain must accompany every copy of them.
+  for (const file of NOTICES_FILES) copyFileSync(join(repoRoot, file), join(outDir, file))
 
   run(process.execPath, ["scripts/build-ui.ts"])
   await checkUiFresh("before compiling")

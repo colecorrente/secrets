@@ -1792,7 +1792,8 @@ reason may be in any script) falls back to the system fonts at the end of
 each stack. Roboto Mono is one entry in `EMBEDDED_FONTS` and the first
 family of `--font-mono`; dropping it is those two lines and the dependency.
 The notices and licenses of the fonts and of every package in the bundles
-are in `THIRD_PARTY_NOTICES.md`, which ships beside the release binaries.
+are in `THIRD_PARTY_NOTICES.md`
+([Build and release](#10-build-and-release)).
 
 **What the build refuses.**
 
@@ -2456,6 +2457,14 @@ flowchart TD
   (`scripts/macho.ts`) and an `UNSIGNED` file is written instead of
   `SHA256SUMS`. The binary for the build machine's own platform must report
   the version.
+- **Third-party notices.** `THIRD_PARTY_NOTICES.md` covers the packages and
+  fonts in the intake form, the packages the server bundles, and the projects
+  Effect adapted code from; `THIRD_PARTY_NOTICES_RUNTIME.md` covers the Bun
+  runtime and is written by `scripts/runtime-notices.ts` from the sources the
+  pinned Bun is built from. Both are release files, in `SHA256SUMS` and the
+  attestation. `test/release/release-tools.test.ts` compares them with what
+  the bundler reports, the pinned Bun version and the library commits that
+  Bun itself reports.
 - **Signing** (`scripts/release-sign.ts`, macOS). Bun leaves
   `secrets-darwin-x64` with the runtime's own Developer ID signature, which
   does not cover our code (darwin-arm64 gets a valid ad hoc signature from

@@ -36,12 +36,16 @@ export const DARWIN_FILES = TARGETS.filter((t) => t.name.startsWith("darwin-")).
 
 export const outDir = join(repoRoot, "dist", "release")
 
+/** The licenses of the Bun runtime in the binaries, written by scripts/runtime-notices.ts. */
+export const RUNTIME_NOTICES_FILE = "THIRD_PARTY_NOTICES_RUNTIME.md"
+
 /**
- * Shipped beside the binaries: the copyright notices and licenses of the
- * packages and fonts the binaries embed in the intake form, which those
- * licenses require to accompany every copy.
+ * Shipped beside the binaries: the copyright notices and licenses of what
+ * they contain (the packages and fonts of the intake form, the server's
+ * packages, the Bun runtime), which those licenses require to accompany every
+ * copy.
  */
-export const NOTICES_FILE = "THIRD_PARTY_NOTICES.md"
+export const NOTICES_FILES = ["THIRD_PARTY_NOTICES.md", RUNTIME_NOTICES_FILE] as const
 
 /** Lowercase hex SHA-256. */
 export const sha256 = (data: Uint8Array): string => createHash("sha256").update(data).digest("hex")
@@ -54,8 +58,8 @@ export const hostTarget = (): string | undefined => {
 }
 
 /**
- * Write SHA256SUMS for every target in `dir` and for `NOTICES_FILE`, refusing (throws) unless every
- * darwin binary carries a signature that covers the whole file with
+ * Write SHA256SUMS for every target in `dir` and for `NOTICES_FILES`, refusing
+ * (throws) unless every darwin binary carries a signature that covers the whole file with
  * matching page hashes, and none is still the Bun runtime's (`bun`).
  */
 export const writeSums = (dir: string): string => {
@@ -65,7 +69,7 @@ export const writeSums = (dir: string): string => {
       throw new Error(`${file} is not validly signed; refusing to write SHA256SUMS`)
     }
   }
-  const lines = [...TARGETS.map((t) => `secrets-${t.name}`), NOTICES_FILE]
+  const lines = [...TARGETS.map((t) => `secrets-${t.name}`), ...NOTICES_FILES]
     .sort()
     .map((file) => `${sha256(readFileSync(join(dir, file)))}  ${file}\n`)
   writeFileSync(join(dir, "SHA256SUMS"), lines.join(""))

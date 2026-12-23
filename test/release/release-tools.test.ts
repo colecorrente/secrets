@@ -2,8 +2,8 @@
  * The release build's supply-chain and signing helpers: pinned Bun runtimes
  * (scripts/bun-runtimes.ts, scripts/bun-runtimes.sha256,
  * scripts/ci-install-bun.sh), Mach-O signature handling (scripts/macho.ts),
- * the pinned gitleaks (scripts/ci-install-gitleaks.sh) and the workflows that
- * use them.
+ * the pinned gitleaks (scripts/ci-install-gitleaks.sh), the workflows that use
+ * them, and the third-party notices against what the binaries contain.
  */
 import { spawnSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -22,7 +22,9 @@ import { deflateRawSync } from "node:zlib"
 import { describe, expect, it } from "vitest"
 import { assetFor, readPins, unzipEntry } from "../../scripts/bun-runtimes.ts"
 import { codeSignature, stripCodeSignature } from "../../scripts/macho.ts"
+import { COMPILE_FLAGS, NOTICES_FILES } from "../../scripts/release-targets.ts"
 import { BUNDLED_FILES } from "../../src/ui/generated/assets.ts"
+import { bunExecutable } from "../support/bun.ts"
 
 const ROOT = join(import.meta.dirname, "..", "..")
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8")
@@ -210,61 +212,175 @@ describe("workflows and the secret scan", () => {
   )
 })
 
-describe("third-party notices (the packages and fonts in the intake form)", () => {
+describe("third-party notices (what the binaries contain)", () => {
   const FONT_PACKAGES = ["@fontsource-variable/public-sans", "@fontsource-variable/roboto-mono"]
 
-  it("release: THIRD_PARTY_NOTICES.md carries each embedded font's copyright line, pinned version and license text", () => {
-    const notices = read("THIRD_PARTY_NOTICES.md")
-    const pkg = JSON.parse(read("package.json")) as { devDependencies: Record<string, string> }
-    for (const name of FONT_PACKAGES) {
-      const license = read(`node_modules/${name}/LICENSE`)
-      const [copyright, ...body] = license.split("\n")
-      expect(notices, name).toContain(`\`${name}\` ${pkg.devDependencies[name]}`)
-      expect(notices, name).toContain(copyright)
-      // The OFL text itself, as the package ships it (from its first line of text).
-      expect(notices, name).toContain(body.join("\n").trim())
-    }
-  })
+  /** One `## ` section of THIRD_PARTY_NOTICES.md. */
+  const section = (title: string): string => {
+    const found = read("THIRD_PARTY_NOTICES.md")
+      .split(/^(?=## )/m)
+      .find((s) => s.startsWith(`## ${title}\n`))
+    if (found === undefined) throw new Error(`no section "${title}"`)
+    return found
+  }
 
-  it("release: THIRD_PARTY_NOTICES.md names every npm package the UI build bundled, at its installed version, with its license text", () => {
+  /** The innermost package directory of each file a bundler read. */
+  const packageDirs = (files: ReadonlyArray<string>): ReadonlySet<string> =>
+    new Set(files.flatMap((file) => /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(file) ?? []))
+
+  const packageNames = (dirs: ReadonlySet<string>) =>
+    [...dirs].map((dir) => dir.replace(/^.*node_modules\//, "")).sort()
+
+  /** The packages a section says are in the binary. */
+  const listedIn = (text: string) =>
+    [...text.matchAll(/^Packages? (`[\s\S]*?)(?:, under|\n?\()/gm)]
+      .flatMap((m) => [...m[1]!.matchAll(/`([^`]+)`/g)].map((n) => n[1]!))
+      .sort()
+
+  /** Every package in `dirs` is named in `text` at its installed version, with its license. */
+  const expectNamed = (text: string, dirs: ReadonlySet<string>) => {
     const notices = read("THIRD_PARTY_NOTICES.md")
-    // The innermost package of each file the build read (scripts, stylesheets and fonts).
-    const bundled = new Set(
-      BUNDLED_FILES.flatMap((file) => /^.*node_modules\/(?:@[^/]+\/)?[^/]+/.exec(file) ?? []),
-    )
-    const names = [...bundled].map((dir) => dir.replace(/^.*node_modules\//, "")).sort()
-    expect(names).toEqual(expect.arrayContaining(["effect", "react", "react-dom", "tailwindcss"]))
-    for (const dir of bundled) {
+    for (const dir of dirs) {
       const { name, version } = JSON.parse(read(`${dir}/package.json`)) as Record<string, string>
-      expect(notices, name).toContain(`\`${name}\` ${version}`)
+      expect(text, name).toContain(`\`${name}\` ${version}`)
       const files = readdirSync(join(ROOT, dir)).filter((f) => /^licen[cs]e(\.\w+)?$/i.test(f))
       expect(files, name).toHaveLength(1)
-      // A font package's first line is its copyright; the license text is shared (the test above).
+      // A font package's first line is its copyright; the license text is shared (the test below).
       const license = read(`${dir}/${files[0]}`).trim()
       if (!FONT_PACKAGES.includes(name!)) expect(notices, name).toContain(license)
       // A NOTICE file (Apache License 2.0, section 4) would have to be passed on too.
       expect(readdirSync(join(ROOT, dir)).filter((f) => /^notice/i.test(f))).toEqual([])
     }
-    // Nothing is listed that the build does not embed (shadcn's components are copied sources).
-    const listed = [...notices.matchAll(/^Packages? (`[\s\S]*?)(?:, under|\n?\()/gm)].flatMap((m) =>
-      [...m[1]!.matchAll(/`([^`]+)`/g)].map((n) => n[1]!),
+  }
+
+  it("release: THIRD_PARTY_NOTICES.md carries each embedded font's copyright line, pinned version and license text", () => {
+    const form = section("The intake form")
+    const pkg = JSON.parse(read("package.json")) as { devDependencies: Record<string, string> }
+    for (const name of FONT_PACKAGES) {
+      const license = read(`node_modules/${name}/LICENSE`)
+      const [copyright, ...body] = license.split("\n")
+      expect(form, name).toContain(`\`${name}\` ${pkg.devDependencies[name]}`)
+      expect(form, name).toContain(copyright)
+      // The OFL text itself, as the package ships it (from its first line of text).
+      expect(form, name).toContain(body.join("\n").trim())
+    }
+  })
+
+  it("release: THIRD_PARTY_NOTICES.md names every npm package the UI build bundled, at its installed version, with its license text", () => {
+    const form = section("The intake form")
+    const bundled = packageDirs(BUNDLED_FILES)
+    expect(packageNames(bundled)).toEqual(
+      expect.arrayContaining(["effect", "react", "react-dom", "tailwindcss"]),
     )
-    expect(listed.sort()).toEqual(names)
-    expect(notices).toContain("shadcn/ui registry")
+    expectNamed(form, bundled)
+    // Nothing is listed that the build does not embed (shadcn's components are copied sources).
+    expect(listedIn(form)).toEqual(packageNames(bundled))
+    expect(form).toContain("shadcn/ui registry")
+  })
+
+  it("release: THIRD_PARTY_NOTICES.md names every npm package the server bundles, and every project their bundled files say they adapt code from", () => {
+    const out = mkdtempSync(join(tmpdir(), "secrets-server-bundle-"))
+    let modules: ReadonlyArray<string>
+    try {
+      const metafile = join(out, "meta.json")
+      const args = ["--target=bun", "--production", `--metafile=${metafile}`, "--outdir", out]
+      const r = spawnSync(bunExecutable(), ["build", ...args, "src/bin.ts"], {
+        cwd: ROOT,
+        encoding: "utf8",
+      })
+      expect(r.status, r.stderr).toBe(0)
+      const { outputs } = JSON.parse(readFileSync(metafile, "utf8")) as {
+        outputs: Record<string, { inputs?: Record<string, { bytesInOutput: number }> }>
+      }
+      modules = Object.values(outputs)
+        .flatMap((o) => Object.entries(o.inputs ?? {}))
+        .filter(([, input]) => input.bytesInOutput > 0)
+        .map(([file]) => file)
+    } finally {
+      rmSync(out, { recursive: true, force: true })
+    }
+    const server = section("The server")
+    const bundled = packageDirs(modules)
+    expect(packageNames(bundled)).toContain("effect")
+    expectNamed(server, bundled)
+    expect(listedIn(server)).toEqual(packageNames(bundled))
+
+    const adapted = new Set<string>()
+    const copyrights = new Set<string>()
+    for (const file of modules.filter((f) => f.includes("node_modules/"))) {
+      const text = read(file)
+      const from =
+        /(?:(?:adapted|taken|ported|copied|forked|derived) from|can be found from)[^\n]*(?:\n[ */]*)?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)/gi
+      for (const m of text.matchAll(from)) adapted.add(m[1]!)
+      for (const m of text.matchAll(/Copyright \(c\) [^\n]+/gi)) copyrights.add(m[0].trim())
+    }
+    // Control: the patterns find what is known to be there.
+    expect([...adapted]).toEqual(
+      expect.arrayContaining(["nodejs/node", "fastify/secure-json-parse"]),
+    )
+    expect(copyrights.size).toBeGreaterThan(2)
+    const words = server.replace(/\s+/g, " ")
+    for (const repo of adapted) expect(words, repo).toContain(`https://github.com/${repo})`)
+    for (const line of copyrights) expect(words, line).toContain(line)
+  })
+
+  it("release: the runtime's notices are for the pinned Bun, and say where the LGPL sources are and how to use a changed one", () => {
+    const { version } = readPins()
+    const runtime = read("THIRD_PARTY_NOTICES_RUNTIME.md")
+    const redo = `Bun is ${version}: run \`bun scripts/runtime-notices.ts\``
+    expect(section("The runtime"), redo).toContain(`[Bun](https://bun.sh) ${version},`)
+    expect(runtime, redo).toContain(`[Bun](https://bun.sh) ${version},`)
+    expect(runtime, redo).toContain(`\`LICENSE.md\` of Bun ${version}\n`)
+    expect(runtime).toContain("GNU LIBRARY GENERAL PUBLIC LICENSE")
+    expect(runtime).toContain("GNU LESSER GENERAL PUBLIC LICENSE")
+    expect(runtime).toMatch(
+      /^- WebKit: <https:\/\/github\.com\/oven-sh\/WebKit\/tree\/[0-9a-f]{40}>$/m,
+    )
+    expect(runtime).toMatch(
+      /^- TinyCC: <https:\/\/github\.com\/oven-sh\/tinycc\/tree\/[0-9a-f]{40}>,$/m,
+    )
+    for (const flag of COMPILE_FLAGS) expect(runtime).toContain(` ${flag} \\\n`)
+    expect(runtime).toContain("--compile-executable-path=")
+  })
+
+  it("release: the runtime's notices name every library at the commit the pinned Bun says it is built from", ({
+    skip,
+  }) => {
+    const script =
+      "console.log(JSON.stringify({ versions: process.versions, revision: Bun.revision }))"
+    const r = spawnSync(bunExecutable(), ["-e", script], { encoding: "utf8" })
+    const { versions, revision } = JSON.parse(r.stdout) as {
+      versions: Record<string, string>
+      revision: string
+    }
+    if (versions.bun !== readPins().version) skip("this Bun is not the pinned version")
+    const runtime = read("THIRD_PARTY_NOTICES_RUNTIME.md")
+    expect(runtime).toContain(`<https://github.com/oven-sh/bun/tree/${revision}>`)
+    expect(runtime).toContain(`### ICU ${versions.icu}\n`)
+    // `zig` is a compiler, not a library in the binary.
+    const commits = Object.entries(versions).filter(
+      ([name, v]) => name !== "zig" && /^[0-9a-f]{40}$/.test(v),
+    )
+    expect(commits.map(([name]) => name)).toEqual(expect.arrayContaining(["webkit", "tinycc"]))
+    for (const [name, commit] of commits) expect(runtime, name).toContain(`/tree/${commit}>`)
   })
 
   it("release: the notices ship beside the binaries, in SHA256SUMS, the attestation and the draft release", () => {
+    expect(NOTICES_FILES).toEqual(["THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES_RUNTIME.md"])
     expect(read("scripts/release-build.ts")).toContain(
-      "copyFileSync(join(repoRoot, NOTICES_FILE), join(outDir, NOTICES_FILE))",
+      "for (const file of NOTICES_FILES) copyFileSync(join(repoRoot, file), join(outDir, file))",
     )
     expect(read("scripts/release-targets.ts")).toMatch(
-      /const lines = \[\.\.\.TARGETS\.map\([^\n]*\), NOTICES_FILE\]/,
+      /const lines = \[\.\.\.TARGETS\.map\([^\n]*\), \.\.\.NOTICES_FILES\]/,
     )
     const release = read(".github/workflows/release.yml")
     const attest = release.slice(release.indexOf("  attest:"), release.indexOf("  release:"))
-    expect(attest).toContain("release/THIRD_PARTY_NOTICES.md")
     const publish = release.slice(release.indexOf("  release:"))
-    expect(publish).toContain("release/THIRD_PARTY_NOTICES.md \\")
+    for (const file of NOTICES_FILES) {
+      expect(attest).toContain(`            release/${file}\n`)
+      expect(publish).toContain(`            release/${file} \\\n`)
+      expect(read("docs/src/content/docs/start/getting-started.md")).toContain(`\`${file}\``)
+    }
     expect(read("README.md")).toContain("[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)")
   })
 })

@@ -65,7 +65,8 @@ How the system works is in [docs/design.md](docs/design.md).
   `# exclusions-expire:` date, after which
   `test/redteam/intake/cli-build.redteam.test.ts` fails on purpose: empty the
   list and remove the date. When upgrading Bun, update
-  `scripts/bun-runtimes.sha256` and recheck the refused variables in
+  `scripts/bun-runtimes.sha256`, run `bun scripts/runtime-notices.ts` with
+  the new Bun, and recheck the refused variables in
   `src/process/runtimeEnv.ts` against the new binary.
 - **Nothing but MCP frames on stdout** in `secrets mcp`. Logs go to stderr
   (`References.LogToStderr`); every other writer is redirected at the
@@ -123,6 +124,7 @@ scripts/      UI (build-ui.ts; ui-safety.ts: what its scripts may not
               contain), binary and release builds, signing, install.sh,
               install-local.ts (this checkout through install.sh),
               the pinned Bun and gitleaks for CI (ci-install-*.sh),
+              runtime-notices.ts (THIRD_PARTY_NOTICES_RUNTIME.md),
               screenshots.ts (the intake form, for the docs)
 docs/         security.md, design.md, testing.md and effect-notes.md stay
               here; the rest is the documentation site (Starlight), a
@@ -268,7 +270,9 @@ run against a real `op`.
 - [docs/testing.md](docs/testing.md): running and writing tests.
 - [docs/effect-notes.md](docs/effect-notes.md): verified Effect and Bun facts.
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md): the copyright notices
-  and licenses of every package and font the intake form embeds, shipped
-  beside the release binaries. Adding or upgrading one of them updates it
-  (`test/release/release-tools.test.ts` checks it against what the UI build
-  bundled).
+  and licenses of every package and font in the intake form and the server;
+  [THIRD_PARTY_NOTICES_RUNTIME.md](THIRD_PARTY_NOTICES_RUNTIME.md): those of
+  the Bun runtime, written by `scripts/runtime-notices.ts`. Both ship beside
+  the release binaries. Adding or upgrading a package updates the first, a
+  new Bun the second (`test/release/release-tools.test.ts` checks them
+  against what the builds bundle and the pinned Bun).

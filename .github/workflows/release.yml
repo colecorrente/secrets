@@ -184,6 +184,7 @@ jobs:
             release/secrets-darwin-arm64
             release/secrets-darwin-x64
             release/THIRD_PARTY_NOTICES.md
+            release/THIRD_PARTY_NOTICES_RUNTIME.md
             release/SHA256SUMS
 
   release:
@@ -218,4 +219,5 @@ jobs:
             release/secrets-darwin-arm64 \
             release/secrets-darwin-x64 \
             release/THIRD_PARTY_NOTICES.md \
+            release/THIRD_PARTY_NOTICES_RUNTIME.md \
             release/SHA256SUMS
