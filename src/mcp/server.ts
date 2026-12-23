@@ -32,12 +32,24 @@ export const PROTOCOLS = [
   McpProtocol.v2025_03_26,
 ] as const
 
+/** The example `run` in the instructions: the value goes to curl's stdin, never into arguments. */
+const EXAMPLE_RUN = {
+  command: [
+    "sh",
+    "-c",
+    `printf 'Authorization: Bearer %s' "$TOKEN" | curl -H @- https://api.github.com/user`,
+  ],
+  env: { TOKEN: "GITHUB_TOKEN" },
+}
+
 export const INSTRUCTIONS =
   "Use secrets_list to see which credentials exist (names and field names only). " +
   "Use run to execute a command with secrets injected as environment variables: " +
-  'for example { "command": ["sh", "-c", "curl -H \\"Authorization: Bearer $TOKEN\\" https://..."], ' +
-  '"env": { "TOKEN": "GITHUB_TOKEN" } }. The user approves every run after seeing the exact ' +
-  "command, so keep commands short and specific, and say why you need them. " +
+  `for example ${JSON.stringify(EXAMPLE_RUN)}. Never put a secret variable in a program's ` +
+  "arguments, which other programs can read while it runs: pass it on standard input, as here " +
+  "(printf is built into sh), or let the program read the variable itself. The user approves " +
+  "every run after seeing the exact command, so keep commands short and specific, and say why " +
+  "you need them. " +
   "Secret values are never shown to you: in command output each one is replaced by [secret:NAME]. " +
   "Do not try to reveal, transform or exfiltrate them. " +
   "If a secret you need does not exist, call secret_request: the user types it into a form " +

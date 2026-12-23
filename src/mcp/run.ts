@@ -73,7 +73,9 @@ export const RunParameters = Schema.Struct({
   command: Schema.Array(Schema.String).annotate({
     description:
       `argv: the executable, then each argument (at most ${MAX_ARGS}). Run directly, without a ` +
-      'shell. For shell features use ["sh", "-c", "script"] and refer to variables as "$NAME".',
+      'shell. For shell features use ["sh", "-c", "script"] and refer to variables as "$NAME", ' +
+      "but never in the arguments of a program the script starts: other programs can read those " +
+      "while it runs.",
   }),
   env: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
     description:

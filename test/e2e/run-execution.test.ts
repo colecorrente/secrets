@@ -6,7 +6,7 @@
  * test the harness scans every byte it wrote for every canary.
  */
 import { spawnSync } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
@@ -151,6 +151,54 @@ describe(`run execution (${serverMode()})`, () => {
       expect(existsSync(sentinel)).toBe(false)
     })
   }
+
+  // -------------------------------------------------------------------------
+  // S6: the example the server teaches agents
+  // -------------------------------------------------------------------------
+
+  it("S6: the example run in the server's instructions passes the value on standard input, never in the arguments of any process", async () => {
+    const token = canaryItem("GITHUB_TOKEN")
+    const server = await startServer({
+      seed: seedOf(token.item),
+      elicitation: { answers: [APPROVE] },
+    })
+    const example = /for example (\{.*?\}\})/.exec(server.client.getInstructions() ?? "")?.[1] ?? ""
+    const args = JSON.parse(example) as { command: Array<string>; env: Record<string, string> }
+    expect(args.env).toEqual({ TOKEN: "GITHUB_TOKEN" })
+    // In place of the real curl, ahead of it on PATH: says what it was given,
+    // and whether any process has the value in its arguments; never the value.
+    const program = (name: string, code: string) =>
+      writeFileSync(join(server.fakeOp.binDir, name), `#!${NODE}\n${code}`, { mode: 0o755 })
+    program(
+      "curl",
+      `
+      const fs = require("fs")
+      const value = process.env.TOKEN
+      const stdin = fs.readFileSync(0, "utf8")
+      const processes = fs.existsSync("/proc/self/cmdline")
+        ? fs.readdirSync("/proc").filter((p) => /^[0-9]+$/.test(p))
+        : []
+      const holds = (p) => {
+        try { return fs.readFileSync("/proc/" + p + "/cmdline", "utf8").includes(value) } catch { return false }
+      }
+      console.log(JSON.stringify({
+        args: process.argv.slice(2).map((a) => a.split(value).join("THE VALUE")),
+        header: stdin === "Authorization: Bearer " + value,
+        inArguments: processes.filter(holds).length,
+      }))
+      `,
+    )
+    // A shell without a built-in printf would start this one, with the value in its arguments.
+    const external = join(server.dir, "printf-started")
+    program("printf", `require("fs").writeFileSync(${JSON.stringify(external)}, "")`)
+    const out = output(await server.callTool("run", args))
+    expect(JSON.parse(out.stdout), out.stderr).toEqual({
+      args: ["-H", "@-", "https://api.github.com/user"],
+      header: true,
+      inArguments: 0,
+    })
+    expect(existsSync(external)).toBe(false)
+  })
 
   // -------------------------------------------------------------------------
   // X1: no shell

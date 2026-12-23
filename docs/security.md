@@ -386,6 +386,9 @@ Secret values live in-process only as `Redacted`.
 
 - They are never placed in any subprocess's argv and never interpolated into
   an error.
+- An approved command can still put a value into the arguments of a program it
+  starts, where every process of the machine may read it. The server's
+  instructions tell the agent not to, and their example `run` does not.
 - **This changed with the local store:** values are written to disk, but
   only into the local store's entry files (and their temporary files while a
   write is in progress), owner-only files in its private directory (T1-T3).
@@ -401,7 +404,8 @@ Secret values live in-process only as `Redacted`.
 `src/provider/onepassword/OpCli.test.ts`, and the provider contract
 `test/support/provider-contract.ts`, whose fake `op` records every argv);
 e2e (`test/e2e/mcp.test.ts`, `test/e2e/run-approval.test.ts`,
-`test/e2e/intake.test.ts`, and the scan of every `op` argv after every test);
+`test/e2e/intake.test.ts`, the scan of every `op` argv after every test, and
+the instructions' example run as written, `test/e2e/run-execution.test.ts`);
 unit for the local store (`src/provider/local/LocalStore.test.ts`,
 `src/provider/local/format.test.ts`); integration on Bun
 (`src/provider/local/LocalStore.bun.test.ts`); e2e for the local store
