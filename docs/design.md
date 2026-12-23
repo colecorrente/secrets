@@ -984,10 +984,14 @@ does not lock.
    and reap every descendant of the server. Because the server is a child
    subreaper, anything that escaped an earlier run with `setsid` or a double
    fork has been re-parented to it. The sweep only ever signals *direct*
-   children (whose PIDs cannot be reused until reaped), peels the tree top
-   down, treats a process with `SIGKILL` pending as gone, and gives up after 3
-   seconds. If it fails, the call fails with `STUCK_TEXT` and the guard is
-   *tainted*.
+   children (whose PIDs cannot be reused until reaped) and peels the tree top
+   down. It is done when a pass finds no child at all, not even a dead one:
+   every descendant has a child of the server above it, and a dead one stays
+   until the sweep reaps it. The one exception is a child with `SIGKILL`
+   pending, which may be stuck in the kernel: it counts as gone once it has no
+   children, which would otherwise run on unseen until it has died. The sweep
+   gives up after 3 seconds. If it fails, the call fails with `STUCK_TEXT` and
+   the guard is *tainted*.
 3. Run the operation.
 4. **Sweep after**, uninterruptibly, also when the operation failed or was
    interrupted. If it fails, the guard stays tainted: the per-user lock is

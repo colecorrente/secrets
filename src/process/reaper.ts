@@ -19,8 +19,15 @@
  *   children are ever signalled: a child's PID cannot be reused until the
  *   server reaps it, so there is no PID-reuse race, and a fork in the middle
  *   of a pass only adds a process that a later pass finds.
+ * - It is done when a pass finds no child at all. Every descendant has a
+ *   direct child above it, and a child that exits stays, as a zombie, until
+ *   it is reaped here, so such a pass missed nothing. One that finds only
+ *   zombies says less: a process that forks and exits before it can be killed
+ *   leaves a zombie where the pass looked and a child where it did not.
  * - A process with SIGKILL pending can no longer run user code (it never
- *   returns to user space), so one in uninterruptible sleep counts as gone.
+ *   returns to user space), so one in uninterruptible sleep counts as gone,
+ *   but only once it has no children: they are re-parented when it is dead,
+ *   not when it is killed, and freeing a large memory alone takes a while.
  * - Bounded (`timeoutMs`); if children remain (for example a set-uid
  *   descendant that refuses SIGKILL with EPERM, or a fork bomb that outruns
  *   the passes) the result is `stuck` and the caller refuses to proceed.
@@ -41,6 +48,8 @@ export interface ProcInfo {
   readonly state: string
   /** SIGKILL is pending (it can never run user code again). */
   readonly killPending: boolean
+  /** It has children of its own, dead or alive. */
+  readonly hasChildren: boolean
 }
 
 /** Parse `/proc/<pid>/stat` (comm may contain spaces and parentheses). */
@@ -73,12 +82,13 @@ export const killPendingFromStatus = (status: string): boolean => {
 
 /** Direct children of `parent`, from a scan of /proc. */
 export const directChildren = (parent: number): Array<ProcInfo> => {
-  const out: Array<ProcInfo> = []
+  const out: Array<Omit<ProcInfo, "hasChildren">> = []
+  const parents = new Set<number>()
   let entries: Array<string>
   try {
     entries = readdirSync("/proc")
   } catch {
-    return out
+    return []
   }
   for (const entry of entries) {
     if (!/^[0-9]+$/.test(entry)) continue
@@ -88,14 +98,16 @@ export const directChildren = (parent: number): Array<ProcInfo> => {
     } catch {
       continue // exited meanwhile
     }
-    if (stat === undefined || stat.ppid !== parent) continue
+    if (stat === undefined) continue
+    parents.add(stat.ppid)
+    if (stat.ppid !== parent) continue
     let killPending = false
     try {
       killPending = killPendingFromStatus(readFileSync(`/proc/${entry}/status`, "latin1"))
     } catch {}
     out.push({ pid: stat.pid, ppid: stat.ppid, state: stat.state, killPending })
   }
-  return out
+  return out.map((p) => ({ ...p, hasChildren: parents.has(p.pid) }))
 }
 
 export type ClearResult = { readonly ok: true; readonly killed: number } | { readonly ok: false }
@@ -114,21 +126,22 @@ export const clearWith = async (ops: ClearOps, timeoutMs: number): Promise<Clear
   let killed = 0
   for (;;) {
     const kids = ops.children()
-    // Zombies are reaped; a process with SIGKILL pending is as good as gone,
-    // but is still reaped once it exits.
-    const live = kids.filter((k) => k.state !== "Z" && k.state !== "X" && !k.killPending)
+    const dead = kids.filter((k) => k.state === "Z" || k.state === "X")
+    const dying = kids.filter((k) => !dead.includes(k) && k.killPending)
+    const live = kids.filter((k) => !dead.includes(k) && !k.killPending)
     for (const k of live) {
       ops.kill(k.pid)
       killed++
     }
+    // The dying too: they may have died meanwhile.
     for (const k of kids) ops.reap(k.pid)
-    if (live.length === 0) {
-      const remaining = kids.filter((k) => k.state !== "Z" && k.state !== "X")
-      // Only processes that can never run again are left (or nothing).
-      if (remaining.every((k) => k.killPending)) return { ok: true, killed }
+    // Nothing is left, or only processes that can never run again and have
+    // nothing under them that could.
+    if (live.length + dead.length === 0 && !dying.some((k) => k.hasChildren)) {
+      return { ok: true, killed }
     }
     if (ops.now() >= deadline) return { ok: false }
-    await ops.sleep(live.length > 0 ? 5 : 20)
+    await ops.sleep(live.length + dead.length > 0 ? 5 : 20)
   }
 }
 

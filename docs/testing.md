@@ -638,7 +638,8 @@ A check that cannot fail proves nothing. These show the checks bite:
   (`lock: undefined` in the guard), the cross-server tests fail (red-team
   "per process", "SIGSTOP"; e2e "two servers"); with a no-op sweep, the
   escape tests fail (red-team "escaped a finished run"; e2e "left behind",
-  "op leaves behind"); with the token appended to `content`, `secret_submit`
+  "op leaves behind"); with a sweep that ends at a pass that finds only dead
+  or dying children, four tests of `reaper.bun.test.ts` fail; with the token appended to `content`, `secret_submit`
   arguments logged, or an extra field in the approval schema, e2e intake tests
   fail; with the form sending its submit in the clear, the server taking a
   plain one, or the token left out of the encryption's associated data, the I12

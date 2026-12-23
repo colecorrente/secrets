@@ -791,8 +791,10 @@ because people store exactly those.
   period.
 - On Linux the server is a child subreaper: before and after every provider
   call and every run it kills and reaps every descendant, including processes
-  that left the group (`setsid`, double fork, daemons). If one cannot be
-  killed, nothing more runs until it is.
+  that left the group (`setsid`, double fork, daemons). It is done only when
+  no descendant is left that could run: neither a process whose parent is
+  killed but slow to die, nor one that forks and exits again and again, gets
+  past it. If one cannot be killed, nothing more runs until it is.
 
 **Proof:** unit on Node (`src/runner/Runner.test.ts`,
 `src/guard/Exclusive.test.ts`); integration on Bun
