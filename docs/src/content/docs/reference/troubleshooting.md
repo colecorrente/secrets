@@ -70,9 +70,8 @@ you pasted was discarded, not passed to your shell. Run it again with
 
 **`Secret NAME has expired; ask the user to store it again`**, or **`Secret
 NAME was not found (see secrets_list)`** for a local secret you stored
-earlier. Its lifetime ended, or the local store's directory was cleared (a
-memory-backed runtime directory is emptied when you log out or restart).
-Store it again.
+earlier. Its lifetime ended, or the system cleared the local store's directory
+(on Linux it may do that when you log out or restart). Store it again.
 
 **``Secret NAME in the local store cannot be used: its file is damaged or has
 the wrong owner or permissions; remove it with `secrets remove NAME` ``**. In
