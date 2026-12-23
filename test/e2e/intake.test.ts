@@ -679,6 +679,10 @@ describe(`secret intake (${serverMode()})`, () => {
       })
       const r = ok(await request(server, { name: "NOPE", reason: "t" }))
       expect(status(r)).toBe(action === "decline" ? "declined" : "cancelled")
+      // The client may have answered by itself: not said to be the user's no.
+      expect(resultText(r)).toMatch(
+        /was (declined|dismissed), by the user or by the client without asking them\. Nothing was stored there\./,
+      )
       expect((await Page.loadPage(url)).status).toBe(404)
       expect(writes(server)).toEqual([])
     }

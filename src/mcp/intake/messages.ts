@@ -18,7 +18,7 @@ import { DEFAULT_FIELD } from "../../domain/names.ts"
 import { PROVIDER_LABELS, type ProviderId } from "../../domain/storage.ts"
 import type { IntakeOutcome, StoredIn, SubmitResult } from "../../intake/IntakeSessions.ts"
 import type { SecretSubmitResult } from "../../ui/index.ts"
-import { NOTHING_STORED } from "../errors.ts"
+import { adviceAfterNo, BY_WHOM, NOTHING_STORED, TELL_THE_USER } from "../errors.ts"
 import type { RequestArgs } from "./args.ts"
 
 // ---------------------------------------------------------------------------
@@ -203,12 +203,12 @@ export const messages = {
     `${storedWhere(where)}. ${useIt(args)}`,
   /** The link to the form was declined. */
   declined: (args: RequestArgs, stores: ReadonlyArray<Store>) =>
-    `The user declined to store the secret ${args.name} in the form. Nothing was stored there. ` +
-    `${lookBeforeAsking(args, stores)} ${NEVER_IN_CHAT}`,
+    `The form for the secret ${args.name} was declined, ${BY_WHOM}. Nothing was stored there. ` +
+    `${lookBeforeAsking(args, stores)} ${TELL_THE_USER} ${NEVER_IN_CHAT}`,
   /** The link to the form was dismissed. */
   dismissed: (args: RequestArgs, stores: ReadonlyArray<Store>) =>
-    `The user dismissed the link to the form for the secret ${args.name}. Nothing was stored ` +
-    `there. ${lookBeforeAsking(args, stores)} ${NEVER_IN_CHAT}`,
+    `The link to the form for the secret ${args.name} was dismissed, ${BY_WHOM}. Nothing was ` +
+    `stored there. ${lookBeforeAsking(args, stores)} ${TELL_THE_USER} ${NEVER_IN_CHAT}`,
   /** Cancel, in the form itself. */
   cancelled: (args: RequestArgs) =>
     `The user cancelled storing the secret ${args.name}. Nothing was stored. ${NEVER_IN_CHAT}`,
@@ -288,9 +288,9 @@ const OVERWRITE_REFUSED: Record<RefusedReason, RequestStatus> = {
 }
 
 const OVERWRITE_REFUSED_TEXT: Record<RefusedReason, string> = {
-  declined: "the user declined to replace it",
+  declined: `replacing it was declined, ${BY_WHOM}`,
   "not-confirmed": "the user did not confirm replacing it",
-  cancelled: "the user dismissed the prompt to replace it",
+  cancelled: `the prompt to replace it was dismissed, ${BY_WHOM}`,
   "timed-out": "the user did not answer the prompt to replace it in time",
   "invalid-reply": "the answer to the prompt to replace it was not a clear yes",
   failed: "the prompt to replace it failed",
@@ -308,7 +308,7 @@ export const overwriteRefusedResult = (args: RequestArgs, reason: RefusedReason)
   statusResult(
     args,
     OVERWRITE_REFUSED[reason],
-    messages.overwriteRefused(args, OVERWRITE_REFUSED_TEXT[reason]),
+    messages.overwriteRefused(args, OVERWRITE_REFUSED_TEXT[reason]) + adviceAfterNo(reason),
   )
 
 /** The result for a session that ended while the call waited; `stores` are the ones it offered. */

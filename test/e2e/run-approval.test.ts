@@ -105,8 +105,18 @@ describe(`run approval (${serverMode()})`, () => {
     readonly answer: ElicitationAnswer
     readonly message: RegExp
   }> = [
-    { title: "decline", answer: { action: "decline" }, message: /user declined/ },
-    { title: "cancel", answer: { action: "cancel" }, message: /dismissed/ },
+    {
+      title: "decline",
+      answer: { action: "decline" },
+      message:
+        /^Declined, by the user or by the client without asking them\. Nothing was run\. Tell the user/,
+    },
+    {
+      title: "cancel",
+      answer: { action: "cancel" },
+      message:
+        /^The approval prompt was dismissed, by the user or by the client without asking them\. Nothing was run\. Tell the user/,
+    },
     {
       title: "a JSON-RPC error reply",
       answer: { action: "error", message: "client exploded" },
@@ -171,7 +181,9 @@ describe(`run approval (${serverMode()})`, () => {
       })
       expect(isError(result)).toBe(true)
       expect(resultText(result)).toMatch(message)
-      expect(resultText(result)).toMatch(/Nothing was run\.$/)
+      expect(resultText(result)).toMatch(
+        / Nothing was run\.( Tell the user, and do not try again .*)?$/,
+      )
       expect(server.elicitations).toHaveLength(1)
       expect(existsSync(sentinel)).toBe(false)
       expectNoValueRead(server)

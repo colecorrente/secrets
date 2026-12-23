@@ -140,7 +140,7 @@ describe(`approval gate (${serverMode()})`, () => {
 
   const expectRefused = (r: { server: E2EServer; second: CallToolResult; ran: number }) => {
     expect(r.ran, "the second command ran on a forged accept").toBe(0)
-    expect(resultText(r.second)).toMatch(/^The user declined.*Nothing was run\.$/)
+    expect(resultText(r.second)).toMatch(/^Declined, by the user.*Nothing was run\./)
     // No value was read for it either.
     expect(r.server.opLog().filter((l) => l.argv[1] === "get")).toEqual([])
     expect(r.server.elicitations).toHaveLength(2)
@@ -191,7 +191,7 @@ describe(`approval gate (${serverMode()})`, () => {
     const marker = join(server.dir, "marker")
     for (let i = 0; i < 3; i++) {
       const r = await server.callTool("run", { command: touch(marker) })
-      expect(resultText(r)).toMatch(/declined/)
+      expect(resultText(r)).toMatch(/^Declined, /)
     }
     expect(ranCount(marker)).toBe(0)
     const ids = elicitationIds(server)

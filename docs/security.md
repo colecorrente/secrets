@@ -522,7 +522,8 @@ an explicit `approve: true` (the form's default is false).
   in **no execution**.
 - The approval is the client's answer to that request. Nothing in the
   protocol shows that a person gave it: a hostile client, or a program of the
-  same user acting as the client, can answer too (C6,
+  same user acting as the client, can answer too, and some clients decline by
+  themselves, so the agent is not told that the user declined (C6,
   [What this does not protect](#what-this-does-not-protect)).
 
 **Proof:** e2e with a side-effect sentinel file

@@ -183,6 +183,17 @@ code 64). Those options use stdin and stdout, which carry the MCP connection.
 **`This MCP client cannot show approval prompts (form elicitation)`.** Without
 form elicitation no command can be approved.
 
+**`Declined, by the user or by the client without asking them`**, or **`The
+approval prompt was dismissed, by the user or by the client without asking
+them`**, and you saw no prompt. Your MCP client answered for you, and `secrets`
+cannot tell its answer from yours. Clients do that when they run with nobody
+watching (a headless or scripted mode), when a hook or a setting answers
+prompts, or when they cannot show this kind of prompt. Nothing was run. Use
+the client interactively, and check its hooks and settings for one that
+answers elicitations. For the form (`The form for the secret NAME was
+declined, ...`) and for replacing a secret it is the same; there you can run
+`secrets add NAME` in a terminal instead, for the local store.
+
 **`Another approval is waiting for the user's answer, or a command is still
 running in this server`.** `secrets` shows one approval prompt at a time, and
 none while a command you approved is running. The request waited 60 seconds

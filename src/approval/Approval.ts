@@ -9,7 +9,8 @@
  *
  * - `unsupported`: the client declared no form-mode elicitation (nothing is
  *   sent), or the server reports the operation unsupported.
- * - `declined` / `cancelled`: the user said no or dismissed the dialog.
+ * - `declined` / `cancelled`: the user said no or dismissed the dialog, or the
+ *   client did without asking them (its reply does not say which).
  * - `not-confirmed`: the user accepted the form with `approve` left `false`
  *   (the field's default), so a client that auto-accepts with defaults
  *   cannot approve.

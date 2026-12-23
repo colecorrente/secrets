@@ -13,6 +13,7 @@ import {
   linkOutcomeBody,
   messages,
   outcomeResult,
+  overwriteRefusedResult,
   type Store,
   submitBody,
   urlElicitationMessage,
@@ -202,6 +203,36 @@ describe("a link the user's browser cannot open", () => {
       expect(text(args, [ONEPASSWORD])).toContain(
         "The user may have stored it another way: look with secrets_list before you ask again.",
       )
+    }
+  })
+})
+
+describe("a no that may be the client's", () => {
+  const args = { name: "NPM" as SecretName, fields: ["value" as FieldName], reason: "" }
+  const BY = "by the user or by the client without asking them."
+  const TELL =
+    "Tell the user, and do not try again unless they ask: if they saw no prompt, their client answered for them."
+
+  it("C1: a declined or dismissed link is not said to be the user's no, and the agent is to tell them", () => {
+    for (const [text, start] of [
+      [messages.declined, "The form for the secret NPM was declined, "],
+      [messages.dismissed, "The link to the form for the secret NPM was dismissed, "],
+    ] as const) {
+      expect(text(args, [LOCAL]).startsWith(`${start}${BY}`)).toBe(true)
+      expect(text(args, [LOCAL])).toContain(TELL)
+    }
+    // Cancel in the form itself is the user's.
+    expect(messages.cancelled(args)).toMatch(/^The user cancelled/)
+  })
+
+  it("C1 I6: nor is a refused replacement, unless only the user can have refused it", () => {
+    const text = (reason: Parameters<typeof overwriteRefusedResult>[1]) =>
+      (overwriteRefusedResult(args, reason).content[0] as { text: string }).text
+    const START = "The secret NPM already exists and was not changed: "
+    expect(text("declined")).toBe(`${START}replacing it was declined, ${BY} ${TELL}`)
+    expect(text("cancelled")).toBe(`${START}the prompt to replace it was dismissed, ${BY} ${TELL}`)
+    for (const reason of ["not-confirmed", "timed-out", "failed", "busy"] as const) {
+      expect(text(reason)).not.toContain(TELL)
     }
   })
 })

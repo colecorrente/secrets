@@ -174,7 +174,9 @@ describe("run handler", () => {
     Effect.gen(function* () {
       const { rec, run } = setup(() => ({ approved: false, reason: "declined" }))
       const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
-      expect(error.message).toBe("The user declined. Nothing was run.")
+      expect(error.message).toBe(
+        "Declined, by the user or by the client without asking them. Nothing was run. Tell the user, and do not try again unless they ask: if they saw no prompt, their client answered for them.",
+      )
       expect(rec.events).toEqual(["list", "ask"])
     }),
   )

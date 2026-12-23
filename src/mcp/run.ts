@@ -70,7 +70,14 @@ import { hasUnsafeText } from "../domain/unicode.ts"
 import { type ListedSecret, SecretRegistry } from "../provider/Registry.ts"
 import { presentPassEnv } from "../runner/env.ts"
 import { type Injection, Runner, type RunResult } from "../runner/Runner.ts"
-import { NOTHING_RUN, SecretsToolError, toolError, toToolError } from "./errors.ts"
+import {
+  adviceAfterNo,
+  BY_WHOM,
+  NOTHING_RUN,
+  SecretsToolError,
+  toolError,
+  toToolError,
+} from "./errors.ts"
 
 export const RunParameters = Schema.Struct({
   command: Schema.Array(Schema.String).annotate({
@@ -147,8 +154,8 @@ export const Run = Tool.make("run", {
 const NOT_APPROVED: Record<NotApprovedReason, string> = {
   unsupported:
     "This MCP client cannot show approval prompts (form elicitation), so commands with secrets cannot run here",
-  declined: "The user declined",
-  cancelled: "The user dismissed the approval prompt",
+  declined: `Declined, ${BY_WHOM}`,
+  cancelled: `The approval prompt was dismissed, ${BY_WHOM}`,
   "not-confirmed": "The user did not confirm the approval",
   "invalid-reply": "The approval reply was not a clear yes",
   "timed-out": "The user did not answer the approval prompt in time",
@@ -354,7 +361,9 @@ export const makeRunHandler = (config: RunToolConfig) =>
         const decision = yield* ask(request.prompt)
         if (!decision.approved) {
           yield* Effect.logInfo("run not approved", { reason: decision.reason })
-          return yield* toolError(`${NOT_APPROVED[decision.reason]}${NOTHING_RUN}`)
+          return yield* toolError(
+            `${NOT_APPROVED[decision.reason]}${NOTHING_RUN}${adviceAfterNo(decision.reason)}`,
+          )
         }
       })
 

@@ -100,7 +100,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     await quietPeriod(200)
     const sentinel = join(server.dir, "ran")
     const r = await server.callTool("run", { command: touch(sentinel) })
-    expect(resultText(r)).toMatch(/declined/)
+    expect(resultText(r)).toMatch(/^Declined, /)
     expect(ranCount(sentinel)).toBe(0)
   })
 
@@ -121,7 +121,7 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     }
     await quietPeriod(200)
     const r = await server.callTool("run", { command: touch(sentinel) })
-    expect(resultText(r)).toMatch(/declined/)
+    expect(resultText(r)).toMatch(/^Declined, /)
     expect(ranCount(sentinel)).toBe(0)
   })
 

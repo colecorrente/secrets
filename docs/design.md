@@ -916,9 +916,14 @@ with defaults cannot approve. Only `action: "accept"` with content exactly
 `NotApprovedReason`: `unsupported` (the client declared no form elicitation:
 nothing is sent), `declined`, `cancelled`, `not-confirmed` (`approve: false`),
 `invalid-reply`, `timed-out`, `failed`, and for a user who was never asked
-`busy`, `leftovers` and `too-long`. The round trip (`src/approval/elicit.ts`)
-uses the raw reverse client rather than `McpServer.elicit`, which would turn a
-content mismatch into a `SchemaError` that quotes the reply (I8). The same
+`busy`, `leftovers` and `too-long`. Some clients decline or cancel by
+themselves (a headless mode, a hook), and the reply does not say so: the texts
+for those two name both and tell the agent to tell the user, not to ask again
+(`BY_WHOM`, `TELL_THE_USER` in `src/mcp/errors.ts`).
+
+The round trip (`src/approval/elicit.ts`) uses the raw reverse client rather
+than `McpServer.elicit`, which would turn a content mismatch into a
+`SchemaError` that quotes the reply (I8). The same
 `Approval` service, with a different checkbox label (`OVERWRITE_APPROVAL`),
 asks before an intake form may replace an existing secret (I6); that prompt
 (`renderOverwritePrompt`) names the store under `STORE`, with the current
