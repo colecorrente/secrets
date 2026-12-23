@@ -41,10 +41,12 @@ messages. A form stays valid for 10 minutes (`SECRETS_INTAKE_TTL_SECONDS`).
 
 What you type in the in-chat form is encrypted before it leaves the form, so
 the chat app can't read it from its messages or logs. Only the `secrets`
-process that asked for it can decrypt it. The chat app sees that you sent the
-form, roughly how much you typed (in steps of 4 KiB) and whether a value was
-refused, for example as too short. It still draws the form, so use one you
-trust.
+process that asked for it can decrypt it. The exception is the reference of a
+[link](#linking-to-a-1password-item): the chat app shows it to you in the
+approval prompt. The chat app also sees that you sent the form, roughly how
+much you typed (in steps of 4 KiB), where the secret was stored and until
+when, and whether a value was refused, for example as too short. It still
+draws the form, so use one you trust.
 
 If the chat app shows the form in a way that gives it no encryption, the form
 says "This chat app can't encrypt what you type" and asks for nothing. It

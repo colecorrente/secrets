@@ -1475,15 +1475,23 @@ may log it, as ciphertext. The server accepts nothing else.
   a way to store the secret without the form. There is no submit in the clear
   to fall back to.
 
-What the client can still learn: the secret's name and field names (it asked
-for them), the token and the public key, when the user submits, the number of
-blocks, which parts of the form are open (from its height: an error, the link
-choice, a field of several lines), and the server's answer, which names a
-field's problem (`too_short`) but no value. An approved link's reference is
-shown in the approval prompt, which the client renders (L1). A client that
-holds the token can also send again, while the session is still open, a submit
-the form made; it stores what the user typed, or nothing. A malicious client
-is out of scope: see
+What a client that logs everything can still learn:
+
+- the secret's name and field names (it asked for them), the token and the
+  public key;
+- when the user submits or cancels, and the number of blocks;
+- what the form shows, as far as its height tells: an error, the link choice,
+  a field of several lines, whether a field is marked secret, and which store
+  is selected (its sentence and its lifetime picker);
+- the server's answer: the outcome, for a stored secret its store and until
+  when it is kept (`storedUntil`), and for a refused one the field's problem
+  (`too_short`), never a value;
+- the references of a submit with a link: the approval prompt shows them, and
+  the client renders it, whatever the user then answers (L1).
+
+A client that holds the token can also send again, while the session is still
+open, a submit the form made; it stores what the user typed, or nothing. A
+malicious client is out of scope: see
 [What this does not protect](#what-this-does-not-protect).
 
 **Proof:** the RFC's own test vectors (appendix A.3.1) and every refusal, on

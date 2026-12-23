@@ -19,7 +19,9 @@ only into that command's environment. The agent never sees a value.
 A fourth tool, `secret_submit`, is how the in-chat form sends what you typed;
 clients hide it from the agent, and it needs the form's one-time token. What
 you type is encrypted before it leaves the form, so the chat app that passes
-it on can't read it from its messages or logs.
+it on can't read it from its messages or logs. Only the reference of a
+[1Password link](../guides/1password.md#linking-to-an-existing-item) is shown
+to it, in the prompt that asks you to approve the link.
 
 ## Where secrets are kept
 

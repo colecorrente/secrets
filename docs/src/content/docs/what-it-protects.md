@@ -18,9 +18,9 @@ proves it, is in [docs/security.md](../../../security.md).
   you allowed, or any file outside the local store's directory.
 - Values in process arguments or error messages, and on disk anywhere but
   the local store's files.
-- What you type into the in-chat form being read from the chat app's messages
-  or logs: the form encrypts it before it leaves the form, and only the
-  `secrets` process that asked for it can decrypt it.
+- The values you type into the in-chat form being read from the chat app's
+  messages or logs: they are encrypted before they leave the form, and only
+  the `secrets` process that asked for them can decrypt them.
 - A web page in your browser submitting, replaying or reading a secret
   through the local intake page.
 
