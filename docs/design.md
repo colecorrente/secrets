@@ -1507,7 +1507,10 @@ Details worth knowing:
   on `GET`, because the user follows the link from a chat client.
 - A `POST` needs `Origin` exactly `http://127.0.0.1:PORT` (missing and `null`
   are refused) and `Content-Type: application/json`, so a cross-site HTML form
-  cannot send one without a CORS preflight, and `OPTIONS` is a 405.
+  cannot send one without a CORS preflight, and `OPTIONS` is a 405. The page
+  posts with `mode: "cors"` (`src/ui/local/main.ts`), the one mode in which
+  the Fetch standard sends the page's origin with a `no-referrer` POST; in
+  `same-origin` mode Firefox and WebKit send `Origin: null`, which is refused.
 - Every response, including errors, carries `Cache-Control: no-store`,
   `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, same-origin COOP and CORP, and a CSP with a fresh
@@ -2295,7 +2298,7 @@ and process red-team projects again against the compiled binary
 |---|---|---|
 | Unit and property | `src/**/*.test.ts` next to the code (project `unit`), with `fast-check` | Each module's rules: masking against an independent leak scanner as oracle and for every chunking (S2, S3), prompt quoting round trips (C3), session lifecycles under `TestClock` (I1, I7), the dependency rule (`src/layering.test.ts`). |
 | Provider contract | `test/support/provider-contract.ts` | One suite for every provider (see [7.1](#71-the-interface)). |
-| Integration | `src/**/*.{browser,blackbox,bun,live}.test.ts` (project `integration`) | Real headless Chromium against the intake page and the MCP App; black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock and the subreaper sweep under Bun; the UI asset freshness check; the live-provider wiring. |
+| Integration | `src/**/*.{browser,blackbox,bun,live}.test.ts` (project `integration`) | Real headless Chromium against the intake page and the MCP App, and Firefox and WebKit against the page; black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock and the subreaper sweep under Bun; the UI asset freshness check; the live-provider wiring. |
 | End to end | `test/e2e/` with `test/support/e2e/harness.ts` (project `e2e`) | The real `secrets mcp` (source, or the binary with `SECRETS_BIN`) driven by the official `@modelcontextprotocol/sdk` client over stdio, with a fake `op` first on `PATH` (1Password enabled by default; the local store with `providers: ["local"]`, in a private runtime directory per test), and the real `secrets add`, `list` and `remove` on pipes and on a pseudo-terminal. After every test: no canary in any known encoding on stdout or stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, every scripted elicitation answer was used, and every form-mode elicitation asked only for `approve` (I8). Fixtures that leak on purpose prove the checks can fail. `test/e2e/intake.browser.test.ts` drives the real page in Chromium. |
 | Red team | `test/redteam/{core,intake,mcp,process}` (projects `redteam-*`) | Attacks on each area by a reviewer who did not write the code, organised by invariant and titled by what holds. |
 | Release | `test/release/` (project `release`), `scripts/release-smoke.sh` | The install script and release tools; each built binary ignores `.env` and `bunfig.toml` (P6) and speaks MCP. |

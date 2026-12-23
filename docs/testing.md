@@ -66,7 +66,7 @@ on a small (2-core) Linux machine; expect less on a faster one.
 | Project | Files | What it proves | Time |
 |---|---|---|---|
 | `unit` | `src/**/*.test.ts` except the integration kinds; `test/support/**/*.test.ts` | Each module's rules in-process: masking (property-tested against the leak scanner), validation, prompts, approval decisions, sessions under `TestClock`, the 1Password provider on the fake `op`, the local store and its file format (with injected file failures), the registry, the store settings, the command-line commands on a fake terminal, the provider contract, the dependency rule (`src/layering.test.ts`), the leak scanner itself. | ~1 min |
-| `integration` | `src/**/*.browser.test.ts`, `*.blackbox.test.ts`, `*.bun.test.ts`, `*.live.test.ts` | Real headless Chromium on the intake page and the MCP App; black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock, the subreaper sweep and the local store's file checks under Bun; the UI asset freshness check; the live-provider wiring (fake `op`, or a real one when opted in). | ~1.5 min |
+| `integration` | `src/**/*.browser.test.ts`, `*.blackbox.test.ts`, `*.bun.test.ts`, `*.live.test.ts` | Real headless Chromium on the intake page and the MCP App, Firefox and WebKit on the page (when installed); black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock, the subreaper sweep and the local store's file checks under Bun; the UI asset freshness check; the live-provider wiring (fake `op`, or a real one when opted in). | ~1.5 min |
 | `e2e` | `test/e2e/**/*.test.ts` | The real `secrets mcp` over stdio, driven by the official MCP SDK client, with every byte it writes checked after every test. | ~3.5 min |
 | `redteam-core` | `test/redteam/core/` | Attacks on masking, the runner, the provider (with a hostile `op`), domain validation, and the local store in-process (`localstore.redteam.test.ts`, with its own entry encoder and fault-injecting file seam in `support-localstore.ts`). | ~10 s |
 | `redteam-intake` | `test/redteam/intake/` | Attacks on the localhost server, the page in a real browser, the UI build checks, the CLI's stdout and the supply-chain configuration. | ~40 s |
@@ -475,6 +475,17 @@ attacker frame), and the real server under Bun and Node
 (`src/ui/real-server.browser.test.ts`, through
 `startTarget(runtime, { page: "real" })`).
 
+`src/ui/engines.browser.test.ts` is the exception: a small smoke test of the
+real page against the real server in Firefox and WebKit, Safari's engine
+(open the link, store, paste several lines, cancel, and the `Origin` the
+browser sends, I3). What the engines do differently belongs there, everything
+else in Chromium. The engine is an argument: `openPage("firefox")` or
+`browser("webkit")`, `"chromium"` by default. Start each such test with
+`skipWithout(engine, context)`: on your machine it skips a test whose engine
+is not installed and says so; in CI (`CI` set) it never does, so a missing
+engine fails there, as a missing Chromium does everywhere. The DevTools
+protocol helpers below (fonts, heap) are Chromium only.
+
 `openPage()` installs runtime guards in every frame (`installGuards`): any use
 of storage, `document.cookie`, `history.pushState`/`replaceState`,
 `window.name` writes, `eval`/`Function`, XHR, WebSocket, EventSource,
@@ -530,7 +541,9 @@ the page cancels it (a synthetic `paste` event never inserts anything). In
 the MCP App the clipboard is written from the host page and the keys go to
 the App's frame. To see only whether the form takes a paste, and with exact
 line endings, dispatch a `ClipboardEvent` whose `clipboardData` you fill
-(`paste` in `test/support/ui/hosts.ts`). `fillAndStore`
+(`paste` in `test/support/ui/hosts.ts`). Playwright's Firefox has
+neither permission, and there such an event carries no text: copy from a
+second tab instead (`copy` in `src/ui/engines.browser.test.ts`). `fillAndStore`
 (`test/support/e2e/local-store.ts`) pastes a value of several lines this
 way and waits for the hidden summary row; `frameSurfaces` reads textarea
 values as well as inputs, so the leak scan sees a revealed multi-line value.
@@ -548,6 +561,18 @@ sh scripts/setup-browser-libs.sh                                   # or, without
 
 The rootless script unpacks the libraries into `~/.cache/secrets-browser-libs`
 (or `$SECRETS_BROWSER_LIBS`), which `browser.ts` picks up.
+
+For the smoke test in the other engines, optional on your machine:
+
+```sh
+bunx playwright-core install firefox webkit
+sudo "$(command -v bun)" x playwright-core install-deps firefox webkit   # Linux
+bunx vitest run src/ui/engines.browser.test.ts
+```
+
+There is no rootless script for their libraries. Firefox often needs none
+beyond what a desktop has; WebKit needs many, and its launcher looks only in
+the system's folders and its own, so without root it is easiest left to CI.
 
 ## Runner on Node and Bun
 
@@ -629,7 +654,9 @@ Conventions:
   (`isUnix`). The P6 red-team test of the files the binary ignores
   (`startup.redteam.test.ts`) runs only against a compiled binary.
   Tests of the darwin release binaries skip unless `bun run build:release`
-  made them. Install tests skip a shell or fetcher the host lacks. The live
+  made them. Install tests skip a shell or fetcher the host lacks. The
+  Firefox and WebKit tests skip an engine that is not installed, except in
+  CI ([Browser tests](#browser-tests)). The live
   `op` run skips unless `SECRETS_LIVE_OP=1`.
 - **Temp directories on macOS** are reached through the `/var` ->
   `/private/var` symlink: compare paths a child reports with `realpathSync`.

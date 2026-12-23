@@ -9,6 +9,16 @@
  * goes to the page's own URL (`/s/<token>`, `/hello`, `/cancel`; the CSP
  * allows `connect-src 'self'` only) and follows `protocol.ts`: the page
  * authenticates the server before it sends any value (I10).
+ *
+ * `mode: "cors"` is required, and not a loosening. The server refuses a POST
+ * without the page's own `Origin` (I3). By the Fetch standard ("append a
+ * request `Origin` header") a POST with the referrer policy `no-referrer`
+ * carries `Origin: null` in every mode but `cors`, `same-origin` included:
+ * Firefox and WebKit do that, Chromium does not, so with `same-origin` the
+ * form stores nothing in Firefox and Safari. A `cors` request to the page's
+ * own origin is an ordinary one, with no preflight. It still cannot go
+ * anywhere else: the URL is the page's own, `connect-src 'self'` refuses any
+ * other, and `redirect: "error"` follows none.
  */
 import { Effect } from "effect"
 import { mountIntake, showStatic } from "../browser/mount.tsx"
@@ -24,7 +34,7 @@ const post: Post = async (suffix, body) => {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    mode: "same-origin",
+    mode: "cors", // Not "same-origin": see above.
     credentials: "omit",
     cache: "no-store",
     redirect: "error",

@@ -1,6 +1,6 @@
 /**
- * Real-browser helpers for the intake UI tests: one headless Chromium per
- * test file (playwright-core, using the browser Playwright installed under
+ * Real-browser helpers for the intake UI tests: one headless browser per engine
+ * and test file (playwright-core, using the browsers Playwright installed under
  * ~/.cache/ms-playwright), and a recorder for console output and CSP
  * violations of every frame.
  */
@@ -12,38 +12,85 @@ import {
   type BrowserContext,
   type CDPSession,
   chromium,
+  firefox,
   type Frame,
   type Locator,
   type Page,
+  webkit,
 } from "playwright-core"
+import type { TestContext } from "vitest"
 
-let shared: Promise<Browser> | undefined
-const launchArgs: Array<string> = []
+const ENGINES = { chromium, firefox, webkit } as const
 
 /**
- * Gives every site a process of its own in this test file's browser, as
+ * The browser engine a test runs in. Every browser test uses Chromium, the
+ * default everywhere below; the other two run the smoke tests of what the
+ * engines do differently (`src/ui/engines.browser.test.ts`). WebKit is
+ * Safari's engine.
+ */
+export type Engine = keyof typeof ENGINES
+
+/** What to pass to `playwright-core install` for an engine. */
+const INSTALLED_AS: Readonly<Record<Engine, string>> = {
+  chromium: "chromium-headless-shell",
+  firefox: "firefox",
+  webkit: "webkit",
+}
+
+const running = new Map<Engine, Promise<Browser>>()
+const chromiumArgs: Array<string> = []
+
+/**
+ * Gives every site a process of its own in this test file's Chromium, as
  * desktop Chrome does (the headless shell does not): the MCP App's frame then
  * has a JavaScript heap and a DevTools session of its own. Call it before the
  * first `browser()`.
  */
 export const isolateSites = (): void => {
-  if (shared !== undefined) throw new Error("isolateSites: the browser is already running")
-  launchArgs.push("--site-per-process")
+  if (running.has("chromium")) throw new Error("isolateSites: the browser is already running")
+  chromiumArgs.push("--site-per-process")
 }
 
 /**
- * Launches (once per test file) headless Chromium.
+ * Launches (once per test file and engine) a headless browser.
  *
  * Needs the browser from `bunx playwright-core install chromium-headless-shell`
- * (its revision must match the pinned playwright-core) and the browser's
- * system libraries: with root, `bunx playwright-core install-deps chromium`;
- * without, `sh scripts/setup-browser-libs.sh`, which unpacks them into
- * `~/.cache/secrets-browser-libs` (or `$SECRETS_BROWSER_LIBS`). When that
- * directory exists, its libraries and fontconfig file are used.
+ * (or `firefox`, `webkit`; its revision must match the pinned playwright-core)
+ * and the browser's system libraries: with root,
+ * `bunx playwright-core install-deps chromium` (or `firefox`, `webkit`);
+ * without, for Chromium, `sh scripts/setup-browser-libs.sh`, which unpacks
+ * them into `~/.cache/secrets-browser-libs` (or `$SECRETS_BROWSER_LIBS`).
+ * When that directory exists, its libraries and fontconfig file are used.
  */
-export const browser = (): Promise<Browser> => {
-  shared ??= chromium.launch({ headless: true, args: launchArgs, env: browserEnv() })
-  return shared
+export const browser = (engine: Engine = "chromium"): Promise<Browser> => {
+  let launched = running.get(engine)
+  if (launched === undefined) {
+    launched = ENGINES[engine].launch({
+      headless: true,
+      args: engine === "chromium" ? chromiumArgs : [],
+      env: browserEnv(),
+    })
+    running.set(engine, launched)
+  }
+  return launched
+}
+
+/** The engines `skipWithout` has said are missing, so each is said once per test file. */
+const saidMissing = new Set<Engine>()
+
+/**
+ * Skips the running test, saying why, when `engine` is not installed on this
+ * machine. Never in CI (`CI` is set): there the launch fails the test, as a
+ * missing Chromium does everywhere. An engine that is installed but does not
+ * start fails the test too.
+ */
+export const skipWithout = (engine: Engine, context: TestContext): void => {
+  if ((process.env.CI ?? "") !== "" || existsSync(ENGINES[engine].executablePath())) return
+  const reason = `${engine} is not installed: bunx playwright-core install ${INSTALLED_AS[engine]} (docs/testing.md, "Browser tests")`
+  // Vitest prints a skipped test's reason with `--reporter verbose` only.
+  if (!saidMissing.has(engine)) console.warn(`Skipped: ${reason}`)
+  saidMissing.add(engine)
+  context.skip(reason)
 }
 
 const browserEnv = (): Record<string, string> => {
@@ -59,11 +106,11 @@ const browserEnv = (): Record<string, string> => {
   return env
 }
 
+/** Closes every browser this test file launched. */
 export const closeBrowser = async (): Promise<void> => {
-  if (shared === undefined) return
-  const b = await shared
-  shared = undefined
-  await b.close()
+  const launched = [...running.values()]
+  running.clear()
+  await Promise.all(launched.map(async (b) => (await b).close()))
 }
 
 export interface Recorded {
@@ -85,12 +132,13 @@ export interface Recorded {
 }
 
 /**
- * A fresh context and page that records console output and CSP violations.
- * The violation listener is injected through the DevTools protocol, which CSP
- * does not apply to, so it sees violations without weakening the policy.
+ * A fresh context and page, in `engine`, that records console output and CSP
+ * violations. The violation listener is injected through the browser's
+ * debugging protocol, which CSP does not apply to, so it sees violations
+ * without weakening the policy.
  */
-export const openPage = async (): Promise<Recorded> => {
-  const context = await (await browser()).newContext()
+export const openPage = async (engine: Engine = "chromium"): Promise<Recorded> => {
+  const context = await (await browser(engine)).newContext()
   await context.addInitScript(recordViolations)
   await context.addInitScript(installGuards)
   const page = await context.newPage()
@@ -349,9 +397,16 @@ const installGuards = () => {
     },
   })
   // Playwright's own `evaluate` calls the page's `eval` directly from its
-  // `UtilityScript.evaluate`; that call is the test, not the page.
-  const fromTest = () =>
-    /\n\s+at wrapped \([^\n]*\n\s+at UtilityScript\.evaluate \(/.test(new Error().stack ?? "")
+  // `UtilityScript.evaluate`; that call is the test, not the page. Firefox and
+  // WebKit write a stack without the class; there its `evaluate` is told from
+  // one of the page's by its source, which for the page's would be a URL.
+  const fromTest = () => {
+    const stack = new Error().stack ?? ""
+    return (
+      /\n\s+at wrapped \([^\n]*\n\s+at UtilityScript\.evaluate \(/.test(stack) ||
+      /\nwrapped@[^\n]*\nevaluate@(?:debugger eval code:|\n)/.test(stack)
+    )
+  }
   const note = (label: string) => {
     if (paused === 0 && !fromTest()) touched.push(label)
   }

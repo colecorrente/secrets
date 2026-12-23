@@ -21,10 +21,11 @@
  *    `Sec-Fetch-Dest: document`). `Sec-Fetch-Site` may be `cross-site`: the
  *    user follows the link from a chat client. Does not consume the token.
  *    The page embeds the session's page key (I10).
- * 5. `POST`: `Origin` must be exactly `http://127.0.0.1:<port>` (a missing
- *    Origin or `Origin: null` is refused: browsers always send it on a
- *    `fetch` POST, so its absence means a non-browser or a privacy-sandboxed
- *    context); `Sec-Fetch-Site`, when present, must be `same-origin`;
+ * 5. `POST`: `Origin` must be exactly `http://127.0.0.1:<port>`. A missing
+ *    Origin or `Origin: null` is refused: a browser sends `null` for a
+ *    sandboxed frame, and for a `no-referrer` POST in any mode but `cors`,
+ *    which is why our page posts in that mode (`src/ui/local/main.ts`).
+ *    `Sec-Fetch-Site`, when present, must be `same-origin`;
  *    `Content-Type` must be `application/json` (so a cross-site HTML form
  *    cannot send it without a preflight, which fails); body at most 1 MiB.
  * 6. Every response, including errors, carries `Cache-Control: no-store`,

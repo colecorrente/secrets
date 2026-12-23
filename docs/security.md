@@ -998,7 +998,11 @@ request that is not addressed to it from its own origin.
 - It refuses any request whose `Host` is not exactly `127.0.0.1:<port>`, so
   `localhost` and rebinding names are refused.
 - It refuses any `POST` whose `Origin` is not exactly its own (missing and
-  `null` are refused), and any cross-origin fetch metadata.
+  `null` are refused), and any cross-origin fetch metadata. Its own page
+  posts with `mode: "cors"`: in any other mode, `same-origin` included, a
+  `no-referrer` POST carries `Origin: null` by the Fetch standard, and in
+  Firefox and WebKit it does. The page's requests still go to its own origin
+  only (`connect-src 'self'`, I4) and follow no redirect.
 - It sends no CORS headers, accepts `POST` with a JSON content type only, and
   caps the body at 1 MiB and the header block at 16 KiB.
 - While the page is open, no other process receives connections addressed to
@@ -1007,7 +1011,9 @@ request that is not addressed to it from its own origin.
   delivers loopback connections to the page's own, more specific, socket.
 
 **Proof:** integration, black-box HTTP on Node and Bun
-(`src/intake/localhost.blackbox.test.ts`); redteam-intake
+(`src/intake/localhost.blackbox.test.ts`), and the real page in Firefox and
+WebKit, whose requests must carry its own origin and be accepted
+(`src/ui/engines.browser.test.ts`); redteam-intake
 (`test/redteam/intake/http.redteam.test.ts`,
 `test/redteam/intake/ui.browser.redteam.test.ts`).
 
@@ -1913,6 +1919,9 @@ never the user's NAME").
   terminal handling on macOS (the termios constants and struct offsets in
   `src/process/native.ts`, used by `src/process/terminal.ts`) is not run by
   any test: it is unverified.
+- The localhost page is tested in Playwright's current Firefox and WebKit
+  (`src/ui/engines.browser.test.ts`), not in Safari itself, and in no browser
+  as old as the oldest the user documentation names.
 - The local store has run only against the test suite: by hand nowhere, on
   Linux in the test suite, and on macOS only in CI. Its file checks
   (`O_NOFOLLOW`, `O_NONBLOCK`, owner, mode, link count) on macOS, and whether
