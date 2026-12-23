@@ -859,7 +859,8 @@ one store (`test/e2e/local-store.test.ts`); unit (`src/process/harden.test.ts`;
 `src/guard/Exclusive.test.ts`, which also covers the local store's
 `remove`, `sweep` and writes and two stores sharing one lock;
 `src/cli/layers.test.ts`, the store inside the lock directory;
-`src/layering.test.ts`); integration on Bun (`src/process/userLock.bun.test.ts`,
+`src/layering.test.ts`); integration on Bun (the scrub,
+`src/process/harden.bun.test.ts`; `src/process/userLock.bun.test.ts`,
 `src/process/reaper.bun.test.ts`); redteam-process
 (`test/redteam/process/process.redteam.test.ts`; the store following the
 lock directory, `test/redteam/process/localstore.redteam.test.ts`).
