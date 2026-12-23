@@ -436,8 +436,9 @@ describe("a refused submit", { timeout: 60_000 }, () => {
       const refused = { error: "invalid", fields: { two: "invalid_characters" } }
       const result = { content: [{ type: "text", text: "no" }], structuredContent: refused }
       const run = async (form: Frame) => {
-        await control(form, "one").fill(makeCanary())
+        // "one" last: a focus already on "two" would show nothing, and be seen before the answer.
         await control(form, "two").fill(value)
+        await control(form, "one").fill(makeCanary())
         await press(form, "Store secret")
         await expectFocused(control(form, "two"), /can't be stored safely/)
         expect(await form.getByRole("alert").textContent()).toBe(
