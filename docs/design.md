@@ -395,7 +395,10 @@ Step by step (`src/cli/startup.ts`):
      `prctl(PR_SET_DUMPABLE, 0)` (the kernel refuses same-user access to
      `/proc/<pid>/{environ,mem,fd,...}` and ptrace) and
      `prctl(PR_SET_CHILD_SUBREAPER, 1)` (orphaned descendants are re-parented
-     to the server, so the sweep can find them).
+     to the server, so the sweep can find them). `SIGCHLD` is set back to its
+     default: started by a client that ignores it, the server would lose the
+     exit status of every command, and the PIDs of dead children would be free
+     while the sweep signals them.
    - *macOS:* the live `environ` array (`_NSGetEnviron`) is scrubbed the same
      way and verified through `sysctl(KERN_PROCARGS2)`, which is what other
      processes see; `ptrace(PT_DENY_ATTACH)` is best effort. There is no

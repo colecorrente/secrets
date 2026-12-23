@@ -25,7 +25,10 @@
  * - Linux: `prctl(PR_SET_CHILD_SUBREAPER, 1)`, so a process that escapes a
  *   run (setsid, double fork) is re-parented to this server and stays
  *   findable; `reaper.ts` kills such processes before and after every `op`
- *   call and run.
+ *   call and run. SIGCHLD goes back to its default first: a parent may have
+ *   started the server with it ignored, and dead children then vanish at
+ *   once, with their exit status, and their PIDs are free while the sweep is
+ *   about to signal them.
  * - macOS: `ptrace(PT_DENY_ATTACH)` (best effort; there is no equivalent of
  *   the dumpable flag for KERN_PROCARGS2, hence the scrub). The scrub walks
  *   raw bytes (a value need not be UTF-8) and is verified by reading this
@@ -48,6 +51,7 @@ import {
   PR_SET_CHILD_SUBREAPER,
   PR_SET_DUMPABLE,
   PT_DENY_ATTACH,
+  SIGCHLD,
 } from "./native.ts"
 
 /** The password manager's environment variables, as the caller knows them. */
@@ -147,6 +151,7 @@ const hardenLinux = (
   }
   let childSubreaper = false
   try {
+    n.libc.signal(SIGCHLD, null) // SIG_DFL
     const set = n.libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
     const out = new Int32Array(1)
     const got = n.libc.prctl(PR_GET_CHILD_SUBREAPER, BigInt(n.ffi.ptr(out)), 0, 0, 0)

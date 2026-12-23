@@ -28,6 +28,7 @@ const linuxSymbols = (T: Ffi["FFIType"]) =>
     flock: { args: [T.i32, T.i32], returns: T.i32 },
     waitpid: { args: [T.i32, T.ptr, T.i32], returns: T.i32 },
     waitid: { args: [T.i32, T.u32, T.ptr, T.i32], returns: T.i32 },
+    signal: { args: [T.i32, T.ptr], returns: T.ptr },
     getpwuid: { args: [T.u32], returns: T.ptr },
     tcgetattr: { args: [T.i32, T.ptr], returns: T.i32 },
     tcsetattr: { args: [T.i32, T.i32, T.ptr], returns: T.i32 },
@@ -130,6 +131,8 @@ export const WEXITED = 4
 export const WNOWAIT = 0x01000000
 /** Every child, whatever signal it sends when it exits. */
 export const WALL = 0x40000000
+/** Linux (17); macOS has another number. */
+export const SIGCHLD = 17
 /** EWOULDBLOCK/EAGAIN: 11 on Linux, 35 on macOS. */
 export const EWOULDBLOCK = process.platform === "darwin" ? 35 : 11
 // Terminals (termios.h): `TCSANOW`, `TCSAFLUSH` the same on both; `TCIFLUSH` and `ISIG` differ.

@@ -169,10 +169,9 @@ describe("descendant sweep (X5 X6)", () => {
    */
   const inServer = (code: string, options: { readonly ignoreSigchld?: boolean } = {}) => {
     const r = spawnSync(
-      "/bin/sh",
+      "env",
       [
-        "-c",
-        `${options.ignoreSigchld === true ? "trap '' CHLD; " : ""}exec "$0" "$@"`,
+        ...(options.ignoreSigchld === true ? ["--ignore-signal=CHLD"] : []),
         bunExecutable(),
         "-e",
         `
@@ -255,6 +254,20 @@ describe("descendant sweep (X5 X6)", () => {
         console.log(JSON.stringify({ ok, ended: await ends(child) }))
       `)
         expect(out).toEqual({ ok: true, ended: true })
+      })
+
+      it("X5 X6 (Bun, Linux): started with SIGCHLD ignored, the server still learns how its children end and reaps them itself", () => {
+        const out = inServer(
+          `
+        const child = spawn("/bin/sh", ["-c", "sleep 0.1 & exit 3"], { stdio: "ignore" })
+        const status = await new Promise((r) => child.once("exit", (code) => r(code)).once("error", () => r("lost")))
+        const orphanStays = await until(() => directChildren(process.pid).some((p) => p.state === "Z"))
+        const { ok } = await clearDescendants(3000)
+        console.log(JSON.stringify({ status, orphanStays, ok }))
+      `,
+          { ignoreSigchld: true },
+        )
+        expect(out).toEqual({ status: 3, orphanStays: true, ok: true })
       })
 
       describe.runIf(hasPython)("that try to slip past it", () => {
