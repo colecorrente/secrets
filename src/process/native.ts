@@ -27,6 +27,7 @@ const linuxSymbols = (T: Ffi["FFIType"]) =>
     dup2: { args: [T.i32, T.i32], returns: T.i32 },
     flock: { args: [T.i32, T.i32], returns: T.i32 },
     waitpid: { args: [T.i32, T.ptr, T.i32], returns: T.i32 },
+    waitid: { args: [T.i32, T.u32, T.ptr, T.i32], returns: T.i32 },
     getpwuid: { args: [T.u32], returns: T.ptr },
     tcgetattr: { args: [T.i32, T.ptr], returns: T.i32 },
     tcsetattr: { args: [T.i32, T.i32, T.ptr], returns: T.i32 },
@@ -121,6 +122,14 @@ export const LOCK_NB = 4
 export const LOCK_UN = 8
 export const WNOHANG = 1
 export const EINTR = 4
+export const ECHILD = 10
+// Linux, for waitid (include/uapi/linux/wait.h).
+export const P_ALL = 0
+export const WEXITED = 4
+/** Leave the child as it is: its status can still be read. */
+export const WNOWAIT = 0x01000000
+/** Every child, whatever signal it sends when it exits. */
+export const WALL = 0x40000000
 /** EWOULDBLOCK/EAGAIN: 11 on Linux, 35 on macOS. */
 export const EWOULDBLOCK = process.platform === "darwin" ? 35 : 11
 // Terminals (termios.h): `TCSANOW`, `TCSAFLUSH` the same on both; `TCIFLUSH` and `ISIG` differ.

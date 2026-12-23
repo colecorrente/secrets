@@ -39,6 +39,8 @@ describe("descendant sweep (X5 X6)", () => {
     readonly diesAfterMs?: number
     /** Forks a copy of itself and exits this many times, each time just after a pass listed it. */
     readonly generations?: number
+    /** The scan never lists it. */
+    readonly hidden?: boolean
   }
 
   /**
@@ -57,10 +59,12 @@ describe("descendant sweep (X5 X6)", () => {
       for (const c of procs.values()) if (c.ppid === p.pid) c.ppid = 1
     }
     const ops: ClearOps = {
-      children: () => {
+      hasChild: () => {
         for (const p of procs.values()) if ((p.diesAt ?? Infinity) <= now) die(p)
-        const parents = new Set([...procs.values()].map((p) => p.ppid))
-        const listed = [...procs.values()].filter((p) => p.ppid === 1)
+        return [...procs.values()].some((p) => p.ppid === 1)
+      },
+      children: () => {
+        const listed = [...procs.values()].filter((p) => p.ppid === 1 && p.hidden !== true)
         for (const p of listed) {
           if (p.state !== "S" || (p.generations ?? 0) === 0) continue
           die(p)
@@ -72,7 +76,6 @@ describe("descendant sweep (X5 X6)", () => {
           ppid: 1,
           state: p.state,
           killPending: p.state === "S" && p.diesAt !== undefined,
-          hasChildren: parents.has(p.pid),
         }))
       },
       kill: (pid) => {
@@ -118,7 +121,7 @@ describe("descendant sweep (X5 X6)", () => {
     expect(await clearWith(t.ops, 200)).toEqual({ ok: false })
   })
 
-  it("X5 X6: a killed process that is slow to die is waited for while it has children, which are then killed", async () => {
+  it("X5 X6: a killed process that is slow to die is waited for, and its children are then killed", async () => {
     const t = fakeTree([
       { pid: 10, ppid: 1, diesAfterMs: 500 },
       { pid: 11, ppid: 10 },
@@ -133,9 +136,14 @@ describe("descendant sweep (X5 X6)", () => {
     expect(await clearWith(slower.ops, 3000)).toEqual({ ok: false })
   })
 
-  it("X5: a killed process that never dies and has no children counts as gone", async () => {
+  it("X5 X6: a killed process that never dies makes the sweep fail, whether or not a scan sees anything under it", async () => {
     const t = fakeTree([{ pid: 10, ppid: 1, diesAfterMs: Infinity }])
-    expect(await clearWith(t.ops, 200)).toEqual({ ok: true, killed: 1 })
+    expect(await clearWith(t.ops, 200)).toEqual({ ok: false })
+  })
+
+  it("X5 X6: a scan that finds nothing does not end the sweep while the kernel says there is a child", async () => {
+    const t = fakeTree([{ pid: 10, ppid: 1, hidden: true }])
+    expect(await clearWith(t.ops, 200)).toEqual({ ok: false })
   })
 
   it("X5 X6: a process that forks and exits before it can be killed is never taken for gone", async () => {
@@ -155,18 +163,24 @@ describe("descendant sweep (X5 X6)", () => {
    * Runs `code` in a Bun that is hardened as the server is, and returns the
    * JSON it prints. `ends(pid)` waits, without another sweep, until a process
    * is dead: a killed one gets there by itself, one the sweep missed does not.
+   * `ranOnAfterOk(start)` says, for a few rounds, whether what `start(file)`
+   * started, which writes to `file` for as long as it runs, still did so after
+   * a sweep that said that nothing is left.
    */
-  const inServer = (code: string) => {
+  const inServer = (code: string, options: { readonly ignoreSigchld?: boolean } = {}) => {
     const r = spawnSync(
-      bunExecutable(),
+      "/bin/sh",
       [
+        "-c",
+        `${options.ignoreSigchld === true ? "trap '' CHLD; " : ""}exec "$0" "$@"`,
+        bunExecutable(),
         "-e",
         `
         const { hardenProcess } = await import("./src/process/harden.ts")
         const op = await import("./src/provider/onepassword/env.ts")
         const { clearDescendants, directChildren, parseStat } = await import("./src/process/reaper.ts")
         const { spawn, spawnSync } = await import("node:child_process")
-        const { existsSync, mkdtempSync, readFileSync, rmSync } = await import("node:fs")
+        const { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = await import("node:fs")
         const { tmpdir } = await import("node:os")
         const { join } = await import("node:path")
         const { childSubreaper } = hardenProcess({ isVariable: op.isOnePasswordVariable, isCredential: op.isOnePasswordCredential })
@@ -179,6 +193,28 @@ describe("descendant sweep (X5 X6)", () => {
         const ends = (pid) => until(() => {
           try { return "ZX".includes(parseStat(readFileSync("/proc/" + pid + "/stat", "latin1")).state) } catch { return true }
         })
+        const ranOnAfterOk = async (start) => {
+          const out = []
+          for (let round = 0; round < 5; round++) {
+            const dir = mkdtempSync(join(tmpdir(), "secrets-sweep-"))
+            try {
+              const file = join(dir, "alive")
+              const size = () => statSync(file).size
+              writeFileSync(file, "")
+              start(file)
+              if (!(await until(() => size() > 1))) throw new Error("not started")
+              const { ok } = await clearDescendants(1000)
+              const before = size()
+              await sleep(300)
+              out.push(ok && size() !== before)
+            } finally {
+              // What it started ends without its file.
+              rmSync(dir, { recursive: true, force: true })
+              await clearDescendants(3000)
+            }
+          }
+          return out
+        }
         ${code}
         process.exit(0)
       `,
@@ -221,33 +257,71 @@ describe("descendant sweep (X5 X6)", () => {
         expect(out).toEqual({ ok: true, ended: true })
       })
 
-      it.runIf(hasPython)(
-        "X5 X6 (Bun, Linux): a process that forks and exits all the time is dead when the real sweep says so",
-        () => {
+      describe.runIf(hasPython)("that try to slip past it", () => {
+        const never = Array.from({ length: 5 }, () => false)
+        // Each process makes the next one and exits, until its file is gone or for 30 s.
+        const chain = (next: string) =>
+          `import ctypes, mmap, os, signal, sys, time
+def alive():
+  fd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND); os.write(fd, b"."); os.close(fd)
+def chain():
+  n = 0
+  end = time.time() + 30
+  while time.time() < end:
+    if ${next}: os._exit(0)
+    n += 1
+    if n % 20 == 0: alive()
+  os._exit(0)
+`
+        const python = (code: string) =>
+          `(file) => spawn("python3", ["-c", ${JSON.stringify(code)}, file], { detached: true, stdio: "ignore" }).on("error", () => {})`
+
+        it("X5 X6 (Bun, Linux): a process that forks and exits all the time is dead when the real sweep says so", () => {
+          const start = python(`${chain("os.fork()")}chain()`)
+          expect(inServer(`console.log(JSON.stringify(await ranOnAfterOk(${start})))`)).toEqual(
+            never,
+          )
+        })
+
+        it("X5 X6 (Bun, Linux): the same under a parent that takes long to die and leaves no zombies", () => {
+          // CLONE_PARENT: every process of the chain is a child of the big
+          // one, which ignores SIGCHLD, so a scan finds nothing under it.
+          const start = python(`${chain("clone(0x8000 | signal.SIGCHLD, 0, 0, 0, 0)")}
+libc = ctypes.CDLL(None)
+def clone(*args): return libc.syscall({"x86_64": 56, "aarch64": 220}[os.uname().machine], *args)
+signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+# Small pages, all used, and not the child's: these take the kernel a while to free.
+big = mmap.mmap(-1, 400 << 20, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+big.madvise(mmap.MADV_NOHUGEPAGE)
+big.madvise(mmap.MADV_DONTFORK)
+for i in range(0, len(big), 4096): big[i] = 1
+if os.fork() == 0: chain()
+time.sleep(30)`)
+          expect(inServer(`console.log(JSON.stringify(await ranOnAfterOk(${start})))`)).toEqual(
+            never,
+          )
+        })
+
+        it("X5 X6 (Bun, Linux): a process whose first thread has ended is killed", () => {
+          const start = python(`import ctypes, os, sys, threading, time
+def beat():
+  for i in range(600):
+    fd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND); os.write(fd, b"."); os.close(fd)
+    time.sleep(0.05)
+threading.Thread(target=beat).start()
+ctypes.CDLL(None).syscall({"x86_64": 60, "aarch64": 93}[os.uname().machine], 0)`)
           const out = inServer(`
-        // Each generation forks the next and exits. It ends without its directory, or after 30 s.
-        const code = 'import os, sys, time\\nn = 0\\nend = time.time() + 30\\nwhile time.time() < end:\\n  if os.fork(): os._exit(0)\\n  n += 1\\n  if n % 20 == 0: open(sys.argv[1], "w").write(str(n))'
-        const ranOnAfterOk = []
-        // A few times: now and then one is killed even by a sweep that would miss it.
-        for (let round = 0; round < 5; round++) {
-          const dir = mkdtempSync(join(tmpdir(), "secrets-chain-"))
-          try {
-            const count = join(dir, "count")
-            spawn("python3", ["-c", code, count], { detached: true, stdio: "ignore" })
-            if (!(await until(() => existsSync(count)))) throw new Error("not started")
-            const { ok } = await clearDescendants(500)
-            const before = readFileSync(count, "utf8")
-            await sleep(300)
-            ranOnAfterOk.push(ok && readFileSync(count, "utf8") !== before)
-          } finally {
-            rmSync(dir, { recursive: true, force: true })
-          }
-        }
-        console.log(JSON.stringify(ranOnAfterOk))
-      `)
-          expect(out).toEqual(Array.from({ length: 5 }, () => false))
-        },
-      )
+          const file = join(mkdtempSync(join(tmpdir(), "secrets-sweep-")), "alive")
+          writeFileSync(file, "")
+          const child = (${start})(file)
+          const looksDead = await until(() => statSync(file).size > 1 && directChildren(process.pid).some((p) => p.state === "Z"))
+          const { ok } = await clearDescendants(3000)
+          rmSync(join(file, ".."), { recursive: true, force: true })
+          console.log(JSON.stringify({ looksDead, ok }))
+        `)
+          expect(out).toEqual({ looksDead: true, ok: true })
+        })
+      })
     },
   )
 })

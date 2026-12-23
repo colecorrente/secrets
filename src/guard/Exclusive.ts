@@ -108,7 +108,7 @@ export interface CrossProcessLock {
 export interface GuardOptions {
   /** The cross-process lock; `undefined` means in-process only (tests, Node). */
   readonly lock: CrossProcessLock | undefined
-  /** Kill and reap every descendant; `ok` once none can run (`process/reaper.ts`). */
+  /** Kill and reap every descendant; `ok` once there is none (`process/reaper.ts`). */
   readonly clear: () => Promise<{ readonly ok: boolean }>
   /** Both waits together (semaphore, then lock); default `USER_LOCK_WAIT_SECONDS`. */
   readonly lockWaitMs?: number

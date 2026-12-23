@@ -991,13 +991,16 @@ does not lock.
    subreaper, anything that escaped an earlier run with `setsid` or a double
    fork has been re-parented to it. The sweep only ever signals *direct*
    children (whose PIDs cannot be reused until reaped) and peels the tree top
-   down. It is done when a pass finds no child at all, not even a dead one:
-   every descendant has a child of the server above it, and a dead one stays
-   until the sweep reaps it. The one exception is a child with `SIGKILL`
-   pending, which may be stuck in the kernel: it counts as gone once it has no
-   children, which would otherwise run on unseen until it has died. The sweep
-   gives up after 3 seconds. If it fails, the call fails with `STUCK_TEXT` and
-   the guard is *tainted*.
+   down. Whom to kill comes from a scan of `/proc`; that it is done comes from
+   the kernel, when `waitid` fails with `ECHILD`: the server has no child, not
+   even a dead one, and every descendant has one above it. A scan cannot say
+   that. It takes milliseconds, and processes that fork and exit meanwhile
+   slip through it, however many scans in a row find nothing; `hidepid` hides
+   others. So a killed process is waited for until it is dead, and one stuck
+   in the kernel (a dead network mount) makes the sweep fail. When nothing is
+   left, which is the usual case, the sweep is that one system call. It gives
+   up after 3 seconds. If it fails, the call fails with `STUCK_TEXT` and the
+   guard is *tainted*.
 3. Run the operation.
 4. **Sweep after**, uninterruptibly, also when the operation failed or was
    interrupted. If it fails, the guard stays tainted: the per-user lock is

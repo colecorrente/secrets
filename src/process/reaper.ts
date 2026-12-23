@@ -17,20 +17,22 @@
  *   and repeats: the children of a killed process are re-parented to the
  *   server, so the tree is peeled top down until it is empty. Only direct
  *   children are ever signalled: a child's PID cannot be reused until the
- *   server reaps it, so there is no PID-reuse race, and a fork in the middle
- *   of a pass only adds a process that a later pass finds.
- * - It is done when a pass finds no child at all. Every descendant has a
- *   direct child above it, and a child that exits stays, as a zombie, until
- *   it is reaped here, so such a pass missed nothing. One that finds only
- *   zombies says less: a process that forks and exits before it can be killed
- *   leaves a zombie where the pass looked and a child where it did not.
- * - A process with SIGKILL pending can no longer run user code (it never
- *   returns to user space), so one in uninterruptible sleep counts as gone,
- *   but only once it has no children: they are re-parented when it is dead,
- *   not when it is killed, and freeing a large memory alone takes a while.
- * - Bounded (`timeoutMs`); if children remain (for example a set-uid
- *   descendant that refuses SIGKILL with EPERM, or a fork bomb that outruns
- *   the passes) the result is `stuck` and the caller refuses to proceed.
+ *   server reaps it, so there is no PID-reuse race.
+ * - Whom to kill comes from a scan of /proc, which takes milliseconds and can
+ *   miss a process that is forked meanwhile, or hidden (`hidepid`). That
+ *   nothing is left therefore never comes from the scan but from the kernel:
+ *   `waitid` fails with ECHILD exactly when the server has no child, running,
+ *   dying or dead. It is one look at the process tree, under the lock that
+ *   every fork, exit and re-parenting takes, and every descendant has a child
+ *   of the server above it, so then there is none.
+ * - So a killed process is waited for until it is dead. It runs no user code
+ *   any more, but what is under it does, and no number of scans that see
+ *   nothing there proves that nothing is.
+ * - Bounded (`timeoutMs`); if a child remains (a set-uid descendant that
+ *   refuses SIGKILL with EPERM, a fork bomb that outruns the passes, a killed
+ *   process stuck in the kernel on a dead network mount) or the kernel's
+ *   answer is any other, the result is `{ok: false}` and the caller refuses
+ *   to proceed.
  *
  * Not covered: processes outside the server's tree (started through another
  * daemon: `systemd-run --user`, a tmux/screen server, `at`, D-Bus
@@ -39,7 +41,17 @@
  * and this is a no-op.
  */
 import { readdirSync, readFileSync } from "node:fs"
-import { native, WNOHANG } from "./native.ts"
+import {
+  ECHILD,
+  errno,
+  type Native,
+  native,
+  P_ALL,
+  WALL,
+  WEXITED,
+  WNOHANG,
+  WNOWAIT,
+} from "./native.ts"
 
 export interface ProcInfo {
   readonly pid: number
@@ -48,8 +60,6 @@ export interface ProcInfo {
   readonly state: string
   /** SIGKILL is pending (it can never run user code again). */
   readonly killPending: boolean
-  /** It has children of its own, dead or alive. */
-  readonly hasChildren: boolean
 }
 
 /** Parse `/proc/<pid>/stat` (comm may contain spaces and parentheses). */
@@ -80,10 +90,9 @@ export const killPendingFromStatus = (status: string): boolean => {
   return false
 }
 
-/** Direct children of `parent`, from a scan of /proc. */
+/** Direct children of `parent` that a scan of /proc finds; it can miss some. */
 export const directChildren = (parent: number): Array<ProcInfo> => {
-  const out: Array<Omit<ProcInfo, "hasChildren">> = []
-  const parents = new Set<number>()
+  const out: Array<ProcInfo> = []
   let entries: Array<string>
   try {
     entries = readdirSync("/proc")
@@ -98,21 +107,28 @@ export const directChildren = (parent: number): Array<ProcInfo> => {
     } catch {
       continue // exited meanwhile
     }
-    if (stat === undefined) continue
-    parents.add(stat.ppid)
-    if (stat.ppid !== parent) continue
+    if (stat?.ppid !== parent) continue
     let killPending = false
     try {
       killPending = killPendingFromStatus(readFileSync(`/proc/${entry}/status`, "latin1"))
     } catch {}
     out.push({ pid: stat.pid, ppid: stat.ppid, state: stat.state, killPending })
   }
-  return out.map((p) => ({ ...p, hasChildren: parents.has(p.pid) }))
+  return out
+}
+
+/** Whether this process has any child, dead or alive; true when in doubt. */
+const hasChild = (n: Extract<Native, { platform: "linux" }>): boolean => {
+  const info = new Uint8Array(128) // siginfo_t
+  const r = n.libc.waitid(P_ALL, 0, info, WEXITED | WNOHANG | WNOWAIT | WALL)
+  return !(r === -1 && errno(n) === ECHILD)
 }
 
 export type ClearResult = { readonly ok: true; readonly killed: number } | { readonly ok: false }
 
 export interface ClearOps {
+  /** The kernel's answer, not a scan's. */
+  readonly hasChild: () => boolean
   readonly children: () => ReadonlyArray<ProcInfo>
   readonly kill: (pid: number) => void
   readonly reap: (pid: number) => void
@@ -124,30 +140,25 @@ export interface ClearOps {
 export const clearWith = async (ops: ClearOps, timeoutMs: number): Promise<ClearResult> => {
   const deadline = ops.now() + timeoutMs
   let killed = 0
-  for (;;) {
-    const kids = ops.children()
-    const dead = kids.filter((k) => k.state === "Z" || k.state === "X")
-    const dying = kids.filter((k) => !dead.includes(k) && k.killPending)
-    const live = kids.filter((k) => !dead.includes(k) && !k.killPending)
-    for (const k of live) {
-      ops.kill(k.pid)
-      killed++
-    }
-    // The dying too: they may have died meanwhile.
-    for (const k of kids) ops.reap(k.pid)
-    // Nothing is left, or only processes that can never run again and have
-    // nothing under them that could.
-    if (live.length + dead.length === 0 && !dying.some((k) => k.hasChildren)) {
-      return { ok: true, killed }
+  while (ops.hasChild()) {
+    for (const k of ops.children()) {
+      if (!k.killPending) {
+        // The dead too: a process whose first thread has ended looks dead
+        // while its other threads run. For one that is dead it does nothing.
+        ops.kill(k.pid)
+        if (k.state !== "Z" && k.state !== "X") killed++
+      }
+      ops.reap(k.pid)
     }
     if (ops.now() >= deadline) return { ok: false }
-    await ops.sleep(live.length + dead.length > 0 ? 5 : 20)
+    await ops.sleep(5)
   }
+  return { ok: true, killed }
 }
 
 /**
  * Kill and reap every descendant of this process (Linux); `{ok: true}` once
- * none can run any more. A no-op elsewhere.
+ * there is none. A no-op elsewhere.
  */
 export const clearDescendants = (timeoutMs = 3000): Promise<ClearResult> => {
   const n = native()
@@ -157,6 +168,7 @@ export const clearDescendants = (timeoutMs = 3000): Promise<ClearResult> => {
   const self = process.pid
   return clearWith(
     {
+      hasChild: () => hasChild(n),
       children: () => directChildren(self),
       kill: (pid) => {
         try {
