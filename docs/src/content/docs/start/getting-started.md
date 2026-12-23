@@ -51,8 +51,8 @@ A pinned version (as an argument or a variable), another directory, or
 replacing a file that is not `secrets`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | sh -s -- v0.1.0
-curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | SECRETS_VERSION=v0.1.0 sh
+curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | sh -s -- v0.0.1
+curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | SECRETS_VERSION=v0.0.1 sh
 curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | SECRETS_INSTALL_DIR="$HOME/bin" sh
 curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | SECRETS_OVERWRITE=1 sh
 ```
@@ -68,7 +68,7 @@ Release assets are `secrets-linux-x64`, `secrets-linux-arm64`,
 the binaries) and `SHA256SUMS`. Replace `secrets-linux-x64` below with yours:
 
 ```sh
-curl -fL -O https://github.com/colecorrente/secrets/releases/download/v0.1.0/secrets-linux-x64 -O https://github.com/colecorrente/secrets/releases/download/v0.1.0/SHA256SUMS
+curl -fL -O https://github.com/colecorrente/secrets/releases/download/v0.0.1/secrets-linux-x64 -O https://github.com/colecorrente/secrets/releases/download/v0.0.1/SHA256SUMS
 grep '  secrets-linux-x64$' SHA256SUMS | sha256sum -c -     # macOS: | shasum -a 256 -c -
 gh attestation verify secrets-linux-x64 --repo colecorrente/secrets   # optional (gh 2.49+): built by this repo's release workflow
 chmod +x secrets-linux-x64 && mv secrets-linux-x64 ~/.local/bin/secrets

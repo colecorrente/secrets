@@ -3,7 +3,7 @@
 # password-manager credentials without seeing them.
 #
 #   curl -fsSL <URL of this file> | sh
-#   curl -fsSL <URL of this file> | sh -s -- v0.1.0     # a pinned version
+#   curl -fsSL <URL of this file> | sh -s -- v0.0.1     # a pinned version
 #
 # What it does, and nothing else:
 #   1. Picks the release asset for this machine: secrets-<linux|darwin>-<x64|arm64>.
@@ -24,7 +24,7 @@
 # docs/src/content/docs/start/getting-started.md (`gh attestation verify`).
 #
 # Settings (environment):
-#   SECRETS_VERSION        release tag to install, e.g. v0.1.0 (default: latest)
+#   SECRETS_VERSION        release tag to install, e.g. v0.0.1 (default: latest)
 #   SECRETS_INSTALL_DIR    where to put the binary (default: $HOME/.local/bin)
 #   SECRETS_OVERWRITE=1    replace an existing file that is not a `secrets` binary
 #   SECRETS_DOWNLOAD_BASE  release URL base (default below); for mirrors and

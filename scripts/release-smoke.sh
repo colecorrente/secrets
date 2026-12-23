@@ -1,7 +1,7 @@
 #!/bin/sh
 # Smoke test for one release binary, on the platform it was built for.
 #
-#   sh scripts/release-smoke.sh dist/release/secrets-linux-x64 0.1.0
+#   sh scripts/release-smoke.sh dist/release/secrets-linux-x64 0.0.1
 #
 # Needs no 1Password account: the default configuration (the local store
 # only) is used, so nothing here runs `op`. The per-user lock and the local
