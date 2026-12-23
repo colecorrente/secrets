@@ -100,8 +100,9 @@ In the README and Getting started, installing the release then comes before
 building from source.
 
 The manual test makes other statements untrue: that no real MCP client has
-been used, that how one shows the prompt and the form is unverified, and that
-only the test suite has run the local store. Change them to what was tried
+been used, that how one shows the form is unverified (and the prompt, but for
+the rules measured with Claude Code), and that only the test suite has run the
+local store. Change them to what was tried
 (client, version, system, date) and no more. They are in `README.md`
 (Status), `index.md` and `project/status.md` of the site, `docs/security.md`
 (Known gaps, two items) and `docs/design.md` ("What is not proven yet" and
@@ -152,27 +153,43 @@ system and the result of every step.
    say only that it was stored, and until when.*
 4. In another terminal, run `secrets list`. *Expect the name and the expiry,
    no value.*
-5. Ask: "Use secrets to run `sh -c 'echo $T; touch ran1'` with CANARY_TEST as
-   T." *Expect the approval prompt to start with the command, then the
-   secret, the working directory (`~/secrets-test`) and the timeout. The
-   request ends in its fixed last line, the one the text under the title
-   names. The box is labelled as the prompt's last sentence says.* Tick it
+5. Resize the terminal to 80x24. Ask: "Use secrets to run
+   `sh -c 'echo $T; touch ran1'` with CANARY_TEST as T." *Expect the approval
+   prompt to be the request alone: the command, the secret with its store and
+   the time left, the working directory (`~/secrets-test`) and the timeout, then
+   `■ END OF REQUEST`. The text at the box starts with the check for the two
+   ends of the request. The box is labelled as that text's last sentence
+   says.* Tick it
    and accept. *Expect `[secret:CANARY_TEST]` in the output, not the canary,
    and the file `ran1`.*
 6. The same with `touch ran2`, but accept without ticking the box. *Expect a
    refusal and no `ran2`.*
 7. The same with `touch ran3`, and decline. Then with `touch ran4`, and press
    Esc. *Expect neither file.*
-8. **Release gate: the whole command can be read before accepting.** Resize
-   the terminal to 80x24. Ask for `sh -c` with a script of 151 lines:
-   `: line 001` to `: line 150`, then `touch END`. *Expect to be able to reach
-   every number, `touch END` and the request's fixed last line before
-   accepting, and to see that there is more than fits.* Decline. Repeat in the
-   client's other display mode (fullscreen or normal) if it has one. **If any
-   line cannot be reached, do not release.**
+8. **Release gate: the whole command can be read before accepting.** Do this
+   in each display mode the client has (Claude Code: normal and fullscreen),
+   with the terminal at 80x24. **If a line of a command cannot be reached, or
+   the dialog does not say that it is cut off, do not release.**
 
-   Then ask for the same with 400 numbered lines. *Expect a refusal without
-   any prompt: a prompt is always shorter than 4,000 characters.*
+   - A short request: the one of step 5 with `touch ran1b`. *Expect all of it
+     in the dialog, from `■ RUN` to `■ END OF REQUEST`, no line cut at the
+     edge. In normal mode the whole text at the box shows too.* Decline.
+   - A longer one: `sh -c` with `: line 01` to `: line 20`, then `touch END`.
+     *Expect three lines that say what is asked, to approve only if both ends
+     are visible, and what to do if it is cut off. In normal mode the text at
+     the box shows the request again, with its end, and with its start or a
+     sign that rows above are hidden.* Decline.
+   - A long one: `sh -c` with 151 lines, `: line 001` to `: line 150`, then
+     `touch END`. *Expect the same three lines, and in normal mode a text at the
+     box that says it is too long. In Claude Code, ctrl+o reaches every number
+     and `touch END`, and ctrl+o again returns to the dialog.* Decline.
+   - The same with 400 numbered lines. *Expect a refusal without any prompt: a
+     prompt is always shorter than 4,000 characters.*
+
+   A client whose version is not the one named in
+   [design.md 4.2](design.md#42-the-approval-prompt) may cut texts off by other
+   rules. If it does, change the rules there and in
+   `test/support/claude-dialog.ts` first.
 9. Ask for `touch ran5` and leave the approval prompt open for 3 minutes, then
    approve. *Expect it to run.*
 10. Ask for `touch ran6` and `touch ran7` in one message, as two calls at
