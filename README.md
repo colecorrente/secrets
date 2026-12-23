@@ -132,9 +132,8 @@ bun run verify    # everything CI runs
 The documentation site is in [docs/](docs/README.md) (`bun run docs:dev`,
 `bun run docs:build`).
 
-To report a security problem, use GitHub's private vulnerability reporting
-on this repository (**Security**, then **Report a vulnerability**), not a
-public issue.
+Report a security problem privately, never in a public issue: see
+[SECURITY.md](.github/SECURITY.md).
 
 ## Inspiration
 

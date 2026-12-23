@@ -266,6 +266,9 @@ run against a real `op`.
   documents it in the same change, and a fixed message quoted there stays
   byte-identical to the code.
 - [docs/security.md](docs/security.md): what is promised, and the proofs.
+- [.github/SECURITY.md](.github/SECURITY.md): how to report a vulnerability.
+  In `.github/` because GitHub looks there first, and would otherwise show
+  `docs/security.md` as the policy.
 - [docs/design.md](docs/design.md): how it works, and why.
 - [docs/testing.md](docs/testing.md): running and writing tests.
 - [docs/effect-notes.md](docs/effect-notes.md): verified Effect and Bun facts.
