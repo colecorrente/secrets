@@ -121,7 +121,8 @@ src/
               terminal.ts (type-ahead before secrets add's first prompt,
               input left on the terminal at exit)
   cli/        boot sequence, configuration, layer wiring, command line
-              (serverEnd.ts: reportEnd, how secrets mcp ends);
+              (serverEnd.ts: reportEnd, how secrets mcp ends; spawner.ts:
+              reaps what a command leaves dead);
               commands/: secrets add, list, remove (T9; each sweeps the
               stores once before its work; hiddenPrompt.ts refuses a
               value of more than one line, or takes one with

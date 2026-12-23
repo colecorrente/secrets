@@ -814,7 +814,8 @@ because people store exactly those.
 
 **Proof:** unit on Node (`src/runner/Runner.test.ts`,
 `src/guard/Exclusive.test.ts`); integration on Bun
-(`src/runner/Runner.bun.test.ts`, `src/process/reaper.bun.test.ts`); e2e
+(`src/runner/Runner.bun.test.ts`, `src/process/reaper.bun.test.ts`,
+`src/cli/spawner.bun.test.ts`); e2e
 (`test/e2e/run-execution.test.ts`, `test/e2e/process-shutdown.test.ts`,
 `test/e2e/process-lock-and-sweep.test.ts`); redteam-core
 (`test/redteam/core/runner.redteam.test.ts`); redteam-process

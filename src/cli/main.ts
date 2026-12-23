@@ -27,6 +27,7 @@ import { presenterLayer, usageExitCode } from "./commands/usage.ts"
 import { readConfig, resolveSettings, type ServerSettings } from "./config.ts"
 import { serverLayer } from "./layers.ts"
 import { reportEnd, Shutdown, StdoutNotGuarded } from "./serverEnd.ts"
+import { reapingSpawner } from "./spawner.ts"
 import { onFatal } from "./startup.ts"
 
 /**
@@ -118,6 +119,6 @@ secrets.pipe(
   Effect.provideService(References.LogToStderr, true),
   Effect.provide(Logger.layer([Logger.consolePretty({ colors: false })])),
   Effect.provide(commandIoLive),
-  Effect.provide(BunServices.layer),
+  Effect.provide(reapingSpawner.pipe(Layer.provideMerge(BunServices.layer))),
   BunRuntime.runMain,
 )

@@ -233,6 +233,26 @@ describe(`processes left behind (${serverMode()})`, () => {
   )
 
   it.runIf(isLinux)(
+    "X5: a run that leaves a background process answers when it is dead, not after the grace before SIGKILL",
+    async () => {
+      const server = await startServer({ elicitation: { answers: [APPROVE, APPROVE, APPROVE] } })
+      const took: Array<number> = []
+      for (let i = 0; i < 3; i++) {
+        const started = performance.now()
+        const r = output(
+          await server.callTool("run", {
+            command: ["/bin/sh", "-c", "sleep 60 </dev/null >/dev/null 2>&1 & exit 3"],
+          }),
+        )
+        took.push(performance.now() - started)
+        expect(r.exitCode).toBe(3)
+      }
+      // The grace is 2 seconds. The fastest of three, so that a busy machine does not count.
+      expect(Math.min(...took)).toBeLessThan(2000)
+    },
+  )
+
+  it.runIf(isLinux)(
     "X6 X3: op runs with OP_CACHE=false, and a background process op leaves behind is killed before the next operation",
     async () => {
       const wrap = mkdtempSync(join(tmpdir(), "secrets-e2e-opwrap-"))

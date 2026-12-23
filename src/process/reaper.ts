@@ -187,3 +187,16 @@ export const clearDescendants = (timeoutMs = 3000): Promise<ClearResult> => {
     timeoutMs,
   )
 }
+
+/**
+ * Reap the dead children of this process that are in process group `pgid`
+ * (Linux; a no-op elsewhere): orphans of a command that led the group. Only
+ * once the command itself has been reaped, or its exit status is lost.
+ */
+export const reapGroup = (pgid: number): void => {
+  const n = native()
+  if (n === undefined || n.platform !== "linux") return
+  while (n.libc.waitpid(-pgid, null, WNOHANG) > 0) {
+    // the next one
+  }
+}

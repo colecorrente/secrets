@@ -208,7 +208,7 @@ structure:
 | `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
 | `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts`, `requestIds.ts` (unpredictable request ids, C6) |
 | `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
-| `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`readConfig`, `resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `serverEnd.ts` (`reportEnd`), `commands/` |
+| `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`readConfig`, `resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `spawner.ts` (`reapingSpawner`), `serverEnd.ts` (`reportEnd`), `commands/` |
 
 ### How the layers are composed
 
@@ -1049,7 +1049,12 @@ because the branded types are only a compile-time promise:
    close; or, on timeout, kill the group (`SIGTERM`, then `SIGKILL` after
    `killGrace`, 2 s) and mark `timedOut`. Closing the scope kills whatever is
    left of the group, so a background process that kept the pipes open dies
-   with the run (X5).
+   with the run (X5). The spawner waits for the group to be empty, and killed
+   orphans, which the server has adopted as their subreaper, stay in it until
+   they are reaped: `reapingSpawner` (`src/cli/spawner.ts`), around the
+   platform's spawner for runs and `op` calls alike, does that meanwhile.
+   Without it every run that leaves something behind would take 3 seconds
+   longer.
 
 Spawn errors are mapped to fixed-text errors (`mapSpawnError`), because the
 platform's own messages quote the command line.
