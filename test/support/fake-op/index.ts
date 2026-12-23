@@ -16,6 +16,15 @@ export const FAKE_OP_MAIN = join(dirname(fileURLToPath(import.meta.url)), "main.
 export const OP_RECORDER_MAIN = join(dirname(fileURLToPath(import.meta.url)), "recorder.ts")
 
 /**
+ * Where Node keeps the fake compiled, types stripped, between calls. Loading
+ * its type stripper takes longer than all the rest of a call, and a test makes
+ * dozens.
+ */
+const COMPILE_CACHE = fileURLToPath(
+  new URL("../../../node_modules/.cache/fake-op", import.meta.url),
+)
+
+/**
  * S8: `op` invocations that cannot return a secret value (an allowlist; the
  * provider always puts the command path first). `item get`, `item create`,
  * `item edit` (JSON output includes values) and `read` are not on it.
@@ -137,7 +146,8 @@ export const setupFakeOp = (
         `: "\${FAKE_OP_LOG:=${logPath}}"`,
         failMode === undefined ? "" : `: "\${FAKE_OP_FAIL:=${failMode}}"`,
         on === undefined ? "" : `: "\${FAKE_OP_FAIL_ON:=${on}}"`,
-        "export FAKE_OP_STATE FAKE_OP_LOG FAKE_OP_FAIL FAKE_OP_FAIL_ON",
+        `NODE_COMPILE_CACHE=${shellQuote(COMPILE_CACHE)}`,
+        "export FAKE_OP_STATE FAKE_OP_LOG FAKE_OP_FAIL FAKE_OP_FAIL_ON NODE_COMPILE_CACHE",
         `exec ${shellQuote(process.execPath)} --no-warnings ${shellQuote(FAKE_OP_MAIN)} "$@"`,
         "",
       ].join("\n"),

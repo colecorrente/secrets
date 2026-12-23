@@ -260,7 +260,8 @@ oracle in `test/support/intake/proof.ts`).
 It follows the real CLI's documented flags and JSON shapes closely enough
 that the provider code is the same for both (sources:
 [design.md, 7.2](design.md#72-how-1password-maps-onto-it)). It runs under
-`node` with type stripping (plain TypeScript, `node:` imports only, no build).
+`node` with type stripping (plain TypeScript, `node:` imports only, no build);
+Node keeps the result in `node_modules/.cache/fake-op`, which halves a call.
 
 `setupFakeOp(seed, parent?)` (`index.ts`) writes a `bin/op` shim with
 absolute paths to node, the state file and the log, so it works from any
