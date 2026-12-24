@@ -1647,7 +1647,10 @@ sequenceDiagram
   goes only into the URL-mode elicitation, which the client shows to the
   user.
 - The elicitation waits until the session's expiry. A decline, cancel,
-  timeout, failure or an interrupted tool call cancels the session.
+  timeout, failure or an interrupted tool call cancels the session. If the
+  form was already done by then, its outcome is reported instead: a client may
+  answer only when the user says that they are done, and in MCP 2026-07-28
+  Claude Code does.
 - The page is on 127.0.0.1, so the link opens only on the computer the server
   runs on; the client may be on another one (SSH, a container). The server
   cannot tell, so the message with the link always says it, with a way the

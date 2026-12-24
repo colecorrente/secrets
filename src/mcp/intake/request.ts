@@ -365,6 +365,10 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         reply._tag === "Replied" ? (reply.reply as { readonly action?: unknown }).action : undefined
       if (action !== "accept") {
         yield* session.cancel
+        // The user may be done with the form before the client answers: some
+        // answer only then, and any answer can follow. What happened counts.
+        const ended = yield* session.outcome
+        if (ended._tag !== "cancelled") return outcomeResult(args, ended, stores)
         switch (reply._tag) {
           case "Replied":
             return action === "decline"
