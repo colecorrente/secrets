@@ -56,6 +56,18 @@ const unconfirmed = SubmitOutcome.cases.Unconfirmed.make({})
 /** Nothing was sent: the form says that nothing was stored, and the user can try again. */
 const unsent = SubmitOutcome.cases.Unavailable.make({})
 
+/**
+ * A result with an outcome in it. In MCP 2026-07-28 a call can also end with
+ * a question for the user (`resultType: "input_required"`, the approval of a
+ * link, L1). The host asks it and brings the answer; a host that hands it to
+ * us instead has confirmed nothing.
+ */
+const endsTheCall = (result: unknown): result is { readonly structuredContent: unknown } =>
+  typeof result === "object" &&
+  result !== null &&
+  "structuredContent" in result &&
+  (!("resultType" in result) || result.resultType === "complete")
+
 /** I12: the arguments of a submit. The only place the values are unwrapped, and they leave it sealed. */
 const sealedArguments = async (
   key: CryptoKey,
@@ -90,9 +102,7 @@ const submitVia =
           ),
         catch: () => unconfirmed,
       })
-      return typeof result === "object" && result !== null && "structuredContent" in result
-        ? outcomeFromBody((result as { readonly structuredContent: unknown }).structuredContent)
-        : unconfirmed
+      return endsTheCall(result) ? outcomeFromBody(result.structuredContent) : unconfirmed
     }).pipe(Effect.catch((outcome) => Effect.succeed(outcome)))
 
 /** I12: the session's key, once a trial has shown that this document can seal for it. */

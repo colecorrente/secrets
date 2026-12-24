@@ -471,6 +471,51 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
     })
   }
 
+  it("L1 C7: a host that hands the App the question of a link approval, instead of asking it, sees 'sent, but not confirmed', never 'stored'", async () => {
+    const ref = `op://Private/${makeCanary()}/password`
+    const question = {
+      resultType: "input_required",
+      inputRequests: {
+        question: {
+          method: "elicitation/create",
+          params: { mode: "form", message: "LINK", requestedSchema: { type: "object" } },
+        },
+      },
+      requestState: "A".repeat(43),
+    }
+    await withHost(
+      {
+        toolInput: {},
+        toolResult: toolResult(session({ link: LINK })),
+        // The second one also claims an outcome, which a question cannot have.
+        toolCallResults: [
+          question,
+          { ...question, ...submitted({ status: "stored" }) },
+          { resultType: "complete", ...submitted({ error: "gone" }) },
+        ],
+      },
+      async (page, frame) => {
+        await field(frame, "value").fill(ref)
+        await frame.getByRole("radio", { name: "Link to the existing item (value)" }).check()
+        const store = frame.getByRole("button", { name: "Store secret" })
+        for (const count of [1, 2]) {
+          await store.click()
+          await waitForMethod(page, "tools/call", count)
+          await frame
+            .getByRole("alert")
+            .getByText("Your values were sent, but secrets didn't confirm")
+            .waitFor()
+          expect(await frame.getByRole("heading", { name: "Stored" }).count()).toBe(0)
+        }
+        // The token is spent, so sending again cannot store it either.
+        await store.click()
+        await frame.getByRole("heading", { name: "no longer valid" }).waitFor()
+        await page.waitForTimeout(100)
+        expect((await log(page)).map((m) => m.method)).not.toContain("ui/message")
+      },
+    )
+  })
+
   it("I9: a confirming result is final like the localhost page, clears the input and tells the conversation by name only", async () => {
     const ref = `op://Private/${makeCanary()}/password`
     await withHost(
