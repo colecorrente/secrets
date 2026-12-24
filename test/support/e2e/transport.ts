@@ -21,6 +21,8 @@ const APP_ARGUMENTS: ReadonlySet<string> = new Set(["token", "sealed", "cancel"]
 
 export class Transcript {
   readonly chunks: Array<TranscriptChunk> = []
+  /** What the official client sent, in order, without the frames a test wrote by hand. */
+  readonly sent: Array<Record<string, unknown>> = []
 
   record(stream: TranscriptChunk["stream"], bytes: Buffer): void {
     this.chunks.push({ stream, bytes: Buffer.from(bytes) })
@@ -84,6 +86,20 @@ export class Transcript {
 
   private stdinLines(): ReadonlyArray<Record<string, unknown>> {
     return parsedLines(this.bytes("stdin").toString("utf8"))
+  }
+
+  /**
+   * The parameters of every question the server asked the user, whoever got
+   * it: its own `elicitation/create` requests, and the `inputRequests` a call
+   * ended with (MCP 2026-07-28).
+   */
+  elicitations(): ReadonlyArray<Record<string, unknown>> {
+    const inResults = this.questions().flatMap((result) =>
+      Object.values((result.inputRequests ?? {}) as Record<string, Record<string, unknown>>),
+    )
+    return [...this.jsonLines().filter((f) => f.method === "elicitation/create"), ...inResults].map(
+      (request) => (request.params ?? {}) as Record<string, unknown>,
+    )
   }
 
   /**
@@ -283,6 +299,7 @@ export class RecordingStdioTransport implements Transport {
     }
     const data = `${JSON.stringify(outgoing)}\n`
     this.transcript.record("stdin", Buffer.from(data))
+    this.transcript.sent.push(outgoing as Record<string, unknown>)
     return new Promise((resolve) => {
       if (this.child?.stdin?.write(data)) resolve()
       else this.child?.stdin?.once("drain", resolve)

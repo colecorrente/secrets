@@ -243,7 +243,13 @@ fails on
   that echoes an `id` the test sent as an object or an array);
 - for the real server (not fixtures), a form-mode elicitation whose schema is
   not exactly one required boolean `approve` with `default: false` (I8,
-  `formSchemaProblem`);
+  `formSchemaProblem`), in any revision, also one that answers a frame the test
+  wrote by hand;
+- a client or a server that spoke another MCP revision than the project is for
+  (`revisionProblems`). The project says it twice: `SECRETS_TEST_PROTOCOL`
+  picks the client, and `mcpRevision` (Vitest's `provide`) is what the recorded
+  traffic is held against. Hand-written frames do not count, and a fixture
+  speaks 2025-11-25;
 - a question of MCP 2026-07-28 with other members than its schema has, or
   whose `requestState` is not a fresh handle that appears nowhere else on
   stdout or stderr (C7, `questionProblems`);
@@ -668,11 +674,13 @@ by `src/domain/hpke.bun.test.ts`.
 A check that cannot fail proves nothing. These show the checks bite:
 
 - `test/e2e/harness-negative.test.ts` runs `test/e2e/fixtures/leaky.fixture.ts`
-  (through `vitest.fixtures.config.ts`, in a child Vitest) against
-  `leaky-server.ts` and asserts that the automatic check failed each leaky
-  server for the right reason (raw, base64, base64 at offset 2 with a newline,
-  hex, stderr, `op` argv, a plain `secret_submit`, stdout noise, an unused
-  answer) and passed the clean control. Extend the fixture when the scanner learns a new form.
+  and `revision.fixture.ts` (through `vitest.fixtures.config.ts`, in a child
+  Vitest), most of it against `leaky-server.ts`, and asserts that the automatic
+  check failed each leaky server for the right reason (raw, base64, base64 at
+  offset 2 with a newline, hex, stderr, `op` argv, a plain `secret_submit`,
+  stdout noise, an unused answer, a client of the other MCP generation, in both
+  directions) and passed the clean control. Extend the fixture when the scanner
+  learns a new form.
   `SECRETS_E2E_TMPDIR` lets it collect the directories the failing fixtures
   keep.
 - `test/e2e/process-probe-control.test.ts` points the hardening probe
@@ -701,21 +709,27 @@ A check that cannot fail proves nothing. These show the checks bite:
   a `\u{...}` or a long run of spaces, or without "only"; an unknown argument of
   `run` ignored; linked secrets not counted; the link warning only in the note;
   the local-store sentence left out. For each, a unit test fails. For questions
-  in MCP 2026-07-28 (C7, C6), one at a time: a handle not spent by the call that
-  names it, by one the protocol layer refuses, by one for an unknown tool, or at
-  the time limit; another tool, other arguments or the keys' order not compared
-  as C7 says; an answer taken without a handle, or from another key; an unknown
-  handle that starts the call; a time limit that begins again when the question
-  is asked again; capabilities of the first call, or none looked at; no bound on
-  open questions; a cancelled call, or the server's end, that leaves the work
-  running; a refused answer that does not wait for the work to end; a prompt
-  taken back before 30 s, before the waiting request's 60 s, or never. For each
-  a unit test fails, and for those a client can see, one in
-  `requeststate.redteam.test.ts` or `elicitation.redteam.test.ts`. A handle that
-  is logged, shown or the same twice, or a second question in one result, fails
-  every e2e test that asks. The channel not chosen again after an overwrite
-  approval, a finished form reported as declined, and a form that takes a
-  question for an outcome each fail the test of their name. Handles are spent
+  in MCP 2026-07-28 (C7, C6), one at a time: a handle not spent by the call
+  that names it, by one the protocol layer refuses, by one for an unknown tool
+  or another method, or at the time limit; another tool, other arguments or the
+  keys' order not compared as C7 says; an answer taken without a handle, or
+  from another key; an unknown handle that starts the call; a time limit that
+  begins again when the question is asked again; capabilities of the first
+  call, or none looked at; no bound on open questions; a cancelled call, or the
+  server's end, that leaves the work running; a cancelled call or a refused
+  answer that does not wait for the work to end; arguments that cannot be
+  compared taken as the same; a prompt taken back before 30 s, before the
+  waiting request's 60 s, or never. For each a unit test fails, and for those a
+  client can see, one in `requeststate.redteam.test.ts` or
+  `elicitation.redteam.test.ts`. A handle that is logged, shown or the same
+  twice, or a second question in one result, fails every e2e test that asks,
+  and a form that asks for more than the yes fails them and the red team's
+  hand-written calls (I8). A form that outlives its stopped call, or whose
+  question has another time limit than the form (I1), fails the test of that
+  name in `intake.test.ts` or `requeststate.redteam.test.ts`. The channel not
+  chosen again after an overwrite approval, a finished form reported as
+  declined, and a form that takes a question for an outcome each fail the test
+  of their name. Handles are spent
   twice over (by the call, and when the question ends): with the first alone
   removed only the test that asks again fails. A strengthened
   red-team test is confirmed to fail against a scratch copy of `src` with its

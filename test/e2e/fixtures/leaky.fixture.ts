@@ -44,6 +44,11 @@ it("plain: a submit that is not sealed", async () => {
   await server.callTool("secret_submit", { token: "t", fields: { value: { reference: "r" } } })
 })
 
+it("revision: 2026-07-28 in a project of 2025-11-25", async () => {
+  const server = await startServer({ protocol: "2026-07-28" })
+  await server.client.listTools()
+})
+
 it("unexpected: unused elicitation answer", async () => {
   await startServer({
     command: [

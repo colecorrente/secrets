@@ -55,7 +55,15 @@ const PROTOCOL_INDEPENDENT = [
   "test/e2e/startup-fatal-errors.test.ts",
 ]
 
+/** Which client the harness takes. */
 const STATELESS_ENV = { SECRETS_TEST_PROTOCOL: "2026-07-28" }
+
+/**
+ * Which revision the harness then demands of what was sent (`setup.ts`). Said
+ * apart from the variable, so that a project that loses it fails.
+ */
+const SPEAKS_2025 = { mcpRevision: "2025-11-25" } as const
+const SPEAKS_2026 = { mcpRevision: "2026-07-28" } as const
 
 const binaryMode = (process.env.SECRETS_BIN ?? "") !== ""
 
@@ -96,6 +104,7 @@ export default defineConfig({
           name: "e2e",
           include: ["test/e2e/**/*.test.ts"],
           exclude: excluding(binaryMode ? MODE_INDEPENDENT : []),
+          provide: SPEAKS_2025,
           setupFiles: E2E_SETUP,
           ...TIMEOUTS,
         },
@@ -106,6 +115,7 @@ export default defineConfig({
           include: ["test/e2e/**/*.test.ts"],
           exclude: excluding(PROTOCOL_INDEPENDENT),
           env: STATELESS_ENV,
+          provide: SPEAKS_2026,
           setupFiles: E2E_SETUP,
           ...TIMEOUTS,
         },
@@ -131,6 +141,7 @@ export default defineConfig({
         test: {
           name: "redteam-mcp",
           include: ["test/redteam/mcp/**/*.test.ts"],
+          provide: SPEAKS_2025,
           setupFiles: E2E_SETUP,
           ...RED_TEAM_TIMEOUTS,
         },
@@ -140,6 +151,7 @@ export default defineConfig({
           name: "redteam-mcp-2026",
           include: ["test/redteam/mcp/**/*.test.ts"],
           env: STATELESS_ENV,
+          provide: SPEAKS_2026,
           setupFiles: E2E_SETUP,
           ...RED_TEAM_TIMEOUTS,
         },
@@ -151,6 +163,7 @@ export default defineConfig({
           name: "redteam-process",
           include: ["test/redteam/process/**/*.test.ts"],
           exclude: excluding(binaryMode ? MODE_INDEPENDENT : []),
+          provide: SPEAKS_2025,
           setupFiles: E2E_SETUP,
           ...RED_TEAM_TIMEOUTS,
           // Several tests scan every process's /proc entries for canaries:

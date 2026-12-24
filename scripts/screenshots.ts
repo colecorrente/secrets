@@ -41,6 +41,7 @@ import { mkdirSync } from "node:fs"
 import { join } from "node:path"
 import type { Page } from "playwright-core"
 import { makeCanary } from "../test/support/canary.ts"
+import { SESSION_PROTOCOL } from "../test/support/e2e/client.ts"
 import {
   type E2EProvider,
   finishServers,
@@ -230,7 +231,7 @@ const run = async (shot: Shot): Promise<void> => {
     if (!(await waitFor(() => url !== "", 15_000))) fail("the server gave no intake URL")
     await capture(url, shot)
   } finally {
-    const problems = await finishServers()
+    const problems = await finishServers(SESSION_PROTOCOL)
     await pending
     if (problems.length > 0) fail(`server check failed:\n  ${problems.join("\n  ")}`)
   }

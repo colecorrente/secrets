@@ -23,7 +23,9 @@
  *   real server) every form-mode elicitation asked only for the boolean
  *   `approve` (I8). In MCP 2026-07-28 also: every question has only what the
  *   revision's schema has, and its `requestState` is a fresh handle that
- *   appears nowhere else (C7). Any problem fails the test.
+ *   appears nowhere else (C7). And the client and the server spoke the
+ *   revision the test project is for, which it says a second time for this
+ *   check (`mcpRevision` in vitest.config.ts). Any problem fails the test.
  *
  * Elicitation: pass `elicitation.answers` to script the user's replies in
  * order. A request that arrives with no answer left is declined (fail closed)
@@ -55,8 +57,10 @@ import { scanForLeaks } from "../leak-scanner.ts"
 import {
   type E2EClient,
   makeClient,
+  PROTOCOL_VERSION_KEY,
   type OnQuestion,
   SESSION_PROTOCOL,
+  STATELESS_PROTOCOL,
   TEST_PROTOCOL,
   type TestProtocol,
 } from "./client.ts"
@@ -174,7 +178,10 @@ export interface StartOptions {
   readonly env?: Readonly<Record<string, string>>
   readonly failMode?: FailMode
   readonly elicitation?: ElicitationOptions
-  /** Run this argv instead of `secrets mcp` (test fixtures only; they speak 2025-11-25). */
+  /**
+   * Run this argv instead of `secrets mcp`: a test fixture that speaks
+   * 2025-11-25, or with `protocol` the real server behind something.
+   */
   readonly command?: ReadonlyArray<string>
   /** The client's revision. Default: the one this run is for (`SECRETS_TEST_PROTOCOL`). */
   readonly protocol?: TestProtocol
@@ -237,8 +244,8 @@ interface Active {
   readonly unusedAnswers: () => number
   readonly unexpected: () => number
   readonly allowUnused: boolean
-  /** Check I8 on every form-mode elicitation (the real server only, not fixtures). */
-  readonly checkFormSchemas: boolean
+  /** A server of our own that is no `secrets mcp`: it speaks 2025-11-25 and asks what it likes. */
+  readonly fixture: boolean
   /** Scan what the client sent in `secret_submit` (I12). */
   readonly scanSubmits: boolean
 }
@@ -304,6 +311,7 @@ export const isolatedProcessEnv = (): Readonly<Record<string, string>> => {
 }
 
 export const startServer = async (options: StartOptions = {}): Promise<E2EServer> => {
+  const fixture = options.command !== undefined && options.protocol === undefined
   // SECRETS_E2E_TMPDIR lets a caller (the negative-control meta-test) collect
   // and remove the dirs kept for failing tests.
   const dir = mkdtempSync(join(process.env.SECRETS_E2E_TMPDIR || tmpdir(), "secrets-e2e-"))
@@ -383,8 +391,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     return answer.action === "raw" ? sendRaw(answer.result) : answer
   }
   const client = makeClient({
-    protocol:
-      options.protocol ?? (options.command === undefined ? TEST_PROTOCOL : SESSION_PROTOCOL),
+    protocol: options.protocol ?? (fixture ? SESSION_PROTOCOL : TEST_PROTOCOL),
     capabilities,
     transport,
     onQuestion: supported ? onQuestion : undefined,
@@ -429,7 +436,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     unusedAnswers: () => answers.length,
     unexpected: () => unexpected,
     allowUnused: elicitation.allowUnused ?? false,
-    checkFormSchemas: options.command === undefined,
+    fixture,
     scanSubmits: options.plainSubmits !== true,
   })
 
@@ -440,9 +447,11 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
 /**
  * Close every server started since the last call and check its transcript.
  * Returns the problems found (empty when clean). Called from ./setup.ts after
- * every e2e test; exported for the harness's own tests.
+ * every e2e test, with the revision the project is for.
  */
-export const finishServers = async (): Promise<ReadonlyArray<string>> => {
+export const finishServers = async (
+  revision: TestProtocol | undefined,
+): Promise<ReadonlyArray<string>> => {
   const problems: Array<string> = []
   const servers = active.splice(0, active.length)
   testRuntimeDir = undefined
@@ -454,14 +463,14 @@ export const finishServers = async (): Promise<ReadonlyArray<string>> => {
     } catch (error) {
       problems.push(`closing the server failed: ${String(error)}`)
     }
-    problems.push(...checkServer(entry))
+    problems.push(...checkServer(entry, revision))
     if (problems.length === 0) rmSync(server.dir, { recursive: true, force: true })
     else problems.push(`(transcript and fake-op files kept in ${server.dir})`)
   }
   return problems
 }
 
-const checkServer = (entry: Active): ReadonlyArray<string> => {
+const checkServer = (entry: Active, revision: TestProtocol | undefined): ReadonlyArray<string> => {
   const { server } = entry
   const problems: Array<string> = []
   const describeLeaks = (where: string, bytes: Buffer | string) => {
@@ -481,12 +490,13 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
   for (const rec of server.opLog())
     describeLeaks(`op argv ${JSON.stringify(rec.argv[0])}`, rec.argv.join("\0"))
   for (const p of server.transcript.frameProblems()) problems.push(`INVALID STDOUT: ${p}`)
-  if (entry.checkFormSchemas) {
-    for (const e of server.elicitations) {
-      const problem = formSchemaProblem(e.params)
+  if (!entry.fixture) {
+    for (const params of server.transcript.elicitations()) {
+      const problem = formSchemaProblem(params)
       if (problem !== undefined) problems.push(`I8 VIOLATION: ${problem}`)
     }
   }
+  problems.push(...revisionProblems(server, entry.fixture ? SESSION_PROTOCOL : revision))
   problems.push(...questionProblems(server))
   if (entry.unexpected() > 0) {
     problems.push(
@@ -499,6 +509,48 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
     )
   }
   return problems
+}
+
+/**
+ * The official client and the server spoke `revision`, as the wire shows it:
+ * without this check a project whose client lost its setting would stay green
+ * on the other generation. Frames a test wrote by hand do not count.
+ */
+const revisionProblems = (
+  server: E2EServer,
+  revision: TestProtocol | undefined,
+): ReadonlyArray<string> => {
+  interface Sent {
+    readonly protocolVersion?: unknown
+    readonly _meta?: Readonly<Record<string, unknown>>
+  }
+  const requests = server.transcript.sent.filter((f) => "method" in f && "id" in f)
+  const [first] = requests
+  const claims = new Set(
+    requests.map((r) => (r.params as Sent | undefined)?._meta?.[PROTOCOL_VERSION_KEY]),
+  )
+  const said =
+    first?.method === "initialize"
+      ? claims.size === 1 && claims.has(undefined)
+        ? (first.params as Sent | undefined)?.protocolVersion
+        : "a session's, and another's"
+      : claims.size === 1
+        ? [...claims][0]
+        : "several"
+  // None if the server ended before it answered, as some tests want it to.
+  const answer = server.transcript.jsonLines().find((f) => f.id === first?.id && "result" in f)
+    ?.result as Record<string, unknown> | undefined
+  const answered =
+    answer === undefined ||
+    (revision === STATELESS_PROTOCOL
+      ? answer.resultType !== undefined
+      : answer.protocolVersion === revision)
+  return revision !== undefined && said === revision && answered
+    ? []
+    : [
+        `WRONG MCP REVISION: this project is for ${revision}, the client spoke ${String(said)}` +
+          (answered ? "" : ", and the server answered in another"),
+      ]
 }
 
 const HANDLE = /^[A-Za-z0-9_-]{43}$/
@@ -547,8 +599,9 @@ const questionProblems = (server: E2EServer): ReadonlyArray<string> => {
  * labels, the prompt's note as its description (C3) and no other keyword.
  * `undefined` when the request is URL mode or conforms.
  */
-const formSchemaProblem = (params: ElicitRequest["params"]): string | undefined => {
-  const p = params as { mode?: unknown; requestedSchema?: unknown }
+const formSchemaProblem = (
+  p: Readonly<{ mode?: unknown; requestedSchema?: unknown }>,
+): string | undefined => {
   if (p.mode === "url") return undefined
   const schema = p.requestedSchema as
     | { type?: unknown; properties?: Record<string, unknown>; required?: unknown }

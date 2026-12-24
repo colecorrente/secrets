@@ -82,9 +82,8 @@ describe(`CLI flags under secrets mcp (${serverMode()})`, () => {
     "S1: at --log-level %s no value or provider credential reaches stderr, including provider failures",
     async (level) => {
       const key = canaryItem("API_KEY")
-      const [cmd, ...rest] = secretsCommand()
       const server = await startServer({
-        command: [cmd as string, ...rest, "--log-level", level],
+        logLevel: level,
         seed: { vaults: { Agents: [key.item] } },
         env: credentials(),
         elicitation: { answers: [APPROVE, APPROVE] },

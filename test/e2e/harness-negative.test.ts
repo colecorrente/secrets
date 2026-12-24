@@ -107,6 +107,18 @@ describe("harness negative controls", () => {
     expectCaught("invalid: noise", /INVALID STDOUT/)
   })
 
+  it("harness: catches a client that speaks another MCP revision than its project is for, in both directions", () => {
+    expect(result("control: 2026-07-28 in its own project").status).toBe("passed")
+    expectCaught(
+      "revision: 2026-07-28 in a project of 2025-11-25",
+      /WRONG MCP REVISION: this project is for 2025-11-25, the client spoke 2026-07-28/,
+    )
+    expectCaught(
+      "revision: a session in a project of 2026-07-28",
+      /WRONG MCP REVISION: this project is for 2026-07-28, the client spoke 2025-11-25/,
+    )
+  })
+
   it("harness: catches scripted elicitation answers that were never requested", () => {
     expectCaught("unexpected: unused elicitation answer", /UNUSED ELICITATION ANSWERS/)
   })
