@@ -212,7 +212,11 @@ is.
 **`The question this call answers is no longer open: it was answered already,
 its time ran out, another request took its place, or the server was
 restarted`.** Your answer came too late, or your client sent it twice. It was
-ignored. Have the agent ask again.
+ignored. If you stored a secret in a form, look with `secrets list` first: it
+may be there. Otherwise have the agent ask again. "Another request took its
+place" happens to a prompt that was open for 30 seconds or more while another
+request waited for 60
+([one at a time](../start/how-it-works.md#approving-a-command)).
 
 **`The answer came with another tool or other arguments than the call the user
 was asked about`.** Your client sent your answer with a different request than

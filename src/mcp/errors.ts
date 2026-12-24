@@ -39,12 +39,14 @@ export const adviceAfterNo = (reason: NotApprovedReason): string =>
 /**
  * C7: a call that brings an answer to a question that is not open. True also
  * when the same answer came before and the command has run: this call did
- * nothing.
+ * nothing. A form can be done although its question is not open any more: the
+ * user stored the secret, and the client answered after the form's time.
  */
 export const QUESTION_CLOSED =
   "The question this call answers is no longer open: it was answered already, its time ran out, " +
   "another request took its place, or the server was restarted. The answer was ignored and this " +
-  "call did nothing. To ask the user again, call the tool again."
+  "call did nothing. If it was to store a secret, look with secrets_list before you ask again: the " +
+  "user may have stored it. To ask the user again, call the tool again."
 
 /** C7: an answer that came back with another call than the one the user was asked about. */
 export const ANOTHER_CALL =
