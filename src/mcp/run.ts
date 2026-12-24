@@ -162,6 +162,8 @@ const NOT_APPROVED: Record<NotApprovedReason, string> = {
   "invalid-reply": "The approval reply was not a clear yes",
   "timed-out": "The user did not answer the approval prompt in time",
   failed: "The approval prompt failed",
+  // Nobody gets this text: a prompt is taken back only while no call waits for
+  // its answer (`bridge.ts`). The reason goes to the log line below.
   withdrawn:
     "The user had not answered the approval prompt, and it was taken back for another request " +
     "that had waited its whole turn",

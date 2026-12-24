@@ -21,7 +21,8 @@
  * - `failed`: the request failed (a JSON-RPC error reply, a reply that does
  *   not decode, a transport failure) or anything unexpected.
  * - `withdrawn`: the prompt was taken back for a request that had waited its
- *   whole turn (C6).
+ *   whole turn (C6). No call waits for the answer then, so this reason ends up
+ *   in the log only.
  * - `busy`: the gate below was not free in time; nobody was asked.
  * - `leftovers`: something an earlier command started may still be alive, so
  *   nobody was asked (C6).

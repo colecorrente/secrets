@@ -298,6 +298,7 @@ const OVERWRITE_REFUSED_TEXT: Record<RefusedReason, string> = {
   "timed-out": "the user did not answer the prompt to replace it in time",
   "invalid-reply": "the answer to the prompt to replace it was not a clear yes",
   failed: "the prompt to replace it failed",
+  // Nobody gets this text: a prompt is taken back only while no call waits for it (`bridge.ts`).
   withdrawn:
     "the user had not answered the prompt to replace it, and it was taken back for another " +
     "request that had waited its whole turn",

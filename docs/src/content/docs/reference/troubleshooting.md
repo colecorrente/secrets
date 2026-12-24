@@ -200,15 +200,6 @@ none while a command you approved is running. The request waited 60 seconds
 and you were not asked. Answer the open prompt or let the command finish, then
 have the agent try again.
 
-**`The user had not answered the approval prompt, and it was taken back for
-another request that had waited its whole turn`.** Your client uses MCP
-2026-07-28, in which `secrets` cannot tell a client that gave up on a prompt
-from a user who is still reading it. So a request that has waited 60 seconds
-takes the place of a prompt that has been open for 30 seconds or more. Nothing
-was run. If you still want that command, have the agent ask again. A prompt to
-replace a secret can be taken back in the same way; the secret then stays as it
-is.
-
 **`The question this call answers is no longer open: it was answered already,
 its time ran out, another request took its place, or the server was
 restarted`.** Your answer came too late, or your client sent it twice. It was
