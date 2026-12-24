@@ -58,11 +58,32 @@ export class Transcript {
         problems.push(`stdout line ${i + 1} is not JSON (${line.length} bytes)`)
         return
       }
-      if (!JSONRPCMessageSchema.safeParse(parsed).success && !isNullIdError(parsed)) {
+      if (
+        !JSONRPCMessageSchema.safeParse(parsed).success &&
+        !isNullIdError(parsed) &&
+        !this.isEchoOfInvalidId(parsed)
+      ) {
         problems.push(`stdout line ${i + 1} is not a JSON-RPC message`)
       }
     })
     return problems
+  }
+
+  /**
+   * An error for a request whose own id is an object or an array, which some
+   * of Effect's errors carry back as it was (docs/effect-notes.md). Only for an
+   * id that was sent: nothing of the server's gets out this way.
+   */
+  private isEchoOfInvalidId(u: unknown): boolean {
+    const m = u as { id?: unknown }
+    if (typeof m.id !== "object" || m.id === null || !isNullIdError({ ...m, id: null }))
+      return false
+    const id = JSON.stringify(m.id)
+    return this.stdinLines().some((frame) => JSON.stringify(frame.id) === id)
+  }
+
+  private stdinLines(): ReadonlyArray<Record<string, unknown>> {
+    return parsedLines(this.bytes("stdin").toString("utf8"))
   }
 
   /**
@@ -118,21 +139,25 @@ export class Transcript {
    * `frameProblems()` says (the after-test check reports those).
    */
   jsonLines(): ReadonlyArray<Record<string, unknown>> {
-    return this.stdout()
-      .split("\n")
-      .filter((l) => l.trim() !== "")
-      .flatMap((l) => {
-        try {
-          const parsed: unknown = JSON.parse(l)
-          return typeof parsed === "object" && parsed !== null
-            ? [parsed as Record<string, unknown>]
-            : []
-        } catch {
-          return []
-        }
-      })
+    return parsedLines(this.stdout())
   }
 }
+
+/** The lines of `text` that hold a JSON object. */
+const parsedLines = (text: string): ReadonlyArray<Record<string, unknown>> =>
+  text
+    .split("\n")
+    .filter((l) => l.trim() !== "")
+    .flatMap((l) => {
+      try {
+        const parsed: unknown = JSON.parse(l)
+        return typeof parsed === "object" && parsed !== null
+          ? [parsed as Record<string, unknown>]
+          : []
+      } catch {
+        return []
+      }
+    })
 
 /**
  * JSON-RPC 2.0 (section 5) answers a request it could not parse with an error

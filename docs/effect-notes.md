@@ -173,27 +173,33 @@ Verified in 4.2.1 over stdio and with `McpTest`, on `McpProtocol.v2026_07_28`.
   `server/discover`, the lists and `resources/read` `ttlMs: 0` and
   `cacheScope: "private"`.
 - There is no `ping`; `server/discover` says that the server answers.
-- A request whose metadata is refused is answered with the `id` it had, also
-  one that is no valid id (an object). Nothing else of it comes back.
 
 ## JSON-RPC quirks of Effect's RPC layer
 
-In 4.2.1 (`rejectRequest` in `effect/dist/rpc/RpcServer.js`), not reachable
+In 4.2.1 (`effect/src/rpc/RpcServer.ts` and `ai/McpServer.ts`), not reachable
 for a fix from `McpServer.layerStdio`, so left as is:
 
-- A request whose `id` is an object or an array is answered with an error
-  whose `id` is `-32603` (the error code, not `null`) and whose `data` is
-  `Invalid request id: ${String(id)}` (the client's own id echoed back, never
-  logged). A client with an outstanding request numbered `-32603` could
-  mis-correlate the error.
+- A request whose `id` is an object or an array is never served. One that is
+  otherwise good gets `-32603 Internal error` with `id: null` and no data. One
+  that is refused before that gets its own `id` back as it was, so the answer is
+  no valid JSON-RPC: an unknown method (`-32601`, which names the method),
+  `Invalid method parameters`, `Invalid request metadata`, and an unsupported
+  revision (`-32022`, which names the revision). Nothing of it is logged.
+- A request whose `id` repeats that of one still in flight interrupts the
+  reader of stdin, which starts again after half a second. Neither the request
+  nor the rest of the chunk it came in is ever read, a
+  `notifications/cancelled` in it included; what comes later is. The first
+  request goes on and is answered. Only a client that breaks JSON-RPC's rule of
+  unique ids gets there, and what it loses is its own.
 - The `jsonrpc` member is not checked: `"1.0"` or a missing member is served
   like `"2.0"`.
 - Non-object `arguments` get a generic `-32602 Invalid method parameters`, and
   an unparseable line `-32700 Parse error` with `id: null`. Neither quotes nor
   logs the input, at any log level.
 
-None of these carries server data. `test/e2e/mcp.test.ts` pins the safe part:
-nothing is logged, every frame is valid, and the server keeps working.
+None of these carries server data. `test/e2e/mcp.test.ts` pins what is said here
+about ids that are objects or arrays, that nothing is logged, and that the
+server keeps working.
 
 ## Logging and layers
 

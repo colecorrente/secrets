@@ -10,8 +10,9 @@ import {
   serverMode,
   startServer,
   isolatedProcessEnv,
+  waitFor,
 } from "../support/e2e/harness.ts"
-import { APPROVE, js, linkedItem, linkTag, output } from "../support/e2e/run-helpers.ts"
+import { APPROVE, js, linkedItem, linkTag, output, rawMeta } from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall, type SeedItem, vaultOf } from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
 
@@ -248,29 +249,73 @@ describe(`secrets mcp (${serverMode()})`, () => {
 
   it("S1: a request id that is an object or an array, and a jsonrpc 1.0 frame, are answered without logging and the server keeps working (Effect quirks, see docs/effect-notes.md)", async () => {
     const server = await startServer({ logLevel: "all" })
-    await server.transport.writeRaw(
-      `${JSON.stringify({ jsonrpc: "2.0", id: { marker: "objectid-marker" }, method: "ping" })}\n`,
-    )
-    await server.transport.writeRaw(
-      `${JSON.stringify({ jsonrpc: "2.0", id: ["arrayid-marker"], method: "ping" })}\n`,
-    )
+    const ids = [{ marker: "objectid-marker" }, ["arrayid-marker"]]
+    /** The frames that answered `method` with `params`, asked once with each id, in order. */
+    const answers = async (method: string, params: object) => {
+      const before = server.transcript.jsonLines().length
+      for (const id of ids) {
+        await server.transport.writeRaw(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`,
+        )
+      }
+      const all = () => server.transcript.jsonLines().slice(before)
+      expect(await waitFor(() => all().length >= ids.length), method).toBe(true)
+      return all()
+    }
+    // A request that would be served gets a fixed error, for no id.
+    for (const [method, params] of [
+      ["tools/list", rawMeta()],
+      ["tools/call", { ...rawMeta(), name: "secrets_list", arguments: {} }],
+    ] as const) {
+      expect(await answers(method, params)).toEqual(
+        ids.map(() => ({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32603, message: "Internal error" },
+        })),
+      )
+    }
+    // One that is refused before that has its id back as it was, which is no
+    // valid id, and nothing else of the request but the method or the revision.
+    const version = "io.modelcontextprotocol/protocolVersion"
+    for (const [method, params, error] of [
+      ["nope", rawMeta(), { code: -32601, message: "Method not found: nope" }],
+      [
+        "tools/call",
+        { ...rawMeta(), arguments: "argument-marker" },
+        { code: -32602, message: "Invalid method parameters" },
+      ],
+      [
+        "tools/list",
+        { _meta: { [version]: 5, "metadata-marker": 1 } },
+        { code: -32602, message: "Invalid request metadata" },
+      ],
+      [
+        "tools/list",
+        { _meta: { [version]: "1999-01-01", "metadata-marker": 1 } },
+        {
+          code: -32022,
+          message: expect.stringMatching(/^Unsupported protocol version '1999-01-01'; supported/),
+          data: { requested: "1999-01-01", supported: expect.any(Array) },
+        },
+      ],
+    ] as const) {
+      expect(await answers(method, params)).toEqual(
+        ids.map((id) => ({ jsonrpc: "2.0", id, error })),
+      )
+    }
     await server.transport.writeRaw(
       `${JSON.stringify({ jsonrpc: "1.0", id: "v1-marker", method: "ping" })}\n`,
     )
     await server.client.ping()
     expect(resultText(await server.callTool("secrets_list"))).toBeDefined()
     await server.close()
+    // The harness takes an id that is an object only as the echo of one that was sent.
     expect(server.transcript.frameProblems()).toEqual([])
-    const frames = server.transcript.frames()
-    for (const f of frames) expect(f.jsonrpc).toBe("2.0")
-    // Every reply carries a JSON-RPC id that is a string, a number or null:
-    // never the object or array the request sent.
-    for (const f of frames as ReadonlyArray<{ id?: unknown }>) {
-      if (f.id !== undefined && f.id !== null) expect(["string", "number"]).toContain(typeof f.id)
-    }
+    for (const f of server.transcript.frames()) expect(f.jsonrpc).toBe("2.0")
     const stderr = server.transcript.stderr()
-    for (const marker of ["objectid-marker", "arrayid-marker", "v1-marker"]) {
-      expect(stderr).not.toContain(marker)
+    for (const marker of ["objectid", "arrayid", "v1", "argument", "metadata"]) {
+      expect(stderr).not.toContain(`${marker}-marker`)
     }
   })
 

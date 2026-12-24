@@ -239,7 +239,8 @@ fails on
   unless `plainSubmits`);
 - a canary in any `op` argv;
 - any byte on stdout that is not part of a JSON-RPC frame (a JSON-RPC 2.0
-  parse-error reply with `id: null` counts as JSON-RPC);
+  parse-error reply with `id: null` counts as JSON-RPC, and so does an error
+  that echoes an `id` the test sent as an object or an array);
 - for the real server (not fixtures), a form-mode elicitation whose schema is
   not exactly one required boolean `approve` with `default: false` (I8,
   `formSchemaProblem`);
