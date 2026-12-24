@@ -273,6 +273,24 @@ describe("bridge", () => {
     )
   }
 
+  it.effect("C7 X5: a refused answer gets its text only when the work it stopped has ended", () =>
+    Effect.gen(function* () {
+      const bridge = yield* makeBridge
+      const ended = yield* Deferred.make<void>()
+      const client = yield* connect(bridge, {
+        act: () => Effect.map(ask(), told).pipe(Effect.onInterrupt(() => Deferred.await(ended))),
+      })
+      const requestState = handleOf(yield* call(client, "act", { a: 1 }))
+      const refused = yield* Effect.forkChild(
+        call(client, "act", { a: 2 }, { requestState, inputResponses: answers(ACCEPT) }),
+      )
+      yield* settle
+      expect(refused.pollUnsafe()).toBeUndefined()
+      yield* Deferred.succeed(ended, undefined)
+      expect(yield* Fiber.join(refused)).toEqual({ text: ANOTHER_CALL })
+    }),
+  )
+
   it.effect("C7 C4: a handle is no good for another call's question, and both end unanswered", () =>
     Effect.gen(function* () {
       const { client, seen } = yield* setup
@@ -411,7 +429,7 @@ describe("bridge", () => {
   )
 
   it.effect(
-    "C7 X5: cancelling the call in flight, the first or a later one, stops the work and waits for its finalizers",
+    "C7 X5: cancelling the call in flight, the first or a later one, stops the work and runs its finalizers",
     () =>
       Effect.gen(function* () {
         const bridge = yield* makeBridge

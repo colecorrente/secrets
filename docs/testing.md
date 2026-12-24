@@ -699,7 +699,24 @@ A check that cannot fail proves nothing. These show the checks bite:
   part of a request; `ctrl+o` offered despite a link, a passed-through variable,
   a `\u{...}` or a long run of spaces, or without "only"; an unknown argument of
   `run` ignored; linked secrets not counted; the link warning only in the note;
-  the local-store sentence left out. For each, a unit test fails. A strengthened
+  the local-store sentence left out. For each, a unit test fails. For questions
+  in MCP 2026-07-28 (C7, C6), one at a time: a handle not spent by the call that
+  names it, by one the protocol layer refuses, by one for an unknown tool, or at
+  the time limit; another tool, other arguments or the keys' order not compared
+  as C7 says; an answer taken without a handle, or from another key; an unknown
+  handle that starts the call; a time limit that begins again when the question
+  is asked again; capabilities of the first call, or none looked at; no bound on
+  open questions; a cancelled call, or the server's end, that leaves the work
+  running; a refused answer that does not wait for the work to end; a prompt
+  taken back before 30 s, before the waiting request's 60 s, or never. For each
+  a unit test fails, and for those a client can see, one in
+  `requeststate.redteam.test.ts` or `elicitation.redteam.test.ts`. A handle that
+  is logged, shown or the same twice, or a second question in one result, fails
+  every e2e test that asks. The channel not chosen again after an overwrite
+  approval, a finished form reported as declined, and a form that takes a
+  question for an outcome each fail the test of their name. Handles are spent
+  twice over (by the call, and when the question ends): with the first alone
+  removed only the test that asks again fails. A strengthened
   red-team test is confirmed to fail against a scratch copy of `src` with its
   protection removed.
 

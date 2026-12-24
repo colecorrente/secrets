@@ -155,7 +155,7 @@ Verified in 4.2.1 over stdio and with `McpTest`, on `McpProtocol.v2026_07_28`.
 - `inputRequests` needs only the capability: an `elicitation/create` the
   client did not declare ends the call with a protocol error. `elicitation: {}`
   counts as form mode. `ElicitRequestURLParams` has an `elicitationId` that
-  this revision's schema lacks, so leave it out.
+  this revision's schema lacks: leave it out (encoding drops it too).
 - `inputResponses` are decoded before any handler runs, by the adapter's
   `payloadCodecs(rpc).decode`. One that is not an `ElicitResult` ends the call
   with `-32602 Invalid method parameters`. To see such a call, wrap

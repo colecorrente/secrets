@@ -317,11 +317,13 @@ describe(`red team: requestState (${serverMode()})`, () => {
   })
 
   it("C7: a retry without our answer is asked again under a new handle, and the time limit stays the first one's", async () => {
-    const server = await start({ env: { SECRETS_APPROVAL_TIMEOUT_SECONDS: "4" } })
+    const server = await start({ env: { SECRETS_APPROVAL_TIMEOUT_SECONDS: "6" } })
     const file = join(server.dir, "ran")
     const args = { command: touch(file) }
     const began = Date.now()
     let { handle } = await ask(server, "run", args)
+    // Half of the time is gone when the question is asked again.
+    await sleep(3000)
     const accepts = APPROVING.question
     for (const inputResponses of [
       undefined,
@@ -337,8 +339,8 @@ describe(`red team: requestState (${serverMode()})`, () => {
       expect(textOf(await call(server, "run", args, accept(handle)))).toBe(QUESTION_CLOSED)
       handle = result?.requestState as string
     }
-    expect(Date.now() - began).toBeLessThan(4000)
-    await sleep(began + 4500 - Date.now())
+    expect(Date.now() - began).toBeLessThan(6000)
+    await sleep(began + 6500 - Date.now())
     expect(textOf(await call(server, "run", args, accept(handle)))).toBe(QUESTION_CLOSED)
     expect(ranCount(file)).toBe(0)
     await expectGateFree(server)
@@ -426,7 +428,7 @@ describe(`red team: requestState (${serverMode()})`, () => {
     })
   }
 
-  it("C7 I6: a client that shows approvals but not the form, once the approval came back, gets no form", async () => {
+  it("C7 I6: a client that shows the form no longer, or in another way, once the approval came back, gets none", async () => {
     const old = canaryItem("OLD")
     const server = await start({ seed: seedOf(old.item) })
     const args = { name: "OLD", reason: "Rotate." }
@@ -438,6 +440,16 @@ describe(`red team: requestState (${serverMode()})`, () => {
     expect(r.result).toMatchObject({ resultType: "complete", isError: true })
     expect(textOf(r)).toMatch(/^This MCP client can show neither /)
     expect(JSON.stringify(r)).not.toContain("127.0.0.1")
+    // The form in the chat is for a client that shows Apps, and holds a token.
+    const inChat = await ask(server, "secret_request", args, APPS)
+    const other = await call(server, "secret_request", args, {
+      ...accept(inChat.handle),
+      capabilities: FORM_AND_URL,
+    })
+    expect(other.result).toMatchObject({ resultType: "complete", isError: true })
+    expect(textOf(other)).toMatch(/^The form could not be shown to the user\. Nothing was stored\./)
+    expect(other.result).not.toHaveProperty("structuredContent")
+    expect(Object.keys(other.result?._meta ?? {})).toEqual(["io.modelcontextprotocol/serverInfo"])
     // The same question, answered by a call that can show the form: a link.
     const again = await ask(server, "secret_request", args, FORM_AND_URL)
     const { result } = await call(server, "secret_request", args, {
