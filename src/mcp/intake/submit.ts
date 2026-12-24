@@ -15,14 +15,13 @@
  * already lists as the host's responsibility.
  *
  * L1: a submit that carries a link spends the token and stores nothing.
- * This call is the client's request in flight, so the link approval is
- * asked inside it (form-mode elicitation to the same client), the session
- * is settled, and the final result (`stored`, `declined`, `failed`, or the
- * error `exists`) is returned from the same call. The result never contains
- * a reference.
+ * The link approval is asked inside this call (form-mode elicitation to the
+ * same client), the session is settled, and the final result (`stored`,
+ * `declined`, `failed`, or the error `exists`) is this call's, or in
+ * 2026-07-28 that of the call which brings the answer (C7). The result never
+ * contains a reference.
  */
 import { Cause, Effect, Option } from "effect"
-import { McpSchema } from "effect/ai"
 import type { IntakeSessions, PendingLink } from "../../intake/IntakeSessions.ts"
 import { parseSubmitArgs } from "./args.ts"
 import { askLinkApproval, type LinkDeps } from "./link.ts"
@@ -40,16 +39,14 @@ export interface SubmitDeps extends LinkDeps {
 
 /**
  * L1: ask the link approval inside this call and settle. If another call
- * already claimed it, wait for its outcome. Without a client to ask, store
- * nothing.
+ * already claimed it, wait for its outcome. A client that cannot be asked
+ * stores nothing.
  */
 const confirmLink = (deps: SubmitDeps, link: PendingLink) =>
   Effect.gen(function* () {
     const claimed = yield* link.claim
     if (Option.isNone(claimed)) return linkOutcomeBody(yield* link.outcome)
-    const client = yield* Effect.serviceOption(McpSchema.McpServerClient)
-    if (Option.isNone(client)) return linkOutcomeBody(yield* claimed.value.settle(false))
-    return linkOutcomeBody(yield* askLinkApproval(deps, claimed.value, client.value))
+    return linkOutcomeBody(yield* askLinkApproval(deps, claimed.value))
   })
 
 /**

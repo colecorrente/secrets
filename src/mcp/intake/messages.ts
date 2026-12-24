@@ -12,8 +12,8 @@
  * (I5): `content` and `structuredContent` never do.
  */
 import { McpSchema } from "effect/ai"
-import type { NotApprovedReason } from "../../approval/Approval.ts"
-import { MAX_PENDING_INTAKES } from "../../domain/limits.ts"
+import { NOT_ASKED_TEXT, type NotApprovedReason } from "../../approval/Approval.ts"
+import { MAX_OPEN_QUESTIONS, MAX_PENDING_INTAKES } from "../../domain/limits.ts"
 import { DEFAULT_FIELD } from "../../domain/names.ts"
 import { PROVIDER_LABELS, type ProviderId } from "../../domain/storage.ts"
 import type { IntakeOutcome, StoredIn, SubmitResult } from "../../intake/IntakeSessions.ts"
@@ -253,6 +253,8 @@ export const messages = {
   tooMany: () =>
     `Too many secret requests are waiting for the user (at most ${MAX_PENDING_INTAKES}). Wait for one ` +
     "to finish or expire before asking again. Nothing was stored.",
+  /** C7: no question can be asked, not even with a link to a form. */
+  tooManyQuestions: () => `${NOT_ASKED_TEXT["too-many"]}${NOTHING_STORED}`,
   /** A provider error's own message (fixed text plus validated names, S6). */
   providerFailed: (message: string) => `${message}${NOTHING_STORED}`,
   noForm: () =>
@@ -282,9 +284,11 @@ const OVERWRITE_REFUSED: Record<RefusedReason, RequestStatus> = {
   "timed-out": "expired",
   "invalid-reply": "exists",
   failed: "exists",
+  withdrawn: "exists",
   busy: "exists",
   leftovers: "exists",
   "too-long": "exists",
+  "too-many": "exists",
 }
 
 const OVERWRITE_REFUSED_TEXT: Record<RefusedReason, string> = {
@@ -294,6 +298,9 @@ const OVERWRITE_REFUSED_TEXT: Record<RefusedReason, string> = {
   "timed-out": "the user did not answer the prompt to replace it in time",
   "invalid-reply": "the answer to the prompt to replace it was not a clear yes",
   failed: "the prompt to replace it failed",
+  withdrawn:
+    "the user had not answered the prompt to replace it, and it was taken back for another " +
+    "request that had waited its whole turn",
   busy:
     "the user was not asked, because another approval is waiting for their answer or a command " +
     "is still running in this server (try again when it has finished)",
@@ -301,6 +308,9 @@ const OVERWRITE_REFUSED_TEXT: Record<RefusedReason, string> = {
     "the user was not asked, because processes left behind by an earlier command could not be " +
     "stopped (restart the secrets server)",
   "too-long": "the prompt to replace it would be too long to show in full",
+  "too-many":
+    `the user was not asked, because too many questions (at most ${MAX_OPEN_QUESTIONS}) are ` +
+    "waiting for their answer in this server (try again when one has been answered)",
 }
 
 /** I6: the overwrite approval was answered with anything but yes; nothing was created. */

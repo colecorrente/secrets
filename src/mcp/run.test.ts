@@ -7,7 +7,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
-import { McpSchema, Tool } from "effect/ai"
+import { Tool } from "effect/ai"
 import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { ENVIRONMENT_NOTICE, parsePrompt } from "../../test/support/e2e/prompt.ts"
@@ -150,7 +150,6 @@ const setup = (
   )
   const registry = Registry.layerFromProvider.pipe(Layer.provide(provider))
   const layer = Layer.mergeAll(registry, approval, runner, NodeServices.layer)
-  const session = {} as McpSchema.McpServerClient["Service"]
   const run = (input: Parameters<Effect.Success<ReturnType<typeof makeRunHandler>>>[0]) =>
     makeRunHandler({
       defaultCwd: () => process.cwd(),
@@ -158,7 +157,6 @@ const setup = (
       parentEnv: () => config.parentEnv ?? {},
     }).pipe(
       Effect.flatMap((handler) => handler(input)),
-      Effect.provideService(McpSchema.McpServerClient, session),
       Effect.provide(layer),
     )
   return { rec, run, value }
@@ -566,13 +564,7 @@ describe("run handler", () => {
           Effect.provideService(Runner, runner),
         )
         return yield* handler(input)
-      }).pipe(
-        Effect.provideService(
-          McpSchema.McpServerClient,
-          {} as McpSchema.McpServerClient["Service"],
-        ),
-        Effect.provide(NodeServices.layer),
-      )
+      }).pipe(Effect.provide(NodeServices.layer))
     return { rec, run, value }
   }
 

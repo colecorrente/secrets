@@ -88,25 +88,37 @@ Checked on Bun 1.4.4 (also inside a compiled binary) and Node 24:
   `tools/list` shows the schema as given (`Schema.toJsonSchemaDocument(schema,
   { onExcessProperty: "error" })` makes a closed one). It takes no
   `dependencies`: use `.addDependency(tag)`. `run` is one (`src/mcp/run.ts`).
-- Request-level services: declare `dependencies: [McpSchema.McpServerClient]`
-  on `Tool.make`; the stdio transport supplies it per call.
+- Request-level services: `McpSchema.McpRequestContext` is there in every call
+  of every revision (the client's capabilities, the revision, and in
+  2026-07-28 `inputResponses` and `requestState`). `McpServerClient`, which can
+  send the client a request, exists only with a session. A server that offers
+  2026-07-28 too cannot declare it in `dependencies`: the types of
+  `layerStdio` then no longer meet it. A call of a session has it all the same,
+  so read it with `Effect.serviceOption` (`src/mcp/bridge.ts`).
 - The `McpServer` service (`const registry = yield* McpServer.McpServer`) has
   `addTool({ tool: new McpSchema.Tool({...}), annotations, handle })`, which
   registers a tool with a hand-written JSON input schema and full control of
   the `CallToolResult`, `_meta` included; `handle` gets the raw `arguments`
-  record. Inside it, `McpServerClient` is available through
-  `Effect.serviceOption` on stateful transports. `registry.addResource` does
+  record. Tools of a `Toolkit` are registered through the same `addTool`, so a
+  registry that wraps it sees every call. `registry.addResource` does
   the same for resources (`McpServer.resource` cannot set `_meta`). The intake
   tools use these (`src/mcp/intake/index.ts`).
 - `registry.notifyElicitationComplete({ clientId, elicitationId })` sends
   `notifications/elicitation/complete`. `ClientCapabilities` keeps
   `extensions` (keys must look like `vendor/name`).
-- Protocols: `[McpProtocol.v2025_11_25, v2025_06_18, v2025_03_26]` (the SDK
-  client's latest is 2025-11-25). Do not add `v2026_07_28`: it is sessionless,
-  so handlers lose `McpServerClient` and elicitation is unavailable.
-- `McpTest.makeClient` exists for in-process MCP tests but rejects
-  server-to-client requests (no elicitation), so approval and intake tests
-  belong in e2e.
+- Protocols: `[v2026_07_28, v2025_11_25, v2025_06_18, v2025_03_26]` of
+  `McpProtocol`, in the order `server/discover` lists them. Each request is
+  served by the revision its `_meta` claims
+  (`io.modelcontextprotocol/protocolVersion`), whatever the connection did
+  before; one without a claim by the session's, and with neither it is
+  refused (`-32602 Invalid request metadata`). `initialize` with a revision
+  that has no session, or an unknown one, gets the first that has one.
+- 2026-07-28 has no session ([Questions without a session](#questions-without-a-session)).
+- `McpTest.makeClient` is an in-process client under `TestClock`. On
+  2026-07-28 it fails with `McpSchema.InputRequired`, so questions can be
+  tested with it (`src/mcp/bridge.test.ts`). With a session it answers every
+  request of the server with "method not found", so approval and intake over a
+  session belong in e2e.
 
 ## Elicitation outcomes
 
@@ -130,6 +142,36 @@ and is not logged. Interrupting the call (the approval timeout, or the tool call
 being cancelled) sends the client `notifications/cancelled` for the
 elicitation. `McpServer.clientCapabilities` reads the client's declared
 capabilities.
+
+## Questions without a session
+
+Verified in 4.2.1 over stdio and with `McpTest`, on `McpProtocol.v2026_07_28`.
+
+- A handler asks by returning `new McpSchema.InputRequired({ inputRequests,
+  requestState })` as its result: the call ends with
+  `resultType: "input_required"`. The client sends the call again with
+  `inputResponses` and `requestState`, and the handler starts from the
+  beginning. Effect keeps nothing between the two; `src/mcp/bridge.ts` does.
+- `inputRequests` needs only the capability: an `elicitation/create` the
+  client did not declare ends the call with a protocol error. `elicitation: {}`
+  counts as form mode. `ElicitRequestURLParams` has an `elicitationId` that
+  this revision's schema lacks, so leave it out.
+- `inputResponses` are decoded before any handler runs, by the adapter's
+  `payloadCodecs(rpc).decode`. One that is not an `ElicitResult` ends the call
+  with `-32602 Invalid method parameters`. To see such a call, wrap
+  `payloadCodecs`. The `rpc` it gets has a prefixed `_tag`
+  (`@effect/mcp/2026-07-28/tools/call`).
+- `notifications/cancelled` interrupts the handler's fiber, and is ignored for
+  a call that has ended, also one that ended with a question.
+- The revision has no requests of the server and no
+  `notifications/elicitation/complete`, so do not call
+  `notifyElicitationComplete` for one of its calls.
+- Effect adds `resultType`, the server's name and version in `_meta`, and for
+  `server/discover`, the lists and `resources/read` `ttlMs: 0` and
+  `cacheScope: "private"`.
+- There is no `ping`; `server/discover` says that the server answers.
+- A request whose metadata is refused is answered with the `id` it had, also
+  one that is no valid id (an object). Nothing else of it comes back.
 
 ## JSON-RPC quirks of Effect's RPC layer
 

@@ -289,7 +289,7 @@ real MCP stdio transport, not only in-process.
 No secret value appears in any byte the server emits.
 
 - Covers MCP messages (results, errors, notifications, elicitation text,
-  resources), stderr, and log output at any log level.
+  resources) in every revision, stderr, and log output at any log level.
 - In `secrets mcp`, file descriptor 1 is reserved for the MCP transport; every
   other writer is redirected to stderr at the descriptor level.
 - Uncaught errors are reported as fixed text.
@@ -520,6 +520,9 @@ an explicit `approve: true` (the form's default is false).
 - Decline, cancel, an error, `approve: false`, any other reply shape, a client
   without form elicitation, and a timeout (10 minutes by default) all result
   in **no execution**.
+- This does not depend on the MCP revision. In 2026-07-28 the question ends
+  the call and the answer comes with the same call, sent again; the same code
+  asks and judges the answer, and C7 says which answer counts.
 - The approval is the client's answer to that request. Nothing in the
   protocol shows that a person gave it: a hostile client, or a program of the
   same user acting as the client, can answer too, and some clients decline by
@@ -734,11 +737,13 @@ expiring while the prompt is open (`test/e2e/run-prompt.test.ts`,
 
 #### C5 — Every run prompts
 
-There is no approval caching in v1.
+There is no approval caching in v1. An approval that is sent a second time
+runs nothing (C7).
 
 **Proof:** e2e (`test/e2e/run-approval.test.ts`); unit
 (`src/approval/Approval.test.ts`); redteam-mcp
-(`test/redteam/mcp/elicitation.redteam.test.ts`).
+(`test/redteam/mcp/elicitation.redteam.test.ts`,
+`test/redteam/mcp/requeststate.redteam.test.ts`).
 
 #### C6 — No approval prompt is open while an approved command runs
 
@@ -754,11 +759,24 @@ where the client writes. Whatever it writes must find no prompt to answer.
 - Waiting for the gate is first come, first served and bounded (60 s). Then
   the request ends with fixed text and nobody was asked. A cancelled call
   leaves the queue. Success, failure and cancellation all release the gate.
+- One exception, in MCP 2026-07-28. While a prompt is open there no call is in
+  flight, so the server cannot tell a user who is still reading from a client
+  that gave the call up, and the prompt would keep everyone waiting for its
+  whole time limit. A request that has waited its whole 60 s then takes the
+  prompt back, if the user has had it for at least 30 s, and is asked about
+  next. The prompt taken back ends as not approved, before the next one opens,
+  and an answer to it finds nothing (C7). A younger prompt stays, and so does
+  one whose call is in flight, as with every older revision; while a command
+  runs there is no prompt to take back. The waiting request then ends as
+  above.
 - If something an earlier command started could not be killed (X5), nobody is
   asked until it is gone.
-- The ids of the server's requests are 48 random bits. An answer the command
+- The ids of the server's requests are 48 random bits, and the handles that
+  take their place in MCP 2026-07-28 are 256 (C7). An answer the command
   wrote before it ended, but which the server reads only after the next
   prompt opened, would have to name an id nobody could know yet.
+- The gate is the server's, not the session's or the revision's: a client that
+  mixes revisions on one connection has one prompt open at most.
 - The gate is always taken before the per-user lock (X6), never after it.
 - The dialog that offers the localhost form's link (I5) is not an approval and
   does not wait: accepting it stores and approves nothing.
@@ -771,12 +789,65 @@ process it leaves behind, write accepts for a second pending `run` through the
 client's end of the pipe, and the second command does not run (Linux only, it
 needs `/proc`); neither an overwrite nor a link prompt opens while a command
 runs; guessed ids approve nothing); unit, with `TestClock`
-(`src/approval/Approval.test.ts`: order, bound, cancellation, release on every
-way out; `src/guard/Exclusive.test.ts`; `src/cli/layers.test.ts`, that the
+(`src/approval/Approval.test.ts`: order, bound, taking a prompt back,
+cancellation, release on every way out; `src/mcp/bridge.test.ts`;
+`src/guard/Exclusive.test.ts`; `src/cli/layers.test.ts`, that the
 server's approval asks its guard for leftovers; `src/mcp/requestIds.test.ts`,
 `src/mcp/run.test.ts`, `src/mcp/intake/link.test.ts`,
 `src/intake/IntakeSessions.test.ts`); redteam-mcp
-(`test/redteam/mcp/elicitation.redteam.test.ts`).
+(`test/redteam/mcp/elicitation.redteam.test.ts`, and
+`test/redteam/mcp/requeststate.redteam.test.ts`, where a request takes an
+abandoned prompt's place and one connection mixes revisions).
+
+#### C7 — An answer counts once, and only for the question and the call it belongs to
+
+In MCP 2026-07-28 the server has no requests of its own. A call that needs the
+user's answer ends with the question and an opaque `requestState`, and the
+client sends the same call again with the answer and that `requestState`. What
+was asked stays in the server; from the second call it takes only the answer.
+
+- `requestState` is a handle: 256 random bits, new for every question, with no
+  data in it. The server keeps its SHA-256 and compares in constant time. The
+  handle is in the result that carries the question and nowhere else: not in
+  its text, not in an error, not in a log line at any level.
+- The first call that names a handle spends it, whatever else that call says,
+  also one that the protocol layer refuses because its answer is malformed, or
+  that names a tool there is not. A handle that is spent, unknown, or from a
+  question that has ended gets one fixed text. Nothing runs and nobody is
+  asked.
+- The call must be the same one: the same tool with the same arguments (the
+  order of an object's keys does not matter). Otherwise what waited for the
+  answer is stopped, and nothing runs. A handle is never good for another
+  call's question.
+- What runs, is stored or is linked is what was frozen when the question was
+  asked (C4), never anything read from the second call.
+- An answer without a handle is ignored, and the user is asked. An answer to
+  some other question counts as none: ours is asked again under a new handle,
+  within the same time limit.
+- A question ends with its time limit (C1; for the link to a form, the form's),
+  when it is taken back (C6), and with the server: no handle outlives the
+  process, so after a restart the user is asked again.
+- Cancelling the call in flight, the first or a later one, stops the work,
+  kills a running command (X5) and releases the gate. The server's end does so
+  for work that no call waits for too. A cancellation of a call that has
+  already ended with a question changes nothing, as MCP has it; the question
+  then ends in one of the ways above.
+- What the client can show comes with every call. A question is asked only if
+  the call in flight says that the client can show it; otherwise the answer
+  is as for a client that never could (C1).
+- At most 16 questions are open. Past that a request ends with fixed text and
+  nobody is asked.
+- The two ways of asking do not mix. A handle answers nothing in an older
+  revision, where a call has no place for one, and an answer to a request of
+  the server answers no handle.
+
+**Proof:** unit, with `TestClock` (`src/mcp/bridge.test.ts`,
+`src/mcp/digest.test.ts`); redteam-mcp over raw stdio, as a hostile client
+(`test/redteam/mcp/requeststate.redteam.test.ts`); e2e and redteam-mcp as a
+whole a second time with a client of that revision, where the harness checks
+every question's members, its handle's form, and that the handle is nowhere
+else in what the server wrote (`questionProblems` in
+`test/support/e2e/harness.ts`).
 
 ### Execution
 
@@ -1352,7 +1423,7 @@ integration on Node and Bun (`src/intake/localhost.blackbox.test.ts`,
 A secret value is never collected through form-mode elicitation. Values enter
 only through the MCP App form or the localhost page. Form-mode elicitation is
 used for yes/no approvals only, and a malformed reply is handled without
-logging its content. There are three approvals (run, overwrite, link), all
+logging its content, in every MCP revision. There are three approvals (run, overwrite, link), all
 with the same schema: one boolean, whose label is fixed text per approval and
 whose description is the prompt's note (C3).
 
@@ -1638,7 +1709,10 @@ with that secret receives the linked item's current value.
 - The approval is asked only inside a tool call the client has in flight: on
   the MCP App path the App's own `secret_submit` call, never a
   `secret_request` call; on the localhost path a `secret_request` call for
-  the name (the page's submit is not a tool call).
+  the name (the page's submit is not a tool call). In MCP 2026-07-28 the
+  question ends that call, and the same call brings the answer (C7). If the
+  client hands the question to the App instead of the user, the form says that
+  the submit is not confirmed, never that it was stored, and nothing is stored.
 - It waits for its turn (C6). If that takes too long nobody is asked and
   nothing is stored: on the App path the session ends as declined, on the
   localhost path the next `secret_request` for the name asks.
@@ -1657,7 +1731,8 @@ with `TestClock` (`src/intake/IntakeSessions.test.ts`), the prompt
 (`test/support/provider-contract.ts`); integration in a real browser
 (`src/ui/mcp.browser.test.ts`, `src/ui/real-server.browser.test.ts`);
 redteam-mcp (`test/redteam/mcp/intake.redteam.test.ts`,
-`test/redteam/mcp/elicitation.redteam.test.ts`, and the independent
+`test/redteam/mcp/elicitation.redteam.test.ts`,
+`test/redteam/mcp/requeststate.redteam.test.ts`, and the independent
 reviewer's `test/redteam/mcp/links.redteam.test.ts`); redteam-core (the
 reviewer's `test/redteam/core/links.redteam.test.ts`).
 
@@ -2093,8 +2168,10 @@ never the user's NAME").
   "about" secrecy. Fixtures that leak on purpose prove the check fails when it
   should.
 - **Independent client.** E2E tests drive the server with the official
-  `@modelcontextprotocol/sdk` client, not Effect's own, so a bug shared by
-  both ends of one implementation cannot hide.
+  clients, not Effect's own, so a bug shared by both ends of one
+  implementation cannot hide: `@modelcontextprotocol/sdk` for the revisions
+  with a session, and `@modelcontextprotocol/client` for 2026-07-28. The e2e
+  and MCP red-team suites run once with each.
 - **The shipped artifact.** The e2e suite runs against the compiled binary,
   not only the source entrypoint. Modules whose platform code differs between
   Node (tests) and Bun (the binary) run their behavioural suites on both.
@@ -2106,7 +2183,8 @@ never the user's NAME").
   header records who wrote it: an independent reviewer attacking the code,
   except where the header names parts the code's author wrote or changed
   (the link section of `provider.redteam.test.ts`; two re-expressed tests in
-  the `links.redteam.test.ts` files). In the three local-store files
+  the `links.redteam.test.ts` files; all of
+  `mcp/requeststate.redteam.test.ts`). In the three local-store files
   (`core/localstore.redteam.test.ts`, `mcp/storage.redteam.test.ts`,
   `process/localstore.redteam.test.ts`, with
   `core/support-localstore.ts`, the reviewer's own entry encoder), the
@@ -2138,6 +2216,13 @@ never the user's NAME").
   columns is assumed, not measured, and another version may differ. That Codex
   CLI wraps a form and crops its end is read from its source. Whether clients
   render Markdown in a form, and how hosts treat `_meta`, are unverified.
+- How a client brings an answer back in MCP 2026-07-28 was recorded for one,
+  Claude Code 2.1.357, with a stand-in server: it asks for that revision first
+  and falls back to an older one, shows the same dialog in both, and sends the
+  call again with the same tool and arguments, whatever the user answered. For
+  the link to a form it does so only when the user says that they are done. What
+  other clients do is unverified, also whether one hands the question of an
+  App's own call (L1) to the user, as the revision has it, or to the App.
 - The attack that C6's gate stops is reproduced on Linux only. On macOS the
   gate is the same code, but a process that calls `setsid` survives the run
   (X5) and could answer a later prompt.

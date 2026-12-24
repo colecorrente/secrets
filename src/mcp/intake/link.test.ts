@@ -5,7 +5,6 @@
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Deferred, Effect, Fiber } from "effect"
-import type { McpSchema } from "effect/ai"
 import { TestClock } from "effect/testing"
 import {
   type ApprovalDecision,
@@ -22,7 +21,6 @@ import { messages, overwriteRefusedResult } from "./messages.ts"
 
 const NAME = "NPM" as SecretName
 const TOKEN = "token" as FieldName
-const client = {} as McpSchema.McpServerClient["Service"]
 
 /** A claimed link approval that records what is done with it. */
 const link = () => {
@@ -73,11 +71,7 @@ describe("askLinkApproval (L1)", () => {
     () =>
       Effect.gen(function* () {
         const l = link()
-        const outcome = yield* askLinkApprovalInTurn(
-          deps(decides(refused("busy"))),
-          l.approval,
-          client,
-        )
+        const outcome = yield* askLinkApprovalInTurn(deps(decides(refused("busy"))), l.approval)
         expect(outcome).toBeUndefined()
         expect(l.events).toEqual(["released"])
         const text = messages.linkNotAsked({ name: NAME, fields: [TOKEN], reason: "" })
@@ -90,7 +84,7 @@ describe("askLinkApproval (L1)", () => {
   it.effect("L1 C6: an App link whose turn did not come is declined and stores nothing", () =>
     Effect.gen(function* () {
       const l = link()
-      const outcome = yield* askLinkApproval(deps(decides(refused("busy"))), l.approval, client)
+      const outcome = yield* askLinkApproval(deps(decides(refused("busy"))), l.approval)
       expect(outcome).toEqual({ _tag: "declined" })
       expect(l.events).toEqual(["settled false"])
     }),
@@ -101,13 +95,20 @@ describe("askLinkApproval (L1)", () => {
     () =>
       Effect.gen(function* () {
         for (const ask of [askLinkApproval, askLinkApprovalInTurn]) {
-          for (const reason of ["declined", "timed-out", "leftovers", "too-long"] as const) {
+          for (const reason of [
+            "declined",
+            "timed-out",
+            "withdrawn",
+            "leftovers",
+            "too-long",
+            "too-many",
+          ] as const) {
             const l = link()
-            yield* ask(deps(decides(refused(reason))), l.approval, client)
+            yield* ask(deps(decides(refused(reason))), l.approval)
             expect(l.events, reason).toEqual(["settled false"])
           }
           const l = link()
-          yield* ask(deps(decides({ approved: true })), l.approval, client)
+          yield* ask(deps(decides({ approved: true })), l.approval)
           expect(l.events).toEqual(["settled true"])
         }
       }),
@@ -121,9 +122,7 @@ describe("askLinkApproval (L1)", () => {
         const release = yield* Deferred.make<void>()
         const holder = yield* Effect.forkChild(approval.exclusively(() => Deferred.await(release)))
         const l = link()
-        const asking = yield* Effect.forkChild(
-          askLinkApprovalInTurn(deps(approval), l.approval, client),
-        )
+        const asking = yield* Effect.forkChild(askLinkApprovalInTurn(deps(approval), l.approval))
         yield* TestClock.adjust(`${APPROVAL_GATE_WAIT_SECONDS - 1} seconds`)
         expect(asking.pollUnsafe()).toBeUndefined()
         yield* Deferred.succeed(l.ended, { _tag: "expired" })
@@ -143,6 +142,8 @@ describe("askLinkApproval (L1)", () => {
       ],
       ["leftovers", "processes left behind by an earlier command could not be stopped"],
       ["too-long", "too long to show in full"],
+      ["too-many", "too many questions (at most 16) are waiting for their answer"],
+      ["withdrawn", "taken back for another request that had waited its whole turn"],
     ] as const) {
       const result = overwriteRefusedResult(args, reason)
       expect(result.isError ?? false).toBe(false)

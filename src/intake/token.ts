@@ -1,5 +1,6 @@
 /**
- * Session tokens, page keys and CSP nonces (I1, I10).
+ * Session tokens, page keys and CSP nonces (I1, I10), and the handles of
+ * questions in MCP 2026-07-28 (C7, `src/mcp/bridge.ts`), which are tokens too.
  *
  * A token is 32 bytes (256 bits) from the platform CSPRNG
  * (`crypto.getRandomValues` via `SecureRandom.layerWebCrypto`, which is wired

@@ -70,6 +70,11 @@ There is no tool that returns a value (S7). The agent can *use* a secret by
 naming it in a `run` request, and can *create* one by asking the user to type
 it, but nothing it can call reads one back.
 
+The server speaks four revisions of MCP over stdio, the newest first:
+2026-07-28, 2025-11-25, 2025-06-18 and 2025-03-26. The tools and every promise
+are the same in all of them; only the way a question reaches the user differs
+([4.6](#46-how-a-question-travels)).
+
 ### Who is trusted, and where plaintext exists
 
 ```mermaid
@@ -202,11 +207,11 @@ structure:
 | `provider` | The store port, its implementations, and the registry over the enabled ones. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutContent`, `checkExpectation`), `Registry.ts` (`SecretRegistry`, `make`), `local/LocalStore.ts` (`make`, `makeWithIo`), `local/format.ts`, `onepassword/OnePassword.ts` (`make`), `InMemory.ts` (tests only, P4) |
 | `masking` | Streaming redaction of values in command output, and the output cap. | `Masker.ts` (`make`, `Masker`, `MaskStream`), `cap.ts` (`OutputCap`) |
 | `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
-| `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation, one prompt at a time (C6). | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `linkPrompt.ts` (`renderLinkPrompt`), `layout.ts` (`layOut`: the short and the long form of every prompt), `kinds.ts` (the three forms' labels), `Approval.ts` (`Approval`, `layer`), `elicit.ts` (`elicit`) |
+| `approval` | Validating and freezing a `run` request, rendering prompts, asking the user through form elicitation, one prompt at a time (C6), and the port every question goes through. | `request.ts` (`freezeRunRequest`), `prompt.ts` (`renderPrompt`, `renderOverwritePrompt`), `linkPrompt.ts` (`renderLinkPrompt`), `layout.ts` (`layOut`: the short and the long form of every prompt), `kinds.ts` (the three forms' labels), `Approval.ts` (`Approval`, `layer`), `UserChannel.ts` (`UserChannel`), `elicit.ts` (`sessionChannel`) |
 | `intake` | Intake sessions, their validation, and the localhost HTTP server. Knows nothing about the provider or the UI, only its ports. | `IntakeSessions.ts`, `IntakeServer.ts`, `http.ts` (`makeHandler`), `ports.ts` (`SecretSink`, `IntakePage`), `IntakeListener.ts` |
 | `ui` | The intake form (one React component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
 | `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
-| `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts`, `requestIds.ts` (unpredictable request ids, C6) |
+| `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts`, `requestIds.ts` (unpredictable request ids, C6), `bridge.ts` (questions in MCP 2026-07-28, C7), `digest.ts` (whether two calls are the same one) |
 | `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
 | `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`readConfig`, `resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `spawner.ts` (`reapingSpawner`), `serverEnd.ts` (`reportEnd`), `commands/` |
 
@@ -538,7 +543,9 @@ server's scope, which runs every finalizer:
 | Uncaught exception or unhandled rejection | `startup.ts` (`fatal`) | 70 |
 
 Finalizers: a running command's process group is killed (the runner's scope)
-and the guard's post-run sweep runs (it is uninterruptible); pending intake
+and the guard's post-run sweep runs (it is uninterruptible); a handler that
+waits for an answer with no call in flight is stopped the same way
+([4.6](#46-how-a-question-travels)); pending intake
 sessions end as `cancelled`; the localhost listener closes. `startup.ts`
 forces an exit 10 seconds after a fatal shutdown starts in case a finalizer
 hangs. `SIGKILL` cannot be handled: children then survive, as security.md
@@ -784,7 +791,9 @@ run; it is never held while the prompt is open. (The approval gate is another
 lock, of this server only.) Between resolving and running,
 the values exist only in the hardened server process. Cancelling the MCP call
 (`notifications/cancelled`) interrupts the handler: before step 7 nothing has
-run; during it, the runner's scope kills the process group.
+run; during it, the runner's scope kills the process group. In MCP 2026-07-28
+no call is in flight during step 5, so there is none to cancel then
+([4.6](#46-how-a-question-travels)).
 
 ### 4.1 Ways a request ends without running
 
@@ -1018,15 +1027,18 @@ with defaults cannot approve. Only `action: "accept"` with content exactly
 `{ approve: true }` approves. Everything else maps to a fixed
 `NotApprovedReason`: `unsupported` (the client declared no form elicitation:
 nothing is sent), `declined`, `cancelled`, `not-confirmed` (`approve: false`),
-`invalid-reply`, `timed-out`, `failed`, and for a user who was never asked
-`busy`, `leftovers` and `too-long`. Some clients decline or cancel by
+`invalid-reply`, `timed-out`, `failed`, `withdrawn`
+([4.3](#43-the-approval-gate)), and for a user who was never asked
+`busy`, `leftovers`, `too-long` and `too-many`. Some clients decline or cancel by
 themselves (a headless mode, a hook), and the reply does not say so: the texts
 for those two name both and tell the agent to tell the user, not to ask again
 (`BY_WHOM`, `TELL_THE_USER` in `src/mcp/errors.ts`).
 
-The round trip (`src/approval/elicit.ts`) uses the raw reverse client rather
-than `McpServer.elicit`, which would turn a content mismatch into a
-`SchemaError` that quotes the reply (I8). The same
+The question goes through the call's `UserChannel`
+([4.6](#46-how-a-question-travels)), which returns the reply as it came, so
+`decide` is the one place that judges it. With a session, `elicit.ts` uses the
+raw reverse client rather than `McpServer.elicit`, which would turn a content
+mismatch into a `SchemaError` that quotes the reply (I8). The same
 `Approval` service, with a different checkbox label (`OVERWRITE_APPROVAL`),
 asks before an intake form may replace an existing secret (I6); that prompt
 (`renderOverwritePrompt`) names the store, with the current expiry for a local
@@ -1055,6 +1067,21 @@ and bounded by `APPROVAL_GATE_WAIT_SECONDS`, the same 60 seconds as the
 per-user lock; then the call ends with `NOT_ASKED_TEXT.busy` and nobody was
 asked.
 
+**Taking a prompt back.** In MCP 2026-07-28 no call is in flight while a prompt
+is open ([4.6](#46-how-a-question-travels)). A client that gave up (its own
+time limit, an interrupted turn, a dialog that crashed) tells the server
+nothing, and its prompt would hold the gate for ten minutes. So a caller that
+has waited the whole 60 seconds may take it back
+(`UserChannel.withdraw`), if the user has had it for at least 30 seconds
+(`APPROVAL_KEPT_SECONDS`): otherwise the user would lose a prompt that
+has only just appeared, whenever two calls wait for the same one. The question
+closes, its handler ends with `withdrawn` and leaves the gate, and the caller
+that waited goes next. For that it waits 5 more seconds at most
+(`APPROVAL_TAKEOVER_SECONDS`), and `busy` is the answer if the gate is not free
+even then. An answer that comes too late finds no question (C7). With a session
+the call is in flight, `withdraw` says no, and a cancelled call takes its prompt
+with it.
+
 **Order of locks.** The gate comes first, then the guard below. Nothing that
 holds the guard asks, so the two cannot wait for each other. The wait of a
 `secret_request` for its form (45 s) and the storing of an approved link do
@@ -1068,7 +1095,8 @@ last sweep failed, else one more sweep). If not, nobody is asked.
 A command could write accepts for the next few numbers just before it ends,
 for the server to read once the next prompt is open. `unpredictableIds`
 (`src/mcp/requestIds.ts`) wraps the protocol of the reverse client and puts 48
-random bits on the wire instead, still a JSON number.
+random bits on the wire instead, still a JSON number. A question of MCP
+2026-07-28 has a handle of 256 random bits in its place.
 
 The gate does not reach other servers: a command approved in another window
 runs beside this server's prompts. One gate for all of them would let one
@@ -1166,6 +1194,75 @@ because the branded types are only a compile-time promise:
 
 Spawn errors are mapped to fixed-text errors (`mapSpawnError`), because the
 platform's own messages quote the command line.
+
+### 4.6 How a question travels
+
+`Approval`, the link approval and the localhost form's link ask through one
+port, `UserChannel` (`src/approval/UserChannel.ts`): ask and wait at most so
+long, what the client can show, tell it that a form is done, take the question
+back. A handler asks, waits and goes on in one fiber, with what it froze in its
+memory and the gate held. `makeBridge` (`src/mcp/bridge.ts`) wraps the tool
+registry and gives every call the channel its revision needs.
+
+**With a session** (2025-11-25 and older) the server sends the client an
+`elicitation/create` request of its own while the call waits
+(`sessionChannel` in `src/approval/elicit.ts`).
+
+**In MCP 2026-07-28** the server has no requests of its own. A call that needs
+an answer ends with the question and a `requestState`, and the client sends the
+same call again with both the answer and that state. The handler does not
+notice. It runs in a fiber that belongs to the server, not to the call:
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant C as MCP client
+  participant B as bridge
+  participant H as run handler
+
+  C->>B: tools/call run (id 1)
+  B->>H: start in a fiber of its own
+  H->>H: gate, list, freeze, render
+  H->>B: ask
+  B-->>C: result of 1: the question, handle H1
+  Note over H: waits, holding the gate and what it froze
+  Note over C: shows the prompt
+  C->>B: tools/call run (id 2), answer, H1
+  Note over B: spend H1, compare tool and arguments
+  B->>H: the answer
+  H->>H: resolve, run
+  H-->>B: result
+  B-->>C: result of 2
+```
+
+- **The state stays in the server.** `requestState` could carry it, signed or
+  encrypted. But then a second process, or the same one twice, could accept
+  the same approval; what was frozen would have to be written out and read
+  back; and the gate could not be held. So it is a handle: 256 random bits
+  that name a question in this process (`makeToken`, kept as a SHA-256 like an
+  intake token). A server that has restarted knows no handle and says so, and
+  the user is asked again.
+- **The first call that names a handle spends it**, in one synchronous step,
+  before anything else is looked at. If the tool or the arguments differ from
+  the first call's (`callDigest`: SHA-256 of the JSON with sorted keys), the
+  handler is stopped. The protocol layer decodes the answer before any handler
+  sees it; `makeBridge` wraps that step too, so a call that fails there spends
+  its handle all the same.
+- **Only the answer is read** from the second call, and what the client can
+  show, which every call says for itself. If our key is missing among the
+  answers, the question is asked again under a new handle, and its time limit
+  goes on.
+- **The call in flight owns the handler.** Cancelling it interrupts the fiber
+  and waits for its finalizers, as with a session. While a question is open no
+  call is in flight. Then the time limit, a waiting caller
+  ([4.3](#43-the-approval-gate)) or the server's end stops the handler: the
+  fibers belong to the scope of `layerStdio`.
+- **Both ways share everything else.** A client may mix revisions on one
+  connection; there is one gate, and a handle and a request id cannot stand in
+  for each other.
+- At most 16 questions are open (`MAX_OPEN_QUESTIONS`). The gate allows one
+  approval and I1 eight forms; the rest is room for forms that are done while
+  their client has not come back.
 
 ## 5. Output masking
 
@@ -1349,7 +1446,9 @@ stored and resolved is in [7.2](#72-how-1password-maps-onto-it).
    entry its current expiry). That happens under the approval gate (4.3),
    after a second lookup, so the prompt shows what is there at that moment; a
    request for a new secret does not take the gate. Any answer but an
-   explicit yes ends the call with the secret untouched.
+   explicit yes ends the call with the secret untouched. In MCP 2026-07-28 a
+   second call brings the answer, so the channel is chosen again from what that
+   one declares; if it is another, the call ends without a form.
 5. `createSession` (`IntakeSessions.create`), with `overwrite` only if
    approved, the storage offer (every enabled store, or for an overwrite
    only the store that holds the secret, so an overwrite never moves it),
@@ -1479,7 +1578,10 @@ sequenceDiagram
   `failed` (approved, but the store failed) or the error `exists`. After the
   token is spent a failure is always `failed`, never the retryable
   `unavailable`. The App waits up to 65 minutes for such a call and shows
-  "Approve the link prompt in your client" meanwhile.
+  "Approve the link prompt in your client" meanwhile. In MCP 2026-07-28 the
+  call ends with the question, which is for the host to ask. A host that
+  passes that result on to the App has confirmed nothing, and the form says so
+  (`endsTheCall` in `src/ui/mcp/main.ts`).
 - The App never makes requests of its own; everything goes through the host
   by `postMessage`. Its document carries a `<meta>` CSP that allows exactly
   its one script and one style by hash, `font-src 'none'` and
@@ -1556,7 +1658,7 @@ sequenceDiagram
   `SECRETS_INTAKE_WAIT_SECONDS` (default 45, at most 50, below common 60-second
   tool-call timeouts), then returns `pending`. The session lives on either
   way, and a background fiber sends `notifications/elicitation/complete` when
-  it ends.
+  it ends (MCP 2026-07-28 has no such notification).
 
 **A submit with a link** (L1). The page's POST cannot wait for the approval
 (the listener's idle timeout is 30 seconds; the approval may take 10
@@ -2540,6 +2642,8 @@ From `src/domain/limits.ts` unless another file is named:
 | `SECRETS_PASS_ENV` names | 32 | X7 |
 | Wait for the per-user lock | 60 s | X6 |
 | Wait for the approval gate | 60 s | C6 |
+| Shortest time a prompt is kept before a waiting call takes it back / wait for the gate after that | 30 s / 5 s | C6 |
+| Open questions (MCP 2026-07-28) | 16 | C7 |
 | Local store lifetime: default / bounds / form presets | 24 h / 60 s..7 days / 1 h, 24 h, 7 days | T4, I11 |
 | Local store entries / entry-named files before unavailable | 256 / 512 | T6 |
 | Local entry header / whole entry | 16 KiB / 1 MiB | T6 |
@@ -2582,14 +2686,15 @@ overview.
 (`vitest run`: unit, integration, e2e, the four red-team projects and
 release, the red-team process suite last); and finally the e2e, MCP red-team
 and process red-team projects again against the compiled binary
-(`SECRETS_BIN=dist/secrets`). The projects are defined in `vitest.config.ts`.
+(`SECRETS_BIN=dist/secrets`). The e2e and MCP red-team files run twice each
+time, once with a client of MCP 2026-07-28 (`e2e-2026`, `redteam-mcp-2026`). The projects are defined in `vitest.config.ts`.
 
 | Layer | Where | What it shows |
 |---|---|---|
 | Unit and property | `src/**/*.test.ts` next to the code (project `unit`), with `fast-check` | Each module's rules: masking against an independent leak scanner as oracle and for every chunking (S2, S3), prompt quoting round trips (C3), session lifecycles under `TestClock` (I1, I7), the dependency rule (`src/layering.test.ts`). |
 | Provider contract | `test/support/provider-contract.ts` | One suite for every provider (see [7.1](#71-the-interface)). |
 | Integration | `src/**/*.{browser,blackbox,bun,live}.test.ts` (project `integration`) | Real headless Chromium against the intake page and the MCP App, and Firefox and WebKit against both; black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock and the subreaper sweep under Bun; the UI asset freshness check; the live-provider wiring. |
-| End to end | `test/e2e/` with `test/support/e2e/harness.ts` (project `e2e`) | The real `secrets mcp` (source, or the binary with `SECRETS_BIN`) driven by the official `@modelcontextprotocol/sdk` client over stdio, with a fake `op` first on `PATH` (1Password enabled by default; the local store with `providers: ["local"]`, in a private runtime directory per test), and the real `secrets add`, `list` and `remove` on pipes and on a pseudo-terminal. After every test: no canary in any known encoding on stdout or stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, every scripted elicitation answer was used, and every form-mode elicitation asked only for `approve` (I8). Fixtures that leak on purpose prove the checks can fail. `test/e2e/intake.browser.test.ts` drives the real page in Chromium. |
+| End to end | `test/e2e/` with `test/support/e2e/harness.ts` (project `e2e`) | The real `secrets mcp` (source, or the binary with `SECRETS_BIN`) driven by the official clients (`@modelcontextprotocol/sdk`, and `@modelcontextprotocol/client` for MCP 2026-07-28) over stdio, with a fake `op` first on `PATH` (1Password enabled by default; the local store with `providers: ["local"]`, in a private runtime directory per test), and the real `secrets add`, `list` and `remove` on pipes and on a pseudo-terminal. After every test: no canary in any known encoding on stdout or stderr, no canary in any `op` argv, stdout holds only JSON-RPC frames, every scripted elicitation answer was used, and every form-mode elicitation asked only for `approve` (I8). Fixtures that leak on purpose prove the checks can fail. `test/e2e/intake.browser.test.ts` drives the real page in Chromium. |
 | Red team | `test/redteam/{core,intake,mcp,process}` (projects `redteam-*`) | Attacks on each area by a reviewer who did not write the code, organised by invariant and titled by what holds. |
 | Release | `test/release/` (project `release`), `scripts/release-smoke.sh` | The install script and release tools; each built binary ignores `.env` and `bunfig.toml` (P6) and speaks MCP. |
 
@@ -2738,6 +2843,9 @@ packages through `bun.lock` and the minimum release age.
 | No reveal tool; `run` is the only way to use a value. | A tool that returns a value "for the agent to use". | The model is assumed prompt-injected; anything it can read it can leak. Using without reading is the whole point (S7). |
 | Every `run` prompts; no approval caching (C5). | "Always allow this command" or a time-boxed grant. | A cached grant approves future requests the user has not seen. Cost: one prompt per run. |
 | One approval prompt at a time, and none while an approved command runs (C6). | Letting every pending call ask at once. | An approved command can answer a prompt that is open while it runs. Commands already take turns (X6), so parallel calls lose little: a second one waits up to 60 seconds, then is refused. |
+| What waits for an answer stays in the server; `requestState` is a random handle (C7). | The frozen request in `requestState`, signed or encrypted. | A signed state can be sent twice, or to a second server, and would need a list of used ones, which is state again. The gate (C6) must be held while the user reads, and that takes a living handler. Cost: after a restart the user is asked again. |
+| One path to an approval, with a port for how the question travels. | Handlers that start again for each answer, as the revision has it. | Every rule about consent exists once and is tested once, and nothing between the question and the answer is computed a second time. |
+| A waiting call takes back a prompt that is at least 30 seconds old, after its own 60 (C6). | Never; or at once. | Without it, one client that gave up blocks every approval for ten minutes. At once would take a prompt away from a user who is reading it. |
 | The request comes before the explanations in a prompt (C3). | Explaining first. | Some clients cut a long form off without a sign. What is cut must not be the command. |
 | A request that fits in 4 short lines is the whole message (C3). | One layout for every request. | Claude Code shows 4 lines of a message and cuts longer ones to 3. Under a title and headings, no command would be visible there. |
 | Parts share lines when 4 are not enough for one each (C3). | The long form at once. | In fullscreen mode a long request cannot be read, and a user with a passed-through variable has one more part in every request. |

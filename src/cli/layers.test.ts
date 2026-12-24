@@ -1,10 +1,10 @@
 import { NodeServices } from "@effect/platform-node"
 import { describe, expect, it } from "@effect/vitest"
 import { Duration, Effect, Layer } from "effect"
-import { McpSchema } from "effect/ai"
 import { TestClock } from "effect/testing"
 import { vi } from "vitest"
 import { Approval } from "../approval/Approval.ts"
+import { UserChannel, type UserChannelService } from "../approval/UserChannel.ts"
 import { LOCAL_SWEEP_INTERVAL_SECONDS } from "../domain/limits.ts"
 import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
 import * as Registry from "../provider/Registry.ts"
@@ -35,22 +35,21 @@ describe("server wiring", () => {
     "C6: the server's approval asks its own guard: with leftovers that cannot be stopped nobody is asked, until they are gone",
     () => {
       const shown: Array<string> = []
-      const client = {
-        clientCapabilities: { elicitation: { form: {} } },
-        getClient: Effect.succeed({
-          elicit: (request: { readonly message: string }) => {
-            shown.push(request.message)
-            return Effect.succeed({ action: "accept", content: { approve: true } })
-          },
-        }),
-      } as unknown as McpSchema.McpServerClient["Service"]
+      const user: UserChannelService = {
+        capabilities: Effect.succeed({ elicitation: { form: {} } }),
+        elicit: (request) => {
+          shown.push(request.message)
+          const reply = { action: "accept", content: { approve: true } }
+          return Effect.succeed({ _tag: "Replied", reply })
+        },
+        completed: () => Effect.void,
+        withdraw: Effect.succeed(false),
+      }
       return Effect.gen(function* () {
         const approval = yield* Approval
         const secrets = yield* Registry.SecretRegistry
         const ask = (message: string) =>
-          approval
-            .ask({ message, note: "note" })
-            .pipe(Effect.provideService(McpSchema.McpServerClient, client))
+          approval.ask({ message, note: "note" }).pipe(Effect.provideService(UserChannel, user))
         expect(yield* ask("before")).toEqual({ approved: true })
         // The guard finds a leftover around another call, so `op` is not started.
         descendants.gone = false

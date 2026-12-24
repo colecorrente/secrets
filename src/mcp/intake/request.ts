@@ -42,22 +42,23 @@
  *      holds the token and goes only to the client, never into a result or a
  *      log). A decline or cancel ends the session. After an accept, wait up
  *      to the configured bound for the outcome, else return `pending`; the
- *      session lives on either way, and `notifications/elicitation/complete`
- *      is sent when it ends, independently of this call. If the user submits
+ *      session lives on either way, and the client is told when it ends,
+ *      independently of this call, in the revisions that have
+ *      `notifications/elicitation/complete`. If the user submits
  *      a link while this call waits, the link approval is asked inside it
  *      (L1); otherwise the next call for the name asks it (step 2a).
  */
 import { randomBytes } from "node:crypto"
 import { Cause, Clock, Duration, Effect, Exit, Option, Redacted, Result, type Scope } from "effect"
-import { McpSchema, type McpServer } from "effect/ai"
+import { McpSchema } from "effect/ai"
 import {
   type Approval,
   type Ask,
   OVERWRITE_APPROVAL,
   supportsFormElicitation,
 } from "../../approval/Approval.ts"
-import { elicit } from "../../approval/elicit.ts"
 import { renderOverwritePrompt } from "../../approval/prompt.ts"
+import { UserChannel } from "../../approval/UserChannel.ts"
 import { SecretAmbiguous } from "../../domain/errors.ts"
 import { MAX_PENDING_INTAKES, MAX_REMOVED_FIELDS } from "../../domain/limits.ts"
 import type { FieldMetadata } from "../../domain/metadata.ts"
@@ -86,7 +87,6 @@ import {
 } from "./messages.ts"
 
 export interface RequestDeps {
-  readonly registry: McpServer.McpServer["Service"]
   /** The secret registry: every enabled store (metadata only here, S8). */
   readonly secrets: SecretRegistry["Service"]
   readonly sessions: IntakeSessions["Service"]
@@ -98,8 +98,6 @@ export interface RequestDeps {
   /** URL mode: how long the call waits for the user before returning `pending`. */
   readonly wait: Duration.Duration
 }
-
-type Client = McpSchema.McpServerClient["Service"]
 
 /** What the overwrite check lets the session do (I6). */
 interface OverwritePlan {
@@ -131,18 +129,16 @@ const newElicitationId = (session: IntakeSession) =>
 
 /** The `secret_request` handler. Takes the raw arguments. */
 export const makeRequestHandler = (deps: RequestDeps) => {
-  const { registry, secrets, sessions, server, approval } = deps
+  const { secrets, sessions, server, approval } = deps
   const linkDeps: LinkDeps = { approval, secrets }
 
   /** The result of a settled link approval, for the session's own name and fields. */
-  const linkResult = (link: LinkApproval | PendingLink, client: Client) =>
+  const linkResult = (link: LinkApproval | PendingLink) =>
     Effect.gen(function* () {
       const p = link.proposal
       const forSession: RequestArgs = { name: p.name, fields: p.fields, reason: "" }
       const outcome =
-        "settle" in link
-          ? yield* askLinkApprovalInTurn(linkDeps, link, client)
-          : yield* link.outcome
+        "settle" in link ? yield* askLinkApprovalInTurn(linkDeps, link) : yield* link.outcome
       return outcome === undefined
         ? statusResult(forSession, "pending", messages.linkNotAsked(forSession))
         : // The store the link was for.
@@ -153,27 +149,23 @@ export const makeRequestHandler = (deps: RequestDeps) => {
    * Step 2a (L1, localhost): a session of this name waits for its link
    * approval. Ask it inside this call. `undefined` when there is none.
    */
-  const finishLink = (args: RequestArgs, client: Client) =>
+  const finishLink = (args: RequestArgs) =>
     Effect.gen(function* () {
       const claim = yield* sessions.claimLink(args.name)
       if (claim._tag === "none") return undefined
       if (claim._tag === "busy") return statusResult(args, "pending", messages.linkBusy(args))
       yield* Effect.logInfo("secret_request: asking a link approval")
-      return yield* linkResult(claim.approval, client)
+      return yield* linkResult(claim.approval)
     })
 
-  /** Step 2: the requesting client and the channel it supports. */
-  const chooseChannel = (
-    args: RequestArgs,
-  ): Effect.Effect<Step<{ client: Client; channel: Exclude<Channel, "none"> }>> =>
+  /** Step 2: the channel the requesting client supports. */
+  const chooseChannel = (args: RequestArgs): Effect.Effect<Step<Exclude<Channel, "none">>> =>
     Effect.gen(function* () {
-      const noChannel = () => Result.fail(errorResult(messages.noChannel(args, secrets.providers)))
-      const found = yield* Effect.serviceOption(McpSchema.McpServerClient)
-      if (Option.isNone(found)) return noChannel()
-      const client = found.value
-      const channel = channelFor(client.clientCapabilities)
-      if (channel === "none") return noChannel()
-      return Result.succeed({ client, channel })
+      const user = yield* UserChannel
+      const channel = channelFor(yield* user.capabilities)
+      return channel === "none"
+        ? Result.fail(errorResult(messages.noChannel(args, secrets.providers)))
+        : Result.succeed(channel)
     })
 
   /**
@@ -216,7 +208,6 @@ export const makeRequestHandler = (deps: RequestDeps) => {
     args: RequestArgs,
     removedFields: ReadonlyArray<FieldName>,
     existing: ListedSecret,
-    client: Client,
   ) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
@@ -230,7 +221,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         }),
         OVERWRITE_APPROVAL,
       )
-    }).pipe(Effect.provideService(McpSchema.McpServerClient, client))
+    })
 
   /** The secret of this name, metadata only (S8); `undefined` when there is none. */
   const findExisting = (args: RequestArgs): Effect.Effect<Step<ListedSecret | undefined>> =>
@@ -251,18 +242,14 @@ export const makeRequestHandler = (deps: RequestDeps) => {
    * again, since waiting for the gate takes time and the prompt must show
    * what is there now, then ask.
    */
-  const askOverwrite = (
-    ask: Ask,
-    args: RequestArgs,
-    client: Client,
-  ): Effect.Effect<Step<OverwritePlan>> =>
+  const askOverwrite = (ask: Ask, args: RequestArgs): Effect.Effect<Step<OverwritePlan>> =>
     Effect.gen(function* () {
       const found = yield* findExisting(args)
       if (Result.isFailure(found)) return Result.fail(found.failure)
       const existing = found.success
       if (existing === undefined) return Result.succeed(NO_OVERWRITE)
       const removedFields = knownRemovedFields(args, existing.fields)
-      const decision = yield* confirmOverwrite(ask, args, removedFields, existing, client)
+      const decision = yield* confirmOverwrite(ask, args, removedFields, existing)
       if (!decision.approved) {
         yield* Effect.logInfo("secret_request: overwrite not approved", {
           reason: decision.reason,
@@ -280,13 +267,13 @@ export const makeRequestHandler = (deps: RequestDeps) => {
    * S8)? Only an existing secret needs an approval, and so the gate: a new
    * one never waits for another call's prompt.
    */
-  const checkOverwrite = (args: RequestArgs, client: Client): Effect.Effect<Step<OverwritePlan>> =>
+  const checkOverwrite = (args: RequestArgs): Effect.Effect<Step<OverwritePlan>> =>
     Effect.gen(function* () {
       const found = yield* findExisting(args)
       if (Result.isFailure(found)) return Result.fail(found.failure)
       if (found.success === undefined) return Result.succeed(NO_OVERWRITE)
       return yield* approval
-        .exclusively((ask) => askOverwrite(ask, args, client))
+        .exclusively((ask) => askOverwrite(ask, args))
         .pipe(
           Effect.catchTag("ApprovalBusy", () =>
             Effect.succeed(Result.fail(overwriteRefusedResult(args, "busy"))),
@@ -298,10 +285,11 @@ export const makeRequestHandler = (deps: RequestDeps) => {
   const createSession = (
     args: RequestArgs,
     plan: OverwritePlan,
-    client: Client,
     channel: Exclude<Channel, "none">,
   ): Effect.Effect<Step<IntakeSession>> =>
     Effect.gen(function* () {
+      const user = yield* UserChannel
+      const capabilities = yield* user.capabilities
       const created = yield* Effect.exit(
         sessions.create({
           name: args.name,
@@ -311,7 +299,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
           removedFields: plan.removedFields,
           ttl: deps.ttl,
           // L1: offer linking only to a client that can show the link approval.
-          linkApproval: supportsFormElicitation(client.clientCapabilities),
+          linkApproval: supportsFormElicitation(capabilities),
           // L1: on the App path the approval belongs to `secret_submit`; only
           // the localhost path lets a later `secret_request` ask it (step 2a).
           linkClaimableByRequest: channel === "url",
@@ -352,8 +340,9 @@ export const makeRequestHandler = (deps: RequestDeps) => {
     })
 
   /** Step 6, `url`: the localhost link by URL-mode elicitation, then a bounded wait. */
-  const presentUrl = (args: RequestArgs, session: IntakeSession, client: Client) =>
+  const presentUrl = (args: RequestArgs, session: IntakeSession) =>
     Effect.gen(function* () {
+      const user = yield* UserChannel
       const url = yield* Effect.exit(server.urlFor(session))
       if (Exit.isFailure(url)) {
         yield* session.cancel
@@ -368,30 +357,30 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         url: Redacted.value(url.value),
       })
       const remaining = Math.max(1, session.expiresAt - (yield* Clock.currentTimeMillis))
-      const reply = yield* elicit(client, request, Duration.millis(remaining)).pipe(
+      const reply = yield* user.elicit(request, Duration.millis(remaining)).pipe(
         // The tool call was cancelled before the user answered: end the session.
         Effect.onInterrupt(() => session.cancel),
       )
-      if (reply._tag === "Unsupported" || reply._tag === "Failed") {
-        yield* session.cancel
-        return errorResult(messages.noForm())
-      }
-      if (reply._tag === "TimedOut") {
-        yield* session.cancel
-        return statusResult(args, "expired", messages.expired(args, stores))
-      }
-      const action: unknown = (reply.reply as { readonly action?: unknown }).action
+      const action: unknown =
+        reply._tag === "Replied" ? (reply.reply as { readonly action?: unknown }).action : undefined
       if (action !== "accept") {
         yield* session.cancel
-        return action === "decline"
-          ? statusResult(args, "declined", messages.declined(args, stores))
-          : statusResult(args, "cancelled", messages.dismissed(args, stores))
+        switch (reply._tag) {
+          case "Replied":
+            return action === "decline"
+              ? statusResult(args, "declined", messages.declined(args, stores))
+              : statusResult(args, "cancelled", messages.dismissed(args, stores))
+          case "TimedOut":
+            return statusResult(args, "expired", messages.expired(args, stores))
+          case "TooMany":
+            return errorResult(messages.tooManyQuestions())
+          default:
+            return errorResult(messages.noForm())
+        }
       }
       // Tell the client when the page is done, whenever that is (not tied to this call).
       yield* session.outcome.pipe(
-        Effect.andThen(
-          registry.notifyElicitationComplete({ clientId: client.clientId, elicitationId }),
-        ),
+        Effect.andThen(user.completed(elicitationId)),
         Effect.forkIn(deps.layerScope),
       )
       const pending = () =>
@@ -404,7 +393,7 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       // L1: the user submitted a link while this call waits: ask it here.
       const link = next.value.link
       const claimed = yield* link.claim
-      if (Option.isSome(claimed)) return yield* linkResult(claimed.value, client)
+      if (Option.isSome(claimed)) return yield* linkResult(claimed.value)
       const outcome = yield* link.outcome.pipe(Effect.timeoutOption(deps.wait))
       return Option.isSome(outcome) ? outcomeResult(args, outcome.value, stores) : pending()
     })
@@ -417,25 +406,30 @@ export const makeRequestHandler = (deps: RequestDeps) => {
 
       const chosen = yield* chooseChannel(args)
       if (Result.isFailure(chosen)) return chosen.failure
-      const { client, channel } = chosen.success
+      const channel = chosen.success
 
-      const finished = yield* finishLink(args, client)
+      const finished = yield* finishLink(args)
       if (finished !== undefined) return finished
 
       if ((yield* sessions.pendingCount) >= MAX_PENDING_INTAKES) {
         return errorResult(messages.tooMany())
       }
 
-      const plan = yield* checkOverwrite(args, client)
+      const plan = yield* checkOverwrite(args)
       if (Result.isFailure(plan)) return plan.failure
+      // C7: another call may have brought the user's answer, and it says for
+      // itself what its client can show.
+      const still = yield* chooseChannel(args)
+      if (Result.isFailure(still)) return still.failure
+      if (still.success !== channel) return errorResult(messages.noForm())
 
-      const created = yield* createSession(args, plan.success, client, channel)
+      const created = yield* createSession(args, plan.success, channel)
       if (Result.isFailure(created)) return created.failure
       const session = created.success
       yield* Effect.logInfo(`secret_request: session ${session.id} created (${channel})`)
 
       if (channel === "app") return presentApp(args, session)
-      return yield* presentUrl(args, session, client)
+      return yield* presentUrl(args, session)
     }).pipe(
       // Interruption (the call was cancelled) propagates; anything else is a
       // fixed error. The cause is never logged: it could hold client data.

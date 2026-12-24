@@ -110,6 +110,18 @@ export const USER_LOCK_WAIT_SECONDS = 60
  */
 export const APPROVAL_GATE_WAIT_SECONDS = USER_LOCK_WAIT_SECONDS
 
+/**
+ * C6: in MCP 2026-07-28, how long a prompt is kept for the user before a
+ * request that has waited its whole turn may take its place, in seconds.
+ */
+export const APPROVAL_KEPT_SECONDS = 30
+
+/** C6: how much longer that request then waits for the work behind the prompt to end, in seconds. */
+export const APPROVAL_TAKEOVER_SECONDS = 5
+
+/** C7: the most questions open at once in MCP 2026-07-28, per process. */
+export const MAX_OPEN_QUESTIONS = 16
+
 // --- Runner sanity bounds (X5) ------------------------------------------------
 // The runner's own input check, far above the agent-facing limits: it rejects
 // nonsense from a caller, it is not the policy. The policy is `RUN_*` above.

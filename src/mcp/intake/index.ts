@@ -44,7 +44,6 @@ export const register = (config: IntakeToolConfig) =>
     const approval = yield* Approval
     const layerScope = yield* Effect.scope
     const handleRequest = makeRequestHandler({
-      registry,
       secrets,
       sessions,
       server,

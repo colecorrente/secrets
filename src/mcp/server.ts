@@ -14,14 +14,18 @@
  *   their raw arguments by hand. `secret_request`'s result also needs `_meta`
  *   (I5), which a Toolkit result cannot carry.
  *
- * Only stateful protocol revisions are offered. Approval (C1, I6) and URL-mode
- * elicitation need a client session (`McpServerClient`); the sessionless
- * 2026-07-28 revision does not provide one.
+ * The server speaks MCP 2026-07-28 and the three revisions before it, on one
+ * connection if the client mixes them. They differ in how a question reaches
+ * the user (C1, I6, L1, the localhost form's link), and only there: in the
+ * older ones the server sends the client a request, in 2026-07-28 the call
+ * ends with the question and a second call brings the answer. `bridge.ts`
+ * gives every tool the right way to ask.
  */
-import { Layer } from "effect"
+import { Effect, Layer } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
 import { COMMAND_SHOWN_WHOLE_CHARS } from "../approval/prompt.ts"
 import { VERSION } from "../version.ts"
+import { type Bridge, makeBridge } from "./bridge.ts"
 import * as Intake from "./intake/index.ts"
 import { unpredictableIds } from "./requestIds.ts"
 import type { RunToolConfig } from "./run.ts"
@@ -29,12 +33,17 @@ import { makeHandlers, SecretsToolkit } from "./tools.ts"
 
 export const SERVER_NAME = "secrets"
 
-/** Each with unpredictable ids for the requests we send (C6, `requestIds.ts`). */
-export const PROTOCOLS = [
-  unpredictableIds(McpProtocol.v2025_11_25),
-  unpredictableIds(McpProtocol.v2025_06_18),
-  unpredictableIds(McpProtocol.v2025_03_26),
-] as const
+/**
+ * The newest first. The older ones send requests of their own, each with an
+ * unpredictable id (C6, `requestIds.ts`).
+ */
+const protocols = (bridge: Bridge) =>
+  [
+    bridge.protocol,
+    unpredictableIds(McpProtocol.v2025_11_25),
+    unpredictableIds(McpProtocol.v2025_06_18),
+    unpredictableIds(McpProtocol.v2025_03_26),
+  ] as const
 
 /** The example `run` in the instructions: the value goes to curl's stdin, never into arguments. */
 const EXAMPLE_RUN = {
@@ -74,13 +83,26 @@ export const registrations = (config: ServerConfig) =>
     Intake.layer(config),
   )
 
-/** The MCP server over stdin/stdout. Requires `Stdio` and the services above. */
+/**
+ * The MCP server over stdin/stdout. Requires `Stdio` and the services above.
+ * The bridge is made first, so its scope closes after the server has stopped:
+ * no call can start new work then, and what still waits for an answer is
+ * stopped before the services it uses.
+ */
 export const layerStdio = (config: ServerConfig) =>
-  McpServer.layerStdio({
-    name: SERVER_NAME,
-    version: VERSION,
-    instructions: INSTRUCTIONS,
-    protocols: PROTOCOLS,
-    registrations: registrations(config),
-    onStdinEnd: "interrupt",
-  })
+  Layer.unwrap(
+    Effect.map(makeBridge, (bridge) => {
+      const registry = Layer.effect(
+        McpServer.McpServer,
+        Effect.map(McpServer.McpServer, bridge.registry),
+      )
+      return McpServer.layerStdio({
+        name: SERVER_NAME,
+        version: VERSION,
+        instructions: INSTRUCTIONS,
+        protocols: protocols(bridge),
+        registrations: registrations(config).pipe(Layer.provide(registry)),
+        onStdinEnd: "interrupt",
+      })
+    }),
+  )

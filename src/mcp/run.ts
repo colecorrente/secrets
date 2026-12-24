@@ -43,7 +43,7 @@
  * process group. The gate is released after that.
  */
 import { Clock, Effect, FileSystem, Redacted, Result, Schema } from "effect"
-import { McpSchema, Tool } from "effect/ai"
+import { Tool } from "effect/ai"
 import { Approval, type Ask, NOT_ASKED_TEXT, type NotApprovedReason } from "../approval/Approval.ts"
 import {
   type BindingState,
@@ -148,7 +148,6 @@ export const Run = Tool.dynamic("run", {
   success: RunOutput,
   failure: SecretsToolError,
 })
-  .addDependency(McpSchema.McpServerClient)
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
@@ -163,6 +162,9 @@ const NOT_APPROVED: Record<NotApprovedReason, string> = {
   "invalid-reply": "The approval reply was not a clear yes",
   "timed-out": "The user did not answer the approval prompt in time",
   failed: "The approval prompt failed",
+  withdrawn:
+    "The user had not answered the approval prompt, and it was taken back for another request " +
+    "that had waited its whole turn",
   ...NOT_ASKED_TEXT,
 }
 

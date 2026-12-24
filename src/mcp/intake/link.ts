@@ -1,7 +1,7 @@
 /**
- * L1: asking the user to approve a link, inside a tool call the client has
- * in flight (the App's `secret_submit`, or a `secret_request` call for the
- * localhost form), and settling the session with the answer.
+ * L1: asking the user to approve a link, inside a tool call the client made
+ * (the App's `secret_submit`, or a `secret_request` call for the localhost
+ * form), and settling the session with the answer.
  *
  * Only an explicit approval (`approve: true`) stores. Every other answer, a
  * client without form elicitation, a failure, the call being cancelled, and
@@ -21,7 +21,6 @@
  * never a reference (L3) or anything the client sent.
  */
 import { Effect } from "effect"
-import { McpSchema } from "effect/ai"
 import type { Approval, ApprovalDecision } from "../../approval/Approval.ts"
 import { LINK_APPROVAL, renderLinkPrompt } from "../../approval/linkPrompt.ts"
 import { PROVIDER_LABELS } from "../../domain/storage.ts"
@@ -34,13 +33,11 @@ export interface LinkDeps {
   readonly secrets: Pick<SecretRegistry["Service"], "providers" | "referencesFor">
 }
 
-type Client = McpSchema.McpServerClient["Service"]
-
 /** The session ended before the user answered: nothing to approve any more. */
 const ENDED: ApprovalDecision = { approved: false, reason: "cancelled" }
 
-/** Ask the user to approve `link` through `client`. Settles nothing. Never fails. */
-const ask = (deps: LinkDeps, link: LinkApproval, client: Client): Effect.Effect<ApprovalDecision> =>
+/** Ask the user to approve `link`. Settles nothing. Never fails. */
+const ask = (deps: LinkDeps, link: LinkApproval): Effect.Effect<ApprovalDecision> =>
   Effect.gen(function* () {
     const p = link.proposal
     const id = p.storage.provider
@@ -63,7 +60,6 @@ const ask = (deps: LinkDeps, link: LinkApproval, client: Client): Effect.Effect<
       removedFields: p.removedFields,
     })
     const decision = yield* deps.approval.ask(prompt, LINK_APPROVAL).pipe(
-      Effect.provideService(McpSchema.McpServerClient, client),
       // The session can end first (expiry, cancel, shutdown): withdraw the
       // prompt, or leave the queue for it.
       Effect.raceFirst(Effect.as(link.outcome, ENDED)),
@@ -86,15 +82,11 @@ const declineOnInterrupt = (link: LinkApproval) =>
   Effect.onInterrupt(() => Effect.asVoid(link.settle(false)))
 
 /**
- * Ask the user to approve `link` through `client`, then settle it. Returns
- * the session's outcome. Never fails.
+ * Ask the user to approve `link`, then settle it. Returns the session's
+ * outcome. Never fails.
  */
-export const askLinkApproval = (
-  deps: LinkDeps,
-  link: LinkApproval,
-  client: Client,
-): Effect.Effect<IntakeOutcome> =>
-  ask(deps, link, client).pipe(
+export const askLinkApproval = (deps: LinkDeps, link: LinkApproval): Effect.Effect<IntakeOutcome> =>
+  ask(deps, link).pipe(
     Effect.flatMap((decision) => settle(link, decision)),
     declineOnInterrupt(link),
   )
@@ -107,9 +99,8 @@ export const askLinkApproval = (
 export const askLinkApprovalInTurn = (
   deps: LinkDeps,
   link: LinkApproval,
-  client: Client,
 ): Effect.Effect<IntakeOutcome | undefined> =>
-  ask(deps, link, client).pipe(
+  ask(deps, link).pipe(
     Effect.flatMap((decision): Effect.Effect<IntakeOutcome | undefined> =>
       !decision.approved && decision.reason === "busy"
         ? Effect.as(link.release, undefined)

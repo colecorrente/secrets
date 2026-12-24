@@ -7,7 +7,11 @@ import { describe, expect, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber, Layer, Logger, References } from "effect"
 import { McpSchema } from "effect/ai"
 import { TestClock } from "effect/testing"
-import { APPROVAL_GATE_WAIT_SECONDS } from "../domain/limits.ts"
+import {
+  APPROVAL_GATE_WAIT_SECONDS,
+  APPROVAL_KEPT_SECONDS,
+  APPROVAL_TAKEOVER_SECONDS,
+} from "../domain/limits.ts"
 import {
   ApprovalBusy,
   type ApprovalConfig,
@@ -18,34 +22,40 @@ import {
   OVERWRITE_APPROVAL,
   RUN_APPROVAL,
 } from "./Approval.ts"
+import { sessionChannel } from "./elicit.ts"
 import { LINK_APPROVAL } from "./kinds.ts"
 import { type ApprovalPrompt, MAX_NOTE_CHARS, MAX_PROMPT_CHARS } from "./layout.ts"
+import { type ElicitOutcome, UserChannel, type UserChannelService } from "./UserChannel.ts"
 
 type Elicit = McpSchema.McpReverseClient["elicit"]
 
 const prompt = (message: string, note = "note"): ApprovalPrompt => ({ message, note })
 
+/** The user of a client with a session (the revisions before 2026-07-28). */
 const session = (
   elicit: Elicit,
   capabilities: unknown = { elicitation: { form: {} } },
-): McpSchema.McpServerClient["Service"] =>
-  ({
-    clientId: 1,
-    protocolVersion: "2025-11-25",
-    clientCapabilities: capabilities,
-    clientInfo: { name: "fake", version: "0" },
-    initializePayload: {},
-    getClient: Effect.succeed({
-      listRoots: () => Effect.die("unused"),
-      createMessage: () => Effect.die("unused"),
-      elicit,
-    }),
-  }) as unknown as McpSchema.McpServerClient["Service"]
+): UserChannelService =>
+  sessionChannel(
+    {
+      clientId: 1,
+      protocolVersion: "2025-11-25",
+      clientCapabilities: capabilities,
+      clientInfo: { name: "fake", version: "0" },
+      initializePayload: {},
+      getClient: Effect.succeed({
+        listRoots: () => Effect.die("unused"),
+        createMessage: () => Effect.die("unused"),
+        elicit,
+      }),
+    } as unknown as McpSchema.McpServerClient["Service"],
+    () => Effect.void,
+  )
 
 const ask = (elicit: Elicit, capabilities?: unknown) =>
   make({ timeout: "1 minute", cleared: NOTHING_LEFT })
     .ask(prompt("Run it?"))
-    .pipe(Effect.provideService(McpSchema.McpServerClient, session(elicit, capabilities)))
+    .pipe(Effect.provideService(UserChannel, session(elicit, capabilities)))
 
 const reply =
   (r: unknown): Elicit =>
@@ -190,7 +200,7 @@ describe("Approval", () => {
         }
         const decision = yield* make({ timeout: "1 minute", cleared: NOTHING_LEFT })
           .ask(prompt("Replace it?", "What is replaced."), OVERWRITE_APPROVAL)
-          .pipe(Effect.provideService(McpSchema.McpServerClient, session(elicit)))
+          .pipe(Effect.provideService(UserChannel, session(elicit)))
         expect(decision).toEqual(no("not-confirmed"))
         expect(sent).toHaveLength(1)
         expect(sent[0]).toMatchObject({ mode: "form", message: "Replace it?" })
@@ -232,8 +242,8 @@ describe("the approval gate (C6)", () => {
 
   const as =
     (elicit: Elicit) =>
-    <A, E>(effect: Effect.Effect<A, E, McpSchema.McpServerClient>) =>
-      effect.pipe(Effect.provideService(McpSchema.McpServerClient, session(elicit)))
+    <A, E>(effect: Effect.Effect<A, E>) =>
+      effect.pipe(Effect.provideService(UserChannel, session(elicit)))
 
   /** Let every forked fiber run as far as it can without time passing. */
   const settle = TestClock.adjust(0)
@@ -422,6 +432,164 @@ describe("the approval gate (C6)", () => {
         expect(user.mostOpen()).toBe(1)
         yield* user.answer(1, true)
         expect(yield* Fiber.join(next)).toEqual(APPROVED)
+      }),
+  )
+
+  /**
+   * A client of MCP 2026-07-28: no call is in flight while a prompt is open,
+   * so it can be taken back until its answer has come.
+   */
+  const unattended = () => {
+    const shown: Array<string> = []
+    const events: Array<string> = []
+    const open = new Map<string, Deferred.Deferred<ElicitOutcome>>()
+    const channel: UserChannelService = {
+      capabilities: Effect.succeed({ elicitation: { form: {} } }),
+      elicit: (request) =>
+        Effect.suspend(() => {
+          const outcome = Deferred.makeUnsafe<ElicitOutcome>()
+          shown.push(request.message)
+          events.push(`open ${request.message}`)
+          open.set(request.message, outcome)
+          return Effect.ensuring(
+            Deferred.await(outcome),
+            Effect.sync(() => {
+              events.push(`closed ${request.message}`)
+              open.delete(request.message)
+            }),
+          )
+        }),
+      completed: () => Effect.void,
+      withdraw: Effect.suspend(() => {
+        const outcome = [...open.values()][0]
+        return outcome === undefined
+          ? Effect.succeed(false)
+          : Deferred.succeed(outcome, { _tag: "Withdrawn" })
+      }),
+    }
+    const approve = (message: string) =>
+      Deferred.succeed(open.get(message) as Deferred.Deferred<ElicitOutcome>, {
+        _tag: "Replied",
+        reply: { action: "accept", content: { approve: true } },
+      })
+    const call = <A, E>(effect: Effect.Effect<A, E>) =>
+      Effect.provideService(effect, UserChannel, channel)
+    return { shown, events, open, approve, call }
+  }
+
+  it.effect(
+    "C6: a request that has waited its whole turn takes the place of a prompt nobody attends, which is closed first",
+    () =>
+      Effect.gen(function* () {
+        const user = unattended()
+        const approval = make({ cleared: NOTHING_LEFT })
+        const first = yield* Effect.forkChild(user.call(approval.ask(prompt("first"))))
+        yield* settle
+        const next = yield* Effect.forkChild(user.call(approval.ask(prompt("next"))))
+        yield* TestClock.adjust(`${APPROVAL_GATE_WAIT_SECONDS - 1} seconds`)
+        expect(user.shown).toEqual(["first"])
+        yield* TestClock.adjust("1 second")
+        expect(yield* Fiber.join(first)).toEqual(no("withdrawn"))
+        expect(user.events).toEqual(["open first", "closed first", "open next"])
+        yield* user.approve("next")
+        expect(yield* Fiber.join(next)).toEqual(APPROVED)
+      }),
+  )
+
+  it.effect(
+    "C6: a prompt the user has not had for long is not taken back; the waiting request ends as busy",
+    () =>
+      Effect.gen(function* () {
+        const user = unattended()
+        const approval = make({ cleared: NOTHING_LEFT })
+        yield* Effect.forkChild(user.call(approval.ask(prompt("first"))))
+        yield* settle
+        const second = yield* Effect.forkChild(user.call(approval.ask(prompt("second"))))
+        // `third` has waited its turn when `second` has been open for a second less than it is
+        // kept, `fourth` a second after that.
+        yield* TestClock.adjust(`${APPROVAL_KEPT_SECONDS - 1} seconds`)
+        const third = yield* Effect.forkChild(user.call(approval.ask(prompt("third"))))
+        yield* TestClock.adjust("1 second")
+        const fourth = yield* Effect.forkChild(user.call(approval.ask(prompt("fourth"))))
+        yield* TestClock.adjust(`${APPROVAL_GATE_WAIT_SECONDS - 1} seconds`)
+        expect(user.shown).toEqual(["first", "second"])
+        expect(yield* Fiber.join(third)).toEqual(no("busy"))
+        expect(second.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust("1 second")
+        expect(yield* Fiber.join(second)).toEqual(no("withdrawn"))
+        expect(user.shown).toEqual(["first", "second", "fourth"])
+        yield* user.approve("fourth")
+        expect(yield* Fiber.join(fourth)).toEqual(APPROVED)
+      }),
+  )
+
+  it.effect(
+    "C6: an approved request is not taken back, however long its command runs; the waiting one ends as busy",
+    () =>
+      Effect.gen(function* () {
+        const user = unattended()
+        const approval = make({ cleared: NOTHING_LEFT })
+        const gone = yield* Deferred.make<void>()
+        const run = yield* Effect.forkChild(
+          user.call(
+            approval.exclusively((askHere) =>
+              Effect.andThen(askHere(prompt("run")), Deferred.await(gone)),
+            ),
+          ),
+        )
+        yield* settle
+        const next = yield* Effect.forkChild(user.call(approval.ask(prompt("next"))))
+        yield* TestClock.adjust(`${APPROVAL_GATE_WAIT_SECONDS - 1} seconds`)
+        yield* user.approve("run")
+        yield* TestClock.adjust("1 second")
+        expect(yield* Fiber.join(next)).toEqual(no("busy"))
+        yield* TestClock.adjust(WAIT)
+        expect(run.pollUnsafe()).toBeUndefined()
+        expect(user.shown).toEqual(["run"])
+        yield* Deferred.succeed(gone, undefined)
+        yield* Fiber.join(run)
+      }),
+  )
+
+  it.effect(
+    "C6: the prompt that takes over does not open before the work behind the old one has ended, and waits for that only briefly",
+    () =>
+      Effect.gen(function* () {
+        const user = unattended()
+        const approval = make({ cleared: NOTHING_LEFT })
+        const slow = yield* Deferred.make<void>()
+        const first = yield* Effect.forkChild(
+          user.call(
+            approval.exclusively((askHere) =>
+              Effect.ensuring(askHere(prompt("first")), Deferred.await(slow)),
+            ),
+          ),
+        )
+        yield* settle
+        const next = yield* Effect.forkChild(user.call(approval.ask(prompt("next"))))
+        yield* TestClock.adjust(WAIT)
+        expect(user.events).toEqual(["open first", "closed first"])
+        yield* TestClock.adjust(`${APPROVAL_TAKEOVER_SECONDS} seconds`)
+        expect(yield* Fiber.join(next)).toEqual(no("busy"))
+        yield* Deferred.succeed(slow, undefined)
+        expect(yield* Fiber.join(first)).toEqual(no("withdrawn"))
+        expect(user.shown).toEqual(["first"])
+      }),
+  )
+
+  it.effect(
+    "C1 C7: without a way to the user, and with too many questions open, nobody is asked",
+    () =>
+      Effect.gen(function* () {
+        const approval = make({ cleared: NOTHING_LEFT })
+        expect(yield* approval.ask(prompt("run"))).toEqual(no("unsupported"))
+        const full: UserChannelService = {
+          ...session(() => Effect.die("unused")),
+          elicit: () => Effect.succeed({ _tag: "TooMany" }),
+        }
+        expect(
+          yield* approval.ask(prompt("run")).pipe(Effect.provideService(UserChannel, full)),
+        ).toEqual(no("too-many"))
       }),
   )
 

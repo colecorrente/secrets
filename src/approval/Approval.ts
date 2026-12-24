@@ -1,7 +1,8 @@
 /**
  * Approval (C1, C5, I6): ask the user, through MCP form-mode elicitation,
  * whether a frozen request may run, or whether an existing secret may be
- * replaced. Fails closed.
+ * replaced. Fails closed. How the question reaches the user is the
+ * `UserChannel`'s business; the rules here are the same for every one.
  *
  * Only one reply approves: `action: "accept"` with content exactly
  * `{ approve: true }`. Everything else is "not approved", each with a fixed
@@ -19,14 +20,17 @@
  *   interrupted, which sends the client `notifications/cancelled`).
  * - `failed`: the request failed (a JSON-RPC error reply, a reply that does
  *   not decode, a transport failure) or anything unexpected.
+ * - `withdrawn`: the prompt was taken back for a request that had waited its
+ *   whole turn (C6).
  * - `busy`: the gate below was not free in time; nobody was asked.
  * - `leftovers`: something an earlier command started may still be alive, so
  *   nobody was asked (C6).
  * - `too-long`: the prompt is over `MAX_PROMPT_CHARS`, or its note over
  *   `MAX_NOTE_CHARS`, so a client might cut it; nobody was asked (C3).
+ * - `too-many`: too many questions are open already; nobody was asked (C7).
  *
- * The round trip itself is `elicit.ts`. Nothing the client sent is logged or
- * kept (I8): only the fixed reason leaves this module.
+ * Nothing the client sent is logged or kept (I8): only the fixed reason
+ * leaves this module.
  *
  * There is no caching (C5): every call asks.
  *
@@ -40,15 +44,28 @@
  * scope, so success, failure and interruption all release it, after the
  * caller's own finalizers (which kill a running command).
  *
+ * In MCP 2026-07-28 no call is in flight while a prompt is open, so a client
+ * that gave up on it (its own time limit, a crash of its dialog) cannot be
+ * told from a user who is still reading. Whoever has waited the whole bound
+ * then takes the prompt back and goes next, if the user had it for
+ * `APPROVAL_KEPT_SECONDS`. The prompt is closed before the next one opens, so
+ * there is still never more than one that can be answered.
+ *
  * Order of locks: the gate, then the per-user lock (`guard/Exclusive.ts`),
  * never the other way round: nothing that holds the per-user lock asks.
  */
-import { Context, Duration, Effect, Layer, Option, Schema, Semaphore } from "effect"
+import { Clock, Context, Duration, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { McpSchema } from "effect/ai"
-import { APPROVAL_GATE_WAIT_SECONDS, APPROVAL_TIMEOUT_DEFAULT_SECONDS } from "../domain/limits.ts"
-import { elicit } from "./elicit.ts"
+import {
+  APPROVAL_GATE_WAIT_SECONDS,
+  APPROVAL_KEPT_SECONDS,
+  APPROVAL_TAKEOVER_SECONDS,
+  APPROVAL_TIMEOUT_DEFAULT_SECONDS,
+  MAX_OPEN_QUESTIONS,
+} from "../domain/limits.ts"
 import { type ApprovalKind, APPROVE_FIELD, RUN_APPROVAL } from "./kinds.ts"
 import { type ApprovalPrompt, MAX_NOTE_CHARS, MAX_PROMPT_CHARS } from "./layout.ts"
+import { UserChannel, type UserChannelService } from "./UserChannel.ts"
 
 export { type ApprovalKind, OVERWRITE_APPROVAL, RUN_APPROVAL } from "./kinds.ts"
 
@@ -60,9 +77,11 @@ export type NotApprovedReason =
   | "invalid-reply"
   | "timed-out"
   | "failed"
+  | "withdrawn"
   | "busy"
   | "leftovers"
   | "too-long"
+  | "too-many"
 
 export type ApprovalDecision =
   | { readonly approved: true }
@@ -80,6 +99,10 @@ export const NOT_ASKED_TEXT = {
   "too-long":
     `The approval prompt would be longer than ${MAX_PROMPT_CHARS} characters, which a client may ` +
     "cut off, so the user was not asked",
+  "too-many":
+    `Too many questions are waiting for the user's answer in this server (at most ` +
+    `${MAX_OPEN_QUESTIONS}), so the user was not asked. Try again when one has been answered or ` +
+    "has run out of time",
 } as const satisfies Partial<Record<NotApprovedReason, string>>
 
 /** C6: the gate was not free within the bounded wait. Nobody was asked and nothing was done. */
@@ -91,15 +114,12 @@ export class ApprovalBusy extends Schema.TaggedError<ApprovalBusy>()("ApprovalBu
 
 /**
  * Show `prompt` to the user and wait for an answer. Never fails: every
- * problem is a "not approved" decision. Needs the requesting client's
- * session (`McpServerClient`), which MCP tool handlers have. `kind` only
- * changes the checkbox's label; the schema, its `default: false` and every
- * fail-closed rule are the same for every kind.
+ * problem is a "not approved" decision. Asks through the calling fiber's
+ * `UserChannel`, which MCP tool handlers have; without one the answer is
+ * `unsupported`. `kind` only changes the checkbox's label; the schema, its
+ * `default: false` and every fail-closed rule are the same for every kind.
  */
-export type Ask = (
-  prompt: ApprovalPrompt,
-  kind?: ApprovalKind,
-) => Effect.Effect<ApprovalDecision, never, McpSchema.McpServerClient>
+export type Ask = (prompt: ApprovalPrompt, kind?: ApprovalKind) => Effect.Effect<ApprovalDecision>
 
 export interface ApprovalService {
   /** C6: wait for the gate, ask, and release it with the answer. */
@@ -151,6 +171,9 @@ export const approvalSchemaFor = (kind: ApprovalKind, note: string) =>
     required: [APPROVE_FIELD],
   }) as const
 
+/** `APPROVAL_KEPT_SECONDS` on the monotonic clock. */
+const KEPT_NANOS = BigInt(APPROVAL_KEPT_SECONDS) * 1_000_000_000n
+
 const notApproved = (reason: NotApprovedReason): ApprovalDecision => ({ approved: false, reason })
 
 /** Form mode is supported when `elicitation` is declared with `form`, or with no mode at all. */
@@ -193,17 +216,23 @@ export const decide = (reply: unknown): ApprovalDecision => {
 export const make = (config: ApprovalConfig): ApprovalService => {
   const timeout = Duration.fromInputUnsafe(config.timeout ?? DEFAULT_APPROVAL_TIMEOUT)
   const gate = Semaphore.makeUnsafe(1)
+  /** C6: the prompt that is open, since when (monotonic), and how to take it back. */
+  let open: { readonly channel: UserChannelService; readonly since: bigint } | undefined
 
   /** Asks at once: only for a caller that holds the gate. */
   const askNow: Ask = (prompt, kind = RUN_APPROVAL) =>
     Effect.gen(function* () {
-      const session = yield* McpSchema.McpServerClient
-      if (!supportsFormElicitation(session.clientCapabilities)) return notApproved("unsupported")
+      const channel = yield* UserChannel
+      if (!supportsFormElicitation(yield* channel.capabilities)) return notApproved("unsupported")
       if (prompt.message.length > MAX_PROMPT_CHARS || prompt.note.length > MAX_NOTE_CHARS) {
         return notApproved("too-long")
       }
       if (!(yield* config.cleared)) return notApproved("leftovers")
-      const outcome = yield* elicit(session, approvalRequest(prompt, kind), timeout)
+      const since = yield* Clock.monotonicTimeNanos
+      const outcome = yield* Effect.suspend(() => {
+        open = { channel, since }
+        return channel.elicit(approvalRequest(prompt, kind), timeout)
+      }).pipe(Effect.ensuring(Effect.sync(() => (open = undefined))))
       switch (outcome._tag) {
         case "Replied":
           return decide(outcome.reply)
@@ -211,6 +240,10 @@ export const make = (config: ApprovalConfig): ApprovalService => {
           return notApproved("timed-out")
         case "Unsupported":
           return notApproved("unsupported")
+        case "Withdrawn":
+          return notApproved("withdrawn")
+        case "TooMany":
+          return notApproved("too-many")
         default:
           return notApproved("failed")
       }
@@ -219,13 +252,31 @@ export const make = (config: ApprovalConfig): ApprovalService => {
       Effect.catchCause(() => Effect.succeed(notApproved("failed"))),
     )
 
+  /**
+   * C6: ends when a caller has waited long enough for the gate. After the
+   * bound it takes back the prompt that is in the way, if it can, and gives
+   * the work behind it a moment to end. The caller keeps its place in the
+   * queue, which is the first: whoever came earlier has given up earlier.
+   */
+  const waitedLongEnough = Effect.gen(function* () {
+    yield* Effect.sleep(Duration.seconds(APPROVAL_GATE_WAIT_SECONDS))
+    const now = yield* Clock.monotonicTimeNanos
+    const prompt = open
+    if (prompt === undefined || now - prompt.since < KEPT_NANOS) return
+    if (yield* prompt.channel.withdraw) {
+      yield* Effect.logInfo("approval: an unanswered prompt was taken back for a waiting request")
+      yield* Effect.sleep(Duration.seconds(APPROVAL_TAKEOVER_SECONDS))
+    }
+  })
+
   const exclusively: ApprovalService["exclusively"] = (body) =>
     Effect.scoped(
       Effect.gen(function* () {
         // The permit belongs to this scope from the step that takes it, also
         // when the wait ends or is interrupted at that very moment.
-        const permit = yield* Semaphore.takeScoped(gate, 1).pipe(
-          Effect.timeoutOption(Duration.seconds(APPROVAL_GATE_WAIT_SECONDS)),
+        const permit = yield* Effect.raceFirst(
+          Effect.asSome(Semaphore.takeScoped(gate, 1)),
+          Effect.as(waitedLongEnough, Option.none()),
         )
         if (Option.isNone(permit)) return yield* new ApprovalBusy()
         return yield* body(askNow)

@@ -1,9 +1,10 @@
 /**
- * One MCP elicitation round trip, classified (C1, I8).
+ * One MCP elicitation round trip in the revisions with a session, classified
+ * (C1, I8).
  *
  * Get the requesting client's reverse channel, send one elicitation (form or
  * URL mode), wait at most `timeout`, and turn whatever happened into one of
- * four fixed outcomes. The raw reverse client is used instead of
+ * a few fixed outcomes. The raw reverse client is used instead of
  * `McpServer.elicit`, which would interrupt on cancel and die (with the reply
  * quoted in a `SchemaError`) on a content mismatch.
  *
@@ -18,19 +19,7 @@
  */
 import { Cause, type Duration, Effect, Exit, Option } from "effect"
 import type { McpSchema } from "effect/ai"
-
-/** An elicitation request this server sends. */
-export type ElicitRequest = McpSchema.ElicitRequestFormParams | McpSchema.ElicitRequestURLParams
-
-export type ElicitOutcome =
-  /** The client answered. Untrusted: read only the fields you need. */
-  | { readonly _tag: "Replied"; readonly reply: McpSchema.ElicitResult }
-  /** No answer within the timeout; the request was interrupted. */
-  | { readonly _tag: "TimedOut" }
-  /** The client reported the operation unsupported (`McpReverseOperationUnsupported`). */
-  | { readonly _tag: "Unsupported" }
-  /** Anything else: a JSON-RPC error reply, a reply that does not decode, a transport failure. */
-  | { readonly _tag: "Failed" }
+import type { ElicitOutcome, ElicitRequest, UserChannelService } from "./UserChannel.ts"
 
 /**
  * Send `request` to the client of `session` and wait at most `timeout`.
@@ -61,3 +50,17 @@ const classify = (
     ? { _tag: "TimedOut" }
     : { _tag: "Replied", reply: exit.value.value }
 }
+
+/**
+ * The port over a client's session. The call that asks stays in flight while
+ * the user answers, so there is never a question to withdraw.
+ */
+export const sessionChannel = (
+  session: McpSchema.McpServerClient["Service"],
+  completed: UserChannelService["completed"],
+): UserChannelService => ({
+  capabilities: Effect.succeed(session.clientCapabilities),
+  elicit: (request, timeout) => elicit(session, request, timeout),
+  completed,
+  withdraw: Effect.succeed(false),
+})
