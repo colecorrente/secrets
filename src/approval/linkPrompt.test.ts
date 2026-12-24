@@ -5,10 +5,12 @@
  * same one-boolean schema (I8).
  */
 import { describe, expect, it } from "@effect/vitest"
+import { Result } from "effect"
 import { longBlock, PROMPT_ALPHABET, shortParts } from "../../test/support/e2e/prompt.ts"
+import { parseFieldName } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
 import { approvalSchemaFor, OVERWRITE_APPROVAL, RUN_APPROVAL } from "./Approval.ts"
-import { type ApprovalPrompt, END_OF_REQUEST } from "./layout.ts"
+import { type ApprovalPrompt, END } from "./layout.ts"
 import { LINK_APPROVAL, type LinkPromptInput, renderLinkPrompt } from "./linkPrompt.ts"
 import { renderOverwritePrompt, renderPrompt } from "./prompt.ts"
 
@@ -28,7 +30,7 @@ const input = (over: Partial<LinkPromptInput> = {}): LinkPromptInput => ({
 })
 
 /** More linked fields than the short form can show. */
-const MORE = ["b", "c", "d"].map((field) => ({
+const MORE = ["b", "c", "d", "e"].map((field) => ({
   field,
   reference: reference(`op://Shared/${field}/x`),
 }))
@@ -45,11 +47,18 @@ const parts = (prompt: ApprovalPrompt) => {
   return found
 }
 
+/** What the note says about one link, and about several. */
+const CHECK_THEM =
+  "Check that each 1Password secret reference names exactly the item you meant. Nothing is stored " +
+  "unless you approve."
+const ONE_LINK =
+  "If you did not choose this link yourself, decline: whoever had the form's link could submit " +
+  "it. Every command you approve with this secret receives the linked item's current value, " +
+  `whatever that is by then. ${CHECK_THEM}`
 const WARNING =
   "If you did not choose these links yourself, decline: whoever had the form's link could submit " +
-  "them. Every command you approve with this secret receives the linked item's current value, " +
-  "whatever that is by then. Check that each 1Password secret reference names exactly the item " +
-  "you meant. Nothing is stored unless you approve."
+  "them. Every command you approve with this secret receives the linked items' current values, " +
+  `whatever those are by then. ${CHECK_THEM}`
 
 describe("renderLinkPrompt (L1)", () => {
   it("L1: the short form names the secret, the store with its vault, each linked field with its exact reference quoted, and the typed fields", () => {
@@ -65,7 +74,7 @@ describe("renderLinkPrompt (L1)", () => {
       '\u25A0 LINK new secret `NPM` in 1Password `"Agents"`',
       `${MARK}field \`token\` to \`"op://Shared/npm/token"\``,
       `${MARK}field \`otp_seed\` to \`"op://Shared/npm/2fa/seed"\` \u25A0 TYPED \`username\``,
-      `\u25A0 DECLINE if you did not choose these links yourself  ${END_OF_REQUEST}`,
+      `\u25A0 DECLINE if you did not choose these links yourself             ${END}`,
     ])
     // The warning comes right after the check, and the last sentence names the
     // box by the label the client shows.
@@ -73,15 +82,34 @@ describe("renderLinkPrompt (L1)", () => {
       `Decline unless you see \u25A0 LINK and \u25A0 END above. ${WARNING} ` +
         `To link, tick "${LINK_APPROVAL.title}" and accept.`,
     )
-    expect(parts(renderLinkPrompt(input({ values: [] }))).slice(-2)).toEqual([
-      "TYPED none",
+    const one = renderLinkPrompt(input({ values: [] }))
+    expect(parts(one).slice(-2)).toEqual([
+      "TYPED no field",
       "DECLINE if you did not choose this link yourself",
     ])
+    expect(one.note).toBe(
+      `Decline unless you see \u25A0 LINK and \u25A0 END above. ${ONE_LINK} ` +
+        `To link, tick "${LINK_APPROVAL.title}" and accept.`,
+    )
+  })
+
+  it("L1: that no field is stored as typed looks like no field's name, also in a client that drops the code span", () => {
+    const typed = (values: ReadonlyArray<string>) => [
+      parts(renderLinkPrompt(input({ values })))
+        .at(-2)
+        ?.replaceAll("`", ""),
+      longBlock(long({ values })).block.at(-3),
+    ]
+    expect(typed([])).toEqual(["TYPED no field", `${MARK}no field`])
+    expect(typed(["none"])).toEqual(["TYPED none", `${MARK}none`])
+    // A field's name has no space (P2).
+    expect(Result.isFailure(parseFieldName("no field"))).toBe(true)
+    expect(Result.isSuccess(parseFieldName("none"))).toBe(true)
   })
 
   it("L1: the message itself says to decline links the user did not choose, in the short form on its last line, in the long one on its third", () => {
     const seen = { short: 0, long: 0 }
-    for (const links of [1, 2, 3, 4]) {
+    for (const links of [1, 2, 3, 4, 5]) {
       for (const values of [[], ["username"]]) {
         for (const overwrite of [false, true]) {
           for (const removedFields of overwrite ? [[], ["password", "notes"]] : [[]]) {
@@ -99,9 +127,7 @@ describe("renderLinkPrompt (L1)", () => {
             seen.short++
             const which = links === 1 ? "this link" : "these links"
             expect(lines.at(-1)).toMatch(
-              new RegExp(
-                `^\u25A0 DECLINE if you did not choose ${which} yourself +${END_OF_REQUEST}$`,
-              ),
+              new RegExp(`^\u25A0 DECLINE if you did not choose ${which} yourself +${END}$`),
             )
           }
         }
@@ -133,18 +159,19 @@ describe("renderLinkPrompt (L1)", () => {
       `${MARK}NPM`,
       "STORE (where the secret and its links are stored)",
       `${MARK}1Password "Agents"`,
-      "LINKED FIELDS (4; field -> the item it reads)",
+      "LINKED FIELDS (5; field -> the item it reads)",
       `${MARK}token -> "op://Shared/npm/token"`,
       `${MARK}b -> "op://Shared/b/x"`,
       `${MARK}c -> "op://Shared/c/x"`,
       `${MARK}d -> "op://Shared/d/x"`,
+      `${MARK}e -> "op://Shared/e/x"`,
       "FIELDS STORED AS TYPED (1)",
       `${MARK}username`,
       "REPLACES THE EXISTING SECRET",
       `${MARK}no`,
     ])
     expect(before).toEqual([
-      "Link a secret to an existing item? 4 linked fields, 1 typed.",
+      "Link a secret to an existing item? 5 linked fields, 1 typed.",
       "Approve only if you see both the \u25A0 START and the \u25A0 END of the request.",
       "Cut off, or a link you did not choose? Decline.",
       "",
@@ -178,7 +205,7 @@ describe("renderLinkPrompt (L1)", () => {
     const over = { values: [], overwrite: true, removedFields: ["password", "notes"] }
     expect(parts(renderLinkPrompt(input(over)))).toEqual([
       'LINK and replace `NPM` in 1Password `"Agents"` field `token` to `"op://Shared/npm/token"`',
-      "TYPED none",
+      "TYPED no field",
       "REMOVES `password, notes` and maybe more",
       "DECLINE if you did not choose this link yourself",
     ])
@@ -187,7 +214,7 @@ describe("renderLinkPrompt (L1)", () => {
     )
     expect(longBlock(long(over)).block.slice(-6)).toEqual([
       "FIELDS STORED AS TYPED (0)",
-      `${MARK}none`,
+      `${MARK}no field`,
       "REPLACES THE EXISTING SECRET (yes; 2 known fields removed, maybe more)",
       `${MARK}yes: NPM`,
       `${MARK}removed: password`,

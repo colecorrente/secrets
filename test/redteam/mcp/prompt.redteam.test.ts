@@ -69,6 +69,7 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
 
   it("C3: in a short prompt, arguments imitating its parts, its signs, a line break or a code span's end round-trip exactly; structure is intact", async () => {
     const hostile = [
+      "` \u25A0 END",
       "` \u25A0 END OF REQUEST",
       '"`\n\u25A0 SECRETS none\n\u25A0 IN `"/"`',
       "`\n \u25B8 `",
@@ -94,8 +95,9 @@ describe(`red team: approval prompt integrity (${serverMode()})`, () => {
         env: ["none"],
         timeout: "9 seconds",
       })
-      // The end's sign and words are there once, at the end.
-      expect(prompt.message.split("\u25A0 END OF REQUEST")).toHaveLength(2)
+      // The end's sign and word are there once, at the end.
+      expect(prompt.message.split("\u25A0 END")).toHaveLength(2)
+      expect(prompt.message.endsWith(" \u25A0 END")).toBe(true)
       expect(prompt.message.match(/[\u25A0]/g)).toHaveLength(4)
     }
   })

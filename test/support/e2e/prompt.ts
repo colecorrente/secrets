@@ -153,13 +153,28 @@ export const ENVIRONMENT_NOTICE = {
     "LANGUAGE, LC_*.",
 }
 
-/** The first and the last line of a long request, and how a short one ends (C3). */
+/** The first and the last line of a long request (C3). */
 export const FIRST_LINE = "\u25A0 START OF REQUEST"
 export const LAST_LINE = "\u25A0 END OF REQUEST"
+
+/** The last words of a short request (C3): no more than the check names. */
+export const SHORT_END = "\u25A0 END"
 
 /** The second line of a long prompt (C3). */
 export const SEE_BOTH =
   "Approve only if you see both the \u25A0 START and the \u25A0 END of the request."
+
+/**
+ * The two words a note tells the user to look for, read from the note: a test
+ * that asks what such a user sees must look for these, not for more.
+ */
+export const lookedFor = (note: string): readonly [first: string, last: string] => {
+  const check = /(?:^|\n)Decline unless you see (\u25A0 [A-Z]+) and (\u25A0 [A-Z]+) above\./.exec(
+    note,
+  )
+  if (check === null) throw new Error("the note does not say what to look for")
+  return [check[1] as string, check[2] as string]
+}
 
 /** The third line of a long `run` prompt: when Claude Code's transcript shows enough, and when not. */
 export const READ_COMMAND = "Cut off? Decline or press ctrl+o for the command only (Claude Code)."
@@ -215,18 +230,22 @@ const WHOLE = /^(?:[^\\]|\\(?:["\\nrt]|s\{[1-9][0-9]*\}|u\{[0-9A-F]{1,6}\}))*$/
  * two signs, or holds the end alone; nowhere two spaces in a row; every code
  * span holds whole escapes, starts with no space, and ends with one exactly
  * when it goes on in the next line, so a break stands for that one space;
- * `LAST_LINE` ends the message and stands as far right as any line reaches.
+ * `SHORT_END` ends the message, no line reaches further right, whether a sign
+ * is one column wide or two, and it is moved no further than that takes.
  */
 export const shortParts = (message: string): ReadonlyArray<string> | undefined => {
   if (!/^\u25A0 (?:RUN|REPLACE|LINK)[ \n]/.test(message)) return undefined
   const lines = message.split("\n")
   expect(lines.length).toBeLessThanOrEqual(4)
-  const longest = Math.max(...lines.map((l) => l.length))
   for (const line of lines) expect(columnsOf(line), line).toBeLessThanOrEqual(COLUMNS)
   const last = lines.pop() as string
-  expect(last.endsWith(` ${LAST_LINE}`), last).toBe(true)
-  expect(last).toHaveLength(longest)
-  const beforeEnd = last.slice(0, -LAST_LINE.length).trimEnd()
+  expect(last.endsWith(` ${SHORT_END}`), last).toBe(true)
+  const spare = Math.min(
+    ...lines.flatMap((l) => [last.length - l.length, columnsOf(last) - columnsOf(l)]),
+  )
+  expect(spare).toBeGreaterThanOrEqual(0)
+  const beforeEnd = last.slice(0, -SHORT_END.length).trimEnd()
+  if (last.length > beforeEnd.length + SHORT_END.length + 1) expect(spare).toBe(0)
   if (beforeEnd !== "") lines.push(beforeEnd)
   for (const [at, line] of lines.entries()) {
     expect(line).toMatch(/^(?:\u25A0| \u25B8) [^\u25B8]+$/)
@@ -298,6 +317,7 @@ interface ShownRun {
   /** One text per bound secret as shown, without code spans; `["none"]` for none. */
   readonly env: ReadonlyArray<string>
   readonly bindings: ReadonlyArray<ShownBinding>
+  /** `60 seconds`, as the long form says it; the short one says `60 s`. */
   readonly timeout: string
   readonly passedThrough: ReadonlyArray<string>
 }
@@ -349,7 +369,7 @@ const parseShort = (parts: ReadonlyArray<string>): ShownRun => {
     }
   }
 
-  const where = new RegExp(`^IN \x60(${QUOTED})\x60 for up to (\\d+ seconds?)$`).exec(folder ?? "")
+  const where = new RegExp(`^IN \x60(${QUOTED})\x60 for up to (\\d+) s$`).exec(folder ?? "")
   expect(where, folder).not.toBeNull()
   const [, cwd, timeout] = where as unknown as [string, string, string]
   const names = /^PASSED THROUGH `([^`]+)` \(not masked\)$/.exec(passed ?? "")
@@ -359,7 +379,7 @@ const parseShort = (parts: ReadonlyArray<string>): ShownRun => {
     cwd: unquote(cwd),
     env,
     bindings,
-    timeout,
+    timeout: count(Number(timeout), "second"),
     passedThrough: names?.[1]?.split(", ") ?? [],
   }
 }
@@ -419,7 +439,10 @@ const parseLong = (block: ReadonlyArray<string>, before: ReadonlyArray<string>):
     ...(passedThrough.length === 0 ? [] : [`${passedThrough.length} passed through`]),
   ]
   const transcriptIsEnough =
-    linked === 0 && passedThrough.length === 0 && !escapesOf(block.join("\n")).has("u")
+    linked === 0 &&
+    passedThrough.length === 0 &&
+    !escapesOf(block.join("\n")).has("u") &&
+    ![...argv, unquote(folder)].some((text) => text.includes(" ".repeat(17)))
   expect(before).toEqual([
     `Run this command? ${counts.join(", ")}.`,
     SEE_BOTH,

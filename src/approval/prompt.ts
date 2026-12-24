@@ -14,8 +14,9 @@
  *   text can never open or close a code span or a code fence. The agent
  *   therefore cannot produce a newline, a raw non-ASCII character, or a
  *   backtick in the prompt. Two or more spaces in a row are shown as `\s{N}`:
- *   padding cannot push the rest of an argument out of view, and a client
- *   that collapses white space shows no two requests alike.
+ *   padding cannot push the rest of an argument out of view, and requests
+ *   that differ in white space only look different also in a client that
+ *   collapses it.
  * - Secret references and env var names are shown as they are: they are
  *   validated (`[A-Za-z0-9_.-]`) before rendering.
  * - A bound secret that is a link (L3) also shows the reference it reads,
@@ -252,13 +253,17 @@ export const LOCAL_STORE_TEXT = {
  * C3: what to do when a long run request is cut off. Claude Code's transcript
  * (ctrl+o) shows the call as the agent sent it. That is the command, but not
  * what this server adds: links, stores, expiries, passed-through variables, a
- * folder the agent did not name; and it does not make an invisible or a
- * look-alike character stand out. So the key is offered only when the request
- * has no link, no passed-through variable and no `\u{...}`.
+ * folder the agent did not name; it does not make an invisible or a
+ * look-alike character stand out; and it shows spaces as they are, so many of
+ * them push the rest out of sight. So the key is offered only when the request
+ * has no link, no passed-through variable, no `\u{...}` and no `PADDING`.
  */
 export const READ_COMMAND_TEXT =
   "Cut off? Decline or press ctrl+o for the command only (Claude Code)."
 export const ASK_SHORTER_TEXT = "Cut off? Decline, and ask the agent for a shorter request."
+
+/** More than 16 spaces in a row. Fewer are what a script is indented with. */
+const PADDING = / {17}/
 
 /** `formatTimeLeft` for the short form, where every character counts: `23h 59m left`. */
 const timeLeftShort = (expiresAt: number, now: number): string =>
@@ -362,7 +367,7 @@ export const renderPrompt = (input: PromptInput): ApprovalPrompt => {
     {
       heading: "WORKING DIRECTORY",
       items: [cwd],
-      short: [["IN", code(cwd), `for up to ${timeout}`]],
+      short: [["IN", code(cwd), `for up to ${input.timeoutSeconds} s`]],
     },
     { heading: "TIMEOUT", items: [timeout], short: [] },
   ]
@@ -373,10 +378,14 @@ export const renderPrompt = (input: PromptInput): ApprovalPrompt => {
     ...(passEnv.length === 0 ? [] : [`${passEnv.length} passed through`]),
   ]
   const request = parts.flatMap((p) => p.items).join("\n")
-  const commandIsEnough = links.length === 0 && passEnv.length === 0 && !escapesIn(request).has("u")
+  const transcriptIsEnough =
+    links.length === 0 &&
+    passEnv.length === 0 &&
+    !escapesIn(request).has("u") &&
+    ![...input.command, input.cwd].some((text) => PADDING.test(text))
   return layOut({
     title: `Run this command? ${counts.join(", ")}.`,
-    cutOff: commandIsEnough ? READ_COMMAND_TEXT : ASK_SHORTER_TEXT,
+    cutOff: transcriptIsEnough ? READ_COMMAND_TEXT : ASK_SHORTER_TEXT,
     parts,
     quoted: [
       ...shown.map((text, i) => ({ name: `[${i}]`, text })),

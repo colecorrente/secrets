@@ -255,7 +255,9 @@ argv, cwd, bindings and timeout, independently of `src/approval/` and strictly
 about its structure and every fixed sentence; `shortParts(message)` and
 `longBlock(shown)` read the request of any prompt, `promptKind(shown)` says
 which of the three it is; `seeAbove(sign)` and `tooLongNote(thirdLine)` are the
-fixed texts of a note; `columnsOf(line)` counts a sign as two; `unquote`;
+fixed texts of a note; `lookedFor(note)` reads from a note the two words it
+tells the user to look for, which is what a test about a cropped view must look
+for; `columnsOf(line)` counts a sign as two; `unquote`; `SHORT_END`;
 `LAST_LINE`; `PROMPT_ALPHABET`.
 `test/support/claude-dialog.ts`: `claudeDialog(prompt, { columns, rows, mode })`
 gives the rows Claude Code's approval dialog shows of a prompt, by rules
@@ -646,26 +648,27 @@ A check that cannot fail proves nothing. These show the checks bite:
 - `test/e2e/shipped-artifact.test.ts` pairs each "absent" check with a string
   that must be present.
 - By hand, recorded so they can be repeated: with only the in-process lock
-  (`lock: undefined` in the guard), the cross-server tests fail (red-team
-  "per process", "SIGSTOP"; e2e "two servers"); with a no-op sweep, the
-  escape tests fail (red-team "escaped a finished run"; e2e "left behind",
-  "op leaves behind"); with a sweep that ends when a scan of `/proc` finds
-  nothing, or only killed processes, four tests of `reaper.bun.test.ts` fail;
-  with the token appended to `content`, `secret_submit`
-  arguments logged, or an extra field in the approval schema, e2e intake tests
-  fail; with the form sending its submit in the clear, the server taking a
-  plain one, or the token left out of the encryption's associated data, the I12
-  tests fail. For the approval prompt (C3), one at a time: the words of the
-  first and last line left whole in agent text; a check that names an end
-  without its sign, or puts the verb last; two spaces shown as they are; a line
-  broken inside a word; the last line not moved right; the short form allowed 5
-  lines, 75 columns or a note of 600 characters; a long note over 1,900
-  characters or with part of a request; `ctrl+o` offered despite a link, a
-  passed-through variable or a `\u{...}`, or without "only"; linked secrets not
-  counted; the link warning only in the note; the local-store sentence left
-  out. For each, a test in `src/approval/` fails. A strengthened red-team test
-  is confirmed to fail against a scratch copy of `src` with its protection
-  removed.
+  (`lock: undefined` in the guard), the cross-server tests fail (red-team "per
+  process", "SIGSTOP"; e2e "two servers"); with a no-op sweep, the escape tests
+  fail (red-team "escaped a finished run"; e2e "left behind", "op leaves
+  behind"); with a sweep that ends when a scan of `/proc` finds nothing, or only
+  killed processes, four tests of `reaper.bun.test.ts` fail; with the token
+  appended to `content`, `secret_submit` arguments logged, or an extra field in
+  the approval schema, e2e intake tests fail; with the form sending its submit
+  in the clear, the server taking a plain one, or the token left out of the
+  encryption's associated data, the I12 tests fail. For the approval prompt
+  (C3), one at a time: the words of the first and last line left whole in agent
+  text; a check that names an end without its sign, or puts the verb last; two
+  spaces shown as they are; a line broken inside a word; the last line not moved
+  right, or with more words after the one the check names; lines not broken
+  earlier when it cannot reach far enough; the short form allowed 5 lines, 75
+  columns or a note of 600 characters; a long note over 1,900 characters or with
+  part of a request; `ctrl+o` offered despite a link, a passed-through variable,
+  a `\u{...}` or a long run of spaces, or without "only"; an unknown argument of
+  `run` ignored; linked secrets not counted; the link warning only in the note;
+  the local-store sentence left out. For each, a unit test fails. A strengthened
+  red-team test is confirmed to fail against a scratch copy of `src` with its
+  protection removed.
 
 When adding a protection, do the same: remove it in a scratch copy, see the
 test fail, restore it.

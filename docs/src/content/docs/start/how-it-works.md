@@ -52,7 +52,7 @@ local store:
 ````
 ■ RUN `"npm" "publish" "--access" "public"`
 ■ SECRETS `NPM_TOKEN <- NPM` from local store (23h 59m left)
-■ IN `"/home/me/src/my-lib"` for up to 120 seconds ■ END OF REQUEST
+■ IN `"/home/me/src/my-lib"` for up to 120 s           ■ END
 ````
 
 That is the whole request. The text beside the box you tick explains it:
@@ -76,23 +76,24 @@ the request if it fits there, and says so if it does not.
 What to know:
 
 - **Look for both ends of the request.** Clients cut off long texts, some
-  without saying so. In a short request the ends are `■ RUN` and
-  `■ END OF REQUEST`, in a long one `■ START OF REQUEST` and
-  `■ END OF REQUEST`. If you do not see both, you have not seen the whole
-  request: decline it. The `■` is what counts: a command can contain similar
-  words, but never that sign.
+  without saying so. In a short request the ends are `■ RUN` and `■ END`, in a
+  long one the lines `■ START OF REQUEST` and `■ END OF REQUEST`. If you do not
+  see both, you have not seen the whole request: decline it. The `■` is what
+  counts: a command can contain similar words, but never that sign.
 - **In Claude Code, ctrl+o shows a long command, and only the command.** Its
   approval dialog shows a short request in full, but of a long one often only
   the first lines, and no key scrolls it. ctrl+o leaves the dialog for the
   transcript, which shows the command and the names of the secrets as the agent
   sent them; ctrl+o again returns. The prompt offers the key only when that is
   enough. It does not when a secret is a link, when variables are passed
-  through, or when the request holds an invisible or look-alike character,
-  because the transcript does not show those: then decline and ask the agent
-  for a shorter request. The transcript also does not show which store a secret
-  comes from, when it expires, or a working directory or timeout the agent left
-  out. If the agent made several calls at once, it lists them all and does not
-  say which one the open dialog belongs to: if you are not sure, decline.
+  through, or when the request holds a character shown as `\u{...}` (an
+  invisible or look-alike one, but also a backtick) or more than 16 spaces in a
+  row: the transcript does not show these, or not clearly. Then decline and ask
+  the agent for a shorter request. The transcript also does not show which store
+  a secret comes from, when it expires, or a working directory or timeout the
+  agent left out. If the agent made several calls at once, it lists them all and
+  does not say which one the open dialog belongs to: if you are not sure,
+  decline.
 - **Each secret names its store.** A local secret shows how long it has left,
   in a long request also when it expires, in UTC. A 1Password secret shows
   its vault: `GH_TOKEN <- GITHUB` from 1Password `"Agents"`.

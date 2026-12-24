@@ -857,13 +857,18 @@ The dialog has 9 rows of its own beside message and note: 4 rows of message and
 as the agent sent them, in full; `ctrl+o` again returns. What it does not show:
 
 - the store, the expiry, a link's reference, the passed-through variables, a
-  working directory or timeout the agent left out, the request's last line;
+  working directory or timeout the agent left out;
 - every character for what it is. A control character is an escape (`\u001b`,
   `\u0007`, `\r`) and a direction override a replacement character, but a
   zero-width character vanishes, and a no-break space or a look-alike letter
   (a Cyrillic a) looks ordinary;
+- where the rest of an argument is: spaces are shown as they are, so enough of
+  them push it out of sight;
 - which call the open dialog belongs to, when the agent made several at once:
   it lists them all.
+
+What it does show is no proof either: an agent can write any character into a
+call, `■` included.
 
 Codex CLI (read from its source) puts message, label and description below each
 other, wraps them and crops the bottom without a sign. Other clients may render
@@ -879,8 +884,10 @@ prompt's own signs counts as two columns, as some terminals draw them.
   the last parts follow one another, as few as needed (`shortForm`): a request
   with a linked secret and a passed-through variable needs this, and as a long
   one it could not be read in fullscreen mode at all. The last line ends with
-  `■ END OF REQUEST`, moved right until no line reaches further (`withEnd`), so
-  a window too narrow for any line cuts those words as well.
+  `■ END`, moved right until no line reaches further (`withEnd`), so a window too
+  narrow for any line cuts that as well. It is exactly what the note names: with
+  more words after it, a window could cut those and the end of a command, and
+  still show `■ END`.
 - Text of the agent's, and every name, is in a code span. The lines are broken
   here, never by the client (`fill`), and only after a single space. Two in a
   row are `\s{N}` by then, so a break always stands for one space, also where
@@ -889,6 +896,9 @@ prompt's own signs counts as two columns, as some terminals draw them.
   on one line. The next row starts with ` ▸ ` (U+25B8). No code span starts
   with a space, so Markdown, which strips one from each end when both have one,
   strips none.
+- The last line has at least two signs, and so may be shorter than another by a
+  column or two where a sign counts as two. If it cannot reach far enough right,
+  all lines are broken up to three columns earlier (`NARROWER`).
 - What there is to explain is in the note. It starts with
   `Decline unless you see ■ RUN and ■ END above.`: fullscreen mode shows about
   50 characters of it at 80 columns and fewer below, so the verb comes first.
@@ -909,7 +919,8 @@ prompt's own signs counts as two columns, as some terminals draw them.
   approve only if both ends are visible; what to do if it is cut off.
 - That third line offers `ctrl+o` only where the transcript is enough
   (`READ_COMMAND_TEXT`): for a run with no linked secret, no passed-through
-  variable and no `\u{...}` escape. It says that the key shows the command only.
+  variable, no `\u{...}` escape and no more than 16 spaces in a row (`PADDING`).
+  It says that the key shows the command only.
   For any other run it says to decline and to ask for a shorter request
   (`ASK_SHORTER_TEXT`); for an overwrite and a link to decline, with the most
   important warning.
@@ -989,8 +1000,9 @@ short and a long text, an explanation is a fixed sentence after it, and the long
 form's first three lines stay at 74 columns. An instruction about the ends of a
 request names them with their sign. `src/approval/layout.test.ts`
 renders all three prompts into an emulation of the dialog
-(`test/support/claude-dialog.ts`): either the whole request is on the screen,
-or one of its ends is missing. The e2e and red-team parser
+(`test/support/claude-dialog.ts`): either every line of the request is whole on
+the screen, or one of the two words the note names is not there. The test reads
+those words from the note. The e2e and red-team parser
 (`test/support/e2e/prompt.ts`) fixes the whole structure of both forms, and a
 unit test compares the sample in the user documentation with the renderer.
 
@@ -2723,7 +2735,7 @@ packages through `bun.lock` and the minimum release age.
 | The request comes before the explanations in a prompt (C3). | Explaining first. | Some clients cut a long form off without a sign. What is cut must not be the command. |
 | A request that fits in 4 short lines is the whole message (C3). | One layout for every request. | Claude Code shows 4 lines of a message and cuts longer ones to 3. Under a title and headings, no command would be visible there. |
 | Parts share lines when 4 are not enough for one each (C3). | The long form at once. | In fullscreen mode a long request cannot be read, and a user with a passed-through variable has one more part in every request. |
-| `ctrl+o` is offered only when the transcript shows enough (C3). | Offering it for every long run. | The transcript has the command, not what the server adds, and hides some characters. |
+| `ctrl+o` is offered only when the transcript shows enough (C3). | Offering it for every long run. | The transcript has the command, not what the server adds, hides some characters, and shows padding as it is. |
 | A long request is repeated in the checkbox's description (C3). | The message alone; a description that explains. | The description is the only text Claude Code wraps instead of cutting. |
 | The same prompt for every client. | A layout per client, chosen by its name. | A gateway can sit in between, and a wrong guess hides the request. |
 | The prompt is refused when too long, never truncated (C3). | Showing the first N characters. | A truncated prompt approves text the user did not see. |

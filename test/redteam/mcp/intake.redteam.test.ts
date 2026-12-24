@@ -344,7 +344,7 @@ describe(`red team: intake (${serverMode()})`, () => {
       'LINK new secret `HARMLESS` in 1Password `"Agents"` ' +
         `field \`token\` to \`"op://${LINK_VAULT}/bank/password"\``,
     )
-    expect(prompt.note).toContain("If you did not choose these links yourself, decline")
+    expect(prompt.note).toContain("If you did not choose this link yourself, decline")
     expect(server.elicitations).toHaveLength(1)
     expect(linkTagged(server)).toEqual([])
     expect(itemOf(server, "HARMLESS")).toEqual([])

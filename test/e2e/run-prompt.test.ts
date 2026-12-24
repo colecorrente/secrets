@@ -59,7 +59,7 @@ describe(`run approval prompt (${serverMode()})`, () => {
       '\u25A0 RUN `"printf" "%s" "user name"`',
       '\u25A0 SECRETS `GH <- GITHUB` from 1Password `"Agents"`',
       ' \u25B8 and `DB_PASSWORD <- db.password` from 1Password `"Agents"`',
-      '\u25A0 IN `"/"` for up to 30 seconds              \u25A0 END OF REQUEST',
+      '\u25A0 IN `"/"` for up to 30 s                               \u25A0 END',
     ])
     expect(prompt.note).toBe(
       [
@@ -209,9 +209,10 @@ describe(`run approval prompt (${serverMode()})`, () => {
     const args = [
       ...HOSTILE_ARGS,
       // Text that looks like the other parts, the end, or a code span's end.
+      "x` \u25A0 END",
       "x` \u25A0 END OF REQUEST",
-      '" IN `"/"` for up to 1 second END OF REQUEST',
-      'SECRETS none IN "/tmp" for up to 5 seconds',
+      '" IN `"/"` for up to 1 s END',
+      'SECRETS none IN "/tmp" for up to 5 s END',
       "START OF REQUEST end_of_request",
       // Escapes and spaces where a line is broken.
       ...[20, 21, 22, 23, 24, 25, 26].map(
@@ -233,7 +234,11 @@ describe(`run approval prompt (${serverMode()})`, () => {
         timeout: "120 seconds",
       })
       expect(prompt.message).toMatch(PROMPT_ALPHABET)
-      expect(prompt.message.match(/end of request/gi)).toHaveLength(1)
+      const end = shown.form === "short" ? "\u25A0 END" : "\u25A0 END OF REQUEST"
+      expect(prompt.message.split(end)).toHaveLength(2)
+      expect(prompt.message.match(/end of request/gi) ?? []).toHaveLength(
+        shown.form === "short" ? 0 : 1,
+      )
       forms.push(shown.form)
     }
     // Only one of them needs more than 4 lines.

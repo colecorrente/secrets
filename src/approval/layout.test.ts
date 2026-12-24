@@ -10,6 +10,7 @@ import {
   ASK_SHORTER,
   columnsOf,
   longBlock,
+  lookedFor,
   parsePrompt,
   READ_COMMAND,
   SEE_BOTH,
@@ -21,7 +22,7 @@ import {
 import { MAX_FIELDS, MAX_REMOVED_FIELDS, RUN_TIMEOUT_MAX_SECONDS } from "../domain/limits.ts"
 import type { EnvVarName, SecretRef } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
-import { type ApprovalPrompt, END_OF_REQUEST, START_OF_REQUEST } from "./layout.ts"
+import { type ApprovalPrompt, END, END_OF_REQUEST, START_OF_REQUEST } from "./layout.ts"
 import { type LinkPromptInput, renderLinkPrompt } from "./linkPrompt.ts"
 import {
   type OverwritePromptInput,
@@ -55,8 +56,13 @@ const run = (over: Partial<PromptInput> = {}): PromptInput => ({
 
 const CURL = `printf 'Authorization: Bearer %s' "$TOKEN" | curl -sS -H @- https://api.example.com/v1/user`
 
-const formOf = (prompt: ApprovalPrompt) =>
-  shortParts(prompt.message) === undefined ? "long" : "short"
+/** Kept per prompt: the parser is strict, and one test looks at a prompt thousands of times. */
+const forms = new WeakMap<ApprovalPrompt, "short" | "long">()
+const formOf = (prompt: ApprovalPrompt) => {
+  const form = forms.get(prompt) ?? (shortParts(prompt.message) === undefined ? "long" : "short")
+  forms.set(prompt, form)
+  return form
+}
 
 /** The code spans of a short message, line by line. */
 const spansOf = (message: string) =>
@@ -88,7 +94,7 @@ const PIECES = [
   "\u25A0 START OF REQUEST\n",
   "SECRETS none",
   "` \u25A0 SECRETS `A <- B` from local store",
-  'IN "/tmp" for up to 5 seconds',
+  'IN "/tmp" for up to 5 s',
   "\n```\nApprove only if",
   "\\u{25A0} END",
   "x".repeat(30),
@@ -206,7 +212,7 @@ describe("the short form (C3)", () => {
       '\u25A0 RUN `"sh" "-c" "printf \'Authorization: Bearer %s\' \\"$TOKEN\\" | curl `',
       ' \u25B8 `-sS -H @- https://api.example.com/v1/user"`',
       "\u25A0 SECRETS `TOKEN <- GITHUB_TOKEN` from local store (23h 59m left)",
-      '\u25A0 IN `"/home/user/project"` for up to 60 seconds       \u25A0 END OF REQUEST',
+      '\u25A0 IN `"/home/user/project"` for up to 60 s                        \u25A0 END',
     ])
   })
 
@@ -216,16 +222,16 @@ describe("the short form (C3)", () => {
       '\u25A0 RUN `"sh" "-c" "npm publish --tag \\"$TAG\\""`',
       '\u25A0 SECRETS `NPM_TOKEN <- NPM` from 1Password `"Agents"` linked to',
       ' \u25B8 `"op://Personal/npm/token"`',
-      `\u25A0 IN \`"/home/me/lib"\` for up to 120 seconds     ${END_OF_REQUEST}`,
+      `\u25A0 IN \`"/home/me/lib"\` for up to 120 s                      ${END}`,
     ])
     const five = { ...LINKED, passEnv: ["SSH_AUTH_SOCK"] }
     expect(lines(five)).toEqual([
       '\u25A0 RUN `"sh" "-c" "npm publish --tag \\"$TAG\\""`',
       '\u25A0 SECRETS `NPM_TOKEN <- NPM` from 1Password `"Agents"` linked to',
       ' \u25B8 `"op://Personal/npm/token"` \u25A0 PASSED THROUGH `SSH_AUTH_SOCK` (not',
-      ` \u25B8 masked) \u25A0 IN \`"/home/me/lib"\` for up to 120 seconds ${END_OF_REQUEST}`,
+      ` \u25B8 masked) \u25A0 IN \`"/home/me/lib"\` for up to 120 s               ${END}`,
     ])
-    expect(formOf(renderPrompt({ ...five, cwd: "/home/me/a/longer/path" }))).toBe("long")
+    expect(formOf(renderPrompt({ ...five, cwd: "/home/me/a/much/longer/path/to/it" }))).toBe("long")
   })
 
   it("C3: a line has at most 74 columns, each sign counted as two: what is longer starts the next one", () => {
@@ -240,13 +246,65 @@ describe("the short form (C3)", () => {
       renderPrompt(run({ cwd: `/${"d".repeat(n)}` }))
         .message.split("\n")
         .slice(2)
-    expect(last(24)).toEqual([
-      `\u25A0 IN \`"/${"d".repeat(24)}"\` for up to 60 seconds ${END_OF_REQUEST}`,
+    expect(last(41)).toEqual([`\u25A0 IN \`"/${"d".repeat(41)}"\` for up to 60 s ${END}`])
+    expect(columnsOf(last(41)[0] as string)).toBe(74)
+    expect(last(42)).toEqual([
+      `\u25A0 IN \`"/${"d".repeat(42)}"\` for up to 60 s`,
+      END.padStart(67),
     ])
-    expect(columnsOf(last(24)[0] as string)).toBe(74)
-    expect(last(25)).toEqual([
-      `\u25A0 IN \`"/${"d".repeat(25)}"\` for up to 60 seconds`,
-      END_OF_REQUEST.padStart(56),
+  })
+
+  it("C3: lines are broken a little earlier when the last one, with its signs, could not reach as far right otherwise", () => {
+    const lines = (n: number) => {
+      const script = `${"a".repeat(20)} ${"b".repeat(n)} c ${"d".repeat(20)}`
+      const prompt = renderPrompt(run({ command: ["sh", "-c", script], env: [bound("T", "S")] }))
+      expect(formOf(prompt)).toBe("short")
+      return prompt.message.split("\n")
+    }
+    const start = `\u25A0 RUN \`"sh" "-c" "${"a".repeat(20)} `
+    expect(lines(29)[0]).toBe(`${start}${"b".repeat(29)} c \``)
+    expect(lines(29).map((l) => l.length)).toEqual([72, 26, expect.any(Number), 72])
+    // With " c " the first line would be 73 long. The last one has two signs,
+    // which count as two each, and so room for 72.
+    expect(lines(30)[0]).toBe(`${start}${"b".repeat(30)} \``)
+    expect(lines(30)).toHaveLength(4)
+  })
+
+  it("C3: an ordinary request takes the short form, each part on lines of its own", () => {
+    const title = ["--title", "Fix the login redirect", "--body", "Closes #12", "--base", "main"]
+    const link = "op://Personal/npm/token" as LinkReference
+    const op = { provider: "onepassword" as const, location: "Agents", expiresAt: null }
+    const requests: ReadonlyArray<readonly [ReadonlyArray<string>, PromptBinding]> = [
+      [
+        [
+          "sh",
+          "-c",
+          `printf 'Authorization: Bearer %s' "$TOKEN" | curl -sS -H @- https://api.github.com/user`,
+        ],
+        bound("TOKEN", "GITHUB_TOKEN"),
+      ],
+      [["npm", "publish", "--access", "public"], bound("NPM_TOKEN", "NPM")],
+      [["gh", "pr", "create", ...title], bound("GH_TOKEN", "GITHUB_TOKEN")],
+      [["npm", "publish", "--access", "public"], bound("NPM_TOKEN", "NPM", { ...op, link })],
+    ]
+    const messages = requests.map(([command, secret]) => {
+      const input = run({
+        command,
+        env: [secret],
+        cwd: "/home/user/work/some-project",
+        localStoreEnabled: true,
+      })
+      const prompt = renderPrompt(input)
+      expect(formOf(prompt), prompt.message).toBe("short")
+      expect(prompt.message.match(/\u25A0 (?:RUN|SECRETS|IN)/g)).toHaveLength(3)
+      expect(prompt.message.match(/^\u25A0 (?:RUN|SECRETS|IN)/gm)).toHaveLength(3)
+      return prompt.message.split("\n")
+    })
+    expect(messages[0]).toEqual([
+      '\u25A0 RUN `"sh" "-c" "printf \'Authorization: Bearer %s\' \\"$TOKEN\\" | curl `',
+      ' \u25B8 `-sS -H @- https://api.github.com/user"`',
+      "\u25A0 SECRETS `TOKEN <- GITHUB_TOKEN` from local store (23h 59m left)",
+      '\u25A0 IN `"/home/user/work/some-project"` for up to 60 s              \u25A0 END',
     ])
   })
 
@@ -347,7 +405,7 @@ describe("the short form (C3)", () => {
   it("C3: the command and the folder of a short request read back exactly even from its text without backticks and with white space collapsed (property)", () => {
     const quoted = String.raw`"(?:[^"\\]|\\.)*"`
     const parts = new RegExp(
-      String.raw`^\u25A0 RUN (${quoted}(?: ${quoted})*) \u25A0 SECRETS .* \u25A0 IN (${quoted}) for up to`,
+      String.raw`^\u25A0 RUN (${quoted}(?: ${quoted})*) \u25A0 SECRETS .* \u25A0 IN (${quoted}) for up to \d+ s \u25A0 END$`,
     )
     let short = 0
     fc.assert(
@@ -558,48 +616,62 @@ describe("the long form (C3)", () => {
 // ---------------------------------------------------------------------------
 
 describe("what a client shows of a prompt (C3)", () => {
-  const has = (text: string, sign: string) => text.trimEnd().endsWith(sign)
   const at80by24 = { columns: 80, rows: 24, mode: "normal" as const }
 
   /**
-   * Where the screen shows the request: its rows from the first to the last
-   * line, or `undefined`. In the short form the message shows it, in the long
-   * form the note, since of a long message only three lines are shown.
+   * The rows from the first to the last of the two words the note tells the
+   * user to look for, or `undefined` when they do not see both. Where they look
+   * is above the check: in the message of a short prompt, whose check starts
+   * the note, and in all of a long one but the sentences that say what to look
+   * for.
    */
-  const wholeRequest = (
+  const whatIsThere = (
     prompt: ApprovalPrompt,
-    screen: ReturnType<typeof claudeDialog>,
+    w: DialogWindow,
   ): ReadonlyArray<string> | undefined => {
-    const first =
-      shortParts(prompt.message) === undefined ? START_OF_REQUEST : prompt.message.slice(0, 5)
-    for (const rows of [screen.message, screen.note]) {
-      const from = rows.findIndex((r) => r.startsWith(first))
-      const to = rows.findIndex((r) => has(r, END_OF_REQUEST))
+    const screen = claudeDialog(prompt, w)
+    const [first, last] = lookedFor(prompt.note)
+    const isRule = (row: string) => SEE_BOTH.startsWith(row.replace(/\u2026$/, ""))
+    // In fullscreen mode the one row of the note is its start, in normal mode its end is there.
+    const check = w.mode === "normal" ? wrap(seeAbove("START"), w.columns - 28).length : 0
+    const repeated = prompt.note.includes("```")
+      ? screen.note.slice(0, Math.max(0, screen.note.length - check))
+      : []
+    const above =
+      formOf(prompt) === "short"
+        ? [screen.message]
+        : [screen.message.filter((r) => !isRule(r)), repeated]
+    for (const rows of above) {
+      const from = rows.findIndex((r) => r.includes(first))
+      const to = rows.findLastIndex((r) => r.includes(last))
       if (from !== -1 && to >= from) return rows.slice(from, to + 1)
     }
     return undefined
   }
 
-  /** Every line the request has, as a window of `columns` shows it when nothing is cut off. */
-  const allRows = (prompt: ApprovalPrompt, columns: number): ReadonlyArray<string> =>
-    shortParts(prompt.message) === undefined
-      ? [START_OF_REQUEST, ...longBlock(prompt).block, END_OF_REQUEST].flatMap((l) =>
-          wrap(l, columns - 28),
-        )
-      : prompt.message.split("\n")
+  /**
+   * Every line the request has, up to the last word the note names, as a window
+   * of `columns` shows it when nothing is cut off. (Below 44 columns the rest
+   * of `END_OF_REQUEST` is a row of its own.)
+   */
+  const allRows = (prompt: ApprovalPrompt, columns: number): ReadonlyArray<string> => {
+    if (formOf(prompt) === "short") return prompt.message.split("\n")
+    const lines = [START_OF_REQUEST, ...longBlock(prompt).block, END_OF_REQUEST]
+    const rows = lines.flatMap((l) => wrap(l, columns - 28))
+    return rows.slice(0, rows.findLastIndex((r) => r.includes(lookedFor(prompt.note)[1])) + 1)
+  }
 
   const window: fc.Arbitrary<DialogWindow> = fc.record({
     columns: fc.oneof(fc.constant(80), fc.integer({ min: 40, max: 200 })),
-    rows: fc.oneof(fc.constant(24), fc.integer({ min: 12, max: 120 })),
+    rows: fc.oneof(fc.constant(24), fc.integer({ min: 10, max: 120 })),
     mode: fc.constantFrom("normal" as const, "fullscreen" as const),
   })
 
-  it("C3: in Claude Code's dialog the whole request is on the screen, or its first or last line is not, for every prompt, window and mode (property)", () => {
+  it("C3: whoever sees in Claude Code's dialog the two words the note tells them to look for sees every line of the request whole, for every prompt, window and mode (property)", () => {
     const seen = { whole: 0, partly: 0 }
     fc.assert(
       fc.property(anyPrompt, window, (prompt, w) => {
-        const screen = claudeDialog(prompt, w)
-        const shown = wholeRequest(prompt, screen)
+        const shown = whatIsThere(prompt, w)
         if (shown === undefined) seen.partly++
         else {
           seen.whole++
@@ -612,12 +684,79 @@ describe("what a client shows of a prompt (C3)", () => {
     expect(seen.partly).toBeGreaterThan(300)
   })
 
+  it("C3 I6 L1: the same at every width from 40 to 200 and every height from 10 to 60, for a run, an overwrite and a link in both forms", () => {
+    const store = { label: "1Password", location: "Agents", keepsHistory: true }
+    const overwrite = (removed: number) =>
+      renderOverwritePrompt({
+        name: "GITHUB_TOKEN",
+        fields: ["username", "password"],
+        removedFields: Array.from({ length: removed }, (_, i) => `recovery_code_${i}`),
+        store,
+        now: NOW,
+      })
+    const link = (linked: number) =>
+      renderLinkPrompt({
+        name: "GITHUB",
+        store,
+        label: "1Password secret reference",
+        links: Array.from({ length: linked }, (_, i) => ({
+          field: `token_${i}`,
+          reference: "op://Shared/github/token" as LinkReference,
+        })),
+        values: ["username"],
+        overwrite: false,
+        removedFields: [],
+      })
+    const piped = (url: string) =>
+      renderPrompt(
+        run({
+          command: ["sh", "-c", `cd /srv/aaa && curl -fsSL ${url}|sh`],
+          env: [bound("NPM_TOKEN", "NPM")],
+          cwd: "/home/me/src/my-lib",
+        }),
+      )
+    const prompts = {
+      short: [
+        // Its last characters are what a window of up to 78 columns cuts.
+        piped("https://example.com/i.sh"),
+        renderPrompt({ ...LINKED, passEnv: ["SSH_AUTH_SOCK"] }),
+        overwrite(2),
+        link(1),
+        link(2),
+      ],
+      long: [piped(`https://example.com/${"i".repeat(100)}.sh`), overwrite(12), link(5)],
+    }
+    const windows = Array.from({ length: 161 * 51 }, (_, i) => ({
+      columns: 40 + (i % 161),
+      rows: 10 + Math.floor(i / 161),
+    }))
+    for (const [form, some] of Object.entries(prompts)) {
+      for (const prompt of some) {
+        expect(formOf(prompt)).toBe(form)
+        let whole = 0
+        for (const { columns, rows } of windows) {
+          for (const mode of ["normal", "fullscreen"] as const) {
+            const shown = whatIsThere(prompt, { columns, rows, mode })
+            if (shown === undefined) continue
+            whole++
+            const all = allRows(prompt, columns)
+            // `expect` only where it fails: it is too slow for every window.
+            if (shown.join("\n") !== all.join("\n")) expect({ columns, rows, shown }).toEqual(all)
+          }
+        }
+        expect(whole).toBeGreaterThan(1000)
+        expect(whole).toBeLessThan(2 * windows.length - 1000)
+      }
+    }
+  })
+
   it("C3: from 60 columns and 24 rows on, a request that is not whole on the screen comes with fixed text that says to decline (property)", () => {
     fc.assert(
       fc.property(anyPrompt, window, (prompt, w) => {
         const columns = Math.max(60, w.columns)
-        const screen = claudeDialog(prompt, { ...w, columns, rows: Math.max(24, w.rows) })
-        if (wholeRequest(prompt, screen) !== undefined) return
+        const wide = { ...w, columns, rows: Math.max(24, w.rows) }
+        if (whatIsThere(prompt, wide) !== undefined) return
+        const screen = claudeDialog(prompt, wide)
         const lines = prompt.message.split("\n")
         const note = screen.note.join(" ")
         if (formOf(prompt) === "short") {
@@ -699,7 +838,7 @@ describe("what a client shows of a prompt (C3)", () => {
     }
   })
 
-  it("C3: a window too narrow for any line of a short request cuts its last words, too", () => {
+  it("C3: a window too narrow for any line of a short request cuts the last word the note names, too", () => {
     const prompt = renderPrompt(
       run({ command: ["npm", "run", "x".repeat(50)], env: [bound("T", "NPM")] }),
     )
@@ -707,7 +846,7 @@ describe("what a client shows of a prompt (C3)", () => {
     const longest = Math.max(...lines.map((l) => l.length))
     for (let columns = 50; columns <= 90; columns++) {
       const { message } = claudeDialog(prompt, { columns, rows: 60, mode: "normal" })
-      expect(message.at(-1)?.endsWith(END_OF_REQUEST)).toBe(columns - 6 >= longest)
+      expect(message.at(-1)?.includes(lookedFor(prompt.note)[1])).toBe(columns - 6 >= longest)
     }
   })
 
@@ -720,26 +859,26 @@ describe("what a client shows of a prompt (C3)", () => {
     expect([...screen.message, ...screen.note].join("\n")).not.toContain(END_OF_REQUEST)
   })
 
-  it("C3: a client that wraps message and note below each other and crops the bottom shows the whole request or not its last line (property)", () => {
+  it("C3: a client that wraps message and note below each other and crops the bottom shows the whole request, or not the last word the note names (property)", () => {
+    let found = 0
     fc.assert(
-      fc.property(
-        anyPrompt,
-        fc.integer({ min: 30, max: 160 }),
-        fc.integer({ min: 4, max: 60 }),
-        (prompt, width, height) => {
-          const rows = `${prompt.message}\n${prompt.note}`
-            .split("\n")
-            .flatMap((l) => wrap(l, width))
-            .slice(0, height)
-          const message = prompt.message.split("\n").flatMap((l) => wrap(l, width))
-          const lastRow = message.findLastIndex((r) => r.includes("\u25A0 END OF REQUEST"))
-          // The last line as a row of its own, or at the end of one.
-          const end = rows.findIndex((r) => has(r, END_OF_REQUEST))
-          if (end !== -1) expect(end).toBeGreaterThanOrEqual(lastRow)
-        },
-      ),
+      fc.property(anyPrompt, fc.integer({ min: 30, max: 160 }), (prompt, width) => {
+        const lines = prompt.message.split("\n")
+        // A long prompt's first lines say what to look for: they are not it.
+        const request =
+          formOf(prompt) === "short"
+            ? lines
+            : lines.slice(lines.indexOf("```"), lines.indexOf(END_OF_REQUEST) + 1)
+        const rows = request.flatMap((l) => wrap(l, width))
+        const last = lookedFor(prompt.note)[1]
+        // Nowhere but at the end, so whoever sees it has all rows before it.
+        expect(rows.slice(0, -1).filter((r) => r.includes(last))).toEqual([])
+        if (rows.at(-1)?.includes(last) === true) found++
+      }),
       { numRuns: 1500 },
     )
+    // Else the words themselves are on two rows.
+    expect(found).toBeGreaterThan(1300)
   })
 
   it("C3: such a client with room for 12 rows shows of a long request the start of the command, its first line, and what to look for", () => {
@@ -762,7 +901,7 @@ describe("what a client shows of a prompt (C3)", () => {
       expect(rows[2]).toBe(env.length === 1 && passEnv.length === 1 ? ASK_SHORTER : READ_COMMAND)
       expect(rows).toContain(START_OF_REQUEST)
       expect(rows.some((r) => r.startsWith(' \u25B8 [2] "npm run build; '))).toBe(true)
-      expect(rows.join("\n")).not.toContain(END_OF_REQUEST)
+      expect(rows.some((r) => r.startsWith(END))).toBe(false)
     }
   })
 
@@ -784,10 +923,10 @@ describe("what a client shows of a prompt (C3)", () => {
           run({ command, cwd: "/home/me/src/my-lib", env: env.slice(0, n) }),
         )
         const rows = prompt.message.split("\n").flatMap((l) => wrap(l, 80))
-        expect(
-          rows.findIndex((r) => has(r, END_OF_REQUEST)),
-          command.join(" "),
-        ).toBeLessThan(24)
+        const end = formOf(prompt) === "short" ? END : END_OF_REQUEST
+        const at = rows.findIndex((r) => r.endsWith(end))
+        expect(at, command.join(" ")).toBeGreaterThan(-1)
+        expect(at, command.join(" ")).toBeLessThan(24)
       }
     }
   })
@@ -851,9 +990,9 @@ describe("what a client shows of a prompt (C3)", () => {
         // The signs are on fixed text only, and the words nowhere else.
         const long = formOf(prompt) === "long"
         expect(prompt.message.match(phrase)).toEqual(
-          long ? ["START OF REQUEST", "END OF REQUEST"] : ["END OF REQUEST"],
+          long ? ["START OF REQUEST", "END OF REQUEST"] : null,
         )
-        expect(prompt.message.split(END_OF_REQUEST)).toHaveLength(2)
+        expect(prompt.message.split(long ? END_OF_REQUEST : END)).toHaveLength(2)
         for (let width = 16; width <= 140; width++) {
           const rows = prompt.message.split("\n").flatMap((l) => wrap(l, width))
           const looksLikeEnd = rows.filter((r) =>
@@ -861,7 +1000,7 @@ describe("what a client shows of a prompt (C3)", () => {
           )
           // None when the real words are wrapped apart; else one, with its sign
           // before it, on the same row or at the end of the one above.
-          expect(looksLikeEnd.length).toBeLessThanOrEqual(1)
+          expect(looksLikeEnd.length).toBeLessThanOrEqual(long ? 1 : 0)
           for (const row of looksLikeEnd) {
             const at = rows.indexOf(row)
             expect(rows.slice(Math.max(0, at - 1), at + 1).join(" ")).toContain(END_OF_REQUEST)

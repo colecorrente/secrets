@@ -1268,7 +1268,7 @@ describe(`secret links (${serverMode()})`, () => {
       "TYPED `username`",
       "DECLINE if you did not choose this link yourself",
     ])
-    expect(note).toContain("If you did not choose these links yourself, decline")
+    expect(note).toContain("If you did not choose this link yourself, decline")
     expect(note).toContain("receives the linked item's current value")
     expect(prompt.requestedSchema.properties.approve.title).toBe("Link to these items")
     // L1: nothing was written, and no call touched the link vault, before the answer.

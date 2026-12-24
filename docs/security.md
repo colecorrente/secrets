@@ -569,8 +569,9 @@ the sentence that says so (below).
 - **The short form**, for every request that fits in 4 lines of 74 columns
   (each of the prompt's signs counted as two) and whose note fits in 500
   characters. The message is the whole request. It starts with `■ RUN`
-  (`■ REPLACE`, `■ LINK`) and ends with `■ END OF REQUEST`, which stands as far
-  right as the longest line, so a window too narrow for any line cuts it too.
+  (`■ REPLACE`, `■ LINK`) and ends with `■ END`: exactly the two words the note
+  tells the user to look for. No line reaches further right than that end, so a
+  window too narrow for any line cuts it too.
   Every part starts with `■`. The note says first to decline unless both ends
   are visible, then what the command can do, then how to approve. All of it
   fits in Claude Code's dialog in a window of 80 by 24.
@@ -588,11 +589,12 @@ the sentence that says so (below).
   the top of a long note is hidden, and agent text could put the words on a
   row of its own there.
 - Claude Code's transcript (`ctrl+o`) shows the command, but not what this
-  server adds to it, and it does not mark every invisible or look-alike
-  character. So the third line of a long run prompt offers it, "for the command
-  only", only when the request has no linked secret, no passed-through variable
-  and no `\u{...}` escape. Every other long run prompt says to decline and to
-  ask for a shorter request.
+  server adds to it. It does not mark every invisible or look-alike character,
+  and shows spaces as they are, so many of them push the rest out of sight. So
+  the third line of a long run prompt offers it, "for the command only", only
+  when the request has no linked secret, no passed-through variable, no
+  `\u{...}` escape and nowhere more than 16 spaces in a row. Every other long run
+  prompt says to decline and to ask for a shorter request.
 - A `run` call with an argument that `run` does not know is refused before
   anyone is asked, with fixed text that does not quote it, and the advertised
   schema is closed (`additionalProperties: false`). The prompt could not show
@@ -615,8 +617,8 @@ the sentence that says so (below).
   where Claude Code cuts one.
 - Every character outside printable ASCII is shown as a visible escape, and
   two or more spaces in a row as `\s{N}`: padding cannot push part of an
-  argument out of view, and a client that collapses white space (Markdown,
-  HTML) does not make two different requests look the same.
+  argument out of view, and two requests that differ only in white space look
+  different also in a client that collapses it (Markdown, HTML).
 - Agent text and names are only ever inside a code span (short form) or on
   their own marked line inside a code fence (long form), so hostile text cannot
   add lines, leave the code, render as Markdown or reorder what is shown.
@@ -657,26 +659,28 @@ What stays uncovered:
 - **A client that crops a short message, or shows no description.** The
   instructions for a short request are in the note, apart from the warnings
   named above. Such a client shows part of a request, or all of it, with no
-  instruction. What is left is that `■ END OF REQUEST` is missing, which tells
-  only a user who knows to look for it.
+  instruction. What is left is that `■ END` is missing, which tells only a user
+  who knows to look for it.
 - **A long request in Claude Code.** Its dialog shows the first three lines of
   the message. In normal mode it shows the note in full, or only the end of it
   in a window that is too low. In fullscreen mode it shows one row of the note,
   so the request cannot be read in the dialog at all: the user has the three
   lines, and `ctrl+o` when they offer it.
-- **The transcript.** It has the command and the names of the secrets, but not
-  the stores, expiries, references, passed-through variables, a working
-  directory or timeout the agent left out, or `■ END OF REQUEST`. It shows a
-  control character as an escape (`\u001b`, `\r`) and a direction override as a
-  replacement character. A zero-width character vanishes, and a no-break space
-  or a look-alike letter looks ordinary. When the agent made several calls at
-  once it lists them all, so it may not tell which one the open dialog belongs
-  to.
+- **The transcript.** Nothing in it is proof, the signs `■` and `▸` included: it
+  shows what the agent sent and what commands printed, and either can hold any
+  character. It has the command and the names of the secrets, but not the
+  stores, expiries, references, passed-through variables, or a working directory
+  or timeout the agent left out. It shows a control character as an escape
+  (`\u001b`, `\r`) and a direction override as a replacement character. A
+  zero-width character vanishes, and a no-break space or a look-alike letter
+  looks ordinary. When the agent made several calls at once it lists them all,
+  so it may not tell which one the open dialog belongs to.
 - **The explanations.** A client can cut them off without a sign, the
   local-store sentence included. Claude Code never shows those of a long
   request, and in fullscreen mode only the first 50 or so characters of a short
-  one's note: the check that both ends are visible. In a window under about 78
-  columns it cuts that sentence too, after "Decline unless you see".
+  one's note: the check that both ends are visible. In a window under 74
+  columns (78 for an overwrite) it cuts that sentence too: down to 51 columns
+  "Decline unless you see" is left, below that not even all of these words.
 
 **Proof:** unit: the layout in both forms, at every limit, and against an
 emulation of Claude Code's dialog (`test/support/claude-dialog.ts`) and of a

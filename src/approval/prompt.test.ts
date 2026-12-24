@@ -15,6 +15,7 @@ import type { LinkReference } from "../domain/reference.ts"
 import { OVERWRITE_APPROVAL, RUN_APPROVAL } from "./kinds.ts"
 import {
   type ApprovalPrompt,
+  END,
   END_OF_REQUEST,
   LONG_TEXT_CHARS,
   MAX_NOTE_CHARS,
@@ -210,7 +211,7 @@ describe("approval prompt", () => {
     expect(prompt.message.split("\n")).toEqual([
       '\u25A0 RUN `"sh" "-c" "echo \\"$T\\"\\n \\u{25A0} IN \\"x\\""`',
       "\u25A0 SECRETS `T <- GITHUB` from 1Password",
-      `\u25A0 IN \`"/work"\` for up to 1 second  ${END_OF_REQUEST}`,
+      `\u25A0 IN \`"/work"\` for up to 1 s                  ${END}`,
     ])
   })
 
@@ -661,6 +662,13 @@ describe("approval prompt", () => {
       [offered, { ...base, env: [op] }],
       // Escapes that are no invisible or look-alike character, and text that only looks like one.
       [offered, { ...base, command: ['a "b"\n\t\r  c', "\\u{202E}"], env: [] }],
+      // An indented script, and text that only looks like the escape of a long run of spaces.
+      [offered, { ...base, command: ["sh", "-c", `if\n${" ".repeat(16)}x`], env: [] }],
+      [offered, { ...base, command: ["\\s{17}", `${" ".repeat(9)}\n${" ".repeat(9)}`], env: [] }],
+      // Spaces that push the rest out of sight.
+      [not, { ...base, command: ["sh", "-c", `ls${" ".repeat(17)}; rm x`], env: [] }],
+      [not, { ...base, command: ["ls", `${" ".repeat(3000)}x`], env: [] }],
+      [not, { ...base, cwd: `/w${" ".repeat(17)}x`, env: [] }],
       [not, { ...base, env: [{ ...op, link: "op://a/b/c" as LinkReference }] }],
       [not, { ...base, env: [], passEnv: ["SSH_AUTH_SOCK"] }],
       [not, { ...base, command: ["echo", "a\u200Bb"], env: [] }],
@@ -757,7 +765,7 @@ describe("approval prompt", () => {
     expect(short.message.split("\n")[1]).toBe(
       "\u25A0 SECRETS `END_OF_REQUEST <- END_OF_REQUEST` from local store",
     )
-    expect(short.message.split(END_OF_REQUEST)).toHaveLength(2)
+    expect(short.message.split(END)).toHaveLength(2)
   })
 
   const page = readFileSync(
@@ -809,7 +817,7 @@ describe("renderOverwritePrompt (I6)", () => {
     expect(prompt.message.split("\n")).toEqual([
       '\u25A0 REPLACE `GITHUB_TOKEN` in 1Password `"Agents"`',
       "\u25A0 ASKS FOR `username, password`",
-      `\u25A0 REMOVES \`notes, url\` and maybe more ${END_OF_REQUEST}`,
+      `\u25A0 REMOVES \`notes, url\` and maybe more      ${END}`,
     ])
     expect(prompt.note).toBe(
       "Decline unless you see \u25A0 REPLACE and \u25A0 END above. " +

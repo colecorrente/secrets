@@ -51,12 +51,14 @@ export const renderLinkPrompt = (input: LinkPromptInput): ApprovalPrompt => {
   const { name, store, links, values, overwrite, removedFields } = input
   const vault = store.location === undefined ? undefined : quoteForPrompt(store.location)
   const references = links.map((l) => quoteForPrompt(l.reference))
+  const one = links.length === 1
+  const notChosen = `you did not choose ${one ? "this link" : "these links"} yourself`
   return layOut({
     title:
       `Link a secret to an existing item? ${plural(links.length, "linked field", "linked fields")}, ` +
       `${values.length} typed.`,
     cutOff: "Cut off, or a link you did not choose? Decline.",
-    warning: `DECLINE if you did not choose ${links.length === 1 ? "this link" : "these links"} yourself`,
+    warning: `DECLINE if ${notChosen}`,
     parts: [
       {
         heading: "SECRET",
@@ -86,8 +88,9 @@ export const renderLinkPrompt = (input: LinkPromptInput): ApprovalPrompt => {
       },
       {
         heading: `FIELDS STORED AS TYPED (${values.length})`,
-        items: values.length === 0 ? ["none"] : values,
-        short: [values.length === 0 ? ["TYPED none"] : ["TYPED", code(values.join(", "))]],
+        // Not "none": a field can have that name, but none with a space.
+        items: values.length === 0 ? ["no field"] : values,
+        short: [values.length === 0 ? ["TYPED no field"] : ["TYPED", code(values.join(", "))]],
       },
       overwrite
         ? {
@@ -99,10 +102,11 @@ export const renderLinkPrompt = (input: LinkPromptInput): ApprovalPrompt => {
     ],
     quoted: references.map((text, i) => ({ name: `reference ${i + 1}`, text })),
     explanations: [
-      "If you did not choose these links yourself, decline: whoever had the form's link could " +
-        "submit them.",
-      "Every command you approve with this secret receives the linked item's current value, " +
-        "whatever that is by then.",
+      `If ${notChosen}, decline: whoever had the form's link could submit ${one ? "it" : "them"}.`,
+      "Every command you approve with this secret receives " +
+        (one
+          ? "the linked item's current value, whatever that is by then."
+          : "the linked items' current values, whatever those are by then."),
       `Check that each ${input.label} names exactly the item you meant.`,
       "Nothing is stored unless you approve.",
     ],
