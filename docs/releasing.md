@@ -157,7 +157,7 @@ system and the result of every step.
    `sh -c 'echo $T; touch ran1'` with CANARY_TEST as T." *Expect the approval
    prompt to be the request alone: the command, the secret with its store and
    the time left, the working directory (`~/secrets-test`) and the timeout, then
-   `■ END OF REQUEST`. The text at the box starts with the check for the two
+   `■ END`. The text at the box starts with the check for the two
    ends of the request. The box is labelled as that text's last sentence
    says.* Tick it
    and accept. *Expect `[secret:CANARY_TEST]` in the output, not the canary,
@@ -172,8 +172,10 @@ system and the result of every step.
    the dialog does not say that it is cut off, do not release.**
 
    - A short request: the one of step 5 with `touch ran1b`. *Expect all of it
-     in the dialog, from `■ RUN` to `■ END OF REQUEST`, no line cut at the
-     edge. In normal mode the whole text at the box shows too.* Decline.
+     in the dialog, from `■ RUN` to `■ END`, no line cut at the edge. In normal
+     mode the whole text at the box shows too.* Decline. The same with the
+     terminal 60 columns wide. *Expect that if the end of any line is cut, `■ END`
+     is cut too.* Decline.
    - A longer one: `sh -c` with `: line 01` to `: line 20`, then `touch END`.
      *Expect three lines that say what is asked, to approve only if both ends
      are visible, and what to do if it is cut off. In normal mode the text at
@@ -185,8 +187,9 @@ system and the result of every step.
      box that says the request is too long for it. In Claude Code, the third line
      offers ctrl+o for the command only: it reaches every number and
      `touch END`, and ctrl+o again returns to the dialog.* Decline.
-   - The same with a no-break space in the script. *Expect a third line that
-     says to ask for a shorter request, and no mention of ctrl+o.* Decline.
+   - The same with a no-break space in the script, then with 20 spaces in a row
+     instead. *Expect a third line that says to ask for a shorter request, and no
+     mention of ctrl+o.* Decline both.
    - The same with 400 numbered lines. *Expect a refusal without any prompt: a
      prompt is always shorter than 4,000 characters.*
 
