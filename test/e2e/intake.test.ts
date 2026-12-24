@@ -18,6 +18,7 @@ import { LOCAL_EXPIRY_POLICY } from "../../src/domain/storage.ts"
 import * as LocalStore from "../../src/provider/local/LocalStore.ts"
 import { makeCanary } from "../support/canary.ts"
 import { type FormContent, sealedArguments, submitForm } from "../support/e2e/app-form.ts"
+import { isStateless } from "../support/e2e/client.ts"
 import {
   canaryItem,
   type E2EServer,
@@ -29,7 +30,19 @@ import {
 } from "../support/e2e/harness.ts"
 import * as Page from "../support/e2e/intake-page.ts"
 import { longBlock, shortParts, shownPrompt } from "../support/e2e/prompt.ts"
-import { APPROVE, DECLINE, itemOf, js, linkTag, ok, sleep } from "../support/e2e/run-helpers.ts"
+import {
+  APPROVE,
+  DECLINE,
+  itemOf,
+  js,
+  linkTag,
+  ok,
+  QUESTION_CLOSED,
+  questionIn,
+  rawMeta,
+  settle,
+  sleep,
+} from "../support/e2e/run-helpers.ts"
 import {
   isMetadataOnlyOpCall,
   type LogRecord,
@@ -87,6 +100,17 @@ const submitRaw = (server: E2EServer, args: Record<string, unknown>) =>
 /** I2, I11: the App's stored result with the harness default store. */
 const STORED_1P = { status: "stored", provider: "onepassword" }
 
+/**
+ * A user who accepts too late for an approval timeout of 1 s: once the server
+ * has withdrawn the prompt, or after 2.5 s in MCP 2026-07-28, where it cannot.
+ */
+const tooLate: ElicitationAnswer = (_params, { signal }) =>
+  new Promise((resolve) => {
+    const accept = () => resolve({ action: "accept", content: { approve: true } })
+    signal.addEventListener("abort", accept)
+    if (isStateless) setTimeout(accept, 2500)
+  })
+
 const writes = (server: E2EServer): ReadonlyArray<LogRecord> =>
   server
     .opLog()
@@ -105,9 +129,8 @@ const fieldsOf = (server: E2EServer, title: string, expected: Record<string, str
   return out
 }
 
-interface FrameLike {
+type FrameLike = Record<string, unknown> & {
   readonly method?: string
-  readonly params?: Record<string, unknown>
   readonly result?: Record<string, unknown>
 }
 
@@ -135,11 +158,12 @@ const tokenElsewhere = (server: E2EServer, token: string): ReadonlyArray<string>
       }
       continue
     }
-    if (frame.method === "elicitation/create" && frame.params?.mode === "url") {
-      const url = frame.params.url
+    const asked = questionIn(frame)
+    if (asked?.params.mode === "url") {
+      const { url } = asked.params
       if (typeof url === "string" && url.endsWith(`/s/${token}`)) {
         allowed++
-        const stripped = { ...frame, params: { ...frame.params, url: "" } }
+        const stripped = [asked.rest, { ...asked.params, url: "" }]
         if (scanForLeaks(JSON.stringify(stripped), [token]).length > 0) {
           problems.push("token in an elicitation outside its url")
         }
@@ -421,7 +445,7 @@ describe(`secret intake (${serverMode()})`, () => {
         jsonrpc: "2.0",
         id: "raw-1",
         method: "tools/call",
-        params: { name: "secret_submit", arguments: c("rawargs") },
+        params: { ...rawMeta(), name: "secret_submit", arguments: c("rawargs") },
       })}\n`,
     )
     await server.transport.writeRaw(
@@ -429,7 +453,11 @@ describe(`secret intake (${serverMode()})`, () => {
         jsonrpc: "2.0",
         id: "raw-2",
         method: "tools/call",
-        params: { name: "secret_submit", arguments: { token: [c("rawtoken")], fields: 1 } },
+        params: {
+          ...rawMeta(),
+          name: "secret_submit",
+          arguments: { token: [c("rawtoken")], fields: 1 },
+        },
       })}\n`,
     )
     await server.transport.writeRaw(
@@ -587,6 +615,17 @@ describe(`secret intake (${serverMode()})`, () => {
   // URL mode (the real localhost server, started by the real binary)
   // -------------------------------------------------------------------------
 
+  /** The client is told that the form is done. MCP 2026-07-28 has neither the id nor the notification. */
+  const expectCompleted = async (server: E2EServer, elicitationId: string) => {
+    if (isStateless) {
+      expect(elicitationId).toBe("")
+      await settle()
+      expect(server.elicitationCompletes()).toEqual([])
+    } else {
+      expect(await waitFor(() => server.elicitationCompletes().includes(elicitationId))).toBe(true)
+    }
+  }
+
   /** A scripted user who accepts the URL elicitation; exposes the URL and its id. */
   const urlUser = () => {
     let resolve: (v: { url: string; elicitationId: string; message: string }) => void = () => {}
@@ -636,7 +675,7 @@ describe(`secret intake (${serverMode()})`, () => {
     expect(status(result)).toBe("stored")
     expect(resultText(result)).toContain('Use it in run as "URL_TOKEN"')
     expect(result._meta?.[META_KEY]).toBeUndefined()
-    expect(await waitFor(() => server.elicitationCompletes().includes(elicitationId))).toBe(true)
+    await expectCompleted(server, elicitationId)
 
     // The used link is dead, and indistinguishable from any unknown one (I5).
     const after = await Page.loadPage(url)
@@ -688,6 +727,32 @@ describe(`secret intake (${serverMode()})`, () => {
     }
   })
 
+  it("I1: URL mode, the user has stored the secret before the client answers: any answer reports it as stored", async () => {
+    for (const action of ["accept", "decline", "cancel"] as const) {
+      const value = makeCanary("early")
+      const server = await startServer({
+        elicitation: {
+          modes: ["url"],
+          answers: [
+            // A client may answer only when the user says that they are done.
+            async (params) => {
+              const page = await Page.loadPage((params as { url: string }).url)
+              await Page.hello(page)
+              await Page.submit(page, { value: { value, sensitive: true } })
+              return { action }
+            },
+          ],
+        },
+      })
+      const r = ok(await request(server, { name: "EARLY", reason: "t" }))
+      expect(status(r), action).toBe("stored")
+      expect(resultText(r)).toContain('Use it in run as "EARLY"')
+      expect(fieldsOf(server, "EARLY", { credential: value })).toEqual({
+        credential: { type: "CONCEALED", matches: true },
+      })
+    }
+  })
+
   it("I1: URL mode, a slow user: the call returns pending, the page still works, completion is notified later", async () => {
     const user = urlUser()
     const server = await startServer({
@@ -705,7 +770,7 @@ describe(`secret intake (${serverMode()})`, () => {
       api_key: { value: makeCanary("slow"), sensitive: true },
     })
     expect(sent.proves("stored")).toBe(true)
-    expect(await waitFor(() => server.elicitationCompletes().includes(elicitationId))).toBe(true)
+    await expectCompleted(server, elicitationId)
     const listed = ok(await server.callTool("secrets_list"))
     expect(JSON.stringify(listed.structuredContent)).toContain('"SLOW"')
   })
@@ -719,7 +784,7 @@ describe(`secret intake (${serverMode()})`, () => {
     const r = ok(await request(server, { name: "EXPIRES", reason: "t" }))
     expect(status(r)).toBe("expired")
     const { url, elicitationId } = await user.seen
-    expect(await waitFor(() => server.elicitationCompletes().includes(elicitationId))).toBe(true)
+    await expectCompleted(server, elicitationId)
     // I7: the server answered until the latest expiry it handed out, then stopped.
     const after = await Page.loadPage(url).then(
       (page) => page.status,
@@ -802,10 +867,17 @@ describe(`secret intake (${serverMode()})`, () => {
         seed: { vaults: { Agents: [seed.item] } },
         elicitation: { answers: [answer as ElicitationAnswer] },
       })
-      const r = ok(await request(server, { name: "EXISTING", reason: "Rotate it." }))
-      expect(status(r)).toBe(expected)
-      expect(resultText(r)).toMatch(/already exists and was not changed/)
-      expect(r._meta?.[META_KEY]).toBeUndefined()
+      const call = request(server, { name: "EXISTING", reason: "Rotate it." })
+      if (isStateless && answer.action === "error") {
+        // MCP 2026-07-28 has no such reply: the client gives the call up.
+        await expect(call).rejects.toThrow()
+        await settle()
+      } else {
+        const r = ok(await call)
+        expect(status(r)).toBe(expected)
+        expect(resultText(r)).toMatch(/already exists and was not changed/)
+        expect(r._meta?.[META_KEY]).toBeUndefined()
+      }
       expectOverwritePrompt(server)
       expect(writes(server)).toEqual([])
       for (const rec of server.opLog()) expect(isMetadataOnlyOpCall(rec.argv)).toBe(true)
@@ -822,16 +894,13 @@ describe(`secret intake (${serverMode()})`, () => {
       seed: { vaults: { Agents: [seed.item] } },
       env: { SECRETS_APPROVAL_TIMEOUT_SECONDS: "1" },
       elicitation: {
-        answers: [
-          (_params, { signal }) =>
-            new Promise((resolve) =>
-              signal.addEventListener("abort", () => resolve({ action: "cancel" })),
-            ),
-        ],
+        answers: [tooLate],
       },
     })
-    const r = ok(await request(server, { name: "EXISTING", reason: "t" }))
-    expect(status(r)).toBe("expired")
+    const r = await request(server, { name: "EXISTING", reason: "t" })
+    // MCP 2026-07-28: the user's answer comes when the question has gone.
+    if (isStateless) expect(resultText(r)).toBe(QUESTION_CLOSED)
+    else expect(status(ok(r))).toBe("expired")
     expect(writes(server)).toEqual([])
   })
 
@@ -1112,22 +1181,20 @@ describe(`secret links (${serverMode()})`, () => {
   }
 
   /**
-   * A link prompt's frame without the request, where the reference belongs:
-   * the message, and the note (the checkbox's description) of a long one,
-   * which repeats it (C3).
+   * A link prompt without the request, where the reference belongs: the
+   * message, and the note (the checkbox's description) of a long one, which
+   * repeats it (C3).
    */
-  const withoutRequest = (frame: FrameLike) => {
-    const prompt = shownPrompt(frame.params)
-    const bare = structuredClone(frame) as {
-      params: {
-        message: string
-        requestedSchema: { properties: { approve: { description: string } } }
-      }
+  const withoutRequest = (params: Record<string, unknown>) => {
+    const prompt = shownPrompt(params)
+    const bare = structuredClone(params) as {
+      message: string
+      requestedSchema: { properties: { approve: { description: string } } }
     }
-    bare.params.message = ""
+    bare.message = ""
     if (shortParts(prompt.message) === undefined) {
       longBlock(prompt)
-      bare.params.requestedSchema.properties.approve.description = ""
+      bare.requestedSchema.properties.approve.description = ""
     }
     return bare
   }
@@ -1141,9 +1208,10 @@ describe(`secret links (${serverMode()})`, () => {
     for (const line of server.transcript.stdout().split("\n")) {
       if (line === "" || !line.includes(needle)) continue
       const frame = JSON.parse(line) as FrameLike
+      const asked = questionIn(frame)
       const prompt =
-        frame.method === "elicitation/create" && frame.params?.mode !== "url"
-          ? withoutRequest(frame)
+        asked !== undefined && asked.params.mode !== "url"
+          ? [asked.rest, withoutRequest(asked.params)]
           : undefined
       if (prompt === undefined || JSON.stringify(prompt).includes(needle)) {
         problems.push(`reference in a frame: ${frame.method ?? "result"}`)
@@ -1202,11 +1270,14 @@ describe(`secret links (${serverMode()})`, () => {
     expect(await send({ token: await open("LEFT"), cancel: true })).toEqual({ status: "cancelled" })
 
     const sent = server.transcript.submitFrames()
-    expect(sent).toHaveLength(5)
-    const [refused, stored, overwritten, linked, cancelled] = sent.map(
+    const submits = sent.map(
       (frame) =>
         (JSON.parse(frame) as { params: { arguments: Record<string, unknown> } }).params.arguments,
     )
+    // MCP 2026-07-28: the link's approval comes with the same submit, sent again.
+    if (isStateless) expect(submits.splice(4, 1)).toEqual([submits[3]])
+    expect(submits).toHaveLength(5)
+    const [refused, stored, overwritten, linked, cancelled] = submits
     expect(scanForLeaks(sent.join("\n"))).toEqual([])
     for (const frame of sent) {
       expect(frame).not.toContain(item)
@@ -1379,24 +1450,19 @@ describe(`secret links (${serverMode()})`, () => {
       seed: linkSeed(item),
       env: { SECRETS_APPROVAL_TIMEOUT_SECONDS: "1" },
       elicitation: {
-        answers: [
-          (_params, { signal }) =>
-            new Promise((resolve) =>
-              signal.addEventListener("abort", () => resolve({ action: "cancel" })),
-            ),
-        ],
+        answers: [tooLate],
       },
     })
     const session = appSession(
       ok(await request(server, { name: "SLOWPOKE", fields: ["token"], reason: "t" })),
     )
-    const r = ok(
-      await submit(server, {
-        token: session.token,
-        fields: { token: { reference: `op://${LINK_VAULT}/${item}/token` } },
-      }),
-    )
-    expect(r.structuredContent).toEqual({ status: "declined" })
+    const r = await submit(server, {
+      token: session.token,
+      fields: { token: { reference: `op://${LINK_VAULT}/${item}/token` } },
+    })
+    // MCP 2026-07-28: the user's answer comes when the question has gone.
+    if (isStateless) expect(resultText(r)).toBe(QUESTION_CLOSED)
+    else expect(ok(r).structuredContent).toEqual({ status: "declined" })
     expect(writes(server)).toEqual([])
     expect(linkVaultCalls(server.opLog())).toEqual([])
   })

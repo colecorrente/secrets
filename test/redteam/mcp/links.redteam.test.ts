@@ -25,7 +25,16 @@ import {
 import * as Page from "../../support/e2e/intake-page.ts"
 import { itemOf, linkedItem } from "../../support/e2e/run-helpers.ts"
 import type { SeedState } from "../../support/fake-op/index.ts"
-import { APPROVE, ok, promptKind, shortParts, shownPrompt, sleep, touch } from "./support.ts"
+import {
+  APPROVE,
+  isStateless,
+  ok,
+  promptKind,
+  shortParts,
+  shownPrompt,
+  sleep,
+  touch,
+} from "./support.ts"
 
 const LINK_VAULT = "Shared"
 const META_KEY = "secrets/intake"
@@ -189,7 +198,7 @@ describe(`red team: links (${serverMode()})`, () => {
             return { action: "accept", content: { approve: true } }
           },
           // The next call opens a new form: the user dismisses it.
-          { action: "cancel" },
+          ...(isStateless ? [] : [{ action: "cancel" } as const]),
         ],
       },
     })
@@ -205,11 +214,13 @@ describe(`red team: links (${serverMode()})`, () => {
     expect(await waitFor(() => withdrawn)).toBe(true)
     await sleep(500)
     expect(itemOf(server, "CANCEL")).toBeUndefined()
-    // The session is settled: a new call finds no approval to ask.
+    // The session is settled: a new call finds no approval to ask. In MCP
+    // 2026-07-28 no call was in flight to cancel, so the approval waits on for
+    // its time limit, and nobody is asked a second time.
     const again = ok(
       await server.callTool("secret_request", { name: "CANCEL", fields: ["token"], reason: "t" }),
     )
-    expect(structured(again).status).toBe("cancelled")
+    expect(structured(again).status).toBe(isStateless ? "pending" : "cancelled")
     expect(linkPrompts(server)).toHaveLength(1)
     expect(itemOf(server, "CANCEL")).toBeUndefined()
   })

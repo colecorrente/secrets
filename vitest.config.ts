@@ -9,6 +9,9 @@ import { configDefaults, defineConfig } from "vitest/config"
  * Projects that start the real server (e2e, redteam-mcp, redteam-process)
  * drive the source entrypoint by default and the compiled binary when
  * `SECRETS_BIN` names it (`bun run test:bin`).
+ *
+ * `e2e-2026` and `redteam-mcp-2026` are the files of `e2e` and `redteam-mcp`
+ * again, with a client that speaks MCP 2026-07-28 (test/support/e2e/client.ts).
  */
 
 /**
@@ -39,6 +42,20 @@ const MODE_INDEPENDENT = [
   "test/e2e/startup-fatal-errors.test.ts",
   "test/redteam/process/install.redteam.test.ts",
 ]
+
+/**
+ * Files that never open an MCP connection with the harness's client, or only
+ * to a fixture of the older protocol: the same in every revision.
+ */
+const PROTOCOL_INDEPENDENT = [
+  "test/e2e/cli.test.ts",
+  "test/e2e/harness-elicitation.test.ts",
+  "test/e2e/harness-negative.test.ts",
+  "test/e2e/process-probe-control.test.ts",
+  "test/e2e/startup-fatal-errors.test.ts",
+]
+
+const STATELESS_ENV = { SECRETS_TEST_PROTOCOL: "2026-07-28" }
 
 const binaryMode = (process.env.SECRETS_BIN ?? "") !== ""
 
@@ -84,6 +101,16 @@ export default defineConfig({
         },
       },
       {
+        test: {
+          name: "e2e-2026",
+          include: ["test/e2e/**/*.test.ts"],
+          exclude: excluding(PROTOCOL_INDEPENDENT),
+          env: STATELESS_ENV,
+          setupFiles: E2E_SETUP,
+          ...TIMEOUTS,
+        },
+      },
+      {
         // Masking, runner, provider and domain.
         test: {
           name: "redteam-core",
@@ -104,6 +131,15 @@ export default defineConfig({
         test: {
           name: "redteam-mcp",
           include: ["test/redteam/mcp/**/*.test.ts"],
+          setupFiles: E2E_SETUP,
+          ...RED_TEAM_TIMEOUTS,
+        },
+      },
+      {
+        test: {
+          name: "redteam-mcp-2026",
+          include: ["test/redteam/mcp/**/*.test.ts"],
+          env: STATELESS_ENV,
           setupFiles: E2E_SETUP,
           ...RED_TEAM_TIMEOUTS,
         },

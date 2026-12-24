@@ -14,6 +14,7 @@ import { LOCAL_EXPIRY_POLICY } from "../../../src/domain/storage.ts"
 import * as LocalStore from "../../../src/provider/local/LocalStore.ts"
 import { makeCanary } from "../canary.ts"
 import type { SeedItem, SeedState } from "../fake-op/index.ts"
+import { isStateless, statelessMeta } from "./client.ts"
 import { type E2EServer, type ElicitationAnswer, resultText } from "./harness.ts"
 
 // ---------------------------------------------------------------------------
@@ -195,11 +196,84 @@ export const output = (r: CallToolResult): RunOutput =>
 export const frames = (server: E2EServer): ReadonlyArray<Record<string, unknown>> =>
   server.transcript.jsonLines()
 
-/** Ids of the `elicitation/create` requests the server sent, in order. */
+/** Ids of the `elicitation/create` requests the server sent, in order. None in MCP 2026-07-28. */
 export const elicitationIds = (server: E2EServer): ReadonlyArray<string | number> =>
   frames(server)
     .filter((f) => f.method === "elicitation/create")
     .map((f) => f.id as string | number)
+
+/**
+ * The question a frame asks the user, and the rest of that frame: the frame is
+ * a request of the server, or in MCP 2026-07-28 the result a call ended with.
+ */
+export const questionIn = (
+  frame: Record<string, unknown>,
+): { readonly params: Record<string, unknown>; readonly rest: unknown } | undefined => {
+  if (frame.method === "elicitation/create") {
+    const { params, ...rest } = frame
+    return { params: params as Record<string, unknown>, rest }
+  }
+  const result = frame.result as Record<string, unknown> | undefined
+  if (result?.resultType !== "input_required") return undefined
+  const { inputRequests, ...restOfResult } = result
+  const requests = Object.entries(inputRequests as Record<string, { params: object }>)
+  expect(requests, "one question in a result").toHaveLength(1)
+  const [key, request] = requests[0] as [string, { params: Record<string, unknown> }]
+  const { params, ...restOfRequest } = request
+  return { params, rest: { ...frame, result: { ...restOfResult, [key]: restOfRequest } } }
+}
+
+/** The handles (`requestState`) of the questions so far, in order: MCP 2026-07-28 only (C7). */
+export const questionHandles = (server: E2EServer): ReadonlyArray<string> =>
+  server.transcript.questions().map((question) => question.requestState as string)
+
+// ---------------------------------------------------------------------------
+// Raw calls
+// ---------------------------------------------------------------------------
+
+/** What an MCP 2026-07-28 call adds to bring an answer: any JSON, so that tests can lie. */
+export interface Retry {
+  readonly requestState?: unknown
+  readonly inputResponses?: unknown
+  /** The client's capabilities. Default: form elicitation. */
+  readonly capabilities?: unknown
+}
+
+/** `inputResponses` that approve the server's question, whichever it is. */
+export const APPROVING = {
+  question: { action: "accept", content: { approve: true } },
+} as const
+
+/** A `tools/call` frame of MCP 2026-07-28, as one line: an answer when `retry` has one. */
+export const statelessCall = (id: unknown, name: unknown, args: unknown, retry: Retry = {}) => {
+  const { capabilities, ...answer } = retry
+  return `${JSON.stringify({
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { _meta: statelessMeta(capabilities), name, arguments: args, ...answer },
+  })}\n`
+}
+
+/** C7: the answer to a handle that is not open. Written out, not imported. */
+export const QUESTION_CLOSED =
+  "The question this call answers is no longer open: it was answered already, its time ran out, " +
+  "another request took its place, or the server was restarted. The answer was ignored and this " +
+  "call did nothing. To ask the user again, call the tool again."
+
+/** C7: the answer to a handle that came back with another call. Written out, not imported. */
+export const ANOTHER_CALL =
+  "The answer came with another tool or other arguments than the call the user was asked about, " +
+  "so it was ignored and that call was stopped. No command was run. If it was to store a secret, " +
+  "look with secrets_list before you ask again."
+
+/** What a raw request says about itself in `params`: this run's revision, when that has no session. */
+export const rawMeta = (): { readonly _meta?: object } =>
+  isStateless ? { _meta: statelessMeta() } : {}
+
+/** The server's answer to the raw request `id`, if it came. */
+export const answerTo = (server: E2EServer, id: unknown): Record<string, unknown> | undefined =>
+  frames(server).find((f) => f.id === id && f.method === undefined)
 
 // ---------------------------------------------------------------------------
 // Time

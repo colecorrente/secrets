@@ -13,6 +13,7 @@ import { join } from "node:path"
 import type { CallToolResult, ElicitResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
+import { isStateless } from "../support/e2e/client.ts"
 import {
   canaryItem,
   type E2EServer,
@@ -28,6 +29,7 @@ import {
   js,
   linkedItem,
   output,
+  QUESTION_CLOSED,
   seedOf,
   settle,
   touch,
@@ -104,10 +106,19 @@ describe(`run approval (${serverMode()})`, () => {
     })
   })
 
+  /** Fixed text of the protocol layer: it quotes nothing of what the client sent. */
+  const INVALID = /Invalid method parameters$/
+
   const notApproved: ReadonlyArray<{
     readonly title: string
     readonly answer: ElicitationAnswer
     readonly message: RegExp
+    /**
+     * In MCP 2026-07-28 the call fails instead of ending with a result: the
+     * client cannot say that asking failed and gives the call up, or the
+     * protocol layer refuses the answer.
+     */
+    readonly statelessRejects?: RegExp
   }> = [
     {
       title: "decline",
@@ -125,6 +136,7 @@ describe(`run approval (${serverMode()})`, () => {
       title: "a JSON-RPC error reply",
       answer: { action: "error", message: "client exploded" },
       message: /approval prompt failed/,
+      statelessRejects: /client exploded/,
     },
     {
       title: "accept with approve=false (the default left unticked)",
@@ -158,20 +170,23 @@ describe(`run approval (${serverMode()})`, () => {
         result: { action: "accept", content: { approve: { yes: makeCanary("nested") } } },
       },
       message: /approval prompt failed/,
+      statelessRejects: INVALID,
     },
     {
       title: "a malformed reply: unknown action",
       answer: { action: "raw", result: { action: "approve", content: { approve: true } } },
       message: /approval prompt failed/,
+      statelessRejects: INVALID,
     },
     {
       title: "a malformed reply: not an object",
       answer: { action: "raw", result: "accept" },
       message: /approval prompt failed/,
+      statelessRejects: INVALID,
     },
   ]
 
-  for (const { title, answer, message } of notApproved) {
+  for (const { title, answer, message, statelessRejects } of notApproved) {
     it(`C1 C2: ${title} runs nothing and reads no secret`, async () => {
       const key = canaryItem("API_KEY")
       const server = await startServer({
@@ -179,15 +194,21 @@ describe(`run approval (${serverMode()})`, () => {
         elicitation: { answers: [answer] },
       })
       const sentinel = join(server.dir, "sentinel")
-      const result = await server.callTool("run", {
+      const call = server.callTool("run", {
         command: touch(sentinel),
         env: { TOKEN: "API_KEY" },
       })
-      expect(isError(result)).toBe(true)
-      expect(resultText(result)).toMatch(message)
-      expect(resultText(result)).toMatch(
-        / Nothing was run\.( Tell the user, and do not try again .*)?$/,
-      )
+      if (isStateless && statelessRejects !== undefined) {
+        await expect(call).rejects.toThrow(statelessRejects)
+        await settle()
+      } else {
+        const result = await call
+        expect(isError(result)).toBe(true)
+        expect(resultText(result)).toMatch(message)
+        expect(resultText(result)).toMatch(
+          / Nothing was run\.( Tell the user, and do not try again .*)?$/,
+        )
+      }
       expect(server.elicitations).toHaveLength(1)
       expect(existsSync(sentinel)).toBe(false)
       expectNoValueRead(server)
@@ -235,8 +256,11 @@ describe(`run approval (${serverMode()})`, () => {
 
   it("C1: no answer within the approval timeout runs nothing, even if an accept arrives later", async () => {
     const key = canaryItem("API_KEY")
-    /** When the scripted user would answer if the server never withdrew the prompt. */
-    const USER_ANSWERS_AFTER_MS = 10_000
+    /**
+     * When the scripted user would answer if the server never withdrew the
+     * prompt. In MCP 2026-07-28 it cannot say that it did, so the user answers.
+     */
+    const USER_ANSWERS_AFTER_MS = isStateless ? 2500 : 10_000
     let cancelledByServer = false
     let late: (() => void) | undefined
     const lateAnswer = new Promise<void>((r) => {
@@ -267,18 +291,24 @@ describe(`run approval (${serverMode()})`, () => {
       command: touch(sentinel),
       env: { TOKEN: "API_KEY" },
     })
-    // The server gave up on its own 1 s timeout, well before the user's answer.
-    expect(Date.now() - started).toBeLessThan(USER_ANSWERS_AFTER_MS - 2000)
-    expect(resultText(result)).toMatch(
-      /did not answer the approval prompt in time.*Nothing was run/,
-    )
+    if (isStateless) {
+      // The question had gone when the accept came (C7).
+      expect(result.isError).toBe(true)
+      expect(resultText(result)).toBe(QUESTION_CLOSED)
+    } else {
+      // The server gave up on its own 1 s timeout, well before the user's answer.
+      expect(Date.now() - started).toBeLessThan(USER_ANSWERS_AFTER_MS - 2000)
+      expect(resultText(result)).toMatch(
+        /did not answer the approval prompt in time.*Nothing was run/,
+      )
+    }
     await lateAnswer
     // The late accept has been sent: give it the chance to run something.
     await settle()
     expect(existsSync(sentinel)).toBe(false)
     expectNoValueRead(server)
     // The server withdrew the prompt (notifications/cancelled) when it gave up.
-    expect(cancelledByServer).toBe(true)
+    expect(cancelledByServer).toBe(!isStateless)
   })
 
   it("C1 X5: cancelling the call while the prompt is open runs nothing and withdraws the prompt", async () => {

@@ -16,7 +16,17 @@ import {
   startServer,
   waitFor,
 } from "../../support/e2e/harness.ts"
-import { APPROVE, frames, ok, ranCount, seedOf, sleep, touch } from "./support.ts"
+import {
+  APPROVE,
+  frames,
+  isStateless,
+  ok,
+  ranCount,
+  rawMeta,
+  seedOf,
+  sleep,
+  touch,
+} from "./support.ts"
 
 const line = (o: unknown) => `${JSON.stringify(o)}\n`
 
@@ -45,32 +55,32 @@ describe(`red team: robustness (${serverMode()})`, () => {
         jsonrpc: "2.0",
         id: "m2",
         method: "tools/call",
-        params: { name: 123, arguments: { token: "x", fields: v() } },
+        params: { ...rawMeta(), name: 123, arguments: { token: "x", fields: v() } },
       },
       {
         jsonrpc: "2.0",
         id: "m3",
         method: "tools/call",
-        params: { arguments: { token: "x", fields: v() } },
+        params: { ...rawMeta(), arguments: { token: "x", fields: v() } },
       },
       {
         jsonrpc: "2.0",
         id: { o: 1 },
         method: "tools/call",
-        params: { name: "secret_submit", arguments: { token: "x", fields: v() } },
+        params: { ...rawMeta(), name: "secret_submit", arguments: { token: "x", fields: v() } },
       },
       { jsonrpc: "2.0", id: "m5", method: "tools/call", params: [v()] },
       {
         jsonrpc: "2.0",
         id: "m6",
         method: "tools/call",
-        params: { name: "secret_submitx", arguments: { token: "x", fields: v() } },
+        params: { ...rawMeta(), name: "secret_submitx", arguments: { token: "x", fields: v() } },
       },
       {
         jsonrpc: "2.0",
         id: "m7",
         method: "tools/callx",
-        params: { name: "secret_submit", arguments: { token: "x", fields: v() } },
+        params: { ...rawMeta(), name: "secret_submit", arguments: { token: "x", fields: v() } },
       },
       {
         jsonrpc: "2.0",
@@ -79,7 +89,7 @@ describe(`red team: robustness (${serverMode()})`, () => {
         params: {
           name: "secret_submit",
           arguments: { token: "x", fields: v() },
-          _meta: { progressToken: { a: makeCanary("pt") } },
+          _meta: { ...rawMeta()._meta, progressToken: { a: makeCanary("pt") } },
         },
       },
       { jsonrpc: "2.0", id: "m9", result: v() },
@@ -110,6 +120,7 @@ describe(`red team: robustness (${serverMode()})`, () => {
       id: "big",
       method: "tools/call",
       params: {
+        ...rawMeta(),
         name: "secret_request",
         arguments: { name: "BIG", reason: "x".repeat(24 * 1024 * 1024) },
       },
@@ -122,6 +133,7 @@ describe(`red team: robustness (${serverMode()})`, () => {
         id: "deep",
         method: "tools/call",
         params: {
+          ...rawMeta(),
           name: "run",
           arguments: JSON.parse(`${'{"a":'.repeat(2000)}1${"}".repeat(2000)}`),
         },
@@ -176,7 +188,8 @@ describe(`red team: robustness (${serverMode()})`, () => {
     await waitFor(() => server.elicitations.length === 1)
     const pid = server.transport.pid as number
     await server.close()
-    await pending
+    // MCP 2026-07-28: no call is in flight, so nothing tells the client's user.
+    if (!isStateless) await pending
     expect(await waitFor(() => !isProcessAlive(pid), 10_000)).toBe(true)
     expect(existsSync(sentinel)).toBe(false)
     expect(server.opLog().filter((l) => l.argv[1] === "get")).toEqual([])

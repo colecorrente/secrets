@@ -8,7 +8,10 @@
  * them so the red-team tests import from one place.
  */
 export {
+  ANOTHER_CALL,
+  answerTo,
   APPROVE,
+  APPROVING,
   DECLINE,
   elicitationIds,
   frames,
@@ -16,11 +19,15 @@ export {
   NODE,
   ok,
   output,
+  QUESTION_CLOSED,
+  questionHandles,
+  rawMeta,
   type RunOutput,
   ranCount,
   seedOf,
   sleep,
   settle,
+  statelessCall,
   touch,
 } from "../../support/e2e/run-helpers.ts"
 export {
@@ -33,3 +40,4 @@ export {
   shownPrompt,
   unquote,
 } from "../../support/e2e/prompt.ts"
+export { isStateless, statelessMeta } from "../../support/e2e/client.ts"

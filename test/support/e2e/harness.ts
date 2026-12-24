@@ -1,6 +1,7 @@
 /**
- * E2E harness: run the real `secrets mcp` and drive it with the official MCP
- * SDK client over stdio.
+ * E2E harness: run the real `secrets mcp` and drive it over stdio with an
+ * official MCP client, of the revision `SECRETS_TEST_PROTOCOL` names
+ * (`client.ts`).
  *
  * - Runs the source entrypoint (`bun src/bin.ts mcp`) by default, or the
  *   compiled binary when `SECRETS_BIN` is set.
@@ -20,7 +21,9 @@
  *   sealed; `plainSubmits` turns both off) or in any `op` argv, stdout holds only
  *   JSON-RPC frames, every scripted elicitation answer was used, and (for the
  *   real server) every form-mode elicitation asked only for the boolean
- *   `approve` (I8). Any problem fails the test.
+ *   `approve` (I8). In MCP 2026-07-28 also: every question has only what the
+ *   revision's schema has, and its `requestState` is a fresh handle that
+ *   appears nowhere else (C7). Any problem fails the test.
  *
  * Elicitation: pass `elicitation.answers` to script the user's replies in
  * order. A request that arrives with no answer left is declined (fail closed)
@@ -30,14 +33,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } f
 import { tmpdir } from "node:os"
 import { delimiter, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import type { RequestOptions } from "@modelcontextprotocol/sdk/shared/protocol.js"
 import {
   type CallToolResult,
   CallToolResultSchema,
   type ClientCapabilities,
   type ElicitRequest,
-  ElicitRequestSchema,
   type ElicitResult,
 } from "@modelcontextprotocol/sdk/types.js"
 import { bunExecutable } from "../bun.ts"
@@ -51,6 +52,14 @@ import {
   setupFakeOp,
 } from "../fake-op/index.ts"
 import { scanForLeaks } from "../leak-scanner.ts"
+import {
+  type E2EClient,
+  makeClient,
+  type OnQuestion,
+  SESSION_PROTOCOL,
+  TEST_PROTOCOL,
+  type TestProtocol,
+} from "./client.ts"
 import { RecordingStdioTransport, type Transcript } from "./transport.ts"
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
@@ -85,12 +94,17 @@ export type ElicitationAnswer =
   | { readonly action: "accept"; readonly content: ElicitResult["content"] }
   | { readonly action: "decline" }
   | { readonly action: "cancel" }
-  /** Reply with a JSON-RPC error instead of a result. */
+  /**
+   * The client fails to ask. With a session it replies with a JSON-RPC error
+   * instead of a result. MCP 2026-07-28 has no such reply: the client gives
+   * the call up (it rejects) and never brings an answer.
+   */
   | { readonly action: "error"; readonly message?: string }
   /**
-   * Send exactly this JSON as the response's `result`, bypassing the SDK
-   * client's own validation of elicitation results: a broken or hostile
-   * client. (The SDK sees a placeholder; the transport swaps it on the wire.)
+   * Send exactly this JSON as the answer (the response's `result`, or in MCP
+   * 2026-07-28 our entry of `inputResponses`), bypassing the client's own
+   * validation of elicitation results: a broken or hostile client. (The
+   * client sees a placeholder; the transport swaps it on the wire.)
    */
   | { readonly action: "raw"; readonly result: unknown }
   /**
@@ -108,7 +122,11 @@ export interface AnswerContext {
   readonly opLog: () => ReadonlyArray<LogRecord>
   /** The server's temp dir (also its working directory). */
   readonly dir: string
-  /** Aborted when the server cancels this elicitation (`notifications/cancelled`). */
+  /**
+   * Aborted when the server cancels this elicitation
+   * (`notifications/cancelled`; it cannot in MCP 2026-07-28), and when the
+   * test aborts the call.
+   */
   readonly signal: AbortSignal
 }
 
@@ -156,8 +174,10 @@ export interface StartOptions {
   readonly env?: Readonly<Record<string, string>>
   readonly failMode?: FailMode
   readonly elicitation?: ElicitationOptions
-  /** Run this argv instead of `secrets mcp` (test fixtures only). */
+  /** Run this argv instead of `secrets mcp` (test fixtures only; they speak 2025-11-25). */
   readonly command?: ReadonlyArray<string>
+  /** The client's revision. Default: the one this run is for (`SECRETS_TEST_PROTOCOL`). */
+  readonly protocol?: TestProtocol
   /**
    * Act as an MCP Apps host: declare the extension
    * (`capabilities.extensions["io.modelcontextprotocol/ui"]`) with the HTML
@@ -179,7 +199,7 @@ export const MCP_APPS_EXTENSION = "io.modelcontextprotocol/ui"
 export const MCP_APP_MIME_TYPE = "text/html;profile=mcp-app"
 
 export interface E2EServer {
-  readonly client: Client
+  readonly client: E2EClient
   readonly transport: RecordingStdioTransport
   readonly transcript: Transcript
   readonly fakeOp: FakeOp
@@ -349,27 +369,26 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
       ? { extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [MCP_APP_MIME_TYPE] } } }
       : {}),
   }
-  const client = new Client({ name: "secrets-e2e", version: "0.0.0" }, { capabilities })
-
-  if (supported) {
-    client.setRequestHandler(ElicitRequestSchema, async (request, extra) => {
-      const answer = answers.shift()
-      received.push({ params: request.params, answer: answer ?? "unexpected" })
-      if (answer === undefined) {
-        unexpected++
-        return { action: "decline" }
-      }
-      if (typeof answer === "function") {
-        return answer(request.params, { opLog: () => fakeOp.log(), dir, signal: extra.signal })
-      }
-      if (answer.action === "error") throw new Error(answer.message ?? "scripted elicitation error")
-      if (answer.action === "raw") {
-        transport.replaceResult(extra.requestId, answer.result)
-        return { action: "decline" }
-      }
-      return answer
-    })
+  const onQuestion: OnQuestion = async (params, { signal, sendRaw }) => {
+    const answer = answers.shift()
+    received.push({ params, answer: answer ?? "unexpected" })
+    if (answer === undefined) {
+      unexpected++
+      return { action: "decline" }
+    }
+    if (typeof answer === "function") {
+      return answer(params, { opLog: () => fakeOp.log(), dir, signal })
+    }
+    if (answer.action === "error") throw new Error(answer.message ?? "scripted elicitation error")
+    return answer.action === "raw" ? sendRaw(answer.result) : answer
   }
+  const client = makeClient({
+    protocol:
+      options.protocol ?? (options.command === undefined ? TEST_PROTOCOL : SESSION_PROTOCOL),
+    capabilities,
+    transport,
+    onQuestion: supported ? onQuestion : undefined,
+  })
 
   let closed: Promise<void> | undefined
   const server: E2EServer = {
@@ -414,7 +433,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
     scanSubmits: options.plainSubmits !== true,
   })
 
-  await client.connect(transport)
+  await client.connect()
   return server
 }
 
@@ -468,6 +487,7 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
       if (problem !== undefined) problems.push(`I8 VIOLATION: ${problem}`)
     }
   }
+  problems.push(...questionProblems(server))
   if (entry.unexpected() > 0) {
     problems.push(
       `UNEXPECTED ELICITATION: ${entry.unexpected()} request(s) with no scripted answer`,
@@ -477,6 +497,46 @@ const checkServer = (entry: Active): ReadonlyArray<string> => {
     problems.push(
       `UNUSED ELICITATION ANSWERS: ${entry.unusedAnswers()} scripted answer(s) never requested`,
     )
+  }
+  return problems
+}
+
+const HANDLE = /^[A-Za-z0-9_-]{43}$/
+
+const keysOf = (value: unknown) =>
+  Object.keys(value ?? {})
+    .toSorted()
+    .join(",")
+
+/**
+ * C7: the questions of MCP 2026-07-28. Each result has one, with only the
+ * members the revision's schema has (no `elicitationId`), and a handle that no
+ * other question has and that is nowhere else in what the server wrote.
+ */
+const questionProblems = (server: E2EServer): ReadonlyArray<string> => {
+  const problems: Array<string> = []
+  const stdout = server.transcript.stdout()
+  const stderr = server.transcript.stderr()
+  for (const result of server.transcript.questions()) {
+    const requests = Object.values((result.inputRequests ?? {}) as Record<string, unknown>)
+    const request = requests[0] as { method?: unknown; params?: { mode?: unknown } } | undefined
+    const expected =
+      request?.params?.mode === "url" ? "message,mode,url" : "message,mode,requestedSchema"
+    if (
+      keysOf(result) !== "_meta,inputRequests,requestState,resultType" ||
+      requests.length !== 1 ||
+      keysOf(request) !== "method,params" ||
+      request?.method !== "elicitation/create" ||
+      keysOf(request?.params) !== expected
+    ) {
+      problems.push("C7 VIOLATION: a question with other members than the schema's")
+    }
+    const handle = result.requestState
+    if (typeof handle !== "string" || !HANDLE.test(handle)) {
+      problems.push("C7 VIOLATION: a requestState that is not 256 bits of base64url")
+    } else if (stdout.split(handle).length !== 2 || stderr.includes(handle)) {
+      problems.push("C7 VIOLATION: a requestState appears twice in what the server wrote")
+    }
   }
   return problems
 }

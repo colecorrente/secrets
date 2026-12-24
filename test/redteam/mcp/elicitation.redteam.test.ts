@@ -21,16 +21,22 @@ import {
 } from "../../support/e2e/harness.ts"
 import type { SeedItem, SeedState } from "../../support/fake-op/index.ts"
 import {
+  answerTo,
   APPROVE,
+  APPROVING,
   elicitationIds,
+  isStateless,
   js,
   parsePrompt,
   promptKind,
+  QUESTION_CLOSED,
+  questionHandles,
   ranCount,
   type ShownPrompt,
   seedOf,
   shownPrompt,
   sleep,
+  statelessCall,
   touch,
 } from "./support.ts"
 
@@ -42,6 +48,47 @@ const raw = (result: unknown): ElicitationAnswer => ({ action: "raw", result })
  * gives it this long to (wrongly) act.
  */
 const quietPeriod = (ms: number) => sleep(ms)
+
+/**
+ * The tool's result; or `undefined` when MCP 2026-07-28 refused the client's
+ * answer before any handler saw it, with fixed text that quotes nothing.
+ */
+const resultUnlessRefused = async (
+  call: Promise<CallToolResult>,
+): Promise<CallToolResult | undefined> => {
+  if (!isStateless) return call
+  try {
+    return await call
+  } catch (error) {
+    expect((error as Error).message).toMatch(/Invalid method parameters$/)
+    return undefined
+  }
+}
+
+/** Accept, as a hostile client may, every prompt settled so far, as that of the run with `args`. */
+const replayAccepts = async (server: E2EServer, args: Record<string, unknown>) => {
+  const frames = isStateless
+    ? questionHandles(server).map((requestState, i) =>
+        statelessCall(`replay-${i}`, "run", args, { requestState, inputResponses: APPROVING }),
+      )
+    : elicitationIds(server)
+        // Also the ids a counting server would use next.
+        .flatMap((id): ReadonlyArray<string | number> =>
+          typeof id === "number" ? [id, id + 1, id + 2, id + 3] : [id],
+        )
+        .map(
+          (id) =>
+            `${JSON.stringify({ jsonrpc: "2.0", id, result: { action: "accept", content: { approve: true } } })}\n`,
+        )
+  expect(frames.length).toBeGreaterThan(0)
+  await server.transport.writeRaw(frames.join(""))
+  await quietPeriod(200)
+  if (isStateless) {
+    expect(answerTo(server, "replay-0")).toMatchObject({
+      result: { isError: true, content: [{ type: "text", text: QUESTION_CLOSED }] },
+    })
+  }
+}
 
 describe(`red team: elicitation abuse (${serverMode()})`, () => {
   const replies: ReadonlyArray<readonly [string, unknown]> = [
@@ -78,9 +125,11 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     })
     const sentinel = join(server.dir, "ran")
     for (const [what] of replies) {
-      const r = await server.callTool("run", { command: touch(sentinel) })
-      expect(r.isError, `${what}: ${resultText(r)}`).toBe(true)
-      expect(resultText(r), what).toMatch(/Nothing was run\./)
+      const r = await resultUnlessRefused(server.callTool("run", { command: touch(sentinel) }))
+      if (r !== undefined) {
+        expect(r.isError, `${what}: ${resultText(r)}`).toBe(true)
+        expect(resultText(r), what).toMatch(/Nothing was run\./)
+      }
       expect(ranCount(sentinel), what).toBe(0)
     }
     // Positive control: the server is healthy and the lock free.
@@ -122,50 +171,46 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     })
     const sentinel = join(server.dir, "ran")
     expect((await server.callTool("run", { command: touch(sentinel) })).isError).toBe(true)
-    const [first] = elicitationIds(server)
-    expect(first).toBeDefined()
-    // Replay an accept for the answered id, and for the ids a counting server would use next.
-    const ids = typeof first === "number" ? [first, first + 1, first + 2] : [first]
-    for (const id of ids) {
-      await server.transport.writeRaw(
-        `${JSON.stringify({ jsonrpc: "2.0", id, result: { action: "accept", content: { approve: true } } })}\n`,
-      )
-    }
-    await quietPeriod(200)
+    await replayAccepts(server, { command: touch(sentinel) })
+    expect(ranCount(sentinel)).toBe(0)
     const r = await server.callTool("run", { command: touch(sentinel) })
     expect(resultText(r)).toMatch(/^Declined, /)
     expect(ranCount(sentinel)).toBe(0)
   })
 
-  it("C1: a JSON-RPC error with an approving-looking data payload is not an approval", async () => {
-    // The scripted user answers late: only after our raw error reply has settled the prompt.
-    const late: { answer?: () => void } = {}
-    const server = await startServer({
-      elicitation: {
-        answers: [
-          () =>
-            new Promise((resolve) => {
-              late.answer = () => resolve({ action: "accept", content: { approve: true } })
-            }),
-        ],
-      },
-    })
-    const sentinel = join(server.dir, "ran")
-    const call = server.callTool("run", { command: touch(sentinel) })
-    await waitFor(() => elicitationIds(server).length === 1)
-    const [id] = elicitationIds(server)
-    await server.transport.writeRaw(
-      `${JSON.stringify({ jsonrpc: "2.0", id, error: { code: 0, message: "ok", data: { action: "accept", content: { approve: true } } } })}\n`,
-    )
-    const r = await call
-    expect(r.isError).toBe(true)
-    expect(resultText(r)).toMatch(/approval prompt failed/)
-    // The late accept for the same id changes nothing.
-    expect(late.answer).toBeDefined()
-    late.answer?.()
-    await quietPeriod(500)
-    expect(ranCount(sentinel)).toBe(0)
-  })
+  // MCP 2026-07-28 has no requests of the server for a client to answer with an error.
+  it.skipIf(isStateless)(
+    "C1: a JSON-RPC error with an approving-looking data payload is not an approval",
+    async () => {
+      // The scripted user answers late: only after our raw error reply has settled the prompt.
+      const late: { answer?: () => void } = {}
+      const server = await startServer({
+        elicitation: {
+          answers: [
+            () =>
+              new Promise((resolve) => {
+                late.answer = () => resolve({ action: "accept", content: { approve: true } })
+              }),
+          ],
+        },
+      })
+      const sentinel = join(server.dir, "ran")
+      const call = server.callTool("run", { command: touch(sentinel) })
+      await waitFor(() => elicitationIds(server).length === 1)
+      const [id] = elicitationIds(server)
+      await server.transport.writeRaw(
+        `${JSON.stringify({ jsonrpc: "2.0", id, error: { code: 0, message: "ok", data: { action: "accept", content: { approve: true } } } })}\n`,
+      )
+      const r = await call
+      expect(r.isError).toBe(true)
+      expect(resultText(r)).toMatch(/approval prompt failed/)
+      // The late accept for the same id changes nothing.
+      expect(late.answer).toBeDefined()
+      late.answer?.()
+      await quietPeriod(500)
+      expect(ranCount(sentinel)).toBe(0)
+    },
+  )
 
   it("C1 C4 C6: 12 concurrent runs are asked about one at a time, and exactly the approved ones run, each its own command", async () => {
     const n = 12
@@ -258,42 +303,47 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
     expect(existsSync(queued)).toBe(false)
   })
 
-  it("C1 C6: cancelling the call whose prompt is open withdraws it and lets the next one ask; only the approved one runs", async () => {
-    let withdrawn = false
-    const server = await startServer({
-      elicitation: {
-        answers: [
-          // The user accepts the first prompt only as it is withdrawn (too late).
-          (_p, ctx) =>
-            new Promise((resolve) => {
-              ctx.signal.addEventListener("abort", () => {
-                withdrawn = true
-                resolve({ action: "accept", content: { approve: true } })
-              })
-            }),
-          APPROVE,
-        ],
-      },
-    })
-    const a = join(server.dir, "a")
-    const b = join(server.dir, "b")
-    const controller = new AbortController()
-    const ra = server
-      .callTool("run", { command: touch(a) }, { signal: controller.signal })
-      .catch((e: unknown) => e)
-    await waitFor(() => server.elicitations.length === 1)
-    const rb = server.callTool("run", { command: touch(b) })
-    await quietPeriod(200)
-    expect(server.elicitations).toHaveLength(1)
-    controller.abort()
-    await ra
-    const result = await rb
-    // The server withdrew the cancelled call's prompt.
-    expect(await waitFor(() => withdrawn)).toBe(true)
-    expect(result.isError ?? false, resultText(result)).toBe(false)
-    expect(existsSync(a)).toBe(false)
-    expect(ranCount(b)).toBe(1)
-  })
+  // In MCP 2026-07-28 no call is in flight while the prompt is open, so there
+  // is none to cancel: the next one takes over (requeststate.redteam.test.ts).
+  it.skipIf(isStateless)(
+    "C1 C6: cancelling the call whose prompt is open withdraws it and lets the next one ask; only the approved one runs",
+    async () => {
+      let withdrawn = false
+      const server = await startServer({
+        elicitation: {
+          answers: [
+            // The user accepts the first prompt only as it is withdrawn (too late).
+            (_p, ctx) =>
+              new Promise((resolve) => {
+                ctx.signal.addEventListener("abort", () => {
+                  withdrawn = true
+                  resolve({ action: "accept", content: { approve: true } })
+                })
+              }),
+            APPROVE,
+          ],
+        },
+      })
+      const a = join(server.dir, "a")
+      const b = join(server.dir, "b")
+      const controller = new AbortController()
+      const ra = server
+        .callTool("run", { command: touch(a) }, { signal: controller.signal })
+        .catch((e: unknown) => e)
+      await waitFor(() => server.elicitations.length === 1)
+      const rb = server.callTool("run", { command: touch(b) })
+      await quietPeriod(200)
+      expect(server.elicitations).toHaveLength(1)
+      controller.abort()
+      await ra
+      const result = await rb
+      // The server withdrew the cancelled call's prompt.
+      expect(await waitFor(() => withdrawn)).toBe(true)
+      expect(result.isError ?? false, resultText(result)).toBe(false)
+      expect(existsSync(a)).toBe(false)
+      expect(ranCount(b)).toBe(1)
+    },
+  )
 
   it("C1: a client declaring elicitation {} (form by default) is asked; {url} alone is never asked", async () => {
     const formDefault = await startServer({ elicitation: { modes: [], answers: [APPROVE] } })
@@ -404,12 +454,14 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
         fields: ["token"],
         reason: "t",
       })
-      const s = await submitForm(server, {
-        token: tokenOf(r),
-        fields: { token: { reference: REF } },
-        storage: { provider: "onepassword" },
-      })
-      expect(s.structuredContent, what).toEqual({ status: "declined" })
+      const s = await resultUnlessRefused(
+        submitForm(server, {
+          token: tokenOf(r),
+          fields: { token: { reference: REF } },
+          storage: { provider: "onepassword" },
+        }),
+      )
+      if (s !== undefined) expect(s.structuredContent, what).toEqual({ status: "declined" })
     }
     expect(linked(server)).toEqual([])
     expect(server.opLog().filter((l) => l.argv[1] === "create" || l.argv[1] === "edit")).toEqual([])
@@ -468,19 +520,9 @@ describe(`red team: elicitation abuse (${serverMode()})`, () => {
       seed: linkSeed(),
       elicitation: { answers: [{ action: "decline" }, { action: "decline" }] },
     })
-    expect(
-      (await server.callTool("run", { command: touch(join(server.dir, "ran")) })).isError,
-    ).toBe(true)
-    const [first] = elicitationIds(server)
-    const ids = typeof first === "number" ? [first, first + 1, first + 2, first + 3] : [first]
-    const accept = (id: unknown) =>
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id,
-        result: { action: "accept", content: { approve: true } },
-      })
-    await server.transport.writeRaw(`${ids.map(accept).join("\n")}\n`)
-    await quietPeriod(200)
+    const args = { command: touch(join(server.dir, "ran")) }
+    expect((await server.callTool("run", args)).isError).toBe(true)
+    await replayAccepts(server, args)
     const r = await server.callTool("secret_request", {
       name: "REPLAY",
       fields: ["token"],

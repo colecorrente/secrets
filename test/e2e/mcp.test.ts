@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { tmpdir } from "node:os"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
+import { isStateless, statelessMeta } from "../support/e2e/client.ts"
 import {
   canaryItem,
   resultText,
@@ -10,7 +11,7 @@ import {
   startServer,
   isolatedProcessEnv,
 } from "../support/e2e/harness.ts"
-import { linkedItem, linkTag } from "../support/e2e/run-helpers.ts"
+import { APPROVE, js, linkedItem, linkTag, output } from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall, type SeedItem, vaultOf } from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
 
@@ -29,6 +30,86 @@ describe(`secrets mcp (${serverMode()})`, () => {
     expect(server.client.getInstructions()).toMatch(/call secret_request/)
     expect(server.client.getInstructions()).toMatch(/Never ask the user to paste a secret/)
   })
+
+  it("the server offers MCP 2026-07-28 first and serves every older revision a client asks for", () => {
+    const line = (id: string, method: string, params: object) =>
+      `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`
+    /** Every answer of a fresh server to these lines, by id. */
+    const answersTo = (input: string) => {
+      const [cmd, ...rest] = secretsCommand()
+      const r = spawnSync(cmd as string, rest, {
+        encoding: "utf8",
+        input,
+        timeout: 20_000,
+        cwd: tmpdir(),
+        env: { PATH: process.env.PATH ?? "", HOME: tmpdir(), ...isolatedProcessEnv() },
+      })
+      expect(r.status, r.stderr).toBe(0)
+      const frames = r.stdout
+        .split("\n")
+        .filter((l) => l !== "")
+        .map((l) => JSON.parse(l) as { id: string; result?: Record<string, unknown> })
+      return Object.fromEntries(frames.map((f) => [f.id, f]))
+    }
+    const older = ["2025-11-25", "2025-06-18", "2025-03-26"]
+    const { discover } = answersTo(line("discover", "server/discover", { _meta: statelessMeta() }))
+    expect(discover?.result?.supportedVersions).toEqual(["2026-07-28", ...older])
+    for (const [asked, served] of [
+      ...older.map((v) => [v, v] as const),
+      // A revision nobody knows gets the newest one that has a handshake.
+      ["1999-01-01", "2025-11-25"] as const,
+    ]) {
+      const { init } = answersTo(
+        line("init", "initialize", {
+          protocolVersion: asked,
+          capabilities: {},
+          clientInfo: { name: "raw", version: "0" },
+        }),
+      )
+      expect(init?.result?.protocolVersion).toBe(served)
+    }
+    const unknown = { ...statelessMeta(), "io.modelcontextprotocol/protocolVersion": "1999-01-01" }
+    const { list } = answersTo(line("list", "tools/list", { _meta: unknown }))
+    expect(list).toMatchObject({ error: { code: expect.any(Number) } })
+    expect(list?.result).toBeUndefined()
+  })
+
+  // The older revisions have none of these members.
+  it.runIf(isStateless)(
+    "in MCP 2026-07-28 every result says that it is complete and which server it is from, and a list how long it may be kept",
+    async () => {
+      const server = await startServer({
+        apps: true,
+        seed: { vaults: { Agents: [canaryItem("A").item] } },
+        elicitation: { answers: [APPROVE] },
+      })
+      await server.client.listTools()
+      const { resources } = await server.client.listResources()
+      await server.client.readResource({ uri: resources[0]?.uri as string })
+      const lists = server.transcript.jsonLines().map((frame) => frame.result)
+      expect(lists).toHaveLength(4) // with server/discover
+      for (const result of lists) expect(result).toMatchObject({ ttlMs: 0, cacheScope: "private" })
+      await server.callTool("secrets_list")
+      await server.callTool("run", { command: [""] })
+      const ran = output(await server.callTool("run", { command: js("console.log(1)") }))
+      expect(ran).toMatchObject({ exitCode: 0, stdout: "1\n" })
+      await server.callTool("secret_request", { name: "NEW", reason: "t" })
+      const results = server.transcript
+        .jsonLines()
+        .map((frame) => frame.result as Record<string, unknown>)
+      expect(results.map((r) => r.resultType)).toEqual([
+        ...Array.from({ length: 6 }, () => "complete"),
+        "input_required",
+        "complete",
+        "complete",
+      ])
+      for (const result of results) {
+        expect(result._meta).toMatchObject({
+          "io.modelcontextprotocol/serverInfo": { name: "secrets", version: expect.any(String) },
+        })
+      }
+    },
+  )
 
   it("S7/I5: tools/list shows exactly the four tools (no reveal tool); run takes command, env, cwd, timeout; secret_submit is app-only", async () => {
     const server = await startServer()

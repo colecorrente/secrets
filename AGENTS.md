@@ -41,6 +41,12 @@ How the system works is in [docs/design.md](docs/design.md).
   commands through `runCommand` (`src/cli/commands/shared.ts`). A new error
   that can end the server must be fixed text and be added to `reportEnd`'s
   list, or it is reported as an internal error.
+- **A handler asks the user only through its `UserChannel`**
+  (`src/approval/UserChannel.ts`), and knows nothing of the MCP revision:
+  `src/mcp/bridge.ts` carries the question, and what waits for the answer
+  stays in memory (C7). Never put state into `requestState`, read anything but
+  the answer from the call that brings it, or answer such a call from what it
+  says.
 - **The agent never chooses the store or the lifetime** (I11). Do not add a
   `secret_request` argument for either, or anything that preselects one from
   agent input.
@@ -109,7 +115,8 @@ src/
   runner/     spawns one argv in a minimal env; masks, caps, kills its group
   approval/   freezes a run request, renders prompts (layout.ts: a message
               and a note, in a short or a long form, C3), asks the user: one
-              prompt at a time, none while a command runs (the gate, C6)
+              prompt at a time, none while a command runs (the gate, C6);
+              UserChannel.ts: the port a question goes through
   intake/     intake sessions, validation, proofs, localhost HTTP handler
   ui/         the intake form (React, shadcn/ui base-mira, Tailwind): MCP App
               and localhost page. form/ (update.ts: pure behaviour;
@@ -118,7 +125,9 @@ src/
               controls a typed value goes through, I9), components/ui/ (from
               the shadcn registry, components.json), browser/ (mounting)
   guard/      per-user lock around every store call and run, with the sweep
-  mcp/        tools, resources, handlers, the stdio server
+  mcp/        tools, resources, handlers, the stdio server; bridge.ts: how
+              a question ends a call and the next one answers it in MCP
+              2026-07-28 (C7)
   process/    OS level: hardening, stdout guard, user lock, reaper,
               terminal.ts (type-ahead before secrets add's first prompt,
               input left on the terminal at exit)
@@ -167,15 +176,15 @@ Times are for a small (2-core) Linux machine.
 | `bun run format` | oxfmt, then `oxlint --fix` | seconds |
 | `bun run test` | UI build, `unit` project: the inner loop | ~1 min |
 | `bun run test:integration` | the `integration` project | ~1.5 min |
-| `bun run test:e2e` | the `e2e` project, from source | ~3.5 min |
-| `bun run test:redteam` | every `redteam-*` project | ~3 min |
+| `bun run test:e2e` | the `e2e` and `e2e-2026` projects, from source | ~7 min |
+| `bun run test:redteam` | every `redteam-*` project | ~6 min |
 | `bun run test:release` | the `release` project | ~5 s |
-| `bun run test:all` | every project | ~9 min |
-| `bun run test:bin` | build, then e2e, `redteam-mcp`, `redteam-process` on `dist/secrets` (also `test:e2e:bin`, `test:redteam:bin`) | ~6 min |
+| `bun run test:all` | every project | ~16 min |
+| `bun run test:bin` | build, then `e2e`, `redteam-mcp`, both again as `-2026`, and `redteam-process` on `dist/secrets` (also `test:e2e:bin`, `test:redteam:bin`) | ~12 min |
 | `bun run build` | `build:ui` (the UI bundle), then `dist/secrets` | seconds |
 | `bun run build:release` | the four release binaries in `dist/release/` | |
 | `bun run install:local` | build, then `scripts/install.sh` on that build (`dist/local/`): installs to `~/.local/bin` or `SECRETS_INSTALL_DIR` | seconds |
-| `bun run verify` | frozen install, check, build, all projects, binary pass (CI) | ~15 min |
+| `bun run verify` | frozen install, check, build, all projects, binary pass (CI) | ~28 min |
 | `bun run docs:dev` | the documentation site with hot reload (Astro's dev server; run `bun install --frozen-lockfile` in `docs/` first) | |
 | `bun run docs:build` | the documentation site into `docs/dist/`, then every internal link and anchor checked (not part of `verify`; CI: `docs.yml`) | ~15 s |
 | `bun run docs:screenshots` | the intake form's screenshots for the README and the site; fails unless the embedded fonts drew the form; look at every image before committing | |
@@ -189,12 +198,18 @@ One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
 - Projects: `unit` (next to the code), `integration` (`*.browser`,
   `*.blackbox`, `*.bun`, `*.live` tests), `e2e` (`test/e2e/`),
   `redteam-core|intake|mcp|process` (`test/redteam/`), `release`. A new test
-  goes in the one that can show the behaviour.
+  goes in the one that can show the behaviour. `e2e-2026` and
+  `redteam-mcp-2026` are the files of `e2e` and `redteam-mcp` again with a
+  client of MCP 2026-07-28 (`test/support/e2e/client.ts`), so every test must
+  hold in both. Where only the wire differs, branch on `isStateless`; what one
+  generation does not have is `it.skipIf(isStateless)` or
+  `it.runIf(isStateless)`, with the reason in a comment.
 - Titles: `ID: what holds` (`"C5: every run prompts"`); otherwise plain
   behaviour, or `install:` / `release:` for that tooling. Only IDs that exist
   in `docs/security.md`; never history.
 - E2E: `startServer()` (`test/support/e2e/harness.ts`), helpers in
-  `run-helpers.ts` (`APPROVE`, `touch`, `output`, `writeLocal`),
+  `run-helpers.ts` (`APPROVE`, `touch`, `output`, `writeLocal`;
+  `statelessCall`, a raw call of MCP 2026-07-28),
   `app-form.ts` (`submitForm`: `secret_submit` as the App sends it) and
   `prompt.ts` (`parsePrompt`, `shownPrompt`). Every e2e test is scanned for leaks
   automatically. `startServer` enables `providers: ["onepassword"]` unless

@@ -37,13 +37,13 @@ Bun is spawned as a separate Bun process from the tests
 |---|---|
 | `bun run test` | UI build, then the `unit` project. The fast inner loop. |
 | `bun run test:integration` | UI build, then `integration`. |
-| `bun run test:e2e` | UI build, then `e2e` against the source entrypoint. |
+| `bun run test:e2e` | UI build, then `e2e` and `e2e-2026` against the source entrypoint. |
 | `bun run test:redteam` | UI build, then every `redteam-*` project. |
 | `bun run test:release` | UI build, then the `release` project. |
 | `bun run test:all` | UI build, then every project (`vitest run`). |
-| `bun run test:e2e:bin` | `bun run build`, then `e2e` against `dist/secrets`. |
-| `bun run test:redteam:bin` | `bun run build`, then `redteam-mcp` and `redteam-process` against `dist/secrets`. |
-| `bun run test:bin` | `bun run build`, then `e2e`, `redteam-mcp` and `redteam-process` against `dist/secrets`. |
+| `bun run test:e2e:bin` | `bun run build`, then `e2e` and `e2e-2026` against `dist/secrets`. |
+| `bun run test:redteam:bin` | `bun run build`, then `redteam-mcp`, `redteam-mcp-2026` and `redteam-process` against `dist/secrets`. |
+| `bun run test:bin` | `bun run build`, then all of those against `dist/secrets`. |
 | `bun run verify` | Frozen install, `check`, build, every project, then the binary pass. What CI runs. |
 
 The scripts build the intake UI first (`bun run build:ui`) because the server
@@ -52,7 +52,8 @@ after changing anything under `src/ui`, `src/domain`, `scripts/` or
 `package.json`, or the UI freshness test fails.
 
 - One file: `bunx vitest run src/masking/Masker.test.ts`.
-- One project: `bunx vitest run --project e2e`.
+- One project: `bunx vitest run --project e2e`. With a client of MCP
+  2026-07-28: `--project e2e-2026`.
 - One test by title: `bunx vitest run --project unit -t "S3:"`.
 - Against the compiled binary: `bun run build`, then
   `SECRETS_BIN=dist/secrets bunx vitest run --project e2e`. The e2e and
@@ -69,13 +70,15 @@ on a small (2-core) Linux machine; expect less on a faster one.
 | `unit` | `src/**/*.test.ts` except the integration kinds; `test/support/**/*.test.ts` | Each module's rules in-process: masking (property-tested against the leak scanner), validation, prompts, approval decisions, sessions under `TestClock`, the 1Password provider on the fake `op`, the local store and its file format (with injected file failures), the registry, the store settings, the command-line commands on a fake terminal, the provider contract, the dependency rule (`src/layering.test.ts`), the leak scanner itself. | ~1 min |
 | `integration` | `src/**/*.browser.test.ts`, `*.blackbox.test.ts`, `*.bun.test.ts`, `*.live.test.ts` | Real headless Chromium on the intake page and the MCP App, Firefox and WebKit on both (when installed); black-box HTTP against Node- and Bun-hosted intake servers; the runner, the real `flock` lock, the subreaper sweep and the local store's file checks under Bun; the UI asset freshness check; the live-provider wiring (fake `op`, or a real one when opted in). | ~1.5 min |
 | `e2e` | `test/e2e/**/*.test.ts` | The real `secrets mcp` over stdio, driven by the official MCP SDK client, with every byte it writes checked after every test. | ~3.5 min |
+| `e2e-2026` | the same, without the files in `PROTOCOL_INDEPENDENT` | The same with the official client of MCP 2026-07-28, where a question ends the call and the next one brings the answer (C7). | ~3.5 min |
 | `redteam-core` | `test/redteam/core/` | Attacks on masking, the runner, the provider (with a hostile `op`), domain validation, and the local store in-process (`localstore.redteam.test.ts`, with its own entry encoder and fault-injecting file seam in `support-localstore.ts`). | ~10 s |
 | `redteam-intake` | `test/redteam/intake/` | Attacks on the localhost server, the page in a real browser, the UI build checks, the CLI's stdout and the supply-chain configuration. | ~40 s |
-| `redteam-mcp` | `test/redteam/mcp/` | The hostile agent's view through the real server: the result channel, the prompt, elicitation abuse, intake, robustness, the store choice and two stores (`storage.redteam.test.ts`). | ~1 min |
+| `redteam-mcp` | `test/redteam/mcp/` | The hostile agent's view through the real server: the result channel, the prompt, elicitation abuse, intake, robustness, the store choice and two stores (`storage.redteam.test.ts`); a hostile client of MCP 2026-07-28 (`requeststate.redteam.test.ts`). | ~2 min |
+| `redteam-mcp-2026` | the same | The same with the client of MCP 2026-07-28. | ~2 min |
 | `redteam-process` | `test/redteam/process/` | Process hardening, the lock, the stdout guard, shutdown, configuration, the install script and the release binaries; the local store from the process side: an approved command reading it, the store commands on a pseudo-terminal, the store settings (`localstore.redteam.test.ts`). Runs one file at a time, after every other project. | ~1.5 min |
 | `release` | `test/release/` | `scripts/install.sh` run for real against a local release server and a local build's folder, the pinned Bun runtimes and gitleaks, Mach-O signature handling, the workflows. | ~5 s |
 
-`e2e`, `redteam-mcp` and `redteam-process` load `test/support/e2e/setup.ts`
+`e2e`, `redteam-mcp`, their `-2026` twins and `redteam-process` load `test/support/e2e/setup.ts`
 (the automatic checks below). Files whose outcome does not depend on
 `SECRETS_BIN` (they start no server, or start a fixture) are listed in
 `MODE_INDEPENDENT` and left out of the binary pass.
@@ -84,7 +87,7 @@ The e2e files by area:
 
 | File | Area |
 |---|---|
-| `mcp.test.ts` | Handshake, tool list, `secrets_list`, malformed JSON-RPC, the store settings and the refusal of 1Password variables with no store choice (S1, S7, S8, P1, P4, P6). |
+| `mcp.test.ts` | Handshake, the MCP revisions on offer, tool list, `secrets_list`, malformed JSON-RPC, the store settings and the refusal of 1Password variables with no store choice (S1, S7, S8, P1, P4, P6). |
 | `run-approval.test.ts` | Consent: every non-accept outcome, no value before approval, every run asks (C1, C2, C5). |
 | `run-prompt.test.ts` | The prompt parsed back and compared with what the child got (C3). |
 | `run-execution.test.ts` | Masking, cap, unmaskable values, no shell, minimal environment, timeout and cancellation (S2, S5, S9, X1, X3, X5, X7). |
@@ -162,9 +165,30 @@ those. When the scanner learns a new form, extend the leaky fixture
 `test/support/e2e/harness.ts`. `startServer(options)` spawns `secrets mcp`
 (source, or `SECRETS_BIN`) in a fresh temp directory with a clean environment
 (no inherited `OP_*`; `PATH` is the fake `op`'s directory, `/usr/bin`, `/bin`;
-`HOME`, `TMPDIR` and `LANG=C.UTF-8` set), and connects the SDK `Client`
+`HOME`, `TMPDIR` and `LANG=C.UTF-8` set), and connects an official client
 through `RecordingStdioTransport` (`transport.ts`), which records every raw
 byte of stdout and stderr before any parsing.
+
+**The two clients** (`client.ts`). Without `SECRETS_TEST_PROTOCOL` it is
+`@modelcontextprotocol/sdk`, which opens a session. With
+`SECRETS_TEST_PROTOCOL=2026-07-28`, which the `-2026` projects set, it is
+`@modelcontextprotocol/client`, pinned to that revision: a call that ends with
+a question goes to the same scripted user, and the client then sends it again
+with the answer (C7). `makeClient` makes both look alike, so a test need not
+know. What it can see of the difference (`isStateless`):
+
+- The server cannot withdraw a prompt, so `signal` fires only when the test
+  aborts the call. A user who answers too late gets the fixed text
+  `QUESTION_CLOSED`.
+- A client cannot say that asking failed (`{ action: "error" }`): it gives the
+  call up, and `callTool` rejects. An answer that is not one is refused by the
+  protocol layer, and `callTool` rejects with "Invalid method parameters".
+- While a prompt is open no call is in flight. Aborting then tells the server
+  nothing, and closing the server leaves `callTool` pending.
+- `elicitationIds` and `elicitationCompletes()` are empty. `questionHandles`
+  has the `requestState` of every question so far.
+- `transport.writeRaw` needs `...rawMeta()` in a request's `params`, or the
+  server does not know the revision and refuses it.
 
 `StartOptions`:
 
@@ -180,11 +204,13 @@ byte of stdout and stderr before any parsing.
 | `apps` | Declare the MCP Apps extension (`io.modelcontextprotocol/ui` with `text/html;profile=mcp-app`), so the client acts as an App host: read `ui://secrets/intake`, take the session from a result's `_meta["secrets/intake"]`, submit with `submitForm` (below). |
 | `plainSubmits` | The test sends `secret_submit` with canaries in the clear, to see it refused: leave those frames out of the checks (I12). Default `false`. |
 | `logLevel` | Pass `--log-level <level>` (for example `"all"`). |
-| `command` | Run this argv instead of `secrets mcp` (fixtures only). |
+| `command` | Run this argv instead of `secrets mcp` (fixtures, or the server behind something). |
+| `protocol` | The client's MCP revision; default the one the project is for, or 2025-11-25 with `command`, since the fixtures speak only that. |
 
 **Scripted answers** (`elicitation.answers`, consumed in order):
 `{ action: "accept", content }`, `{ action: "decline" }`,
-`{ action: "cancel" }`, `{ action: "error", message? }` (a JSON-RPC error),
+`{ action: "cancel" }`, `{ action: "error", message? }` (a JSON-RPC error, or
+in MCP 2026-07-28 a call that is given up),
 `{ action: "raw", result }` (exactly `result` on the wire, bypassing the SDK
 client's validation: a broken or hostile client), or a function
 `(params, { opLog, dir, signal }) => ElicitResult`. The function gets the fake
@@ -217,6 +243,9 @@ fails on
 - for the real server (not fixtures), a form-mode elicitation whose schema is
   not exactly one required boolean `approve` with `default: false` (I8,
   `formSchemaProblem`);
+- a question of MCP 2026-07-28 with other members than its schema has, or
+  whose `requestState` is not a fresh handle that appears nowhere else on
+  stdout or stderr (C7, `questionProblems`);
 - an elicitation that arrived with no scripted answer left (it is declined),
   or a scripted answer never used (unless `allowUnused`).
 
@@ -246,7 +275,11 @@ credentials for the server's environment), `itemOf(server, title)`;
 `createdAt` backdates it, so an entry that expires soon can be written
 without waiting out the 60-second minimum);
 `ok(result)`, `output(result)` (the typed `run` result); `frames(server)`,
-`elicitationIds(server)`; `isLinux`, `hasPython`; `sleep(ms)` for pacing and
+`elicitationIds(server)`, `questionHandles(server)`, `questionIn(frame)` (the
+question a frame asks, in either form); `statelessCall(id, name, args, retry)`
+(a raw call of MCP 2026-07-28, with any `requestState` and `inputResponses`),
+`answerTo(server, id)`, `QUESTION_CLOSED`, `ANOTHER_CALL` (C7's fixed texts,
+written out); `isLinux`, `hasPython`; `sleep(ms)` for pacing and
 `settle(ms)` to give something that must not happen the chance to.
 `test/support/e2e/prompt.ts`: `shownPrompt(elicitation)` takes the two texts
 of an approval prompt (message and note, C3) from an elicitation or its
@@ -676,7 +709,7 @@ test fail, restore it.
 ## The red-team suites
 
 `test/redteam/` holds attacks written by a reviewer who did not write the code
-under attack; each file's header records that. They are organised by area
+under attack, or where the file's header says so by its author. They are organised by area
 (`core`, `intake`, `mcp`, `process`) and, within a file, by invariant. Titles
 follow the same convention as every other test: the invariant ID, then what
 holds when the test passes, never a description of a past bug. A test must
@@ -705,6 +738,13 @@ Conventions:
   only the names the OS adds to every process by itself, listed per platform
   in `test/support/os-env.ts` (macOS: `__CF_USER_TEXT_ENCODING`; Linux: none).
   A check that runs a shell must allow the shell's own (`PWD`, `SHLVL`, `_`).
+- **What skips by MCP revision.** In the `-2026` projects: guessed ids of the
+  server's requests (`approval-gate.test.ts`), a JSON-RPC error with an
+  approving-looking payload, a cancelled call whose prompt is withdrawn
+  (`elicitation.redteam.test.ts`), and a session beside MCP 2026-07-28 on one
+  connection (`requeststate.redteam.test.ts`): that revision has no requests
+  of the server and no session. In the others: the members only its results
+  have (`mcp.test.ts`).
 - **What skips where.** Linux only: the descendant sweep and subreaper tests,
   the `/proc` probes of hardening and stdout, the red-team checks that
   read `/proc` (macOS has no `/proc` and no subreaper), and the

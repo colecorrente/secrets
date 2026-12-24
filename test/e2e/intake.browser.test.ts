@@ -13,6 +13,7 @@ import { existsSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { afterAll, describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
+import { isStateless } from "../support/e2e/client.ts"
 import { serverMode, startServer, waitFor } from "../support/e2e/harness.ts"
 import {
   entryPath,
@@ -91,7 +92,11 @@ describe(`secret intake in a real browser (${serverMode()})`, { timeout: 60_000 
 
     const result = ok(await pending)
     expect((result.structuredContent as { status: string }).status).toBe("stored")
-    expect(await waitFor(() => server.elicitationCompletes().includes(elicitationId))).toBe(true)
+    // MCP 2026-07-28 has neither the id nor the notification.
+    if (isStateless) expect(server.elicitationCompletes()).toEqual([])
+    else {
+      expect(await waitFor(() => server.elicitationCompletes().includes(elicitationId))).toBe(true)
+    }
 
     const item = itemOf(server, "BROWSER_LOGIN")
     const types = Object.fromEntries(

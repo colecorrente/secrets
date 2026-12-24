@@ -93,6 +93,17 @@ export class Transcript {
     }).length
   }
 
+  /**
+   * MCP 2026-07-28: every question the server ended a call with, as its
+   * result has it (`inputRequests`, `requestState`), in order.
+   */
+  questions(): ReadonlyArray<Record<string, unknown>> {
+    return this.jsonLines().flatMap((frame) => {
+      const result = frame.result as Record<string, unknown> | undefined
+      return result?.resultType === "input_required" ? [result] : []
+    })
+  }
+
   /** All stdout frames, parsed (only valid once `frameProblems()` is empty). */
   frames(): ReadonlyArray<JSONRPCMessage> {
     return this.stdout()
@@ -205,6 +216,7 @@ export class RecordingStdioTransport implements Transport {
   }
 
   private readonly replacements = new Map<string | number, unknown>()
+  private readonly answers = new Map<string, unknown>()
 
   /**
    * Send `result` instead of whatever the client answers to request `id`
@@ -214,8 +226,32 @@ export class RecordingStdioTransport implements Transport {
     this.replacements.set(id, result)
   }
 
+  /**
+   * The same for MCP 2026-07-28, where the answer comes with the next call:
+   * send `result` where the client puts an answer whose content is
+   * `{ placeholder }`.
+   */
+  replaceAnswer(placeholder: string, result: unknown): void {
+    this.answers.set(placeholder, result)
+  }
+
+  private withAnswers(message: JSONRPCMessage): unknown {
+    const params = (message as { params?: { inputResponses?: Record<string, unknown> } }).params
+    if (this.answers.size === 0 || params?.inputResponses === undefined) return message
+    const inputResponses = Object.fromEntries(
+      Object.entries(params.inputResponses).map(([key, answer]) => {
+        const placeholder = (answer as { content?: { placeholder?: string } }).content?.placeholder
+        if (placeholder === undefined || !this.answers.has(placeholder)) return [key, answer]
+        const result = this.answers.get(placeholder)
+        this.answers.delete(placeholder)
+        return [key, result]
+      }),
+    )
+    return { ...message, params: { ...params, inputResponses } }
+  }
+
   send(message: JSONRPCMessage): Promise<void> {
-    let outgoing: unknown = message
+    let outgoing = this.withAnswers(message)
     if ("result" in message && "id" in message && this.replacements.has(message.id)) {
       outgoing = { ...message, result: this.replacements.get(message.id) }
       this.replacements.delete(message.id)

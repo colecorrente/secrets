@@ -17,17 +17,17 @@
     "install:local": "bun scripts/install-local.ts",
     "test": "bun run build:ui && vitest run --project unit",
     "test:integration": "bun run build:ui && vitest run --project integration",
-    "test:e2e": "bun run build:ui && vitest run --project e2e",
+    "test:e2e": "bun run build:ui && vitest run --project e2e --project e2e-2026",
     "test:redteam": "bun run build:ui && vitest run --project 'redteam-*'",
     "test:release": "bun run build:ui && vitest run --project release",
     "docs:dev": "ASTRO_TELEMETRY_DISABLED=1 bun run --cwd docs dev",
     "docs:build": "ASTRO_TELEMETRY_DISABLED=1 bun run --cwd docs verify",
     "docs:screenshots": "bun scripts/screenshots.ts",
     "test:all": "bun run build:ui && vitest run",
-    "test:e2e:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e",
-    "test:redteam:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project redteam-mcp --project redteam-process",
-    "test:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e --project redteam-mcp --project redteam-process",
-    "verify": "bun install --frozen-lockfile && bun run check && bun run build && vitest run && SECRETS_BIN=dist/secrets vitest run --project e2e --project redteam-mcp --project redteam-process"
+    "test:e2e:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e --project e2e-2026",
+    "test:redteam:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project redteam-mcp --project redteam-mcp-2026 --project redteam-process",
+    "test:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e --project e2e-2026 --project redteam-mcp --project redteam-mcp-2026 --project redteam-process",
+    "verify": "bun install --frozen-lockfile && bun run check && bun run build && vitest run && SECRETS_BIN=dist/secrets vitest run --project e2e --project e2e-2026 --project redteam-mcp --project redteam-mcp-2026 --project redteam-process"
   },
   "dependencies": {
     "effect": "4.2.1",
