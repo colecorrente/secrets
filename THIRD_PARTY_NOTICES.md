@@ -391,7 +391,7 @@ SOFTWARE.
 
 ### Effect
 
-Package `effect` 4.2.0, under the MIT License.
+Package `effect` 4.2.1, under the MIT License.
 
 ```
 MIT License
@@ -598,8 +598,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ### Effect packages
 
-Packages `effect` 4.2.0, `@effect/platform-bun` 4.2.0 and
-`@effect/platform-node-shared` 4.2.0, under the MIT License. All three have
+Packages `effect` 4.2.1, `@effect/platform-bun` 4.2.1 and
+`@effect/platform-node-shared` 4.2.1, under the MIT License. All three have
 the same license text, which is under [Effect](#effect) above.
 
 ### Code adapted in Effect

@@ -133,7 +133,7 @@ capabilities.
 
 ## JSON-RPC quirks of Effect's RPC layer
 
-In 4.2.0 (`rejectRequest` in `effect/dist/rpc/RpcServer.js`), not reachable
+In 4.2.1 (`rejectRequest` in `effect/dist/rpc/RpcServer.js`), not reachable
 for a fix from `McpServer.layerStdio`, so left as is:
 
 - A request whose `id` is an object or an array is answered with an error
@@ -174,7 +174,7 @@ nothing is logged, every frame is valid, and the server keeps working.
   signals `-pid` on `kill` and on scope release, escalating to SIGKILL after
   `forceKillAfter`. Without `forceKillAfter`, release waits for the leader to
   exit (forever, if it ignores SIGTERM) and never escalates.
-- `@effect/platform-bun`'s `BunChildProcessSpawner` (4.2.0) re-exports the
+- `@effect/platform-bun`'s `BunChildProcessSpawner` (4.2.1) re-exports the
   shared Node spawner, so differences come from Bun's own
   `node:child_process`. The runner's behaviour is therefore tested under both
   runtimes ([testing.md](testing.md#runner-on-node-and-bun)).
