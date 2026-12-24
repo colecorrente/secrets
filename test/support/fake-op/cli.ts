@@ -7,6 +7,7 @@
  * that passes a wrong flag should fail in tests the way it would against `op`.
  */
 import { appendFileSync, readFileSync } from "node:fs"
+import { isatty } from "node:tty"
 import type { FakeOpState } from "./state.ts"
 import { readState, writeState } from "./state.ts"
 
@@ -119,7 +120,9 @@ export const makeContext = (
       writeState(statePath, next)
     },
     readStdin: () => {
-      if (stdin === null) stdin = process.stdin.isTTY ? "" : readFileSync(0, "utf8")
+      // Not `process.stdin.isTTY`: that opens the descriptor without blocking,
+      // and a read before the first byte is there then fails with EAGAIN.
+      if (stdin === null) stdin = isatty(0) ? "" : readFileSync(0, "utf8")
       return stdin
     },
     stdinRead: () => stdin,
