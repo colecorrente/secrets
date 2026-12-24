@@ -1240,9 +1240,9 @@ sequenceDiagram
   the same approval; what was frozen would have to be written out and read
   back; and the gate could not be held. So it is a handle: 256 random bits
   that name a question in this process (`makeToken`, kept as a SHA-256 like an
-  intake token). A server that has restarted knows no handle and says so, and
-  the user is asked again.
-- **The first call that names a handle spends it**, in one synchronous step,
+  intake token). A server that has restarted knows no handle and says so;
+  the user is asked only if the agent calls the tool again.
+- **The first request that names a handle spends it**, in one synchronous step,
   before anything else is looked at. If the tool or the arguments differ from
   the first call's (`callDigest`: SHA-256 of the JSON with sorted keys), the
   handler is stopped. The protocol layer decodes a request's content before any
@@ -1270,6 +1270,25 @@ sequenceDiagram
 - At most 16 questions are open (`MAX_OPEN_QUESTIONS`). The gate allows one
   approval and I1 eight forms; the rest is room for forms that are done while
   their client has not come back.
+- **A client that gives up on a form leaves it pending**, since nothing tells
+  the server: with a session the cancelled call ends the form, here it lasts for
+  its own time (`SECRETS_INTAKE_TTL_SECONDS`, 10 minutes by default). Eight of
+  them, and `secret_request` answers that too many are waiting; `run` is not
+  affected, as a form does not hold the gate. A link approval that is given up
+  on makes `secret_request` for that name answer `pending` until its time is
+  over or another request takes it back
+  ([4.3](#43-the-approval-gate)). Accepted: only a client that drops its own
+  questions gets there, `secrets add` still works, and to end a form early the
+  server would have to guess that nobody is typing into it.
+- **A client that cannot show a question gets a tool result**, not the
+  protocol's error `-32021` (missing client capability), which the
+  specification asks for when a request needs a capability the call did not
+  declare. `run` without form elicitation ends with `isError` and a fixed
+  text, as in every older revision. A tool result reaches the agent, which can
+  act on the text (tell the user, use another way); what a client makes of a
+  protocol error is up to the client. And `secret_request` has an answer without
+  any capability: how the user stores the secret in a terminal. Nothing runs
+  either way.
 
 ## 5. Output masking
 
@@ -2855,7 +2874,7 @@ packages through `bun.lock` and the minimum release age.
 | No reveal tool; `run` is the only way to use a value. | A tool that returns a value "for the agent to use". | The model is assumed prompt-injected; anything it can read it can leak. Using without reading is the whole point (S7). |
 | Every `run` prompts; no approval caching (C5). | "Always allow this command" or a time-boxed grant. | A cached grant approves future requests the user has not seen. Cost: one prompt per run. |
 | One approval prompt at a time, and none while an approved command runs (C6). | Letting every pending call ask at once. | An approved command can answer a prompt that is open while it runs. Commands already take turns (X6), so parallel calls lose little: a second one waits up to 60 seconds, then is refused. |
-| What waits for an answer stays in the server; `requestState` is a random handle (C7). | The frozen request in `requestState`, signed or encrypted. | A signed state can be sent twice, or to a second server, and would need a list of used ones, which is state again. The gate (C6) must be held while the user reads, and that takes a living handler. Cost: after a restart the user is asked again. |
+| What waits for an answer stays in the server; `requestState` is a random handle (C7). | The frozen request in `requestState`, signed or encrypted. | A signed state can be sent twice, or to a second server, and would need a list of used ones, which is state again. The gate (C6) must be held while the user reads, and that takes a living handler. Cost: an answer that comes after a restart finds no question, and the agent has to call again. |
 | One path to an approval, with a port for how the question travels. | Handlers that start again for each answer, as the revision has it. | Every rule about consent exists once and is tested once, and nothing between the question and the answer is computed a second time. |
 | A waiting call takes back a prompt that is at least 30 seconds old, after its own 60 (C6). | Never; or at once. | Without it, one client that gave up blocks every approval for ten minutes. At once would take a prompt away from a user who is reading it. |
 | The request comes before the explanations in a prompt (C3). | Explaining first. | Some clients cut a long form off without a sign. What is cut must not be the command. |

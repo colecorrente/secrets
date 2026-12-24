@@ -768,7 +768,8 @@ where the client writes. Whatever it writes must find no prompt to answer.
   and an answer to it finds nothing (C7). A younger prompt stays, and so does
   one whose call is in flight, as with every older revision; while a command
   runs there is no prompt to take back. The waiting request then ends as
-  above.
+  above. This is for prompts only: the link to a form (I5) holds nobody up, so
+  one that a client gave up on stays until the form's time is over.
 - If something an earlier command started could not be killed (X5), nobody is
   asked until it is gone.
 - The ids of the server's requests are 48 random bits, and the handles that
@@ -831,8 +832,9 @@ was asked stays in the server; from the second call it takes only the answer.
   some other question counts as none: ours is asked again under a new handle,
   within the same time limit.
 - A question ends with its time limit (C1; for the link to a form, the form's),
-  when it is taken back (C6), and with the server: no handle outlives the
-  process, so after a restart the user is asked again.
+  when it is taken back (C6), and with the server. No handle outlives the
+  process: an answer that comes after a restart gets the fixed text above, and
+  the user is asked only if the agent calls the tool again.
 - Cancelling the call in flight, the first or a later one, stops the work,
   kills a running command (X5) and releases the gate. The server's end does so
   for work that no call waits for too. A cancellation of a call that has
