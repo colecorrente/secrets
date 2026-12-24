@@ -42,7 +42,7 @@ Bun is spawned as a separate Bun process from the tests
 | `bun run test:release` | UI build, then the `release` project. |
 | `bun run test:all` | UI build, then every project (`vitest run`). |
 | `bun run test:e2e:bin` | `bun run build`, then `e2e` and `e2e-2026` against `dist/secrets`. |
-| `bun run test:redteam:bin` | `bun run build`, then `redteam-mcp`, `redteam-mcp-2026` and `redteam-process` against `dist/secrets`. |
+| `bun run test:redteam:bin` | `bun run build`, then `redteam-mcp`, `redteam-process` and their `-2026` twins against `dist/secrets`. |
 | `bun run test:bin` | `bun run build`, then all of those against `dist/secrets`. |
 | `bun run verify` | Frozen install, `check`, build, every project, then the binary pass. What CI runs. |
 
@@ -76,12 +76,13 @@ on a small (2-core) Linux machine; expect less on a faster one.
 | `redteam-mcp` | `test/redteam/mcp/` | The hostile agent's view through the real server: the result channel, the prompt, elicitation abuse, intake, robustness, the store choice and two stores (`storage.redteam.test.ts`); a hostile client of MCP 2026-07-28 (`requeststate.redteam.test.ts`). | ~2 min |
 | `redteam-mcp-2026` | the same | The same with the client of MCP 2026-07-28. | ~2 min |
 | `redteam-process` | `test/redteam/process/` | Process hardening, the lock, the stdout guard, shutdown, configuration, the install script and the release binaries; the local store from the process side: an approved command reading it, the store commands on a pseudo-terminal, the store settings (`localstore.redteam.test.ts`). Runs one file at a time, after every other project. | ~1.5 min |
+| `redteam-process-2026` | `process.redteam.test.ts` and `localstore.redteam.test.ts` of them | The files that drive the server through a client, with the one of MCP 2026-07-28: shutdown, the lock and what a command can reach go through other code there. Alone too, after `redteam-process`. | ~1.5 min |
 | `release` | `test/release/` | `scripts/install.sh` run for real against a local release server and a local build's folder, the pinned Bun runtimes and gitleaks, Mach-O signature handling, the workflows. | ~5 s |
 
-`e2e`, `redteam-mcp`, their `-2026` twins and `redteam-process` load `test/support/e2e/setup.ts`
-(the automatic checks below). Files whose outcome does not depend on
-`SECRETS_BIN` (they start no server, or start a fixture) are listed in
-`MODE_INDEPENDENT` and left out of the binary pass.
+`e2e`, `redteam-mcp`, `redteam-process` and their `-2026` twins load
+`test/support/e2e/setup.ts` (the automatic checks below). Files whose outcome
+does not depend on `SECRETS_BIN` (they start no server, or start a fixture) are
+listed in `MODE_INDEPENDENT` and left out of the binary pass.
 
 The e2e files by area:
 
@@ -754,7 +755,8 @@ Conventions:
   so the automatic checks run after every test; every credential and secret
   is a canary, so a successful attack also fails the transcript scan.
 - `redteam-process` scans every process's `/proc` entries for canaries, so it
-  runs one file at a time, after every other project.
+  runs one file at a time, after every other project, and
+  `redteam-process-2026` after it.
 - New attacks go in the file for the area and invariant they target.
   Repeat an independent review before a [release](releasing.md).
 

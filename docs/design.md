@@ -2697,7 +2697,9 @@ overview.
 release, the red-team process suite last); and finally the e2e, MCP red-team
 and process red-team projects again against the compiled binary
 (`SECRETS_BIN=dist/secrets`). The e2e and MCP red-team files run twice each
-time, once with a client of MCP 2026-07-28 (`e2e-2026`, `redteam-mcp-2026`). The projects are defined in `vitest.config.ts`.
+time, once with a client of MCP 2026-07-28 (`e2e-2026`, `redteam-mcp-2026`),
+and so do the process red-team files that drive a server
+(`redteam-process-2026`). The projects are defined in `vitest.config.ts`.
 
 | Layer | Where | What it shows |
 |---|---|---|

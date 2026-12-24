@@ -10,8 +10,9 @@ import { configDefaults, defineConfig } from "vitest/config"
  * drive the source entrypoint by default and the compiled binary when
  * `SECRETS_BIN` names it (`bun run test:bin`).
  *
- * `e2e-2026` and `redteam-mcp-2026` are the files of `e2e` and `redteam-mcp`
- * again, with a client that speaks MCP 2026-07-28 (test/support/e2e/client.ts).
+ * `e2e-2026`, `redteam-mcp-2026` and `redteam-process-2026` are files of the
+ * projects without the year again, with a client that speaks MCP 2026-07-28
+ * (test/support/e2e/client.ts).
  */
 
 /**
@@ -172,6 +173,24 @@ export default defineConfig({
           // shows up in a scan.
           fileParallelism: false,
           sequence: { groupOrder: 1 },
+        },
+      },
+      {
+        // Those of them that drive the server through a client: shutdown, the
+        // lock and what a command can reach go through other code in this
+        // revision. Alone too, after the project above.
+        test: {
+          name: "redteam-process-2026",
+          include: [
+            "test/redteam/process/process.redteam.test.ts",
+            "test/redteam/process/localstore.redteam.test.ts",
+          ],
+          env: STATELESS_ENV,
+          provide: SPEAKS_2026,
+          setupFiles: E2E_SETUP,
+          ...RED_TEAM_TIMEOUTS,
+          fileParallelism: false,
+          sequence: { groupOrder: 2 },
         },
       },
       {

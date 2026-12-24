@@ -177,14 +177,14 @@ Times are for a small (2-core) Linux machine.
 | `bun run test` | UI build, `unit` project: the inner loop | ~1 min |
 | `bun run test:integration` | the `integration` project | ~1.5 min |
 | `bun run test:e2e` | the `e2e` and `e2e-2026` projects, from source | ~7 min |
-| `bun run test:redteam` | every `redteam-*` project | ~6 min |
+| `bun run test:redteam` | every `redteam-*` project | ~7.5 min |
 | `bun run test:release` | the `release` project | ~5 s |
-| `bun run test:all` | every project | ~16 min |
-| `bun run test:bin` | build, then `e2e`, `redteam-mcp`, both again as `-2026`, and `redteam-process` on `dist/secrets` (also `test:e2e:bin`, `test:redteam:bin`) | ~12 min |
+| `bun run test:all` | every project | ~17 min |
+| `bun run test:bin` | build, then `e2e`, `redteam-mcp`, `redteam-process` and their `-2026` twins on `dist/secrets` (also `test:e2e:bin`, `test:redteam:bin`) | ~13.5 min |
 | `bun run build` | `build:ui` (the UI bundle), then `dist/secrets` | seconds |
 | `bun run build:release` | the four release binaries in `dist/release/` | |
 | `bun run install:local` | build, then `scripts/install.sh` on that build (`dist/local/`): installs to `~/.local/bin` or `SECRETS_INSTALL_DIR` | seconds |
-| `bun run verify` | frozen install, check, build, all projects, binary pass (CI) | ~28 min |
+| `bun run verify` | frozen install, check, build, all projects, binary pass (CI) | ~31 min |
 | `bun run docs:dev` | the documentation site with hot reload (Astro's dev server; run `bun install --frozen-lockfile` in `docs/` first) | |
 | `bun run docs:build` | the documentation site into `docs/dist/`, then every internal link and anchor checked (not part of `verify`; CI: `docs.yml`) | ~15 s |
 | `bun run docs:screenshots` | the intake form's screenshots for the README and the site; fails unless the embedded fonts drew the form; look at every image before committing | |
@@ -198,12 +198,13 @@ One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
 - Projects: `unit` (next to the code), `integration` (`*.browser`,
   `*.blackbox`, `*.bun`, `*.live` tests), `e2e` (`test/e2e/`),
   `redteam-core|intake|mcp|process` (`test/redteam/`), `release`. A new test
-  goes in the one that can show the behaviour. `e2e-2026` and
-  `redteam-mcp-2026` are the files of `e2e` and `redteam-mcp` again with a
-  client of MCP 2026-07-28 (`test/support/e2e/client.ts`), so every test must
-  hold in both. Where only the wire differs, branch on `isStateless`; what one
-  generation does not have is `it.skipIf(isStateless)` or
-  `it.runIf(isStateless)`, with the reason in a comment.
+  goes in the one that can show the behaviour. `e2e-2026`, `redteam-mcp-2026`
+  and `redteam-process-2026` are files of the projects without the year again
+  with a client of MCP 2026-07-28 (`test/support/e2e/client.ts`), so every test
+  must hold in both; the harness fails one whose client spoke the other. Where
+  only the wire differs, branch on `isStateless`; what one generation does not
+  have is `it.skipIf(isStateless)` or `it.runIf(isStateless)`, with the reason
+  in a comment.
 - Titles: `ID: what holds` (`"C5: every run prompts"`); otherwise plain
   behaviour, or `install:` / `release:` for that tooling. Only IDs that exist
   in `docs/security.md`; never history.

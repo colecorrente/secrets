@@ -25,9 +25,9 @@
     "docs:screenshots": "bun scripts/screenshots.ts",
     "test:all": "bun run build:ui && vitest run",
     "test:e2e:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e --project e2e-2026",
-    "test:redteam:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project redteam-mcp --project redteam-mcp-2026 --project redteam-process",
-    "test:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e --project e2e-2026 --project redteam-mcp --project redteam-mcp-2026 --project redteam-process",
-    "verify": "bun install --frozen-lockfile && bun run check && bun run build && vitest run && SECRETS_BIN=dist/secrets vitest run --project e2e --project e2e-2026 --project redteam-mcp --project redteam-mcp-2026 --project redteam-process"
+    "test:redteam:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project redteam-mcp --project redteam-mcp-2026 --project redteam-process --project redteam-process-2026",
+    "test:bin": "bun run build && SECRETS_BIN=dist/secrets vitest run --project e2e --project e2e-2026 --project redteam-mcp --project redteam-mcp-2026 --project redteam-process --project redteam-process-2026",
+    "verify": "bun install --frozen-lockfile && bun run check && bun run build && vitest run && SECRETS_BIN=dist/secrets vitest run --project e2e --project e2e-2026 --project redteam-mcp --project redteam-mcp-2026 --project redteam-process --project redteam-process-2026"
   },
   "dependencies": {
     "effect": "4.2.1",

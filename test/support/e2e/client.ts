@@ -9,10 +9,11 @@
  *   the same scripted user, and the client then sends it again with the
  *   answer (C7).
  *
- * The projects `e2e-2026` and `redteam-mcp-2026` set the variable and run the
- * same files as `e2e` and `redteam-mcp` (vitest.config.ts). A test that is
- * about one generation's wire is `it.skipIf(isStateless)` or
- * `it.runIf(isStateless)`, with the reason in a comment.
+ * The projects whose name ends in `-2026` set the variable and run the same
+ * files as the ones without (vitest.config.ts); the harness checks after every
+ * test that the client did speak that revision. A test that is about one
+ * generation's wire is `it.skipIf(isStateless)` or `it.runIf(isStateless)`,
+ * with the reason in a comment.
  */
 import { randomUUID } from "node:crypto"
 import { Client as StatelessClient } from "@modelcontextprotocol/client"

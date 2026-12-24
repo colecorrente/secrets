@@ -850,10 +850,12 @@ was asked stays in the server; from the second call it takes only the answer.
 **Proof:** unit, with `TestClock` (`src/mcp/bridge.test.ts`,
 `src/mcp/digest.test.ts`); redteam-mcp over raw stdio, as a hostile client
 (`test/redteam/mcp/requeststate.redteam.test.ts`); e2e and redteam-mcp as a
-whole a second time with a client of that revision, where the harness checks
-every question's members, its handle's form, and that the handle is nowhere
-else in what the server wrote (`questionProblems` in
-`test/support/e2e/harness.ts`).
+whole a second time with a client of that revision, and so the files of
+redteam-process that drive a server (shutdown, the lock, what a command can
+reach). After each of these tests the harness checks every question's members,
+its handle's form, that the handle is nowhere else in what the server wrote
+(`questionProblems` in `test/support/e2e/harness.ts`), and that the client did
+speak the revision (`revisionProblems`).
 
 ### Execution
 
