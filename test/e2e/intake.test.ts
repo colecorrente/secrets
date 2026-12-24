@@ -66,6 +66,18 @@ interface AppSession {
   readonly overwrite: boolean
 }
 
+/**
+ * Accepts a link only when the server has withdrawn it, or if it cannot (MCP
+ * 2026-07-28) when the form's time, `ttl` seconds, is over.
+ */
+const answersLate = async (ttl: number, signal: AbortSignal) => {
+  await Promise.race([
+    sleep(isStateless ? (ttl + 1) * 1000 : 15_000),
+    new Promise((done) => signal.addEventListener("abort", done)),
+  ])
+  return { action: "accept" as const }
+}
+
 const status = (r: CallToolResult): unknown =>
   (r.structuredContent as { status?: unknown } | undefined)?.status
 
@@ -725,6 +737,87 @@ describe(`secret intake (${serverMode()})`, () => {
       expect((await Page.loadPage(url)).status).toBe(404)
       expect(writes(server)).toEqual([])
     }
+  })
+
+  // In MCP 2026-07-28 no call is in flight while the link is open (C7).
+  it.skipIf(isStateless)(
+    "I1: URL mode, a call cancelled while the link is open ends the form",
+    async () => {
+      const abort = new AbortController()
+      const shown = { url: "", before: 0 }
+      const server = await startServer({
+        elicitation: {
+          modes: ["url"],
+          answers: [
+            async (params, { signal }) => {
+              shown.url = (params as { url: string }).url
+              shown.before = (await Page.loadPage(shown.url)).status
+              const withdrawn = new Promise((done) => signal.addEventListener("abort", done))
+              abort.abort()
+              await withdrawn
+              return { action: "accept" }
+            },
+          ],
+        },
+      })
+      await expect(
+        server.callTool(
+          "secret_request",
+          { name: "GONE", reason: "t" },
+          { signal: abort.signal, timeout: 20_000 },
+        ),
+      ).rejects.toThrow(/abort/i)
+      expect(shown.before).toBe(200)
+      await settle()
+      expect((await Page.loadPage(shown.url)).status).toBe(404)
+      expect(writes(server)).toEqual([])
+    },
+  )
+
+  it("I1 C7: URL mode, a client that never answers for the form: its question ends with the form's own time", async () => {
+    const began = Date.now()
+    const server = await startServer({
+      env: { SECRETS_INTAKE_TTL_SECONDS: "2" },
+      elicitation: { modes: ["url"], answers: [(_, { signal }) => answersLate(2, signal)] },
+    })
+    const r = await request(server, { name: "LATE", reason: "t" })
+    if (isStateless) {
+      expect(resultText(r)).toBe(QUESTION_CLOSED)
+    } else {
+      expect(status(ok(r))).toBe("expired")
+      // The server ended it, not the client's answer.
+      expect(Date.now() - began).toBeLessThan(12_000)
+    }
+    expect(writes(server)).toEqual([])
+  })
+
+  it("I1 C7: URL mode, a secret stored in time, whose client answers after the form's time: the agent is told, or told to look", async () => {
+    const value = makeCanary("late")
+    const server = await startServer({
+      // The store that needs no other process: storing must not take the form's time.
+      providers: ["local"],
+      env: { SECRETS_INTAKE_TTL_SECONDS: "6" },
+      elicitation: {
+        modes: ["url"],
+        answers: [
+          async (params, { signal }) => {
+            const page = await Page.loadPage((params as { url: string }).url)
+            await Page.hello(page)
+            const sent = await Page.submit(page, { value: { value, sensitive: true } })
+            expect(sent.body.status).toBe("stored")
+            return answersLate(6, signal)
+          },
+        ],
+      },
+    })
+    const r = await request(server, { name: "LATE", reason: "t" })
+    if (isStateless) {
+      expect(resultText(r)).toBe(QUESTION_CLOSED)
+      expect(QUESTION_CLOSED).toContain("look with secrets_list before you ask again")
+    } else {
+      expect(status(ok(r))).toBe("stored")
+    }
+    expect(resultText(await server.callTool("secrets_list"))).toContain("LATE")
   })
 
   it("I1: URL mode, the user has stored the secret before the client answers: any answer reports it as stored", async () => {

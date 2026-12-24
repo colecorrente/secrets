@@ -107,6 +107,42 @@ const call = (
     ),
   )
 
+/**
+ * The tool `act` as the server calls it, with no client or transport between:
+ * a call is one effect here, whose end can be watched.
+ */
+const direct = (bridge: Bridge, work: Work) =>
+  Effect.gen(function* () {
+    type Registry = Parameters<Bridge["registry"]>[0]
+    let handle: Parameters<Registry["addTool"]>[0]["handle"] | undefined
+    const registry = bridge.registry({
+      addTool: (options) => Effect.sync(() => void (handle = options.handle)),
+    } as Registry)
+    yield* registry.addTool({
+      tool: new McpSchema.Tool({ name: "act", inputSchema: { type: "object" } }),
+      annotations: Context.empty(),
+      handle: (input: unknown) =>
+        Effect.map(
+          work(input as Record<string, unknown>),
+          (text) => new McpSchema.CallToolResult({ content: [{ type: "text", text }] }),
+        ),
+    })
+    return (input: Record<string, unknown>, retry: Retry = {}) =>
+      Effect.suspend(() => (handle as NonNullable<typeof handle>)(input)).pipe(
+        Effect.provideService(
+          McpSchema.McpRequestContext,
+          McpSchema.McpRequestContext.of({
+            clientId: 0,
+            protocolVersion: "2026-07-28",
+            clientCapabilities: new McpSchema.ClientCapabilities(FORM_CLIENT),
+            clientInfo: undefined,
+            requestMetadata: undefined,
+            ...retry,
+          }),
+        ),
+      )
+  })
+
 const handleOf = (ended: Ended): string => {
   if (!("handle" in ended)) throw new Error(`no question, but: ${ended.text}`)
   return ended.handle
@@ -466,6 +502,55 @@ describe("bridge", () => {
         yield* settle
         expect(log).toEqual([JSON.stringify(DECLINE), "working", "stopped"])
       }),
+  )
+
+  it.effect(
+    "C7 X5: a cancelled call, the first or a later one, ends only when the work it stopped has ended",
+    () =>
+      Effect.gen(function* () {
+        const bridge = yield* makeBridge
+        const log: Array<string> = []
+        const ended = yield* Deferred.make<void>()
+        const serve = yield* direct(bridge, (input) =>
+          Effect.gen(function* () {
+            if (input.ask === true) yield* ask()
+            log.push("working")
+            return yield* Effect.never
+          }).pipe(Effect.onInterrupt(() => Deferred.await(ended))),
+        )
+        const first = yield* Effect.forkChild(serve({ ask: false }))
+        const { requestState = "" } = (yield* serve({ ask: true })) as McpSchema.InputRequired
+        const later = yield* Effect.forkChild(
+          serve({ ask: true }, { requestState, inputResponses: answers(ACCEPT) }),
+        )
+        yield* settle
+        expect(log).toEqual(["working", "working"])
+        const cancelled = [first, later]
+        for (const fiber of cancelled) fiber.interruptUnsafe()
+        yield* settle
+        expect(cancelled.map((fiber) => fiber.pollUnsafe())).toEqual([undefined, undefined])
+        yield* Deferred.succeed(ended, undefined)
+        for (const fiber of cancelled) yield* Fiber.await(fiber)
+      }),
+  )
+
+  it.effect("C7: arguments too deeply nested to compare are never the same call", () =>
+    Effect.gen(function* () {
+      const bridge = yield* makeBridge
+      const log: Array<string> = []
+      const serve = yield* direct(bridge, () =>
+        Effect.map(ask(), (outcome) => {
+          log.push(told(outcome))
+          return "ran"
+        }),
+      )
+      let nested: Record<string, unknown> = {}
+      for (let i = 0; i < 200_000; i++) nested = { nested }
+      const { requestState = "" } = (yield* serve(nested)) as McpSchema.InputRequired
+      const again = yield* serve(nested, { requestState, inputResponses: answers(ACCEPT) })
+      expect((again as McpSchema.CallToolResult).content).toMatchObject([{ text: ANOTHER_CALL }])
+      expect(log).toEqual([])
+    }),
   )
 
   it.effect(

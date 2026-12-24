@@ -758,10 +758,11 @@ Conventions:
 - **What skips by MCP revision.** In the `-2026` projects: guessed ids of the
   server's requests (`approval-gate.test.ts`), a JSON-RPC error with an
   approving-looking payload, a cancelled call whose prompt is withdrawn
-  (`elicitation.redteam.test.ts`), and a session beside MCP 2026-07-28 on one
-  connection (`requeststate.redteam.test.ts`): that revision has no requests
-  of the server and no session. In the others: the members only its results
-  have (`mcp.test.ts`).
+  (`elicitation.redteam.test.ts`) or whose form ends (`intake.test.ts`), and a
+  session beside MCP 2026-07-28 on one connection
+  (`requeststate.redteam.test.ts`): that revision has no requests of the server
+  and no session. In the others: the members only its results have
+  (`mcp.test.ts`).
 - **What skips where.** Linux only: the descendant sweep and subreaper tests,
   the `/proc` probes of hardening and stdout, the red-team checks that
   read `/proc` (macOS has no `/proc` and no subreaper), and the
