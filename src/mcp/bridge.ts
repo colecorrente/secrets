@@ -23,10 +23,12 @@
  * - `requestState` is a handle: 256 random bits, one per question, no data.
  *   Questions are kept by its SHA-256, as intake keeps its tokens. The handle
  *   itself is in the result that carries the question and nowhere else.
- * - The first call that names a handle spends it, whatever else that call
- *   says. It must be the same call as before: same tool, same arguments
- *   (`digest.ts`). If not, or if the client's answer cannot be read, the work
- *   is stopped.
+ * - The first request that names a handle spends it, whatever else that
+ *   request says. It must be the same call as before: same tool, same
+ *   arguments (`digest.ts`). If not, or if the client's answer cannot be read,
+ *   or it is a request of another method, the work is stopped. A request that
+ *   Effect refuses before it reads the payload (no valid metadata of this
+ *   revision, a method it does not know) never gets here: it changes nothing.
  * - A handle that is not open gets a fixed text. Nothing starts and nobody is
  *   asked. An answer without a handle is ignored, and the user is asked.
  * - An answer to another question than ours is none: ours is asked again,
@@ -105,7 +107,7 @@ type Answer =
 export interface Bridge {
   /** The registry through which every tool gets the `UserChannel` of the call it serves. */
   readonly registry: (server: Registry) => Registry
-  /** The adapter of 2026-07-28; a call it refuses to decode, or for a tool that does not exist, still spends the handle it names. */
+  /** The adapter of 2026-07-28; a request it decodes, or refuses to, spends the handle it names also if no tool gets it. */
   readonly protocol: typeof McpProtocol.v2026_07_28
 }
 
@@ -265,8 +267,8 @@ export const makeBridge: Effect.Effect<Bridge, never, Scope.Scope> = Effect.gen(
       return await_(work, call)
     }).pipe(Effect.uninterruptible)
 
-  /** A call that never reaches a handler: it spends the handle it names all the same. */
-  const refused = (payload: unknown) =>
+  /** A request that reaches no tool: it spends the handle it names all the same, and stops the work. */
+  const stopNamed = (payload: unknown) =>
     Effect.sync(() => {
       if (!isPlainObject(payload) || typeof payload.requestState !== "string") return
       spend(payload.requestState)?.work.fiber?.interruptUnsafe()
@@ -305,17 +307,18 @@ export const makeBridge: Effect.Effect<Bridge, never, Scope.Scope> = Effect.gen(
     payloadCodecs: (rpc) => {
       const codecs = adapter.payloadCodecs(rpc)
       // The server puts a prefix of its own before the method's name.
-      if (!rpc._tag.endsWith("tools/call")) return codecs
+      const isCall = rpc._tag.endsWith("tools/call")
+      const reachesTool = (payload: unknown) =>
+        isCall &&
+        isPlainObject(payload) &&
+        typeof payload.name === "string" &&
+        tools.has(payload.name)
       return {
         ...codecs,
         decode: (payload) =>
           codecs.decode(payload).pipe(
-            Effect.tapError(() => refused(payload)),
-            Effect.tap(() =>
-              isPlainObject(payload) && typeof payload.name === "string" && tools.has(payload.name)
-                ? Effect.void
-                : refused(payload),
-            ),
+            Effect.tapError(() => stopNamed(payload)),
+            Effect.tap(() => (reachesTool(payload) ? Effect.void : stopNamed(payload))),
           ),
       }
     },

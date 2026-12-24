@@ -1245,9 +1245,16 @@ sequenceDiagram
 - **The first call that names a handle spends it**, in one synchronous step,
   before anything else is looked at. If the tool or the arguments differ from
   the first call's (`callDigest`: SHA-256 of the JSON with sorted keys), the
-  handler is stopped. The protocol layer decodes the answer before any handler
-  sees it; `makeBridge` wraps that step too, so a call that fails there spends
-  its handle all the same.
+  handler is stopped. The protocol layer decodes a request's content before any
+  handler sees it. `makeBridge` wraps that step (`payloadCodecs`), so a request
+  that fails there, or that is for another method or for a tool there is not,
+  spends its handle all the same.
+- **What Effect refuses earlier spends nothing**: a request without valid
+  metadata of a known revision, or for a method it does not know. The adapter
+  gets such a request's `_meta` at most (`profileFromRequestMetadata`), never
+  its `requestState`, so there is no place to do it without a second parser in
+  front of Effect. It is harmless (C7): the request does nothing, and the
+  question stays as it was.
 - **Only the answer is read** from the second call, and what the client can
   show, which every call says for itself. If our key is missing among the
   answers, the question is asked again under a new handle, and its time limit

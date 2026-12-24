@@ -42,9 +42,12 @@ export const isStateless = TEST_PROTOCOL === STATELESS_PROTOCOL
 
 export const CLIENT_INFO = { name: "secrets-e2e", version: "0.0.0" }
 
+/** The member of `_meta` in which a request names its revision, from 2026-07-28 on. */
+export const PROTOCOL_VERSION_KEY = "io.modelcontextprotocol/protocolVersion"
+
 /** What a request of 2026-07-28 says about its sender, in every `_meta`. */
 export const statelessMeta = (capabilities: unknown = { elicitation: { form: {} } }) => ({
-  "io.modelcontextprotocol/protocolVersion": STATELESS_PROTOCOL,
+  [PROTOCOL_VERSION_KEY]: STATELESS_PROTOCOL,
   "io.modelcontextprotocol/clientCapabilities": capabilities,
   "io.modelcontextprotocol/clientInfo": CLIENT_INFO,
 })

@@ -159,8 +159,11 @@ Verified in 4.2.1 over stdio and with `McpTest`, on `McpProtocol.v2026_07_28`.
 - `inputResponses` are decoded before any handler runs, by the adapter's
   `payloadCodecs(rpc).decode`. One that is not an `ElicitResult` ends the call
   with `-32602 Invalid method parameters`. To see such a call, wrap
-  `payloadCodecs`. The `rpc` it gets has a prefixed `_tag`
-  (`@effect/mcp/2026-07-28/tools/call`).
+  `payloadCodecs`, which sees every request and notification of the revision
+  whose metadata and method are good. The `rpc` it gets has a prefixed `_tag`
+  (`@effect/mcp/2026-07-28/tools/call`). Before that, `prepareRequest` refuses
+  bad metadata and an unknown revision; an adapter's `profileFromRequestMetadata`
+  sees only the `_meta` there.
 - `notifications/cancelled` interrupts the handler's fiber, and is ignored for
   a call that has ended, also one that ended with a question.
 - The revision has no requests of the server and no

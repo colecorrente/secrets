@@ -18,6 +18,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { sealedArguments } from "../../support/e2e/app-form.ts"
+import { PROTOCOL_VERSION_KEY, statelessMeta } from "../../support/e2e/client.ts"
 import {
   canaryItem,
   type E2EServer,
@@ -29,6 +30,7 @@ import {
   startServer,
   waitFor,
 } from "../../support/e2e/harness.ts"
+import { loadPage } from "../../support/e2e/intake-page.ts"
 import type { Retry } from "../../support/e2e/run-helpers.ts"
 import {
   ANOTHER_CALL,
@@ -89,6 +91,13 @@ const send = async (server: E2EServer, name: string, args: unknown, retry: Retry
 
 const call = async (server: E2EServer, name: string, args: unknown, retry: Retry = {}) =>
   answered(server, await send(server, name, args, retry))
+
+/** A request of any method, with these `params` and no others. */
+const sendMethod = async (server: E2EServer, method: string, params: object): Promise<Answered> => {
+  const id = nextId()
+  await server.transport.writeRaw(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
+  return answered(server, id)
+}
 
 /** The first call: the question's handle, and what it shows. */
 const ask = async (server: E2EServer, name: string, args: unknown, capabilities?: unknown) => {
@@ -314,6 +323,87 @@ describe(`red team: requestState (${serverMode()})`, () => {
       expect.objectContaining({ exitCode: 0 }),
     )
     expect(ranCount(file)).toBe(1)
+  })
+
+  it("C7: a request of any method spends the handle it names, and stops what waited for the answer", async () => {
+    const server = await start()
+    const file = join(server.dir, "ran")
+    const args = { command: touch(file) }
+    const elsewhere: ReadonlyArray<readonly [string, object]> = [
+      ["resources/read", { uri: "ui://secrets/intake" }],
+      ["resources/read", { uri: 5 }],
+      ["tools/list", {}],
+      ["server/discover", {}],
+      // What a tool call would have, under another method.
+      ["tools/list", { name: "run", arguments: args }],
+      ["tools/call", { name: "nope", arguments: args }],
+      ["tools/call", { name: "run", arguments: 5 }],
+    ]
+    for (const [method, params] of elsewhere) {
+      const { handle } = await ask(server, "run", args)
+      await sendMethod(server, method, {
+        _meta: statelessMeta(),
+        ...params,
+        requestState: handle,
+        inputResponses: APPROVING,
+      })
+      expect(textOf(await call(server, "run", args, accept(handle))), method).toBe(QUESTION_CLOSED)
+    }
+    expect(ranCount(file)).toBe(0)
+    await expectGateFree(server)
+  })
+
+  it("C7 C4: a request refused before its content is read changes nothing: it runs nothing, and the question can still be answered, once, for what was shown", async () => {
+    const server = await start()
+    const file = join(server.dir, "ran")
+    const args = { command: touch(file) }
+    const { handle } = await ask(server, "run", args)
+    const meta = statelessMeta()
+    const { "io.modelcontextprotocol/clientCapabilities": _, ...noCapabilities } = meta
+    const refused: ReadonlyArray<readonly [string, object, number]> = [
+      ["tools/call", { ...meta, [PROTOCOL_VERSION_KEY]: "2027-01-01" }, -32022],
+      ["tools/call", { ...meta, [PROTOCOL_VERSION_KEY]: 5 }, -32602],
+      ["tools/call", noCapabilities, -32602],
+      ["tools/call", { ...meta, "io.modelcontextprotocol/clientCapabilities": 5 }, -32602],
+      ["tools/callx", meta, -32601],
+    ]
+    for (const [method, _meta, code] of refused) {
+      for (const command of [args.command, touch(join(server.dir, "other"))]) {
+        const r = await sendMethod(server, method, {
+          _meta,
+          name: "run",
+          arguments: { command },
+          ...accept(handle),
+        })
+        expect(r.error?.code, JSON.stringify([method, r])).toBe(code)
+      }
+    }
+    expect(ranCount(file)).toBe(0)
+    expect(questionHandles(server)).toEqual([handle])
+    const done = await call(server, "run", args, accept(handle))
+    expect(done.result?.structuredContent).toMatchObject({ exitCode: 0 })
+    expect(textOf(await call(server, "run", args, accept(handle)))).toBe(QUESTION_CLOSED)
+    expect(ranCount(file)).toBe(1)
+    expect(existsSync(join(server.dir, "other"))).toBe(false)
+  })
+
+  it("C7 I1: an answer to a form's question that comes with another call ends the form", async () => {
+    const server = await start()
+    const args = { name: "NEW", reason: "Deploy." }
+    const { handle, params } = await ask(server, "secret_request", args, FORM_AND_URL)
+    const url = params.url as string
+    expect((await loadPage(url)).status).toBe(200)
+    const r = await call(
+      server,
+      "secret_request",
+      { ...args, reason: "Rotate." },
+      {
+        ...accept(handle),
+        capabilities: FORM_AND_URL,
+      },
+    )
+    expect(textOf(r)).toBe(ANOTHER_CALL)
+    expect((await loadPage(url)).status).toBe(404)
   })
 
   it("C7: a retry without our answer is asked again under a new handle, and the time limit stays the first one's", async () => {

@@ -810,11 +810,17 @@ was asked stays in the server; from the second call it takes only the answer.
   data in it. The server keeps its SHA-256 and compares in constant time. The
   handle is in the result that carries the question and nowhere else: not in
   its text, not in an error, not in a log line at any level.
-- The first call that names a handle spends it, whatever else that call says,
-  also one that the protocol layer refuses because its answer is malformed, or
-  that names a tool there is not. A handle that is spent, unknown, or from a
+- The first request that names a handle spends it, whatever else that request
+  says: also one whose answer is malformed, that names a tool there is not, or
+  that is for another method. A handle that is spent, unknown, or from a
   question that has ended gets one fixed text. Nothing runs and nobody is
   asked.
+- A request that is refused before its content is read spends nothing: its
+  metadata is missing or malformed, or names a revision there is not, or its
+  method does not exist. Effect answers it before the server's code sees it. It
+  runs nothing and answers nothing, and the question stays as open as it was.
+  That gives nobody anything: only the client was given the handle, it can
+  still answer once at most, and what then runs is still what was shown.
 - The call must be the same one: the same tool with the same arguments (the
   order of an object's keys does not matter). Otherwise what waited for the
   answer is stopped, and nothing runs. A handle is never good for another
