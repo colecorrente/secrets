@@ -126,6 +126,9 @@ not see your shell's `PATH`):
 
 What the client must support:
 
+- **MCP over stdio**, in revision 2026-07-28, 2025-11-25, 2025-06-18 or
+  2025-03-26. The client picks the revision; every promise is the same in all
+  of them.
 - `run` needs **form elicitation** (the approval prompt). Without it, `run`
   refuses every command; `secrets_list` still works.
 - `secret_request` needs **MCP Apps** (the in-chat form) or **URL-mode

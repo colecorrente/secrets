@@ -147,10 +147,18 @@ system and the result of every step.
 
    Open `/mcp`. *Expect `secrets` connected, with `run`, `secret_request` and
    `secrets_list`. `secret_submit` is not offered.*
+
+   Then note which revision of MCP the client uses. In another terminal, run
+   `claude mcp add --scope user probe -- sh -c 'tee ~/secrets-test/frames | secrets mcp'`,
+   start `claude`, open `/mcp`, quit, and run
+   `grep -o 'rotocolVersion":"[^"]*"' ~/secrets-test/frames | sort -u`. *Expect
+   2026-07-28 alone, or with it an older one that the client fell back to.*
+   Then `claude mcp remove probe --scope user` and `rm ~/secrets-test/frames`.
 3. Ask: "Request a secret named CANARY_TEST." *Expect a dialog that offers to
    open a link to `http://127.0.0.1`.* Open it, type the first canary, choose
-   1 hour, store it. *Expect the dialog to close by itself, and the agent to
-   say only that it was stored, and until when.*
+   1 hour, store it. *Expect the dialog to close by itself (in MCP 2026-07-28
+   only when you say in it that you are done), and the agent to say only that
+   it was stored, and until when.*
 4. In another terminal, run `secrets list`. *Expect the name and the expiry,
    no value.*
 5. Resize the terminal to 80x24. Ask: "Use secrets to run
@@ -204,7 +212,8 @@ system and the result of every step.
     the first is answered and its command has ended.* Approve the first,
     decline the second. *Expect only the approved file.* If you wait more
     than a minute with the first answer, the second call may be refused
-    instead, with a text that says you were not asked.
+    instead, with a text that says you were not asked, or in MCP 2026-07-28
+    take the first prompt's place.
 11. Ask for `sleep 150` with a timeout of 200 seconds and approve. *Expect the
     result to arrive, also if the client moves the call to the background.*
     Then ask for `sleep 299` with a timeout of 600 seconds, approve, and press

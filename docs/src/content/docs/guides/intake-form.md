@@ -39,6 +39,8 @@ The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.
   out or restart.
 - **Store it.** If a field is empty or its value cannot be accepted, nothing
   is stored: the form goes to the first such field and says what to change.
+  If your client still shows the dialog with the link afterwards, say there
+  that you are done: some clients go on only then.
 
 The agent cannot pick the store or the lifetime: you choose here, and the
 form says what each choice means.

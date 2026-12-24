@@ -200,6 +200,31 @@ none while a command you approved is running. The request waited 60 seconds
 and you were not asked. Answer the open prompt or let the command finish, then
 have the agent try again.
 
+**`The user had not answered the approval prompt, and it was taken back for
+another request that had waited its whole turn`.** Your client uses MCP
+2026-07-28, in which `secrets` cannot tell a client that gave up on a prompt
+from a user who is still reading it. So a request that has waited 60 seconds
+takes the place of a prompt that has been open for 30 seconds or more. Nothing
+was run. If you still want that command, have the agent ask again. A prompt to
+replace a secret can be taken back in the same way; the secret then stays as it
+is.
+
+**`The question this call answers is no longer open: it was answered already,
+its time ran out, another request took its place, or the server was
+restarted`.** Your answer came too late, or your client sent it twice. It was
+ignored. Have the agent ask again.
+
+**`The answer came with another tool or other arguments than the call the user
+was asked about`.** Your client sent your answer with a different request than
+the one you saw. The answer was ignored and the request you saw was stopped:
+no command was run. This should not happen, so please report it with the name
+and version of the client.
+
+**`Too many questions are waiting for the user's answer in this server (at
+most 16), so the user was not asked`.** Your client opened forms or prompts
+and did not come back for the results. They end by themselves within 10
+minutes, or when you restart the server.
+
 **`the request is too large to show the user in full`.** The approval prompt
 always holds the whole request, and is at most 3,900 characters long: the
 command as shown, with its escapes, the secrets, the working directory and the

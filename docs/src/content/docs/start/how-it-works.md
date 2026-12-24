@@ -133,4 +133,6 @@ What to know:
 - **One at a time.** A server shows one approval prompt at a time, and none
   while a command you approved is still running. One command runs at a time
   across all your `secrets` servers. Another request waits up to 60 seconds,
-  then is refused.
+  then is refused. If your client uses MCP 2026-07-28, the request that has
+  waited takes the place of a prompt you have not answered instead, once that
+  has been open for 30 seconds. An answer to the old prompt then does nothing.
