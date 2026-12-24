@@ -4,8 +4,9 @@
  * Two registration styles, on purpose:
  *
  * - `secrets_list` and `run` go through a `Toolkit` (`tools.ts`): their
- *   arguments are decoded with a Schema and their failures are a
- *   `SecretsToolError`, which suits tools whose arguments carry no value.
+ *   failures are a `SecretsToolError`, which suits tools whose arguments carry
+ *   no value. `run` gets its arguments as they were sent and checks them by
+ *   hand (C3, `checkRunRequest`).
  * - `secret_request` and `secret_submit` are added with raw
  *   `McpServer.addTool` (`intake/index.ts`). `secret_submit` takes what the
  *   user entered only sealed (I12), but a caller may send it values in the

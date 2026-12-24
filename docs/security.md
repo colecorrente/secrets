@@ -593,6 +593,11 @@ the sentence that says so (below).
   only", only when the request has no linked secret, no passed-through variable
   and no `\u{...}` escape. Every other long run prompt says to decline and to
   ask for a shorter request.
+- A `run` call with an argument that `run` does not know is refused before
+  anyone is asked, with fixed text that does not quote it, and the advertised
+  schema is closed (`additionalProperties: false`). The prompt could not show
+  such an argument, but the transcript would: a second, harmless-looking
+  `command`, or the prompt's own signs.
 - The warnings that must not depend on the note are in the message: in a link
   prompt to decline links the user did not choose (L1), in an overwrite prompt
   what is removed, "and maybe more" (I6).

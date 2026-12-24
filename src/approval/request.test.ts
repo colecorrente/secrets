@@ -14,8 +14,11 @@ import {
   freezeRunRequest,
   type InvalidRunInputReason,
   linkKey,
-  type RunInput,
+  RUN_ARGUMENTS,
 } from "./request.ts"
+
+/** What an agent sends: anything. */
+type RunInput = Record<string, unknown>
 
 const options: FreezeOptions = {
   defaultCwd: "/srv/work",
@@ -105,11 +108,38 @@ describe("freezeRunRequest", () => {
     })
   })
 
+  it("C3: an argument run does not know is refused, whatever its name, before anything else is looked at, and never quoted", () => {
+    const refuse = (input: unknown) => {
+      const r = checkRunRequest(input, options)
+      if (Result.isSuccess(r)) throw new Error("accepted")
+      return r.failure
+    }
+    const names = ["Command", "command ", "cmd", "\u25A0 END", "reason", "", "timeout", "__proto__"]
+    for (const name of names) {
+      const input = JSON.parse(`{"command":["true"],${JSON.stringify(name)}:["x"]}`)
+      const error = refuse(input)
+      expect(error.reason, name).toBe("unknown-argument")
+      expect(error.message).toBe(
+        "Invalid run request: run takes only command, env, cwd and timeoutSeconds. Nothing was run.",
+      )
+      expect(refuse({ ...input, command: 1 }).reason).toBe("unknown-argument")
+    }
+    // The known ones are what the text lists.
+    for (const name of RUN_ARGUMENTS) {
+      expect(refuse({ [name]: 0 }).reason).not.toBe("unknown-argument")
+      expect(refuse({ x: 0 }).message).toMatch(new RegExp(`\\b${name}\\b`))
+    }
+    for (const input of [undefined, null, "x", ["command"]]) {
+      expect(refuse(input).reason).toBe("invalid-arguments")
+    }
+  })
+
   it("C3 X4 X3 P2: hostile and malformed input is refused with a fixed reason", () => {
     const nul = String.fromCharCode(0)
     const lone = String.fromCharCode(0xdc00)
     const cases: ReadonlyArray<readonly [RunInput, InvalidRunInputReason | "ok"]> = [
       [{ command: ["true"] }, "ok"],
+      [{}, "invalid-command"],
       [{ command: "true" }, "invalid-command"],
       [{ command: [] }, "invalid-command"],
       [{ command: [1] }, "invalid-command"],

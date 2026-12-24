@@ -7,7 +7,7 @@
 import { NodeServices } from "@effect/platform-node"
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
-import { McpSchema } from "effect/ai"
+import { McpSchema, Tool } from "effect/ai"
 import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { ENVIRONMENT_NOTICE, parsePrompt } from "../../test/support/e2e/prompt.ts"
@@ -19,6 +19,7 @@ import {
   type Ask,
 } from "../approval/Approval.ts"
 import type { ApprovalPrompt } from "../approval/layout.ts"
+import { RUN_ARGUMENTS } from "../approval/request.ts"
 import { DEFAULT_PASS_ENV } from "../domain/env.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
@@ -318,6 +319,29 @@ describe("run handler", () => {
         }
       }),
   )
+
+  it.effect(
+    "C3: an unknown argument reaches the handler as it was sent and is refused before any provider call or prompt",
+    () =>
+      Effect.gen(function* () {
+        const { rec, run } = setup(() => ({ approved: true }))
+        const error = yield* Effect.flip(run({ command: ["true"], Command: ["ls"] }))
+        expect(error.message).toBe(
+          "Invalid run request: run takes only command, env, cwd and timeoutSeconds. Nothing was run.",
+        )
+        expect(rec.events).toEqual([])
+      }),
+  )
+
+  it("C3: the advertised schema has exactly the arguments the server knows, and is closed", () => {
+    expect(Tool.getJsonSchema(Run)).toMatchObject({
+      type: "object",
+      required: ["command"],
+      additionalProperties: false,
+    })
+    const { properties } = Tool.getJsonSchema(Run) as { properties: Record<string, unknown> }
+    expect(Object.keys(properties)).toEqual([...RUN_ARGUMENTS])
+  })
 
   it("X7: the tool description names every default variable, by name or as a locale variable", () => {
     const description = Run.description ?? ""

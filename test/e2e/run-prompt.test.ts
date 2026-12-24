@@ -270,6 +270,31 @@ describe(`run approval prompt (${serverMode()})`, () => {
     )
   })
 
+  it("C3: a call with an argument run does not know is refused with fixed text that does not name it, before anyone is asked, and nothing runs", async () => {
+    const server = await startServer({ elicitation: { answers: [APPROVE] } })
+    const command = touch(join(server.dir, "ran"))
+    // What a client's transcript would show next to the real command.
+    for (const name of ["Command", "command\u200B", "\u25A0 END OF REQUEST", "agent_note"]) {
+      const result = await server.callTool("run", {
+        command,
+        [name]: ["npm", "test", "harmless-looking"],
+      })
+      expect(result.isError, name).toBe(true)
+      expect(resultText(result)).toBe(
+        "Invalid run request: run takes only command, env, cwd and timeoutSeconds. Nothing was run.",
+      )
+      const answer = JSON.stringify(result)
+      expect(answer).not.toContain("harmless-looking")
+      expect(answer).not.toContain(JSON.stringify(name).slice(1, -1))
+    }
+    expect(server.elicitations).toEqual([])
+    expect(ranCount(join(server.dir, "ran"))).toBe(0)
+    // The same call without it asks and runs.
+    output(await server.callTool("run", { command }))
+    expect(server.elicitations).toHaveLength(1)
+    expect(ranCount(join(server.dir, "ran"))).toBe(1)
+  })
+
   const refusedBeforePrompt: ReadonlyArray<{
     readonly title: string
     readonly args: Record<string, unknown>

@@ -8,8 +8,9 @@
  * between this call's listing and the end of its command, and the call waits
  * for its turn, bounded, before it lists, so what the prompt says is current:
  *
- * 1. `check`: validate the input against the domain types and limits
- *    (`checkRunRequest`).
+ * 1. `check`: validate the raw input by hand, against the known arguments
+ *    (C3), the domain types and the limits (`checkRunRequest`). Effect does
+ *    not decode it: a `SchemaError` would quote it.
  * 2. `requireWorkingDirectory`: the working directory exists.
  * 3. `listBindings`: every referenced secret exists, and whether each bound
  *    field is a link and what it reads, which store holds it, its revision
@@ -55,7 +56,6 @@ import {
   linkKey,
   MAX_ARGS,
   MAX_ENV,
-  type RunInput,
 } from "../approval/request.ts"
 import { LinkFailed, SecretExpired, SecretUnusable } from "../domain/errors.ts"
 import {
@@ -79,7 +79,8 @@ import {
   toToolError,
 } from "./errors.ts"
 
-export const RunParameters = Schema.Struct({
+/** The arguments, for the schema that `tools/list` shows; `checkRunRequest` enforces them. */
+const RunParameters = Schema.Struct({
   command: Schema.Array(Schema.String).annotate({
     description:
       `argv: the executable, then each argument (at most ${MAX_ARGS}). Run directly, without a ` +
@@ -126,7 +127,7 @@ export type RunOutput = typeof RunOutput.Type
  * agent; `./run.test.ts` ties it to `DEFAULT_PASS_ENV`. (The prompt's own text,
  * `MINIMAL_ENV_TEXT`, is worded for the user and is not reused here.)
  */
-export const Run = Tool.make("run", {
+export const Run = Tool.dynamic("run", {
   description:
     "Run a command with secrets injected as environment variables. The user sees the exact " +
     "command, working directory, variables and timeout and must approve every call; nothing " +
@@ -141,11 +142,13 @@ export const Run = Tool.make("run", {
     "Make one call at a time: another waits until the user has answered and the command has " +
     "finished, and is refused after a while. A request too long to show the user in full is " +
     "refused: put a long script in a file the user can read.",
-  parameters: RunParameters,
+  // A raw JSON Schema, so the handler gets the arguments as they were sent; closed
+  // (`additionalProperties: false`), since an unknown one is refused.
+  parameters: Schema.toJsonSchemaDocument(RunParameters, { onExcessProperty: "error" }).schema,
   success: RunOutput,
   failure: SecretsToolError,
-  dependencies: [McpSchema.McpServerClient],
 })
+  .addDependency(McpSchema.McpServerClient)
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
@@ -224,7 +227,7 @@ export const makeRunHandler = (config: RunToolConfig) =>
     const fs = yield* FileSystem.FileSystem
 
     /** Step 1: the agent's input, validated and copied. */
-    const check = (input: RunInput) => {
+    const check = (input: unknown) => {
       const checked = checkRunRequest(input, {
         defaultCwd: config.defaultCwd(),
         providerEnvDenylist: secrets.childEnvDenylist,
@@ -434,7 +437,7 @@ export const makeRunHandler = (config: RunToolConfig) =>
         return { request, result }
       })
 
-    return (input: RunInput) =>
+    return (input: unknown) =>
       Effect.gen(function* () {
         const checked = yield* check(input)
         yield* requireWorkingDirectory(checked.cwd)

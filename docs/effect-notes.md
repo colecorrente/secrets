@@ -79,8 +79,15 @@ Checked on Bun 1.4.4 (also inside a compiled binary) and Node 24:
   generic message. So: map provider errors to a safe declared failure, and
   never let a defect carry a value (it would reach stderr).
 - A Toolkit tool's parameter decode failure becomes a JSON-RPC
-  `InvalidParams` error whose message quotes the agent's own input. Handlers
-  re-validate anyway.
+  `InvalidParams` error whose message quotes the agent's own input. Arguments
+  the schema does not have are dropped before the handler runs, and
+  `tools/list` says `additionalProperties: true`; with `Tool.Strict` they are
+  refused, in an error that names them.
+- `Tool.dynamic("name", { parameters: <a raw JSON Schema>, ... })` decodes
+  nothing: the handler gets the arguments as they were sent, as `unknown`, and
+  `tools/list` shows the schema as given (`Schema.toJsonSchemaDocument(schema,
+  { onExcessProperty: "error" })` makes a closed one). It takes no
+  `dependencies`: use `.addDependency(tag)`. `run` is one (`src/mcp/run.ts`).
 - Request-level services: declare `dependencies: [McpSchema.McpServerClient]`
   on `Tool.make`; the stdio transport supplies it per call.
 - The `McpServer` service (`const registry = yield* McpServer.McpServer`) has

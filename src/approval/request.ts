@@ -54,7 +54,12 @@ export const MAX_ENV = 32
 /** What the agent can do about a script that is too long to show. */
 const USE_A_FILE = "put a long script in a file the user can read and run that file"
 
+/** The arguments of `run`. A test compares them with the advertised schema. */
+export const RUN_ARGUMENTS = ["command", "env", "cwd", "timeoutSeconds"] as const
+
 const REASONS = {
+  "invalid-arguments": "the arguments must be an object",
+  "unknown-argument": "run takes only command, env, cwd and timeoutSeconds",
   "invalid-command": "command must be a non-empty array of strings",
   "too-many-arguments": `command may have at most ${MAX_ARGS} arguments`,
   "empty-executable": "command[0] (the executable) must not be empty",
@@ -157,14 +162,6 @@ export interface FrozenRunRequest extends CheckedRunRequest {
 
 /** The key of a bound field in the state map `freezeRunRequest` takes. */
 export const linkKey = (ref: SecretRef): string => `${ref.name}.${ref.field}`
-
-/** The raw tool input. Every field is untrusted. */
-export interface RunInput {
-  readonly command: unknown
-  readonly env?: unknown
-  readonly cwd?: unknown
-  readonly timeoutSeconds?: unknown
-}
 
 /** What `freezeRunRequest` may use besides the request and its states. */
 export interface FreezeContext {
@@ -294,15 +291,20 @@ const promptPassEnv = (
 }
 
 /**
- * Validate each part of the input, in this order: command, env, cwd,
- * timeout; then work out the pass-through names. Copies everything, so later
- * changes to the input are moot.
+ * Validate the raw tool input, every part of it untrusted, in this order: no
+ * argument that `run` does not know (C3: the prompt could not show it, but a
+ * client's transcript would, next to what the prompt sends the user there to
+ * read), command, env, cwd, timeout; then work out the pass-through names.
+ * Copies everything, so later changes to the input are moot.
  */
 export const checkRunRequest = (
-  input: RunInput,
+  input: unknown,
   options: FreezeOptions,
 ): Result.Result<CheckedRunRequest, InvalidRunInput> =>
   Result.gen(function* () {
+    if (!isPlainObject(input)) return yield* fail("invalid-arguments")
+    const known: ReadonlyArray<string> = RUN_ARGUMENTS
+    if (Object.keys(input).some((k) => !known.includes(k))) return yield* fail("unknown-argument")
     const command = yield* checkCommand(input.command)
     const env = yield* checkEnv(input.env ?? {}, options.providerEnvDenylist)
     const cwd = input.cwd ?? options.defaultCwd

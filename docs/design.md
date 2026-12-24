@@ -949,8 +949,14 @@ itself. The three lines say what to do.
   overrides, zero-width and non-ASCII look-alikes. The backtick is escaped too,
   so agent text can never open or close a code span or a fence. Two or more
   spaces in a row become `\s{N}`: padding cannot push the tail of an argument
-  out of view, and a client that collapses white space shows no two requests
-  alike. The escapes a request contains are explained (`legend`).
+  out of view, and requests that differ only in white space look different also
+  in a client that collapses it. The escapes a request contains are explained
+  (`legend`).
+- **No unknown argument.** `run` refuses a call with an argument it does not know
+  (`unknown-argument` in `checkRunRequest`), since the prompt could not show it
+  and the transcript would. Effect drops such arguments, or names them in its
+  error, before a handler sees them. So `run` is a tool with a raw JSON Schema
+  (`Tool.dynamic`): its handler gets the arguments as they were sent.
 - **Nothing is truncated.** A message over 3900 characters is refused before
   anyone is asked (Claude's documentation gives 4,000 for a form), and the
   agent is told to put a long script in a file the user can read, to shorten
@@ -2470,10 +2476,10 @@ What a new provider needs, judging from the seams in the code:
   guess whether to retry. The intake tools return `CallToolResult`s with
   `isError` and fixed texts (`src/mcp/intake/messages.ts`).
 - **Schema errors are never surfaced.** An Effect `SchemaError` message can
-  quote the input it failed on, and inputs here are secret values, agent text
-  or provider output. So: the intake tools parse raw arguments by hand; the
-  approval round trip avoids `McpServer.elicit`; `op` output decoding maps any
-  failure to one fixed message; `parseJsonBytes` swallows `SyntaxError` (V8
+  quote the input it failed on, and inputs here are secret values, agent text or
+  provider output. So: the intake tools and `run` check raw arguments by hand;
+  the approval round trip avoids `McpServer.elicit`; `op` output decoding maps
+  any failure to one fixed message; `parseJsonBytes` swallows `SyntaxError` (V8
   quotes the input in it); the UI's `decodeSession` returns `None` without a
   reason.
 - **Defects.** Handlers that could fail unexpectedly catch the whole cause
@@ -2732,7 +2738,8 @@ packages through `bun.lock` and the minimum release age.
 | React gets a `ViewState` without values. | Giving it the Model with its `Redacted` values; a second render after clearing, to push the old props out. | React keeps earlier props and state, so the values would outlive the form's own copy (I9). How many renders it takes to push them out is React's internal matter, and a page being hidden may get none. |
 | A pure `update` and a small store, outside React. | `useReducer` and effects in components. | Every rule about values, links and storage is tested as a function of messages, without a DOM, and clearing values does not wait for a render. |
 | Native checkboxes, radios and selects with shadcn's look. | Base UI's `Checkbox`, `Radio` and `Select`. | A native control is one element with its own role, label and keys. Base UI's popups inject a `<style>`, which the CSP refuses, and are clipped by the App's frame. |
-| Intake tools registered with raw `McpServer.addTool`. | The Effect `Toolkit` used for `secrets_list` and `run`. | Toolkit arguments are Schema-decoded (a `SchemaError` can quote values), and Toolkit results cannot carry `_meta` (I5). |
+| Intake tools registered with raw `McpServer.addTool`. | The Effect `Toolkit` used for `secrets_list` and `run`. | Toolkit results cannot carry `_meta` (I5), and the arguments of an ordinary Toolkit tool are Schema-decoded (a `SchemaError` can quote values). |
+| `run` refuses an argument it does not know (C3). | Ignoring it; naming it in the error. | A client's transcript shows it, so it could pose as the command or as the prompt's own text there. |
 | A layering test (`src/layering.test.ts`). | A lint rule or path aliases. | It also checks three security closures (nothing but builtins before hardening; no server policy in the browser bundles; none of the form's libraries in the server), which a generic import rule cannot express. |
 | Refuse to start when hardening, the lock or `SECRETS_PASS_ENV` is not right. | Warn and continue. | Without hardening or the lock, approved commands could read the provider token; a silently dropped `SECRETS_PASS_ENV` name would change what commands get without the user noticing. Only protections whose absence exposes nothing (macOS `PT_DENY_ATTACH`) are warnings. |
 | One per-user lock across all servers (X6). | Per-server locking. | Children are not covered by the non-dumpable flag, so a command approved in one chat could otherwise read the `op` token of another chat's server. Cost: commands from different sessions take turns (60-second bound). |

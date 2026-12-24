@@ -43,6 +43,8 @@ describe(`secrets mcp (${serverMode()})`, () => {
       "timeoutSeconds",
     ])
     expect(run?.inputSchema.required).toEqual(["command"])
+    // C3: closed, as the server refuses any other argument (run-prompt.test.ts).
+    expect(run?.inputSchema.additionalProperties).toBe(false)
     expect(run?.annotations?.readOnlyHint).toBe(false)
     expect(run?.annotations?.destructiveHint).toBe(true)
     const list = tools.find((t) => t.name === "secrets_list")
