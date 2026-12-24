@@ -20,6 +20,7 @@
  */
 import { Layer } from "effect"
 import { McpProtocol, McpServer } from "effect/ai"
+import { COMMAND_SHOWN_WHOLE_CHARS } from "../approval/prompt.ts"
 import { VERSION } from "../version.ts"
 import * as Intake from "./intake/index.ts"
 import { unpredictableIds } from "./requestIds.ts"
@@ -52,7 +53,8 @@ export const INSTRUCTIONS =
   "arguments, which other programs can read while it runs: pass it on standard input, as here " +
   "(printf is built into sh), or let the program read the variable itself. The user approves " +
   "every run after seeing the exact command, so keep commands short and specific, and say why " +
-  "you need them. " +
+  `you need them. A command of up to about ${COMMAND_SHOWN_WHOLE_CHARS} characters is shown to ` +
+  "the user whole; a longer one may be hard for them to check. " +
   "Secret values are never shown to you: in command output each one is replaced by [secret:NAME]. " +
   "Do not try to reveal, transform or exfiltrate them. " +
   "If a secret you need does not exist, call secret_request: the user types it into a form " +

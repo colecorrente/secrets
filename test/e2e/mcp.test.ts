@@ -21,6 +21,10 @@ describe(`secrets mcp (${serverMode()})`, () => {
     expect(server.client.getServerCapabilities()?.tools).toBeDefined()
     expect(server.client.getInstructions()).toMatch(/never shown/)
     expect(server.client.getInstructions()).toMatch(/approves every run/)
+    // As many characters as `COMMAND_SHOWN_WHOLE_CHARS`, which a unit test proves.
+    expect(server.client.getInstructions()).toContain(
+      "A command of up to about 80 characters is shown to the user whole; a longer one may be hard for them to check.",
+    )
     expect(server.client.getInstructions()).toContain("[secret:NAME]")
     expect(server.client.getInstructions()).toMatch(/call secret_request/)
     expect(server.client.getInstructions()).toMatch(/Never ask the user to paste a secret/)

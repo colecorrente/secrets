@@ -25,6 +25,7 @@ import type { LinkReference } from "../domain/reference.ts"
 import { type ApprovalPrompt, END, END_OF_REQUEST, START_OF_REQUEST } from "./layout.ts"
 import { type LinkPromptInput, renderLinkPrompt } from "./linkPrompt.ts"
 import {
+  COMMAND_SHOWN_WHOLE_CHARS,
   type OverwritePromptInput,
   type PromptBinding,
   type PromptInput,
@@ -306,6 +307,28 @@ describe("the short form (C3)", () => {
       "\u25A0 SECRETS `TOKEN <- GITHUB_TOKEN` from local store (23h 59m left)",
       '\u25A0 IN `"/home/user/work/some-project"` for up to 60 s              \u25A0 END',
     ])
+  })
+
+  it("C3: a script of the length the agent is told, with words of up to 30 characters and 4 quotes, takes the short form, with a secret from either store (property)", () => {
+    const words = fc.array(fc.integer({ min: 1, max: 30 }), { minLength: 80, maxLength: 80 })
+    const op = { provider: "onepassword" as const, location: "Agents", expiresAt: null }
+    fc.assert(
+      fc.property(words, fc.boolean(), (lengths, local) => {
+        const script = lengths
+          .map((n) => "x".repeat(n))
+          .join(" ")
+          .slice(0, COMMAND_SHOWN_WHOLE_CHARS)
+          .replace(/ $/, "x")
+          .replace(/x{3}/, 'x""')
+          .replace(/x{3}/, 'x""')
+        expect(script).toHaveLength(80)
+        const env = [bound("TOKEN", "GITHUB_TOKEN", local ? {} : op)]
+        const cwd = "/home/user/work/some-project"
+        const prompt = renderPrompt(run({ command: ["sh", "-c", script], cwd, env }))
+        expect(formOf(prompt), script).toBe("short")
+      }),
+      { numRuns: 2000 },
+    )
   })
 
   it("C3: a variable and its secret are never shown apart: a pair too long for a line takes the request into the long form", () => {

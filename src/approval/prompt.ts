@@ -262,6 +262,13 @@ export const READ_COMMAND_TEXT =
   "Cut off? Decline or press ctrl+o for the command only (Claude Code)."
 export const ASK_SHORTER_TEXT = "Cut off? Decline, and ask the agent for a shorter request."
 
+/**
+ * What the agent is told (`mcp/`): a command of up to about this many
+ * characters gets the short form, with one secret in an ordinary folder. A
+ * test renders such requests.
+ */
+export const COMMAND_SHOWN_WHOLE_CHARS = 80
+
 /** More than 16 spaces in a row. Fewer are what a script is indented with. */
 const PADDING = / {17}/
 

@@ -899,6 +899,12 @@ prompt's own signs counts as two columns, as some terminals draw them.
 - The last line has at least two signs, and so may be shorter than another by a
   column or two where a sign counts as two. If it cannot reach far enough right,
   all lines are broken up to three columns earlier (`NARROWER`).
+- With one secret and an ordinary folder two lines are left for the command. The
+  agent is told that a command of up to about 80 characters
+  (`COMMAND_SHOWN_WHOLE_CHARS`, in the server's instructions) is shown whole. A
+  test renders scripts of that length: with a secret from either store and the
+  folder `/home/user/work/some-project`, words of up to 30 characters and four
+  quotes, all are short. The longest possible script there has 127 characters.
 - What there is to explain is in the note. It starts with
   `Decline unless you see ■ RUN and ■ END above.`: fullscreen mode shows about
   50 characters of it at 80 columns and fewer below, so the verb comes first.
