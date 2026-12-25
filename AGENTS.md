@@ -93,6 +93,17 @@ How the system works is in [docs/design.md](docs/design.md).
   by hand. Suppress with `// oxlint-disable-next-line <rule> -- <reason>`.
   oxfmt sorts imports around a side-effect import, so one that must run first
   (`./cli/startup.ts` in `src/bin.ts`) goes at the very top.
+- **One heavy command at a time on a machine.** Several sessions often
+  share one (4 cores, no swap), and side by side their suites run each
+  other into time limits or out of memory. Run every build, `check`, test
+  project and render as `bun run heavy <command>` (`scripts/heavy.sh`),
+  which queues on a lock shared by every checkout and waits for free
+  memory.
+  While working, run the test files the change touches; the whole e2e
+  and red-team projects once, at the end. Start a long run in the
+  background and wait for its end, never with a `sleep` loop on its log.
+  Put big files on disk, not in `/tmp`, which is memory on many Linux
+  machines.
 - **Commit** with the `commit` skill (`.agents/skills/commit/SKILL.md`). Run
   `gitleaks git --no-banner --redact` before a push (CI does, over the full
   history); only a finding that is not a secret goes in `.gitleaksignore`.
@@ -143,6 +154,7 @@ scripts/      UI (build-ui.ts; ui-safety.ts: what its scripts may not
               contain), binary and release builds, signing, install.sh,
               install-local.ts (this checkout through install.sh),
               the pinned Bun and gitleaks for CI (ci-install-*.sh),
+              heavy.sh (one heavy command at a time on a machine),
               runtime-notices.ts (THIRD_PARTY_NOTICES_RUNTIME.md),
               screenshots.ts (the intake form, for the docs)
 docs/         security.md, design.md, testing.md, releasing.md and effect-notes.md
@@ -184,6 +196,7 @@ Times are for a small (2-core) Linux machine.
 | `bun run build` | `build:ui` (the UI bundle), then `dist/secrets` | seconds |
 | `bun run build:release` | the four release binaries in `dist/release/` | |
 | `bun run install:local` | build, then `scripts/install.sh` on that build (`dist/local/`): installs to `~/.local/bin` or `SECRETS_INSTALL_DIR` | seconds |
+| `bun run heavy <command>` | the command when no other heavy one runs on this machine (`scripts/heavy.sh`: a lock in `~/.cache`, or `HEAVY_LOCK`); on macOS, without `flock`, it only runs it | |
 | `bun run verify` | frozen install, check, build, all projects, binary pass (CI) | ~31 min |
 | `bun run docs:dev` | the documentation site with hot reload (Astro's dev server; run `bun install --frozen-lockfile` in `docs/` first) | |
 | `bun run docs:build` | the documentation site into `docs/dist/`, then every internal link and anchor checked (not part of `verify`; CI: `docs.yml`) | ~15 s |
