@@ -8,6 +8,9 @@
 #
 # Also called by release.yml before anything is built for a release.
 #
+# Every push runs it, and a pull request from a fork; a pull request from a
+# branch of this repository has its push's run, on the same commit.
+#
 # Actions are pinned by commit SHA (tag in the comment). Each was looked up
 # with the GitHub API and is at least 14 days old, matching bunfig.toml's
 # minimumReleaseAge for packages.
@@ -25,6 +28,7 @@ permissions:
 jobs:
   verify:
     name: verify (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
@@ -76,6 +80,7 @@ jobs:
 
   gitleaks:
     name: gitleaks (every commit)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
