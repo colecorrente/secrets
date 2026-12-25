@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os"
 import { configDefaults, defineConfig } from "vitest/config"
 
 /**
@@ -80,8 +81,22 @@ const E2E_SETUP = ["test/support/e2e/setup.ts"]
 const TIMEOUTS = { testTimeout: 30_000, hookTimeout: 30_000 }
 const RED_TEAM_TIMEOUTS = { testTimeout: 60_000, hookTimeout: 60_000 }
 
+/**
+ * How many test files run at once on a developer's machine: half the cores,
+ * rounded up (2 on 4 cores), where Vitest's default is all cores but one.
+ * Most files start servers, commands or a browser beside their own worker,
+ * and other work shares the machine; more at once ran tests into their time
+ * limits. CI's machine does nothing else and keeps the default.
+ * `--maxWorkers=<n>` on the command line wins.
+ */
+const WORKERS =
+  (process.env.CI ?? "") === ""
+    ? { maxWorkers: Math.max(1, Math.ceil(availableParallelism() / 2)) }
+    : {}
+
 export default defineConfig({
   test: {
+    ...WORKERS,
     projects: [
       {
         test: {
