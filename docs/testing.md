@@ -55,6 +55,8 @@ after changing anything under `src/ui`, `src/domain`, `scripts/` or
 - One project: `bunx vitest run --project e2e`. With a client of MCP
   2026-07-28: `--project e2e-2026`.
 - One test by title: `bunx vitest run --project unit -t "S3:"`.
+- Half the cores' worth of test files run at once (all but one in CI): other
+  work shares a developer's machine. `--maxWorkers=<n>` changes it for a run.
 - Against the compiled binary: `bun run build`, then
   `SECRETS_BIN=dist/secrets bunx vitest run --project e2e`. The e2e and
   red-team servers run `bun src/bin.ts mcp` by default and `$SECRETS_BIN mcp`
