@@ -467,7 +467,7 @@ describe(`run approval (${serverMode()})`, () => {
       const result = await server.callTool("run", { command: touch(sentinel), env: { A: "ALPHA" } })
       expect(isError(result)).toBe(true)
       expect(resultText(result)).toMatch(
-        /^Password manager unavailable \([a-z-]+\): .*Nothing was run\.$/,
+        /^1Password unavailable \([a-z-]+\): the 1Password CLI \(op\) .*Nothing was run\.$/,
       )
       expect(existsSync(sentinel)).toBe(false)
       assertNoLeaks("result", JSON.stringify(result))

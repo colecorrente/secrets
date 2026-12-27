@@ -51,14 +51,26 @@ export const vaultOf = (argv: ReadonlyArray<string>): string | undefined => {
 
 /**
  * How the fake fails. Each applies to every command except `--version`.
- *  - not-signed-in: fail as the real CLI does without a session
+ *  - no-account, not-signed-in, app-unreachable, not-approved, bad-token: fail as the
+ *                   real CLI does without an account, without a session, without its
+ *                   desktop app, when the user dismisses the app's prompt, and with a
+ *                   service account token it cannot read
  *  - stderr-leak:   print every stored value on stderr, then fail (tests S6 sanitizing)
  *  - malformed-json: exit 0 with truncated JSON that contains stored values
  *  - wrong-shape:   exit 0 with valid JSON of the wrong shape that contains stored values
  *                   (a schema decode error would quote it)
  *  - crash:         exit 2 with no output
  */
-export type FailMode = "not-signed-in" | "stderr-leak" | "malformed-json" | "wrong-shape" | "crash"
+export type FailMode =
+  | "no-account"
+  | "not-signed-in"
+  | "app-unreachable"
+  | "not-approved"
+  | "bad-token"
+  | "stderr-leak"
+  | "malformed-json"
+  | "wrong-shape"
+  | "crash"
 
 export interface FakeOp {
   /** Temp dir holding everything below; removed by `cleanup()`. */

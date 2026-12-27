@@ -2435,9 +2435,11 @@ template (S6).
   leaves in `XDG_RUNTIME_DIR`. macOS has no sweep, so it stays there.
 - stdout is capped at 32 MiB and stderr at 64 KiB while streaming; exceeding
   either kills `op`.
-- stderr is only classified into a fixed category (`classifyStderr`:
-  not signed in, vault not found, item not found, field not found, failed)
-  and then dropped, because it can contain values.
+- stderr is only sorted into fixed kinds (`classifyStderr`) and then dropped,
+  because it can contain values. Each kind has its own fixed text that says
+  what to do (`provider/onepassword/unavailable.ts`), quoted word for word in
+  the troubleshooting page, which a unit test checks. Anything not recognised
+  is `failed`, with the exit code.
 - `list`, `exists`, `resolve` and `put` each have 45 seconds for all their `op`
   calls together (`OP_DEADLINE_MS`): time enough to reach a fingerprint
   reader, and less than the 60 seconds some MCP clients give a request.
@@ -2445,8 +2447,7 @@ template (S6).
   of its own; when the time is up, or on interruption, the group gets
   `SIGTERM`, then `SIGKILL` after 1 second.
 - JSON output is decoded with Schemas whose errors are never surfaced
-  (`decodeJson` maps any failure to "unexpected output from the 1Password
-  CLI"), because a `SchemaError` can quote its input.
+  (`decodeJson` maps any failure to `unexpected-output`), because a `SchemaError` can quote its input.
 
 The flags and JSON shapes were taken from the 1Password CLI reference
 (`op item`) and the types of the official `@1password/op-js` package (`Item`,

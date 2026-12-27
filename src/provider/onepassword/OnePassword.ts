@@ -66,7 +66,7 @@ import {
   linksFromTags,
   tagsFor,
 } from "./mapping.ts"
-import { isSupportedVersion, makeOpCli, MIN_OP_VERSION, OpFailure } from "./OpCli.ts"
+import { isSupportedVersion, makeOpCli, OpFailure } from "./OpCli.ts"
 import {
   isLinkableVaultName,
   type LinkVault,
@@ -88,6 +88,7 @@ import {
   revisionOf,
   sectionNames,
 } from "./schema.ts"
+import { unavailable } from "./unavailable.ts"
 
 export { VAULT_NAME_PATTERN } from "./reference.ts"
 
@@ -117,47 +118,6 @@ export type ItemVault = { readonly kind: "configured" } | LinkVault
 
 const CONFIGURED: ItemVault = { kind: "configured" }
 
-const unavailable = (failure: OpFailure): ProviderUnavailable => {
-  switch (failure.kind) {
-    case "not-installed":
-      return new ProviderUnavailable({
-        reason: "not-installed",
-        detail: "the 1Password CLI (op) was not found on PATH",
-      })
-    case "too-old":
-      return new ProviderUnavailable({
-        reason: "too-old",
-        detail: `the 1Password CLI (op) on PATH is older than ${MIN_OP_VERSION} or does not say its version; install ${MIN_OP_VERSION} or newer`,
-      })
-    case "not-signed-in":
-      return new ProviderUnavailable({
-        reason: "not-signed-in",
-        detail: "the 1Password CLI is not signed in; run `op signin` or set a service account",
-      })
-    case "vault-not-found":
-      return new ProviderUnavailable({
-        reason: "vault-not-found",
-        detail: "the configured vault (SECRETS_VAULT) does not exist or is not accessible",
-      })
-    case "unexpected-output":
-      return new ProviderUnavailable({
-        reason: "failed",
-        detail: "unexpected output from the 1Password CLI",
-      })
-    case "other-vault":
-      return new ProviderUnavailable({
-        reason: "failed",
-        detail:
-          "the 1Password CLI listed another vault than the one it was asked for; in SECRETS_VAULT and SECRETS_LINK_VAULTS, write each vault's name as 1Password shows it",
-      })
-    default:
-      return new ProviderUnavailable({
-        reason: "failed",
-        detail: `the 1Password CLI failed (${failure.kind})`,
-      })
-  }
-}
-
 /**
  * A failure of a call on a link's vault. Never the `SECRETS_VAULT` text: a
  * vault that is missing or out of reach is `unreachable`.
@@ -165,13 +125,9 @@ const unavailable = (failure: OpFailure): ProviderUnavailable => {
 const linkUnavailable =
   (secret: string, field: string) =>
   (failure: OpFailure): ProviderUnavailable | LinkFailed =>
-    failure.kind === "not-installed" ||
-    failure.kind === "too-old" ||
-    failure.kind === "not-signed-in" ||
-    failure.kind === "unexpected-output" ||
-    failure.kind === "other-vault"
-      ? unavailable(failure)
-      : new LinkFailed({ secret, field, reason: "unreachable" })
+    failure.kind === "vault-not-found" || failure.kind === "failed"
+      ? new LinkFailed({ secret, field, reason: "unreachable" })
+      : unavailable(failure)
 
 /** Parse JSON and decode it with `schema`. A failure carries no input text (S6). */
 const decodeJson = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, text: string) => {
@@ -263,14 +219,7 @@ export const make = (config: OnePasswordConfig) =>
     const op = yield* makeOpCli(config.command ?? "op")
     const withinDeadline = Effect.timeoutOrElse({
       duration: config.timeout ?? OP_DEADLINE_MS,
-      orElse: () =>
-        Effect.fail(
-          new ProviderUnavailable({
-            reason: "timed-out",
-            detail:
-              "1Password did not answer in time; it may be locked or waiting for you to approve the request in its app; unlock it, or approve there, and try again",
-          }),
-        ),
+      orElse: () => Effect.fail(unavailable(new OpFailure("timed-out"))),
     })
 
     /** I6, L1: `op --version`, asked until it has once been new enough. */

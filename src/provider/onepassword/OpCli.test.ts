@@ -18,7 +18,7 @@ import { NodeServices } from "@effect/platform-node"
 import { afterAll, describe, expect, it } from "@effect/vitest"
 import { Effect, Option, Redacted, Result } from "effect"
 import { makeCanary } from "../../../test/support/canary.ts"
-import { makeOpCli } from "./OpCli.ts"
+import { classifyStderr, makeOpCli } from "./OpCli.ts"
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "secrets-opcli-")))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
@@ -148,6 +148,51 @@ describe("OpCli input", () => {
       expect(Result.isSuccess(r) && r.success).toBe(`${process.pid}\n`)
     }),
   )
+})
+
+describe("OpCli failures", () => {
+  // As real `op`s print them; docs/design.md 7.4 says which were seen.
+  const at = "[ERROR] 2026/01/02 03:04:05 "
+  const signIn = `No accounts configured for use with 1Password CLI.
+
+ - Turn on the 1Password desktop app integration to sign in with the accounts you've added to the app: https://example.invalid/ for details.
+ - Authenticate using a 1Password service account by setting the 'OP_SERVICE_ACCOUNT_TOKEN' environment variable to your service account token.`
+  it.each([
+    [signIn, "not-signed-in"],
+    [`${at}You are not currently signed in. Please run \`op signin --help\``, "not-signed-in"],
+    [`${at}account is not signed in`, "not-signed-in"],
+    [
+      `${at}connecting to desktop app: cannot connect to 1Password app, make sure it is running`,
+      "app-unreachable",
+    ],
+    [
+      `${at}connecting to desktop app timed out, make sure it is installed, running and CLI integration is enabled`,
+      "app-unreachable",
+    ],
+    [`${at}authorization prompt dismissed, please try again`, "not-approved"],
+    [`${at}connecting to desktop app: authorization timeout`, "not-approved"],
+    [
+      `${at}failed to DecodeSACredentials: failed to parseToken, format is invalid`,
+      "invalid-token",
+    ],
+    [
+      `${at}failed to session.DecodeSACredentials: failed to DecodeSACredentials: invalid credentials provided`,
+      "invalid-token",
+    ],
+    [`${at}"Agents" isn't a vault in this account. Specify the vault with its`, "vault-not-found"],
+    [`${at}More than one vault matches "Agents".`, "vault-not-found"],
+    [`${at}"abc" isn't an item in the "Agents" vault.`, "item-not-found"],
+    [
+      `${at}failed to request.DoUnencrypted: Post "/api/v3/auth/start": dial tcp: lookup my.1password.com`,
+      "failed",
+    ],
+    ["", "failed"],
+  ])("S6: what op says is only sorted into kinds: %j", (stderr, kind) => {
+    expect(classifyStderr(stderr)).toBe(kind)
+    expect(classifyStderr(`Using configuration at non-standard location "/x"\n${stderr}`)).toBe(
+      kind,
+    )
+  })
 })
 
 describe("OpCli output caps", () => {

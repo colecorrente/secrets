@@ -74,10 +74,17 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
   {
     reason: Schema.Literals([
       "not-installed",
+      // 1Password: what its CLI answered, or that it did not.
       "too-old",
-      "timed-out",
       "not-signed-in",
+      "app-unreachable",
+      "not-approved",
+      "invalid-token",
+      "timed-out",
       "vault-not-found",
+      "other-vault",
+      "unexpected-output",
+      "output-too-large",
       "failed",
       // The local store (T1, T3, T6).
       "store-unavailable",
@@ -88,7 +95,7 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
   },
 ) {
   override get message(): string {
-    const what = this.reason.startsWith("store-") ? "Local store" : "Password manager"
+    const what = this.reason.startsWith("store-") ? "Local store" : "1Password"
     return `${what} unavailable (${this.reason}): ${this.detail}`
   }
 }

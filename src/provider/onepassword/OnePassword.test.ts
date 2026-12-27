@@ -26,7 +26,7 @@ import {
 } from "../../../test/support/provider-contract.ts"
 import { resolveOne, resolveShown } from "../../../test/support/resolve.ts"
 import { matchesEnvNamePattern } from "../../domain/env.ts"
-import type { LinkFailed } from "../../domain/errors.ts"
+import type { LinkFailed, ProviderUnavailable } from "../../domain/errors.ts"
 import { parseSecretRef, type SecretRef } from "../../domain/names.ts"
 import type { LinkReference } from "../../domain/reference.ts"
 import {
@@ -39,6 +39,7 @@ import { OP_RESERVED_ENV } from "./env.ts"
 import { categoryForShape, itemTemplate, linksFromTags, linkTag, tagsFor } from "./mapping.ts"
 import * as OnePassword from "./OnePassword.ts"
 import { parseOpReference } from "./reference.ts"
+import { failedText, UNAVAILABLE_TEXT } from "./unavailable.ts"
 
 const fakes: Array<FakeOp> = []
 afterAll(() => {
@@ -604,20 +605,29 @@ describe("OnePassword provider: failures", () => {
     return fake
   }
 
-  const cases: Array<readonly [FailMode, string | undefined, Op, string]> = []
-  for (const op of ["list", "exists", "resolve", "put", "overwrite"] as const) {
-    cases.push(["not-signed-in", undefined, op, "not-signed-in"])
-    for (const mode of ["stderr-leak", "malformed-json", "wrong-shape", "crash"] as const) {
-      cases.push([mode, undefined, op, "failed"])
-    }
+  const reasons: Record<FailMode, ProviderUnavailable["reason"]> = {
+    "no-account": "not-signed-in",
+    "not-signed-in": "not-signed-in",
+    "app-unreachable": "app-unreachable",
+    "not-approved": "not-approved",
+    "bad-token": "invalid-token",
+    "stderr-leak": "failed",
+    "malformed-json": "unexpected-output",
+    "wrong-shape": "unexpected-output",
+    crash: "failed",
   }
-  // The value-returning and value-writing calls themselves.
-  for (const mode of ["stderr-leak", "malformed-json", "wrong-shape", "crash"] as const) {
-    cases.push([mode, "item get", "resolve", "failed"])
+  const cases: Array<readonly [FailMode, string, Op, string]> = []
+  for (const [mode, reason] of Object.entries(reasons) as Array<[FailMode, string]>) {
+    cases.push([mode, "item list", "list", reason])
+    // The value-returning call itself, and those that write.
+    cases.push([mode, "item get", "resolve", reason])
+    if (reason === "unexpected-output") continue
+    cases.push([mode, "item create", "put", reason])
+    cases.push([mode, "item edit", "overwrite", reason])
   }
-  for (const mode of ["stderr-leak", "crash"] as const) {
-    cases.push([mode, "item create", "put", "failed"])
-    cases.push([mode, "item edit", "overwrite", "failed"])
+  for (const op of ["exists", "put", "overwrite"] as const) {
+    cases.push(["stderr-leak", "item list", op, "failed"])
+    cases.push(["wrong-shape", "item list", op, "unexpected-output"])
   }
 
   it.effect.each(cases)(
@@ -638,6 +648,18 @@ describe("OnePassword provider: failures", () => {
       }).pipe(Effect.provide(providerFor(fake)))
     },
   )
+
+  it("every text for 1Password being unavailable is in the troubleshooting page, word for word", () => {
+    const flat = (text: string) => text.replace(/\s+/g, " ")
+    const page = flat(
+      readFileSync(
+        new URL("../../../docs/src/content/docs/reference/troubleshooting.md", import.meta.url),
+        "utf8",
+      ),
+    )
+    const texts = [...Object.values(UNAVAILABLE_TEXT), failedText(undefined), failedText(1)]
+    for (const text of texts) expect(page).toContain(text)
+  })
 
   it.effect(
     "P1 P5: the vault named in another letter case, or by its ID, is the same vault: its secrets are listed and read, and none is stored twice",
@@ -1010,6 +1032,31 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
       expect(fake.log().some((r) => r.argv[1] === "create" || r.argv[1] === "get")).toBe(false)
     }).pipe(Effect.provide(linkedProvider(fake, [agentsId])))
   })
+
+  it.effect(
+    "L4: a link's vault that fails says so as the store does, unless it is out of reach",
+    () => {
+      const fake = fakeOp(
+        [{ title: "P", tags: [linkTagOf("value", "op://Linked/one/token")], fields: {} }],
+        { Linked: targets() },
+      )
+      return Effect.gen(function* () {
+        const provider = yield* SecretProvider
+        const shown = shownNow(fake, "P", "op://Linked/one/token")
+        const outcome = Effect.map(Effect.flip(resolveOne(provider, ref("P"), shown)), (e) =>
+          e._tag === "ProviderUnavailable" || e._tag === "LinkFailed" ? e.reason : e._tag,
+        )
+        for (const [mode, expected] of [
+          ["bad-token", "invalid-token"],
+          ["not-approved", "not-approved"],
+          ["crash", "unreachable"],
+        ] as const) {
+          fake.setFailMode(mode, "item get")
+          expect(yield* outcome).toBe(expected)
+        }
+      }).pipe(Effect.provide(linkedProvider(fake)))
+    },
+  )
 
   it.effect(
     "L4: a link vault out of reach fails as unreachable, never with the SECRETS_VAULT text, and stores nothing",

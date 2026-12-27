@@ -63,6 +63,15 @@ const allValues = (ctx: Context): ReadonlyArray<string> =>
     .vaults.flatMap((v) => v.items.flatMap((i) => i.fields.map((f) => f.value ?? "")))
     .filter((v) => v !== "")
 
+/** Without `[ERROR]` and a time, unlike every other text. */
+const NO_ACCOUNT = `No accounts configured for use with 1Password CLI.
+
+ - Turn on the 1Password desktop app integration to sign in with the accounts you've added to the app: https://www.1password.dev/cli/app-integration/ for details.
+ - Add an account manually with 'op account add' and sign in by entering your password on the command line. See 'op account add --help' for details.
+ - Authenticate using a 1Password service account by setting the 'OP_SERVICE_ACCOUNT_TOKEN' environment variable to your service account token. Learn more: https://www.1password.dev/service-accounts/
+ - Use 1Password CLI with a Connect server by setting the 'OP_CONNECT_HOST' and 'OP_CONNECT_TOKEN' environment variables to your Connect host and token, respectively. Learn more: https://www.1password.dev/connect/
+`
+
 const applyFailMode = (ctx: Context): number | undefined => {
   const on = process.env.FAKE_OP_FAIL_ON
   if (on !== undefined && on !== "") {
@@ -72,6 +81,17 @@ const applyFailMode = (ctx: Context): number | undefined => {
   switch (ctx.failMode) {
     case undefined:
       return undefined
+    case "no-account":
+      ctx.err(NO_ACCOUNT)
+      return 1
+    case "app-unreachable":
+      throw new OpError(
+        "connecting to desktop app: cannot connect to 1Password app, make sure it is running",
+      )
+    case "not-approved":
+      throw new OpError("authorization prompt dismissed, please try again")
+    case "bad-token":
+      throw new OpError("failed to DecodeSACredentials: failed to parseToken, format is invalid", 9)
     case "not-signed-in":
       throw new OpError(
         "You are not currently signed in. Please run `op signin --help` for instructions",

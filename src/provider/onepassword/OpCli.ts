@@ -24,9 +24,12 @@ export type OpFailureKind =
   | "not-installed"
   | "too-old"
   | "not-signed-in"
+  | "app-unreachable"
+  | "not-approved"
+  | "invalid-token"
+  | "timed-out"
   | "vault-not-found"
   | "item-not-found"
-  | "field-not-found"
   | "output-too-large"
   | "unexpected-output"
   | "other-vault"
@@ -107,18 +110,23 @@ const collect = (stream: Stream.Stream<Uint8Array, unknown>, cap: number) =>
   })
 
 /**
- * Classify `op` stderr into a fixed category. The text itself is discarded.
- * Patterns follow the real CLI's messages (and the fake's copies of them).
+ * What `op` says on stderr, by the first pattern that matches. The order
+ * counts: the text for "no account" names the desktop app and service accounts
+ * as ways to sign in, and the app's refusals may follow "connecting to desktop
+ * app". Which texts were seen from a real `op`: docs/design.md 7.4.
  */
-export const classifyStderr = (stderr: string): OpFailureKind => {
-  if (/not currently signed in|account is not signed in|no accounts configured/i.test(stderr)) {
-    return "not-signed-in"
-  }
-  if (/isn't a vault in this account/i.test(stderr)) return "vault-not-found"
-  if (/isn't an item/i.test(stderr)) return "item-not-found"
-  if (/isn't a field/i.test(stderr)) return "field-not-found"
-  return "failed"
-}
+const STDERR: ReadonlyArray<readonly [RegExp, OpFailureKind]> = [
+  [/no accounts configured|not currently signed in|account is not signed in/i, "not-signed-in"],
+  [/authorization (?:prompt dismissed|timeout)/i, "not-approved"],
+  [/connecting to desktop app/i, "app-unreachable"],
+  [/DecodeSACredentials/, "invalid-token"],
+  [/isn't a vault in this account|more than one vault matches/i, "vault-not-found"],
+  [/isn't an item/i, "item-not-found"],
+]
+
+/** Classify `op` stderr into a fixed category. The text itself is discarded (S6). */
+export const classifyStderr = (stderr: string): OpFailureKind =>
+  STDERR.find(([pattern]) => pattern.test(stderr))?.[1] ?? "failed"
 
 /**
  * The oldest `op` that is used (I6, L1). Before it, `op item edit --tags` adds

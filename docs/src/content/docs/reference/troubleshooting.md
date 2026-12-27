@@ -254,9 +254,13 @@ longer value.
 
 ## 1Password
 
-**`the 1Password CLI (op) was not found on PATH`.** Add `op`'s directory to
-the server's `PATH` in the client's configuration; clients started from a
-desktop launcher often have a shorter `PATH` than your terminal.
+These follow `1Password unavailable (...):`. Try `op item list --vault Agents`
+(which prints names only) with the server's environment to see what `op` says.
+
+**`the 1Password CLI (op) was not found on PATH; install it, or add its
+directory to PATH`.** Set `PATH` in the client's configuration for the server:
+clients started from a desktop launcher often have a shorter one than your
+terminal.
 
 **`the 1Password CLI (op) on PATH is older than 2.33.0 or does not say its
 version; install 2.33.0 or newer`.**
@@ -264,22 +268,45 @@ version; install 2.33.0 or newer`.**
 check with `op --version`. If your terminal shows a newer one, the server's
 `PATH` finds another `op` first.
 
-**`the 1Password CLI is not signed in`.** Unlock the 1Password app or set
-`OP_SERVICE_ACCOUNT_TOKEN` for the server. Check with `op whoami` in the same
-environment.
+**`the 1Password CLI (op) has no account or is not signed in; turn on the CLI
+integration in the 1Password app (Settings, Developer), or set
+OP_SERVICE_ACCOUNT_TOKEN`.** The switch is called "Integrate with 1Password
+CLI". The token goes into the server's environment
+([Set it up](../guides/1password.md#set-it-up)).
 
-**`1Password did not answer in time; it may be locked or waiting for you to
-approve the request in its app; unlock it, or approve there, and try again`.**
-`secrets` waits 45 seconds. The 1Password app may show its request behind other
-windows.
+**`the 1Password CLI (op) cannot reach the 1Password app; start and unlock the
+app, and turn on its CLI integration (Settings, Developer)`.** The app must run
+on the same computer and as the same user as your MCP client.
 
-**`the configured vault (SECRETS_VAULT) does not exist or is not
-accessible`.** Create the `Agents` vault, set `SECRETS_VAULT`, or give the
-service account access to the vault.
+**`the request was not approved in the 1Password app; try again and approve it
+there`.** 1Password asks for its own approval, besides the one of `secrets`.
 
-**`the 1Password CLI listed another vault than the one it was asked for; in
+**`OP_SERVICE_ACCOUNT_TOKEN is not a service account token; copy the whole token
+again, or create a new one`.** The token starts with `ops_`, and is long: check
+that nothing was cut off, and that there are no quotes in the value.
+
+**`the 1Password CLI (op) did not answer in time; 1Password may be locked or
+waiting for your approval; unlock the app, or approve there, and try again`.**
+`secrets` waits 45 seconds. The app may show its request behind other windows.
+
+**`SECRETS_VAULT does not name exactly one vault that the 1Password CLI (op) can
+reach; create the vault, give the service account access to it, or set
+SECRETS_VAULT to the vault's ID`.** Without `SECRETS_VAULT` the vault is
+`Agents`. The ID, in `op vault list`, helps when two vaults have one name.
+
+**`the 1Password CLI (op) listed another vault than the one it was asked for; in
 SECRETS_VAULT and SECRETS_LINK_VAULTS, write each vault's name as 1Password
 shows it`.** Nothing was used from that vault.
+
+**`the 1Password CLI (op) printed something that secrets cannot read; update it
+and try again`** or **`the 1Password CLI (op) printed more than secrets
+reads`.** If it stays, please report it with the output of `op --version`.
+
+**``the 1Password CLI (op) failed with exit code 1; run `op item list` in a
+terminal to see why``** (the number varies) or **`the 1Password CLI (op) could
+not be run`.** Anything else, such as no connection to 1Password or a service
+account that was deleted. `secrets` never shows what `op` printed, since it can
+hold values.
 
 **`Secret NAME field FIELD is a link that cannot be used: its stored
 reference is not valid or its vault is not allowed`.** The link points into

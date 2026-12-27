@@ -339,7 +339,9 @@ describe(`secrets mcp (${serverMode()})`, () => {
     })
     const result = await server.callTool("secrets_list")
     expect(result.isError).toBe(true)
-    expect(resultText(result)).toMatch(/Password manager unavailable/)
+    expect(resultText(result)).toMatch(
+      /^1Password unavailable \(failed\): the 1Password CLI \(op\) failed with exit code 1;/,
+    )
     // The automatic scan after this test proves no value reached stdout or stderr.
   })
 
