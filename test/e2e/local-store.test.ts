@@ -881,6 +881,10 @@ describe(`both stores enabled, one of them unreadable (${serverMode()})`, () => 
   /** `secrets_list`, which must succeed: its secrets by name, and the stores it could not read. */
   const partly = async (server: E2EServer) => {
     const r = ok(await server.callTool("secrets_list"))
+    // First, for a client that cuts off a long result.
+    const order = ["unavailable", "secrets"].filter((k) => k in (r.structuredContent as object))
+    expect(Object.keys(r.structuredContent as object)).toEqual(order)
+    expect(resultText(r).startsWith(`{"${order[0]}":`)).toBe(true)
     const body = r.structuredContent as {
       secrets: ReadonlyArray<{ name: string }>
       unavailable?: ReadonlyArray<{ provider: string; message: string }>

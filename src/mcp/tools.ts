@@ -98,9 +98,10 @@ export const SecretsList = Tool.make("secrets_list", {
     "names the store and says why, and `secrets` then holds only what the other store has. Tell " +
     "the user. Until that store can be read, a secret you miss may be in it, `run` refuses every " +
     "command that uses a secret, and no new secret can be stored.",
+  // `unavailable` comes first: a client may cut off a long result.
   success: Schema.Struct({
-    secrets: Schema.Array(SecretSummary),
     unavailable: Schema.optional(Schema.Array(UnavailableStore)),
+    secrets: Schema.Array(SecretSummary),
   }),
   failure: SecretsToolError,
 })
@@ -126,7 +127,7 @@ export const listSecrets = (registry: Pick<SecretRegistryService, "listAvailable
     if (listing.answered.length === 0) {
       return yield* toolError(unavailable.map((u) => u.message).join(". "))
     }
-    return { secrets: listing.found.map(secretSummary), unavailable }
+    return { unavailable, secrets: listing.found.map(secretSummary) }
   })
 
 /** Handlers; require `SecretRegistry`, `Approval`, `Runner` and `FileSystem`. */
