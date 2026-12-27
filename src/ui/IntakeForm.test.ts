@@ -165,7 +165,11 @@ describe("the form", () => {
   }
 
   for (const [tag, made, text] of [
-    ["Unavailable", cases.Unavailable.make({}), /couldn't take the secret/],
+    [
+      "Unavailable",
+      cases.Unavailable.make({}),
+      /1Password couldn't take the secret\. Nothing was stored\. It may be locked, or its service account may not be allowed to write to this vault\./,
+    ],
     [
       "Unconfirmed",
       cases.Unconfirmed.make({}),

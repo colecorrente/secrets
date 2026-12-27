@@ -65,9 +65,7 @@ const NoticeText = ({
 }) => {
   switch (notice) {
     case "unavailable":
-      return local
-        ? STORE_TEXT.localUnavailable
-        : "Your password manager couldn't take the secret right now (it may be locked). Nothing was stored. Unlock it and try again."
+      return local ? STORE_TEXT.localUnavailable : STORE_TEXT.onePasswordUnavailable
     case "unconfirmed":
       return local ? (
         STORE_TEXT.localUnconfirmed

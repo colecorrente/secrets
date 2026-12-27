@@ -203,6 +203,9 @@ export const STORE_TEXT = {
   storedInVaultStart: ", in the vault \u201C",
   storedInVaultEnd: "\u201D",
   storedEnd: ". The agent can use it without ever being given it.",
+  /** The notice when 1Password refused, and nothing says why. */
+  onePasswordUnavailable:
+    "1Password couldn't take the secret. Nothing was stored. It may be locked, or its service account may not be allowed to write to this vault.",
   /** Notices and outcomes for the local store, where "password manager" would be wrong. */
   localUnavailable:
     "The local store couldn't take the secret right now. Nothing was stored. Try again; if you also use 1Password, unlock it first: secrets looks there for the same name.",
