@@ -25,7 +25,7 @@ import { Effect, Redacted } from "effect"
 import * as LocalStore from "${REPO}/src/provider/local/LocalStore.ts"
 import { encodeEntry, fileNameFor } from "${REPO}/src/provider/local/format.ts"
 import { LOCAL_EXPIRY_POLICY } from "${REPO}/src/domain/storage.ts"
-import { resolveOne } from "../../../test/support/resolve.ts"
+import { resolveOne } from "${REPO}/test/support/resolve.ts"
 
 const { root, canary } = JSON.parse(await Bun.stdin.text())
 const uid = process.getuid()
