@@ -247,23 +247,19 @@ describe(`X6 X3: the per-user lock and escaped processes (${serverMode()})`, () 
   )
 })
 
-describe(`X6 X3: op's cache daemon (${serverMode()})`, () => {
+describe(`X6 X3: op's daemon (${serverMode()})`, () => {
   it.runIf(isLinux)(
-    "X6 X3: every `op` call runs with OP_CACHE=false, so no cache daemon (started by default, per 1Password's docs; not run against real op) keeps the token readable by a later approved command",
+    "X6 X3: the daemon that a call of `op` leaves behind does not keep the token readable by a later approved command",
     async () => {
       const wrapDir = mkdtempSync(join(tmpdir(), "secrets-rt-opdaemon-"))
       const daemonPid = join(wrapDir, "daemon.pid")
-      const opEnvLog = join(wrapDir, "op-cache.log")
-      // `op` that starts a long-lived background helper on first use (inheriting
-      // its environment, as a forked `op daemon` would), then runs the fake.
+      // Like op 2.44.0, whatever `OP_CACHE` says: every call leaves a daemon in
+      // a session of its own, with the environment `op` was given.
       writeFileSync(
         join(wrapDir, "op"),
         [
           "#!/bin/sh",
-          `printf '%s\\n' "\${OP_CACHE-unset}" >> ${JSON.stringify(opEnvLog)}`,
-          `if [ "\${OP_CACHE-true}" != false ] && [ ! -e ${JSON.stringify(daemonPid)} ]; then`,
-          `  setsid sleep 30 </dev/null >/dev/null 2>&1 & echo $! > ${JSON.stringify(daemonPid)}`,
-          "fi",
+          `setsid sleep 30 </dev/null >/dev/null 2>&1 & echo $! >> ${JSON.stringify(daemonPid)}`,
           'exec "$(dirname "$FAKE_OP_STATE")/bin/op" "$@"',
           "",
         ].join("\n"),
@@ -276,16 +272,15 @@ describe(`X6 X3: op's cache daemon (${serverMode()})`, () => {
           elicitation: { answers: [APPROVE] },
         })
         await server.callTool("secrets_list")
-        if (existsSync(daemonPid)) leftovers.push(Number(readFileSync(daemonPid, "utf8")))
+        const daemons = readFileSync(daemonPid, "utf8").trim().split("\n").map(Number)
+        leftovers.push(...daemons)
+        expect(daemons.length).toBeGreaterThan(0)
         // Later: an approved command with no secrets at all looks around.
         const found = JSON.parse(
           output(await server.callTool("run", { command: js(environScanner(1)) })).stdout,
         ) as Array<string>
         expect(found.filter((x) => Object.values(creds).includes(x))).toEqual([])
-        const opCache = readFileSync(opEnvLog, "utf8").trim().split("\n")
-        expect(opCache).not.toContain("unset")
-        expect(new Set(opCache)).toEqual(new Set(["false"]))
-        expect(existsSync(daemonPid), "a cache daemon was started").toBe(false)
+        expect(daemons.filter(isProcessAlive)).toEqual([])
       } finally {
         rmSync(wrapDir, { recursive: true, force: true })
       }

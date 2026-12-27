@@ -2425,9 +2425,14 @@ template (S6).
   socket: with one, `op item create -` finds no data, and `op item edit`
   changes nothing and exits 0. If `cat` fails, the script kills its process
   group while the pipe is still open (S6).
-- It inherits the server's environment (it needs its own credentials) plus
-  `OP_CACHE=false`, so `op` does not start its background cache daemon, which
-  would outlive the call; the guard's sweep kills anything that does survive.
+- It inherits the server's environment (it needs its own credentials) with
+  `OP_ENV` on top, whatever the user set: `OP_CACHE=false`; `OP_DEBUG=false`
+  (debug output would go over the stderr cap); `OP_INCLUDE_ARCHIVE=false`.
+- `op` 2.44.0 starts `op daemon` with every call, also with `OP_CACHE=false`
+  (2.32.0 does not): a process in a session of its own, with `op`'s
+  environment, that ends itself after 24 hours without use. The guard's sweep
+  kills it on Linux; the next call works beside the stale `op-daemon.sock` it
+  leaves in `XDG_RUNTIME_DIR`. macOS has no sweep, so it stays there.
 - stdout is capped at 32 MiB and stderr at 64 KiB while streaming; exceeding
   either kills `op`.
 - stderr is only classified into a fixed category (`classifyStderr`:

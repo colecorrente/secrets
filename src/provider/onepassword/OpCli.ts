@@ -9,11 +9,11 @@
  * - stdout and stderr are capped while they stream (32 MiB / 64 KiB): going
  *   over either kills `op` and fails with `output-too-large`.
  * - The child inherits this process's environment, since `op` needs its own
- *   session/service-account variables, with `OP_CACHE=false` on top: by
- *   default `op` starts a background cache daemon on UNIX-like systems
- *   (1Password CLI reference, "Caching"; `--cache`, `OP_CACHE`) that would
- *   outlive the call holding what `op` holds. Anything `op` still leaves
- *   behind is killed by the descendant sweep (src/process/reaper.ts).
+ *   session/service-account variables, with `OP_ENV` on top.
+ * - `op` may leave a background process in a session of its own (`op daemon`:
+ *   2.44.0 does with every call, also with `OP_CACHE=false`; 2.32.0 does not),
+ *   which keeps the environment `op` was given. The descendant sweep kills it
+ *   (src/process/reaper.ts), on Linux only.
  * - `op` runs in a process group and session of its own: on scope release the
  *   whole group gets SIGTERM, then SIGKILL while any member remains.
  */
@@ -60,8 +60,16 @@ export interface OpCliConfig {
   readonly timeout: number
 }
 
-/** Set for every `op` call, over the inherited environment. */
-export const OP_ENV: Readonly<Record<string, string>> = { OP_CACHE: "false" }
+/**
+ * Set for every `op` call, over the inherited environment: nothing cached, no
+ * debug output on stderr, and no archived item in a listing, whatever the
+ * user set for their own use of `op`.
+ */
+export const OP_ENV: Readonly<Record<string, string>> = {
+  OP_CACHE: "false",
+  OP_DEBUG: "false",
+  OP_INCLUDE_ARCHIVE: "false",
+}
 
 /**
  * Gives `op` its input through a pipe. `op` reads a template from a FIFO only;

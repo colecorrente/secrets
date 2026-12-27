@@ -200,7 +200,8 @@ State each of these plainly in user documentation.
   process group is killed when the run ends (X5). Not covered: a process
   started outside the server's tree through another daemon (`systemd-run
   --user`, a tmux or screen server, `at`, D-Bus activation); on macOS any
-  process that calls `setsid`; and every child once the server itself is
+  process that calls `setsid`, the `op daemon` of 1Password's own CLI included
+  (it ends itself after 24 hours without use); and every child once the server itself is
   killed with SIGKILL, which an approved command can do. A survivor of any of
   these can read the environment of later `op` calls, including a
   service-account token, and can answer a later prompt. A command that stops
@@ -425,6 +426,8 @@ Secret values live in-process only as `Redacted`.
   only input `op` takes a template from: never as shell text, an argument, a
   variable or a file. If it is cut short, `op` is killed before it can take
   the end of the pipe for the end of the template.
+- `op` runs with `OP_CACHE=false` and `OP_DEBUG=false`, whatever the server's
+  environment says.
 - Provider CLI stderr is classified into a fixed category and dropped, never
   surfaced; provider output is capped while streaming; and output that may
   echo a value (after a store) is discarded unread. The local store's
@@ -1016,7 +1019,10 @@ attach a debugger.
   directory (T1), so servers that share a store share the lock. Servers that
   chose different lock directories also use different stores (see
   [Known gaps](#known-gaps-in-the-proof)).
-- `op` runs with `OP_CACHE=false`.
+- `op` may leave a background process (`op daemon`: 2.44.0 does with every
+  call, whatever `OP_CACHE` says) that keeps the environment `op` was given, a
+  service-account token included. On Linux it is killed with everything else
+  that a call leaves (X5), before anything the user approves can run.
 - The server refuses to start when 1Password credentials are present and the
   scrub failed, and on Linux when it could not make itself non-dumpable or a
   child subreaper.
@@ -2293,8 +2299,11 @@ never the user's NAME").
 - The leak scanner lags the masker for JSON escapes other than JavaScript's
   (Go, Python and PHP styles, every character escaped) and for line-wrapped
   base64 and hex; the masker's own tests cover those.
-- `op` is run with `OP_CACHE=false` on the strength of 1Password's
-  documentation; that this stops its background helper is unchecked.
+- That `op daemon` is gone after every call was seen once with `op` 2.44.0
+  under the compiled server, on Linux, and that the next call works beside the
+  socket file it leaves; the tests use a stand-in for it. On macOS, where
+  nothing stops it, whether an approved command can read the environment it
+  was started with is unchecked.
 - The per-user lock is tamper-proof only on a runtime directory in a
   root-owned parent (`/run/user/<uid>`). The fallback directory (macOS, or no
   runtime directory) can be renamed by a same-user process. Any same-user
