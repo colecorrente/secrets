@@ -148,6 +148,29 @@ describe("Masker: S2 forms", () => {
     }
   })
 
+  it("S2: the value with surrounding whitespace trimmed is masked in every form", () => {
+    // Under 24 bytes and on one line, so neither windows nor lines cover it.
+    const core = 'cnry a+b"c/d'
+    const mm = build(["K", registerCanary(` \t${core}\r\n`)])
+    const b = Buffer.from(core)
+    const allEscaped = [...b].map((x) => `%${x.toString(16)}`).join("")
+    for (const printed of [
+      core,
+      JSON.stringify(core).slice(1, -1),
+      JSON.stringify(core).slice(1, -1).replaceAll("/", "\\/"),
+      b.toString("base64"),
+      Buffer.from(`${core}\n`).toString("base64"),
+      Buffer.from(`${core}\n`).toString("base64url"),
+      b.toString("hex"),
+      b.toString("hex").toUpperCase(),
+      encodeURIComponent(core),
+      allEscaped,
+      new URLSearchParams({ "": core }).toString().slice(1),
+    ]) {
+      expect(maskText(mm, `<${printed}>`), printed).toBe("<[secret:K]>")
+    }
+  })
+
   it("S2: JSON-escaped value", () => {
     const tricky = `a"b\\c\td${makeCanary()}`
     registerCanary(tricky)
@@ -395,6 +418,14 @@ describe("Masker: hard inputs", () => {
       const out = maskText(m, printed)
       for (const line of body) expect(out).not.toContain(line.slice(0, 16))
     }
+  })
+
+  it("S2: a line of 16 bytes is masked on its own, also of a value too short for windows; one of 15 is not", () => {
+    const line = "cnry+0123456789a"
+    const m = build(["K", registerCanary(`${line}\nxyz`)])
+    expect(maskText(m, `<${line}> <${line.slice(1)}>`)).toBe(`<[secret:K]> <${line.slice(1)}>`)
+    const shorter = build(["K", registerCanary(`${line.slice(1)}\nxyz`)])
+    expect(maskText(shorter, `<${line.slice(1)}>`)).toBe(`<${line.slice(1)}>`)
   })
 
   it("S2: a value that looks like the replacement token is masked", () => {
