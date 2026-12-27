@@ -9,12 +9,12 @@ you give it in its [local store](../guides/local-store.md).
 ## Build from source
 
 **There is no release yet,** so this is the way to try it today. You need
-exactly [Bun](https://bun.com) 1.4.4: with any other version, also a newer
+exactly [Bun](https://bun.com) 1.4.5: with any other version, also a newer
 one, the build stops and says so. This installs it in `~/.bun`, in place of
 the Bun that may be there (`bun upgrade` brings the newest one back):
 
 ```sh
-curl -fsSL https://bun.com/install | bash -s "bun-v1.4.4"
+curl -fsSL https://bun.com/install | bash -s "bun-v1.4.5"
 ```
 
 Then build and install `secrets`:

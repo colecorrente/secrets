@@ -21,8 +21,9 @@
  *
  * Checked and ignored by the compiled binary, so not refused: `.env*`,
  * `bunfig.toml` (cwd, home, XDG config), `tsconfig.json`, `package.json`,
- * `node_modules/` (built with the `--no-compile-autoload-*` flags), and
- * `NODE_OPTIONS`. Not refusable: `BUN_BE_BUN=1` makes the binary act as the
+ * `node_modules/` (built with the `--no-compile-autoload-*` flags),
+ * `NODE_OPTIONS` and `NODE_COMPILE_CACHE` (Bun keeps compiled code there only
+ * when it runs from source). Not refusable: `BUN_BE_BUN=1` makes the binary act as the
  * `bun` CLI, so our code never runs at all (it then serves no MCP either).
  *
  * The debugger is already listening when this check runs, so the only safe

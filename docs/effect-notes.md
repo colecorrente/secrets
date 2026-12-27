@@ -42,7 +42,7 @@ page collects them so they are not rediscovered.
 
 ## WebCrypto
 
-Checked on Bun 1.4.4 (also inside a compiled binary) and Node 24:
+Checked on Bun 1.4.5 (also inside a compiled binary) and Node 24:
 
 - ECDH on P-256, AES-GCM with associated data and HMAC-SHA-256 work, and a
   private key made with `extractable: false` cannot be exported.

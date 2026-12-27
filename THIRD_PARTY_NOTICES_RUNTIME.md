@@ -1,12 +1,12 @@
 # Third-party notices: the Bun runtime
 
-Every `secrets` binary contains the runtime of [Bun](https://bun.sh) 1.4.4,
+Every `secrets` binary contains the runtime of [Bun](https://bun.sh) 1.4.5,
 as its project publishes it. This file has Bun's own license file
 and the licenses of the native libraries Bun is built with. What the intake
 form and the server contain is in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Written by `scripts/runtime-notices.ts` from the sources of Bun 1.4.4; do
+Written by `scripts/runtime-notices.ts` from the sources of Bun 1.4.5; do
 not edit it by hand.
 
 - [Sources, and using a changed library](#sources-and-using-a-changed-library)
@@ -19,7 +19,7 @@ not edit it by hand.
 JavaScriptCore and other parts of WebKit (LGPL 2) and TinyCC (LGPL 2.1) are
 linked statically into Bun. The sources this version of Bun is built from:
 
-- Bun: <https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30>
+- Bun: <https://github.com/oven-sh/bun/tree/a7733435cf40429e3b35c36072769df2052b80f1>
 - WebKit: <https://github.com/oven-sh/WebKit/tree/d6375c72affe0f70222cdcb45012b10f0bf3a9d5>
 - TinyCC: <https://github.com/oven-sh/tinycc/tree/05f0fafaa3be31e31d7b4b5c17dc60f62c991171>,
   with the patches in `patches/tinycc/` of Bun's sources
@@ -30,7 +30,7 @@ To run `secrets` with a changed version of one of these libraries:
    below, gives the steps for WebKit.
 2. Get the sources of the `secrets` version you have
    (<https://github.com/colecorrente/secrets>, MIT license), and in them, with
-   Bun 1.4.4, build the binary around your Bun:
+   Bun 1.4.5, build the binary around your Bun:
 
    ```sh
    bun install --frozen-lockfile
@@ -46,10 +46,10 @@ To run `secrets` with a changed version of one of these libraries:
 
 ## Bun's license file
 
-`LICENSE.md` of Bun 1.4.4
-([formatted](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/LICENSE.md)).
+`LICENSE.md` of Bun 1.4.5
+([formatted](https://github.com/oven-sh/bun/blob/a7733435cf40429e3b35c36072769df2052b80f1/LICENSE.md)).
 It does not name the Rust crates Bun uses; those are listed in
-[Bun's `Cargo.lock`](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/Cargo.lock).
+[Bun's `Cargo.lock`](https://github.com/oven-sh/bun/blob/a7733435cf40429e3b35c36072769df2052b80f1/Cargo.lock).
 
 ```
 Bun itself is MIT-licensed.
@@ -2582,7 +2582,7 @@ SOFTWARE.
 
 ### BoringSSL
 
-Source: <https://github.com/oven-sh/boringssl/tree/41bf9b59c2ebf277a7aa427e1ecad5cc80dd4d4f>
+Source: <https://github.com/oven-sh/boringssl/tree/fe703e9faa3bfd22b04eb192066856557b7e015c>
 
 `LICENSE`:
 
@@ -2856,7 +2856,7 @@ THE SOFTWARE.
 
 ### c-ares
 
-Source: <https://github.com/c-ares/c-ares/tree/c7a3138dcfe3bb0eaaf10c0c24c36dc66dc790ab>
+Source: <https://github.com/c-ares/c-ares/tree/0b88066f79ac9745d6819899f1794df91b73c873>
 
 `LICENSE.md`:
 
@@ -4042,7 +4042,7 @@ SOFTWARE.
 
 ### lsquic
 
-Source: <https://github.com/litespeedtech/lsquic/tree/f812ceb9529e26717df78c6064a2ff648b949f3e>
+Source: <https://github.com/litespeedtech/lsquic/tree/f52c00172e04f9b889ab9e28d21e5d1805133cfb>
 
 `LICENSE`:
 
@@ -4269,7 +4269,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### uSockets
 
-Source: <https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30>
+Source: <https://github.com/oven-sh/bun/tree/a7733435cf40429e3b35c36072769df2052b80f1>
 
 `packages/bun-usockets/LICENSE`:
 
@@ -4479,7 +4479,7 @@ Source: <https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a
 
 ### uWebSockets
 
-Source: <https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30>
+Source: <https://github.com/oven-sh/bun/tree/a7733435cf40429e3b35c36072769df2052b80f1>
 
 `packages/bun-uws/LICENSE`:
 
@@ -4689,7 +4689,7 @@ Source: <https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a
 
 ### clap
 
-Source: <https://github.com/oven-sh/bun/tree/38afee6c84fcf48c0edb2466aa4b27d287a59c30>
+Source: <https://github.com/oven-sh/bun/tree/a7733435cf40429e3b35c36072769df2052b80f1>
 
 `src/clap/LICENSE`:
 
