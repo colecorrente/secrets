@@ -421,6 +421,10 @@ Secret values live in-process only as `Redacted`.
   The server writes them nowhere else: not to a log, a cache, a temporary
   directory or a file of 1Password's. With only 1Password enabled, the server
   writes no value to disk.
+- What 1Password is to store goes to `op` through a pipe filled by `cat`, the
+  only input `op` takes a template from: never as shell text, an argument, a
+  variable or a file. If it is cut short, `op` is killed before it can take
+  the end of the pipe for the end of the template.
 - Provider CLI stderr is classified into a fixed category and dropped, never
   surfaced; provider output is capped while streaming; and output that may
   echo a value (after a store) is discarded unread. The local store's

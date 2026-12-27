@@ -353,11 +353,14 @@ wrong shape containing values, which a `SchemaError` would quote); `crash`
 
 Implemented: `op --version`, `op whoami [--format json]`, and `op item`
 `list`, `get`, `create`, `edit`, `delete` (`commands/item.ts`). Values arrive
-only over stdin as a JSON template: assignment statements (`label=value`
-positionals) and `--template <file>` are refused. `item create` defaults
-`--vault` to `Private` as `op` does; `item edit` replaces title and fields
-from the piped template and refuses a category change. Created and edited
-items get missing category built-ins added, empty (an assumption: see
+only over stdin as a JSON template, and like `op` only from a pipe: Node's
+`input` and `stdio: "pipe"` give a child a socket, from which `item create -`
+fails and `item edit` exits 0 and changes nothing but the version. Assignment
+statements (`label=value` positionals) and `--template <file>` are refused.
+`item create` defaults `--vault` to `Private` as `op` does; `item edit`
+replaces title and fields from the piped template and refuses a category
+change. Created and edited items get missing category built-ins added, empty
+(an assumption: see
 [design.md, 7.4](design.md#74-unverified-against-a-real-op)); seeds
 (`SeedItem`) get none, and a `SeedField` with an `id` is a built-in. Global
 flags are accepted; unknown flags fail as cobra would. Errors go to stderr as

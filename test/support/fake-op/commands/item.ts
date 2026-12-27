@@ -286,7 +286,9 @@ const itemCreate = (ctx: Context, args: ReadonlyArray<string>): number => {
   const state = ctx.state()
   requireSignedIn(state)
   const vault = oneVault(state, flagValue(p, "vault"))
-  const template = piped ? parseTemplate(ctx.readStdin()) : { fields: [] }
+  const input = piped ? ctx.readStdin() : undefined
+  if (piped && input === undefined) throw new OpError("expected data on stdin but none found")
+  const template = input === undefined ? { fields: [] } : parseTemplate(input)
   const rawCategory = flagValue(p, "category") ?? template.category
   if (rawCategory === undefined) throw new OpError("a category is required: use --category")
   const category = normalizeCategory(rawCategory)
@@ -353,9 +355,10 @@ const itemEdit = (ctx: Context, args: ReadonlyArray<string>): number => {
   const state = ctx.state()
   requireSignedIn(state)
   const [vault, item] = findItem(state, flagValue(p, "vault"), query)
-  // op reads a piped template from stdin.
+  // Without a template on stdin `op` says nothing: it exits 0 and saves the
+  // item as it was, as a new version.
   const stdin = ctx.readStdin()
-  const template = stdin.trim() === "" ? undefined : parseTemplate(stdin)
+  const template = stdin === undefined ? undefined : parseTemplate(stdin)
   if (template?.category !== undefined && normalizeCategory(template.category) !== item.category) {
     throw new OpError("fake op: an item's category can't be changed")
   }

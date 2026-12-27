@@ -2,8 +2,8 @@
  * Runs the 1Password CLI (`op`).
  *
  * - argv is built by the caller from validated identifiers only; values never
- *   go in argv (S6). Input, when a command needs it, is a `Redacted` written
- *   to stdin. Stdin is otherwise closed.
+ *   go in argv (S6). Input, when a command needs it, is a `Redacted` that
+ *   reaches `op` through a real pipe (`PIPED`). Stdin is otherwise closed.
  * - stdout is returned to the caller for parsing. stderr is only classified
  *   into a fixed category and then dropped: it can contain values (S6).
  * - stdout and stderr are capped while they stream (32 MiB / 64 KiB): going
@@ -14,9 +14,8 @@
  *   (1Password CLI reference, "Caching"; `--cache`, `OP_CACHE`) that would
  *   outlive the call holding what `op` holds. Anything `op` still leaves
  *   behind is killed by the descendant sweep (src/process/reaper.ts).
- * - `op` leads its own process group and session (the spawner's default,
- *   `detached`): on scope release the whole group gets SIGTERM, then SIGKILL
- *   while any member remains.
+ * - `op` runs in a process group and session of its own: on scope release the
+ *   whole group gets SIGTERM, then SIGKILL while any member remains.
  */
 import { Effect, Redacted, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -43,7 +42,7 @@ export class OpFailure {
 }
 
 export interface OpRunOptions {
-  /** Written to the child's stdin, then stdin is closed. */
+  /** Piped to `op`'s stdin, all of it or none that `op` could take for all. */
   readonly stdin?: Redacted.Redacted<string>
   /**
    * Drain stdout without keeping it. For commands whose output may echo values
@@ -60,6 +59,23 @@ export interface OpCliConfig {
 
 /** Set for every `op` call, over the inherited environment. */
 export const OP_ENV: Readonly<Record<string, string>> = { OP_CACHE: "false" }
+
+/**
+ * Gives `op` its input through a pipe. `op` reads a template from a FIFO only;
+ * a child's stdin from Node and Bun is a socket, from which `op item create`
+ * says that it found no data and `op item edit` changes nothing and exits 0.
+ *
+ * The script is constant: `op` and its arguments are positional parameters,
+ * and the input goes through `cat` alone, so neither is ever shell text. Were
+ * `cat` to fail, `op` would take the end of the pipe for the end of the input,
+ * so the process group (`op`'s own) is killed first, while the pipe is still
+ * open. The trap keeps the shell for `op`'s exit status, since `cat` also
+ * fails when `op` ends without reading.
+ */
+const PIPED = 'trap : TERM; { cat || kill 0; } | "$0" "$@"'
+
+/** What a shell exits with when there is no such command. */
+const SHELL_NOT_FOUND = 127
 
 const MAX_STDOUT = 32 * 1024 * 1024
 const MAX_STDERR = 64 * 1024
@@ -107,26 +123,33 @@ export const makeOpCli = (config: OpCliConfig) =>
     const run = (args: ReadonlyArray<string>, options: OpRunOptions = {}) =>
       Effect.gen(function* () {
         const input = options.stdin
+        const spawnOptions = {
+          extendEnv: true,
+          env: OP_ENV,
+          stdout: "pipe",
+          stderr: "pipe",
+          // A process group of its own, which `PIPED` and the release kill. On
+          // scope release (cap exceeded, timeout, interruption) it gets
+          // SIGTERM, then SIGKILL: release never waits on a stuck child.
+          detached: true,
+          killSignal: "SIGTERM",
+          forceKillAfter: KILL_GRACE,
+        } as const
         const handle = yield* spawner
           .spawn(
-            ChildProcess.make(config.command, args, {
-              extendEnv: true,
-              env: OP_ENV,
-              stdin:
-                input === undefined
-                  ? "ignore"
-                  : Stream.make(new TextEncoder().encode(Redacted.value(input))),
-              stdout: "pipe",
-              stderr: "pipe",
-              // On scope release (cap exceeded, timeout, interruption) `op` gets
-              // SIGTERM, then SIGKILL: release never waits on a stuck child.
-              killSignal: "SIGTERM",
-              forceKillAfter: KILL_GRACE,
-            }),
+            // Without input there is no shell in between, so that this process
+            // is `op`'s direct parent: the 1Password app ties an approval to
+            // the process that called `op`.
+            input === undefined
+              ? ChildProcess.make(config.command, args, { ...spawnOptions, stdin: "ignore" })
+              : ChildProcess.make("/bin/sh", ["-c", PIPED, config.command, ...args], {
+                  ...spawnOptions,
+                  stdin: Stream.make(new TextEncoder().encode(Redacted.value(input))),
+                }),
           )
           .pipe(
             Effect.mapError((e) =>
-              e.reason._tag === "NotFound"
+              e.reason._tag === "NotFound" && input === undefined
                 ? new OpFailure("not-installed")
                 : new OpFailure("failed"),
             ),
@@ -145,6 +168,9 @@ export const makeOpCli = (config: OpCliConfig) =>
             e instanceof TooLarge ? new OpFailure("output-too-large") : new OpFailure("failed"),
           ),
         )
+        if (input !== undefined && exitCode === SHELL_NOT_FOUND) {
+          return yield* Effect.fail(new OpFailure("not-installed"))
+        }
         if (exitCode !== 0) {
           return yield* Effect.fail(
             new OpFailure(classifyStderr(stderr.toString("utf8")), exitCode),

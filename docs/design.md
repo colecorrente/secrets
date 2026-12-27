@@ -2389,6 +2389,14 @@ template (S6).
 
 `src/provider/onepassword/OpCli.ts` runs `op`:
 
+- A call without input is spawned directly, so the server is `op`'s parent:
+  the 1Password app ties an approval to the process that called `op`. A call
+  with input (a store) runs a constant `/bin/sh` script, `cat | "$0" "$@"`
+  with `op` and its arguments as positional parameters, because `op` reads a
+  template from a FIFO only. What Node and Bun give a child for stdin is a
+  socket: with one, `op item create -` finds no data, and `op item edit`
+  changes nothing and exits 0. If `cat` fails, the script kills its process
+  group while the pipe is still open (S6).
 - It inherits the server's environment (it needs its own credentials) plus
   `OP_CACHE=false`, so `op` does not start its background cache daemon, which
   would outlive the call; the guard's sweep kills anything that does survive.
@@ -2397,8 +2405,8 @@ template (S6).
 - stderr is only classified into a fixed category (`classifyStderr`:
   not signed in, vault not found, item not found, field not found, failed)
   and then dropped, because it can contain values.
-- Each call has a 30-second timeout (`OP_CALL_TIMEOUT_MS`). `op` leads its own
-  process group; on timeout or interruption the group gets `SIGTERM`, then
+- Each call has a 30-second timeout (`OP_CALL_TIMEOUT_MS`). `op` runs in a
+  process group of its own; on timeout or interruption the group gets `SIGTERM`, then
   `SIGKILL` after 1 second.
 - JSON output is decoded with Schemas whose errors are never surfaced
   (`decodeJson` maps any failure to "unexpected output from the 1Password
