@@ -671,10 +671,13 @@ What keeps values out of everything but the store:
 - **Fixed-text failures.** Every failure prints `secrets: <fixed text>` on
   stderr (`runCommand`); a defect prints `internal error; nothing was
   changed` and exits 70, never its message.
-- **Ctrl-C while waiting for the lock** takes effect once the wait ends
-  (the lock acquired, or the 60 s bound reached): taking the lock is the
-  acquire of an `acquireRelease` in `guard/Exclusive.ts`, which is
-  uninterruptible.
+- **Waiting for the lock** (`commands/waiting.ts`). The guard waits for it, as
+  in a server, for at most `USER_LOCK_WAIT_SECONDS` per store call. The
+  commands give it the lock through `watchLock`, which sees its attempts and
+  prints one fixed line on stderr once a wait has lasted a second. The first
+  call is the sweep, whose failure the registry only logs; when it was given
+  up because the lock was never free, the command ends (`sweepFirst`) instead
+  of waiting as long again for its next call. Ctrl-C ends the wait at once.
 
 Exit codes: 0; 1 a store error (including a store directory that is not
 private, and a change made but not confirmed on disk), the lock busy after

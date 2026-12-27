@@ -93,10 +93,14 @@ export const runCli = (
   return { status: r.status, signal: r.signal, stdout: r.stdout, stderr: r.stderr }
 }
 
-/** `runCli` without blocking: also says when the command ended (epoch ms). */
+/**
+ * `runCli` without blocking: also says when the command ended (epoch ms), and
+ * calls `onStderr` with everything on stderr so far, each time more arrives.
+ */
 export const runCliAsync = (
   args: ReadonlyArray<string>,
   env: Record<string, string>,
+  onStderr: (stderr: string) => void = () => {},
 ): Promise<CliRun & { readonly endedAt: number }> => {
   const [cmd, ...rest] = cliCommand()
   return new Promise((resolve) => {
@@ -104,7 +108,10 @@ export const runCliAsync = (
     let stdout = ""
     let stderr = ""
     child.stdout.on("data", (d: Buffer) => (stdout += d.toString()))
-    child.stderr.on("data", (d: Buffer) => (stderr += d.toString()))
+    child.stderr.on("data", (d: Buffer) => {
+      stderr += d.toString()
+      onStderr(stderr)
+    })
     child.stdin.end()
     const kill = setTimeout(() => child.kill("SIGKILL"), 30_000)
     child.on("close", (status, signal) => {

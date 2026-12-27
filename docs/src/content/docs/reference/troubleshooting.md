@@ -189,6 +189,11 @@ session's server if it is stuck. `This secrets server is still running a command
 or using a store` means the same for this chat's own server: wait for its
 command to finish.
 
+**`another secrets process is running a command or using a store; waiting for
+it to finish (Ctrl-C to stop waiting)`.** `secrets add`, `list` or `remove` waits
+for its turn, for example while a command you approved runs. It goes on by
+itself, or gives up with the message above.
+
 **``--completions cannot be used with `secrets mcp` ``** (exit code 64). That
 option prints to stdout, which carries the MCP connection. Leave out `mcp`.
 
