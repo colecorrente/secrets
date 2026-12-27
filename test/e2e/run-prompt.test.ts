@@ -6,7 +6,8 @@
  * and compared with what the child actually received.
  */
 import { createHash } from "node:crypto"
-import { mkdirSync, realpathSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmdirSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
@@ -146,6 +147,21 @@ describe(`run approval prompt (${serverMode()})`, () => {
     expect(out.stdout).toBe(shown.cwd)
     expect(shown.env).toEqual(["none"])
     expect(shown.timeout).toBe("120 seconds")
+  })
+
+  it("a server whose working directory was deleted says so, and runs a command that names another", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "secrets-e2e-cwd-"))
+    const server = await startServer({ cwd, elicitation: { answers: [APPROVE] } })
+    rmdirSync(cwd)
+    const refused = await server.callTool("run", { command: ["true"] })
+    expect(refused.isError).toBe(true)
+    expect(resultText(refused)).toContain(
+      "The server's working directory, which is the default, does not exist any more or cannot be accessed. Pass cwd, or ask the user to restart the client. Nothing was run.",
+    )
+    expect(server.elicitations).toHaveLength(0)
+    const command = js("process.stdout.write(process.cwd())")
+    const out = output(await server.callTool("run", { command, cwd: server.dir }))
+    expect(out.stdout).toBe(realpathSync(server.dir))
   })
 
   /** Arguments built to make a prompt lie. Each must be shown, escaped, exactly as it runs. */

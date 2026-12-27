@@ -217,6 +217,11 @@ code 64). Those options use stdin and stdout, which carry the MCP connection.
 **`This MCP client cannot show approval prompts (form elicitation)`.** Without
 form elicitation no command can be approved.
 
+**`The server's working directory, which is the default, does not exist any more
+or cannot be accessed`.** The folder in which your client started `secrets` was
+deleted, for example a Git worktree. The agent can go on by naming another folder
+(`cwd`). To get a default again, restart the client in a folder that exists.
+
 **`Declined, by the user or by the client without asking them`**, or **`The
 approval prompt was dismissed, by the user or by the client without asking
 them`**, and you saw no prompt. Your MCP client answered for you, and `secrets`

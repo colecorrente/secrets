@@ -168,6 +168,8 @@ export interface StartOptions {
    * what a user who configures nothing gets (the local store alone).
    */
   readonly providers?: ReadonlyArray<E2EProvider> | "unset"
+  /** The server's working directory. Default: its own temporary directory. */
+  readonly cwd?: string
   /** Fake-op state. Default: an empty `Agents` vault. */
   readonly seed?: SeedState
   /** SECRETS_VAULT. Default `Agents` when `onepassword` is enabled, else unset. */
@@ -332,7 +334,7 @@ export const startServer = async (options: StartOptions = {}): Promise<E2EServer
   const transport = new RecordingStdioTransport({
     command,
     args,
-    cwd: dir,
+    cwd: options.cwd ?? dir,
     // A clean environment: no inherited OP_* credentials, fake op first on PATH.
     env: {
       PATH: [fakeOp.binDir, "/usr/bin", "/bin"].join(delimiter),

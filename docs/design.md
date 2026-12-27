@@ -759,7 +759,9 @@ sequenceDiagram
    executable); `env` (a plain object of at most 32 bindings; each name passes
    X4 syntax, the denylist and the provider's reserved names, unique ignoring
    case; each reference is `NAME` or `NAME.field`, P2); `cwd` (absolute, at
-   most 1024, default the server's working directory); `timeoutSeconds`
+   most 1024, default the server's working directory, which is looked up only
+   without a `cwd`: it may have been deleted, and then the call fails with
+   `NO_DEFAULT_CWD_TEXT`); `timeoutSeconds`
    (whole seconds 1..1800, default 120). It then computes which
    `SECRETS_PASS_ENV` names are set and not shadowed by a binding, and copies
    everything. Errors are `InvalidRunInput` with a fixed reason; the input is
@@ -848,7 +850,7 @@ flowchart TD
 | Check | Fails when |
 |---|---|
 | valid? | `checkRunRequest` refuses a field. |
-| cwd ok? | The working directory does not exist or is not a directory. |
+| cwd ok? | The working directory does not exist or is not a directory, or no `cwd` was given and the server's own is gone. |
 | gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 60 seconds (C6). |
 | secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores or two items hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
 | prompt fits? | `freezeRunRequest` refuses: the prompt's message, links included, would exceed 3900 characters, or a bound secret has expired by the time it is frozen. |
