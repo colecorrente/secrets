@@ -2940,7 +2940,9 @@ flowchart TD
   ([releasing.md](releasing.md)).
 - **Install** (`scripts/install.sh`). Picks the asset for the machine,
   downloads it and `SHA256SUMS`, refuses on a mismatch or when no checksum
-  tool exists, runs the binary with `--version`, and moves it to
+  tool exists, runs the binary with `--version` (when that fails, a script of
+  its own in the same folder tells a temporary folder mounted `noexec` from a
+  binary that does not run here), and moves it to
   `~/.local/bin/secrets` without sudo, replacing only an earlier `secrets`
   binary (`SECRETS_OVERWRITE=1` replaces another file; a symbolic link at the
   destination is refused even then, and after the final move the destination
