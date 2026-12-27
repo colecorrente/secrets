@@ -1,6 +1,7 @@
 /**
  * The platform's process spawner, with the dead of each command's process
- * group reaped (X5, Linux).
+ * group reaped (X5, Linux), and each group stopped at once when the server
+ * itself ends (X5, `process/shutdown.ts`).
  *
  * The spawner ends a command by signalling its process group and waiting
  * until the group is empty. The server is a child subreaper
@@ -10,12 +11,13 @@
  * comes after the wait, so the wait always lasted to its end: seconds in
  * which the run's result, the approval gate and the per-user lock are held.
  *
- * It only reaps what is already dead and decides nothing: the spawner still
- * kills the group, and the sweep still says whether anything is left.
+ * The spawner still kills the group at the end of every command, and the
+ * sweep still says whether anything is left.
  */
 import { Deferred, Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { reapGroup } from "../process/reaper.ts"
+import { type HeldGroup, holdGroup, isEnding } from "../process/shutdown.ts"
 
 /** The spawner's own interval for looking at the group. */
 const POLL = "10 millis"
@@ -30,9 +32,14 @@ export const reapingSpawner: Layer.Layer<
   Effect.map(ChildProcessSpawner.ChildProcessSpawner, (platform) =>
     ChildProcessSpawner.make((command) =>
       Effect.gen(function* () {
+        if (isEnding()) return yield* Effect.interrupt
         const spawned = yield* Deferred.make<ChildProcessSpawner.ChildProcessHandle>()
-        // Forked before the spawn: a scope closes in reverse order, so this
-        // still runs while the spawner's finalizer waits for the group.
+        let group: HeldGroup | undefined
+        // A scope closes in reverse order: this comes after the spawner's own
+        // finalizer, which has then ended the group.
+        yield* Effect.addFinalizer(() => Effect.sync(() => group?.release()))
+        // Forked before the spawn, so it still runs while that finalizer waits
+        // for the group.
         yield* Effect.forkScoped(
           Effect.gen(function* () {
             const handle = yield* Deferred.await(spawned)
@@ -41,14 +48,34 @@ export const reapingSpawner: Layer.Layer<
               // The command itself is Bun's to reap, with its exit status.
               // `exitStatus` can fail before that, when its input fails.
               const running = yield* Effect.orElseSucceed(handle.isRunning, () => true)
-              if (!running) reapGroup(handle.pid)
+              if (!running) {
+                reapGroup(handle.pid)
+                // Empty, it stays so, and its number can become another's.
+                if (group?.isGone() === true) return group.release()
+              }
               yield* Effect.sleep(POLL)
             }
           }),
         )
-        const handle = yield* platform.spawn(command)
-        yield* Deferred.succeed(spawned, handle)
-        return handle
+        // Uninterruptible as a whole: there must be no moment at which the
+        // process is there and nothing holds its group or reaps its dead.
+        return yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const handle = yield* platform.spawn(command)
+            const held = holdGroup(handle.pid)
+            group = held
+            // Before the spawner's finalizer, which sends SIGTERM. When the
+            // server ends, the group has had it: a second one could cut the
+            // command's own clean-up short.
+            yield* Effect.addFinalizer(() =>
+              Effect.gen(function* () {
+                while (held.isStopping() && !held.isGone()) yield* Effect.sleep(POLL)
+              }),
+            )
+            yield* Deferred.succeed(spawned, handle)
+            return handle
+          }),
+        )
       }),
     ),
   ),

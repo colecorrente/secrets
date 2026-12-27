@@ -15,8 +15,9 @@
  * `protocolOutput()`. Logs go to stderr and never include values (S1).
  */
 import { BunRuntime, BunServices } from "@effect/platform-bun"
-import { Effect, Layer, Logger, PlatformError, References, Sink, Stdio } from "effect"
+import { Effect, Layer, Logger, PlatformError, References, Sink, Stdio, Stream } from "effect"
 import { Command } from "effect/cli"
+import { beginShutdown } from "../process/shutdown.ts"
 import { type ProtocolOutput, protocolOutput } from "../process/stdoutGuard.ts"
 import { VERSION } from "../version.ts"
 import { addCommand } from "./commands/add.ts"
@@ -47,7 +48,8 @@ const layerProtocolStdio = (out: ProtocolOutput): Layer.Layer<Stdio.Stdio, never
         })
       return Stdio.make({
         args: base.args,
-        stdin: base.stdin,
+        // At the end of stdin at once, not when the last output is flushed (X5).
+        stdin: Stream.onEnd(base.stdin, Effect.sync(beginShutdown)),
         stdinIsTerminal: base.stdinIsTerminal,
         stdoutIsTerminal: Effect.succeed(false),
         stderrIsTerminal: base.stderrIsTerminal,
@@ -63,16 +65,21 @@ const layerProtocolStdio = (out: ProtocolOutput): Layer.Layer<Stdio.Stdio, never
  * running command's process group alive) or on an uncaught error reported by
  * `startup.ts`. SIGINT and SIGTERM are handled by `runMain` (interrupt, exit
  * 130). Either way the server's scope closes: running commands are killed.
+ *
+ * X5: each of these also stops them at once (`process/shutdown.ts`), before
+ * any finalizer runs. The handlers are never taken off: clients send several
+ * signals, and one that came while the finalizers run would then end the
+ * process by its default action.
  */
 const shutdownRequested = Effect.callback<never, Shutdown>((resume) => {
-  const onHup = () => resume(Effect.fail(new Shutdown({ reason: "SIGHUP", code: 129 })))
-  process.on("SIGHUP", onHup)
-  // Fatal errors and the other terminating signals (startup.ts).
-  const unregister = onFatal((reason, code) => resume(Effect.fail(new Shutdown({ reason, code }))))
-  return Effect.sync(() => {
-    process.off("SIGHUP", onHup)
-    unregister()
+  process.on("SIGINT", beginShutdown)
+  process.on("SIGTERM", beginShutdown)
+  process.on("SIGHUP", () => {
+    beginShutdown()
+    resume(Effect.fail(new Shutdown({ reason: "SIGHUP", code: 129 })))
   })
+  // Fatal errors and the other terminating signals (startup.ts).
+  onFatal((reason, code) => resume(Effect.fail(new Shutdown({ reason, code }))))
 })
 
 /**
@@ -97,6 +104,8 @@ const mcp = Command.make("mcp", {}, () =>
     const serve = Effect.scoped(
       Effect.gen(function* () {
         yield* Layer.build(server)
+        // Whatever else ends the server: before its other finalizers.
+        yield* Effect.addFinalizer(() => Effect.sync(beginShutdown))
         yield* Effect.logInfo("starting MCP server on stdio", startupFacts(settings))
         return yield* Effect.never
       }),

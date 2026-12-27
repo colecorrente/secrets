@@ -140,8 +140,9 @@ src/
               a question ends a call and the next one answers it in MCP
               2026-07-28 (C7)
   process/    OS level: hardening, stdout guard, user lock, reaper,
-              terminal.ts (type-ahead before secrets add's first prompt,
-              input left on the terminal at exit)
+              shutdown.ts (what runs is stopped at once when the server
+              ends, X5), terminal.ts (type-ahead before secrets add's first
+              prompt, input left on the terminal at exit)
   cli/        boot sequence, configuration, layer wiring, command line
               (serverEnd.ts: reportEnd, how secrets mcp ends; spawner.ts:
               reaps what a command leaves dead);

@@ -203,7 +203,10 @@ State each of these plainly in user documentation.
   --user`, a tmux or screen server, `at`, D-Bus activation); on macOS any
   process that calls `setsid`, the `op daemon` of 1Password's own CLI included
   (it ends itself after 24 hours without use); and every child once the server itself is
-  killed with SIGKILL, which an approved command can do. A survivor of any of
+  killed with SIGKILL, which an approved command can do, and so can a client
+  that gives the server less than about a quarter of a second to end, or more
+  when the machine is overloaded. A
+  survivor of any of
   these can read the environment of later `op` calls, including a
   service-account token, and can answer a later prompt. A command that stops
   its server (SIGSTOP) outlives its timeout until the server runs again.
@@ -977,10 +980,25 @@ because people store exactly those.
 `run` enforces a timeout (default 120 s, maximum 1800 s) and an output cap
 (16 KiB per stream after masking), and kills everything the command started.
 
-- The child leads its own process group. On timeout, cancellation, server
-  shutdown (stdin close or any catchable terminating signal) or after the
-  command exits, the whole group gets SIGTERM and then SIGKILL after a grace
-  period.
+- The child leads its own process group. On timeout, on cancellation and after
+  the command exits, the whole group gets SIGTERM, and SIGKILL after a grace
+  period of 2 seconds.
+- When the server itself ends (its stdin closes, or it gets any terminating
+  signal that can be caught), the group gets SIGTERM at once and SIGKILL 200 ms
+  later, whatever else the server still does: a client that quits may kill its
+  servers a few hundred milliseconds after the first signal. Further signals
+  change nothing in that. Nothing new is started from then on, and on Linux
+  everything that left the group is killed together with it.
+- Not covered: a server that is itself killed with SIGKILL, by a client that
+  does not ask first or before those 200 ms are over. On an overloaded machine
+  they last longer, up to half a second in our measurements, and what left the
+  group up to a second. Nothing is left then to
+  stop the command, on Linux and on macOS alike: it runs on with its secrets
+  and without its timeout until it ends by itself, and the per-user lock is
+  free (X6). Linux can signal a child when its parent dies
+  (`PR_SET_PDEATHSIG`), but Bun cannot set that for what it starts, and it
+  would not reach what the command has started
+  ([design.md 3.4](design.md#34-shutdown-and-signals)).
 - On Linux the server is a child subreaper: before and after every provider
   call and every run it kills and reaps every descendant, including processes
   that left the group (`setsid`, double fork, daemons). It is done only when

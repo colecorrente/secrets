@@ -3,11 +3,13 @@
  * binary with SECRETS_BIN) while an approved command is running (X5): on
  * stdin close and on every catchable terminating signal the server kills the
  * command's whole process group, SIGTERM-ignoring members included, and
- * exits with the conventional status.
+ * exits with the conventional status. It does so within the short time that a
+ * quitting client leaves it, and a second signal does not cut that off.
  */
 import { existsSync, readFileSync } from "node:fs"
 import { constants } from "node:os"
 import { join } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
 import { afterEach, describe, expect, it } from "vitest"
 import {
   type E2EServer,
@@ -86,6 +88,61 @@ describe(`shutdown (${serverMode()})`, () => {
     expect(isProcessAlive(pid)).toBe(false)
     await call
   }, 30_000)
+})
+
+describe(`how soon a running command is gone (${serverMode()})`, () => {
+  /**
+   * A run that ignores every polite signal, as does its child and, on Linux,
+   * a process that has left the group. Resolves with their pids.
+   */
+  const startStubbornTree = async (server: E2EServer) => {
+    const names = isLinux ? ["leader", "child", "left"] : ["leader", "child"]
+    const file = (name: string) => join(server.dir, `${name}.pid`)
+    const stay = (name: string) =>
+      `trap "" TERM INT HUP; echo $$ > ${JSON.stringify(file(name))}; while :; do sleep 1; done`
+    const script = [
+      `sh -c '${stay("child")}' &`,
+      ...(isLinux ? [`setsid sh -c '${stay("left")}' &`] : []),
+      stay("leader"),
+    ].join("\n")
+    const call = server
+      .callTool("run", { command: ["/bin/sh", "-c", script], timeoutSeconds: 600 })
+      .catch((e: unknown) => e)
+    const read = (name: string) =>
+      existsSync(file(name)) ? readFileSync(file(name), "utf8").trim() : ""
+    expect(await waitFor(() => names.every((name) => read(name) !== ""), 10_000)).toBe(true)
+    const pids = names.map((name) => Number(read(name)))
+    for (const pid of pids) cleanup.push(() => process.kill(pid, "SIGKILL"))
+    return { pids, call }
+  }
+
+  it.each([
+    ["SIGINT, then SIGTERM, as Claude Code quits", ["SIGINT", "SIGTERM"], 100],
+    ["SIGINT, SIGHUP and SIGQUIT in a row", ["SIGINT", "SIGHUP", "SIGQUIT"], 30],
+    ["SIGQUIT, SIGTERM and SIGUSR1 in a row", ["SIGQUIT", "SIGTERM", "SIGUSR1"], 30],
+    ["the end of stdin, then SIGTERM", ["end", "SIGTERM"], 50],
+  ] as const)(
+    "X5: on %s, everything the command started is dead long before a timeout's grace of 2 s is over",
+    async (_, steps, apart) => {
+      const server = await startServer({ elicitation: { answers: [APPROVE] } })
+      const { pids, call } = await startStubbornTree(server)
+      const started = performance.now()
+      let ended: Promise<void> | undefined
+      for (const [i, step] of steps.entries()) {
+        if (i > 0) await sleep(apart)
+        if (step === "end") ended = server.close()
+        else if (server.transport.exitStatus === undefined)
+          process.kill(server.transport.pid as number, step)
+      }
+      expect(await waitFor(() => !pids.some((pid) => isProcessAlive(pid)), 10_000)).toBe(true)
+      // 200 ms, on a machine that may be busy.
+      expect(performance.now() - started).toBeLessThan(1500)
+      await exitOf(server)
+      await ended
+      await call
+    },
+    30_000,
+  )
 })
 
 describe(`shutdown on every other terminating signal (${serverMode()})`, () => {

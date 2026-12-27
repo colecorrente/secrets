@@ -212,7 +212,7 @@ structure:
 | `ui` | The intake form (one React component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
 | `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
 | `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts`, `requestIds.ts` (unpredictable request ids, C6), `bridge.ts` (questions in MCP 2026-07-28, C7), `digest.ts` (whether two calls are the same one) |
-| `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
+| `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, stopping what runs when the server ends, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `shutdown.ts` (`beginShutdown`, `holdGroup`), `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
 | `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`readConfig`, `resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `spawner.ts` (`reapingSpawner`), `serverEnd.ts` (`reportEnd`), `commands/` |
 
 ### How the layers are composed
@@ -534,8 +534,9 @@ store location is not configurable; it follows the lock directory, and so
 
 The server builds its layer graph in a scope and then waits forever, raced
 against `shutdownRequested` (`cli/main.ts`); `reportEnd` turns a failure into
-one line of fixed text ([3.1](#31-startup)). Any of these closes the
-server's scope, which runs every finalizer:
+one line of fixed text ([3.1](#31-startup)). Any of these stops what the
+server has started at once, and closes the server's scope, which runs every
+finalizer:
 
 | Trigger | Handled by | Exit code |
 |---|---|---|
@@ -545,16 +546,32 @@ server's scope, which runs every finalizer:
 | Other catchable terminating signals | `startup.ts` handler, then the `onFatal` hook | 128 + signal number |
 | Uncaught exception or unhandled rejection | `startup.ts` (`fatal`) | 70 |
 
-Finalizers: a running command's process group is killed (the runner's scope)
+**What runs is stopped first** (`beginShutdown`, `process/shutdown.ts`; X5). A
+client that quits gives its servers little time. Claude Code 2.1.357 sends
+`SIGINT`, `SIGTERM` after 100 ms, and has killed the server about 400 ms after
+the first signal, so the 2 seconds that a command gets when its own time is up
+are too long. Every process group that the server has started
+(`cli/spawner.ts` keeps the list: commands and `op` calls) gets `SIGTERM` in
+the signal's own handler, or when stdin ends, and `SIGKILL` 200 ms later from a
+plain timer. From then on, on Linux, the server's other children are killed
+too, every 10 ms for half a second: what left the group becomes one when its
+parent dies. None of this waits for a finalizer. Only the first trigger counts,
+and the handlers stay registered until the process is gone: a second signal
+would otherwise end the server by its default action, before the kill. If the
+process exits earlier for whatever reason, an exit handler sends the
+`SIGKILL`.
+
+Finalizers: a running command's process group is killed (the runner's scope;
+it finds it gone, or waits for that `SIGKILL`)
 and the guard's post-run sweep runs (it is uninterruptible); a handler that
 waits for an answer with no call in flight is stopped the same way
 ([4.6](#46-how-a-question-travels)); pending intake
 sessions end as `cancelled`; the localhost listener closes. `startup.ts`
 forces an exit 10 seconds after a fatal shutdown starts in case a finalizer
-hangs. `SIGKILL` cannot be handled: children then survive, as security.md
-states. `PR_SET_PDEATHSIG` would not help: it must be set in the child between
-fork and exec, which Bun's spawn cannot do, and it would cover only the direct
-child, not what that child forks.
+hangs. `SIGKILL` cannot be handled: children then survive, without a timeout,
+as security.md states. `PR_SET_PDEATHSIG` would not help: it must be set in the
+child between fork and exec, which Bun's spawn cannot do, and it would cover
+only the direct child, not what that child forks. macOS has nothing like it.
 
 Signals deliberately not handled are listed at `SHUTDOWN_SIGNALS` in
 `startup.ts`. In particular, Bun on Linux installs its own handlers for
@@ -1194,7 +1211,8 @@ because the branded types are only a compile-time promise:
    they are reaped: `reapingSpawner` (`src/cli/spawner.ts`), around the
    platform's spawner for runs and `op` calls alike, does that meanwhile.
    Without it every run that leaves something behind would take 3 seconds
-   longer.
+   longer. When the server ends, the group has less time
+   ([3.4](#34-shutdown-and-signals)).
 
 Spawn errors are mapped to fixed-text errors (`mapSpawnError`), because the
 platform's own messages quote the command line.
@@ -2793,6 +2811,7 @@ From `src/domain/limits.ts` unless another file is named:
 | Approval prompt: message / note (`approval/layout.ts`) | 3900 / 1900 characters | C3 |
 | Approval prompt, short form: message / note (`approval/layout.ts`) | 4 lines of 74 columns / 500 characters | C3 |
 | Kill grace / drain grace (`runner/Runner.ts`) | 2 s / 500 ms | X5 |
+| Kill grace when the server ends (`process/shutdown.ts`) | 200 ms | X5 |
 | Descendant sweep timeout (`process/reaper.ts`) | 3 s | X5, X6 |
 | One operation's `op` calls together / stdout / stderr of each (`provider/onepassword`) | 45 s / 32 MiB / 64 KiB | S6 |
 | Intake token / page key / CSP nonce (`intake/token.ts`) | 256 / 256 / 128 bits | I1, I10, I4 |
