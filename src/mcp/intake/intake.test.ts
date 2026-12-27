@@ -5,10 +5,11 @@
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
+import type { McpSchema } from "effect/ai"
 import type { FieldName, SecretName } from "../../domain/names.ts"
 import { parseRequestArgs } from "./args.ts"
 import { channelFor } from "./capabilities.ts"
-import { requestTool, submitTool } from "./descriptors.ts"
+import { intakeTools } from "./descriptors.ts"
 import {
   linkOutcomeBody,
   messages,
@@ -23,6 +24,8 @@ import {
 const APPS = {
   extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
 }
+
+const [requestTool, submitTool] = intakeTools(APPS) as [McpSchema.Tool, McpSchema.Tool]
 
 describe("channelFor", () => {
   it("I5: MCP Apps only with the extension and our MIME type; URL only when declared; else none", () => {
@@ -103,6 +106,13 @@ describe("parseRequestArgs", () => {
       required: ["enc", "ct"],
       additionalProperties: false,
     })
+  })
+
+  it("I5: a client that does not say it supports MCP Apps is shown neither the App nor its submit tool, and the same secret_request otherwise", () => {
+    const { _meta, ...plain } = requestTool
+    for (const capabilities of [undefined, {}, { elicitation: { form: {}, url: {} } }]) {
+      expect(intakeTools(capabilities).map((tool) => ({ ...tool }))).toEqual([plain])
+    }
   })
 
   it("I5: secret_submit is app-only and secret_request renders the App", () => {

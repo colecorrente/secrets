@@ -282,8 +282,9 @@ See
 
 **Add an MCP tool.** Arguments that never carry a value: a `Tool` in
 `src/mcp/tools.ts`, errors through `SecretsToolError`. Arguments that may, or
-a result that needs `_meta`: raw `McpServer.addTool` with hand-parsed
-arguments, like `src/mcp/intake/index.ts`. Update the tool-list test in
+a result that needs `_meta`: raw `McpServer.addTool` (or `addToolSource`, when
+what is listed depends on the client) with hand-parsed arguments, like
+`src/mcp/intake/index.ts`. Update the tool-list test in
 `test/e2e/mcp.test.ts`, the tool table in
 `docs/src/content/docs/start/how-it-works.md` (and the README's "What it
 does" if the tool changes what it says) and design.md §1.

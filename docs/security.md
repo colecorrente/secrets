@@ -1441,6 +1441,10 @@ The submit tool is app-only and also requires the session token.
 - `secret_submit` parses its raw arguments itself: every malformed shape gets
   one fixed answer, before the token is looked up, and no argument is logged
   at any log level.
+- `secret_submit`, the App and its place in `secret_request`'s description are
+  listed only for a client that supports MCP Apps, so that others do not tell
+  the model of a form it has nothing to do with. What is not listed still
+  answers a call: the token protects the form, not the list.
 - A token works on its own path only, for a cancel too: to the localhost page's
   endpoints an in-chat session's token is an unknown one, and to `secret_submit`
   a page's is.

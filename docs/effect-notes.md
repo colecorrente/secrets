@@ -101,8 +101,16 @@ Checked on Bun 1.4.4 (also inside a compiled binary) and Node 24:
   the `CallToolResult`, `_meta` included; `handle` gets the raw `arguments`
   record. Tools of a `Toolkit` are registered through the same `addTool`, so a
   registry that wraps it sees every call. `registry.addResource` does
-  the same for resources (`McpServer.resource` cannot set `_meta`). The intake
-  tools use these (`src/mcp/intake/index.ts`).
+  the same for resources (`McpServer.resource` cannot set `_meta`).
+- `registry.addToolSource({ owns, list, call })` is for tools whose description
+  depends on the request: `list` runs for every `tools/list` and `call` for
+  every call of a name it `owns`, both with `McpRequestContext`. A
+  registered tool of the same name wins, also a hidden one, so all of a tool
+  comes from the source. `EnabledWhen` (an annotation) hides a tool or
+  resource from calls and reads too; so does `McpServer.visibility`, unless its
+  check looks at `method`. A raw registration gets the middleware
+  of its layer only through `services: yield* Effect.context<never>()`. The
+  intake tools use a source and a visibility (`src/mcp/intake/index.ts`).
 - `registry.notifyElicitationComplete({ clientId, elicitationId })` sends
   `notifications/elicitation/complete`. `ClientCapabilities` keeps
   `extensions` (keys must look like `vendor/name`).

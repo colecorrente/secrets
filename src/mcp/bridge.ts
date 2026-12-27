@@ -166,7 +166,8 @@ const serve = <A, E, R>(handled: Effect.Effect<A, E, R>, channel: UserChannelSer
 
 export const makeBridge: Effect.Effect<Bridge, never, Scope.Scope> = Effect.gen(function* () {
   const scope = yield* Effect.scope
-  const tools = new Set<string>()
+  /** Which names are tools, by registration and by source. */
+  const tools: Array<(name: string) => boolean> = []
   /** By the hex SHA-256 of the handle. */
   const open = new Map<string, Question>()
 
@@ -293,17 +294,16 @@ export const makeBridge: Effect.Effect<Bridge, never, Scope.Scope> = Effect.gen(
       spend(payload.requestState)?.work.fiber?.interruptUnsafe()
     })
 
-  const registry = (server: Registry): Registry => ({
-    ...server,
-    addTool: (options) => {
-      const tool = options.tool.name
-      tools.add(tool)
-      const handle: Handle = (input) =>
+  const registry = (server: Registry): Registry => {
+    /** `inner`, the handler of `tool`, for the calls of every revision. */
+    const carry =
+      (tool: string, inner: Handle): Handle =>
+      (input) =>
         Effect.gen(function* () {
           const request = yield* McpSchema.McpRequestContext
           if (request.protocolVersion === STATELESS) {
             return yield* request.requestState === undefined
-              ? start(tool, options.handle, input, request)
+              ? start(tool, inner, input, request)
               : goOn(tool, input, request)
           }
           const session = yield* Effect.serviceOption(McpSchema.McpServerClient)
@@ -314,11 +314,31 @@ export const makeBridge: Effect.Effect<Bridge, never, Scope.Scope> = Effect.gen(
                 server.notifyElicitationComplete({ clientId: client.clientId, elicitationId }),
               ),
           })
-          return yield* serve(options.handle(input), channel)
+          return yield* serve(inner(input), channel)
         })
-      return server.addTool({ ...options, handle })
-    },
-  })
+    return {
+      ...server,
+      addTool: (options) => {
+        const { name } = options.tool
+        tools.push((called) => called === name)
+        return server.addTool({ ...options, handle: carry(name, options.handle) })
+      },
+      addToolSource: (options) => {
+        tools.push(options.owns ?? (() => true))
+        const call = (name: string): Handle =>
+          carry(name, (input) =>
+            options
+              .call(name, input)
+              .pipe(
+                Effect.catchTag("NoSuchElementError", () =>
+                  Effect.fail(new McpSchema.InvalidParams({ message: `Tool '${name}' not found` })),
+                ),
+              ),
+          )
+        return server.addToolSource({ ...options, call: (name, input) => call(name)(input) })
+      },
+    }
+  }
 
   const adapter = McpProtocol.v2026_07_28
   const protocol: typeof adapter = {
@@ -331,7 +351,7 @@ export const makeBridge: Effect.Effect<Bridge, never, Scope.Scope> = Effect.gen(
         isCall &&
         isPlainObject(payload) &&
         typeof payload.name === "string" &&
-        tools.has(payload.name)
+        tools.some((has) => has(payload.name as string))
       return {
         ...codecs,
         decode: (payload) =>

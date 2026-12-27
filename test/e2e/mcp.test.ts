@@ -5,6 +5,8 @@ import { makeCanary } from "../support/canary.ts"
 import { isStateless, statelessMeta } from "../support/e2e/client.ts"
 import {
   canaryItem,
+  MCP_APP_MIME_TYPE,
+  MCP_APPS_EXTENSION,
   resultText,
   secretsCommand,
   serverMode,
@@ -112,8 +114,8 @@ describe(`secrets mcp (${serverMode()})`, () => {
     },
   )
 
-  it("S7/I5: tools/list shows exactly the four tools (no reveal tool); run takes command, env, cwd, timeout; secret_submit is app-only", async () => {
-    const server = await startServer()
+  it("S7/I5: tools/list shows a client with MCP Apps exactly the four tools (no reveal tool); run takes command, env, cwd, timeout; secret_submit is app-only", async () => {
+    const server = await startServer({ apps: true })
     const { tools } = await server.client.listTools()
     expect(tools.map((t) => t.name).sort()).toEqual([
       "run",
@@ -153,8 +155,49 @@ describe(`secrets mcp (${serverMode()})`, () => {
     })
   })
 
-  it("I9: resources/list has exactly the intake App, with the MCP App MIME type", async () => {
+  it("I5: a client without MCP Apps is offered neither the App nor secret_submit, which answers a call as ever", async () => {
     const server = await startServer()
+    const { tools } = await server.client.listTools()
+    expect(tools.map((t) => t.name).sort()).toEqual(["run", "secret_request", "secrets_list"])
+    expect(tools.find((t) => t.name === "secret_request")?._meta).toBeUndefined()
+    expect((await server.client.listResources()).resources).toEqual([])
+    const submitted = await server.callTool("secret_submit", {
+      token: "t".repeat(43),
+      cancel: true,
+    })
+    expect(submitted.structuredContent).toEqual({ error: "gone" })
+  })
+
+  // A session says once what the client supports.
+  it.runIf(isStateless)(
+    "I5: in MCP 2026-07-28 the lists follow the capabilities of each request, and no list may be kept for another",
+    async () => {
+      const server = await startServer()
+      const names = async (method: string, capabilities: object) => {
+        const id = `${method}-${JSON.stringify(capabilities)}`
+        await server.transport.writeRaw(
+          `${JSON.stringify({ jsonrpc: "2.0", id, method, params: { _meta: statelessMeta(capabilities) } })}\n`,
+        )
+        const answer = () => server.transcript.jsonLines().find((frame) => frame.id === id)
+        expect(await waitFor(() => answer() !== undefined), id).toBe(true)
+        const result = answer()?.result as Record<string, ReadonlyArray<{ name: string }>>
+        expect(result).toMatchObject({ ttlMs: 0, cacheScope: "private" })
+        return (result.tools ?? result.resources ?? []).map(({ name }) => name)
+      }
+      const apps = {
+        extensions: { [MCP_APPS_EXTENSION]: { mimeTypes: [MCP_APP_MIME_TYPE] } },
+      }
+      const three = ["secrets_list", "run", "secret_request"]
+      expect(await names("tools/list", { elicitation: {} })).toEqual(three)
+      expect(await names("tools/list", apps)).toEqual([...three, "secret_submit"])
+      expect(await names("resources/list", apps)).toEqual(["secret-intake-form"])
+      expect(await names("tools/list", {})).toEqual(three)
+      expect(await names("resources/list", {})).toEqual([])
+    },
+  )
+
+  it("I9: resources/list has exactly the intake App, with the MCP App MIME type", async () => {
+    const server = await startServer({ apps: true })
     const { resources } = await server.client.listResources()
     expect(resources.map((r) => [r.uri, r.mimeType])).toEqual([
       ["ui://secrets/intake", "text/html;profile=mcp-app"],

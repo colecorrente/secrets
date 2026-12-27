@@ -1568,6 +1568,15 @@ sequenceDiagram
   which core MCP lets clients show to the model (I5). The MCP Apps
   specification says hosts keep `_meta` out of model context; it does not
   require it, which is why security.md lists the host as out of scope.
+- `secret_submit`, `_meta.ui` of `secret_request` and the App's resource are
+  listed only for a client that says it supports MCP Apps, as that
+  specification asks (`intakeTools`). Otherwise Claude Code tells the model
+  that the user cannot see the tool's view, which is true and beside the
+  point. The core specification forbids a tool list
+  that varies by connection, not one that varies by what a request itself
+  says, and in 2026-07-28 the capabilities come with each request. Clients may
+  keep a list only as long as the server allows, and it allows nothing
+  (`ttlMs: 0`, `cacheScope: "private"`, Effect's default, which a test holds).
 - `secret_submit` is declared with `_meta.ui.visibility: ["app"]`, so hosts
   hide it from the model. It also requires the token, since a host might not
   enforce visibility. Its arguments are parsed by hand (`parseSubmitArgs`);
@@ -3025,7 +3034,7 @@ packages through `bun.lock` and the minimum release age.
 | React gets a `ViewState` without values. | Giving it the Model with its `Redacted` values; a second render after clearing, to push the old props out. | React keeps earlier props and state, so the values would outlive the form's own copy (I9). How many renders it takes to push them out is React's internal matter, and a page being hidden may get none. |
 | A pure `update` and a small store, outside React. | `useReducer` and effects in components. | Every rule about values, links and storage is tested as a function of messages, without a DOM, and clearing values does not wait for a render. |
 | Native checkboxes, radios and selects with shadcn's look. | Base UI's `Checkbox`, `Radio` and `Select`. | A native control is one element with its own role, label and keys. Base UI's popups inject a `<style>`, which the CSP refuses, and are clipped by the App's frame. |
-| Intake tools registered with raw `McpServer.addTool`. | The Effect `Toolkit` used for `secrets_list` and `run`. | Toolkit results cannot carry `_meta` (I5), and the arguments of an ordinary Toolkit tool are Schema-decoded (a `SchemaError` can quote values). |
+| Intake tools from a raw tool source (`McpServer.addToolSource`). | The Effect `Toolkit` used for `secrets_list` and `run`; or `addTool`. | Toolkit results cannot carry `_meta` (I5), and the arguments of an ordinary Toolkit tool are Schema-decoded (a `SchemaError` can quote values). A tool added with `addTool` has one description for every client; a source is asked at each `tools/list`. |
 | `run` refuses an argument it does not know (C3). | Ignoring it; naming it in the error. | A client's transcript shows it, so it could pose as the command or as the prompt's own text there. |
 | A layering test (`src/layering.test.ts`). | A lint rule or path aliases. | It also checks three security closures (nothing but builtins before hardening; no server policy in the browser bundles; none of the form's libraries in the server), which a generic import rule cannot express. |
 | Refuse to start when hardening, the lock or `SECRETS_PASS_ENV` is not right. | Warn and continue. | Without hardening or the lock, approved commands could read the provider token; a silently dropped `SECRETS_PASS_ENV` name would change what commands get without the user noticing. Only protections whose absence exposes nothing (macOS `PT_DENY_ATTACH`) are warnings. |

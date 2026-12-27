@@ -7,12 +7,13 @@
  *   failures are a `SecretsToolError`, which suits tools whose arguments carry
  *   no value. `run` gets its arguments as they were sent and checks them by
  *   hand (C3, `checkRunRequest`).
- * - `secret_request` and `secret_submit` are added with raw
- *   `McpServer.addTool` (`intake/index.ts`). `secret_submit` takes what the
- *   user entered only sealed (I12), but a caller may send it values in the
+ * - `secret_request` and `secret_submit` come from a raw tool source
+ *   (`McpServer.addToolSource`, `intake/index.ts`). `secret_submit` takes what
+ *   the user entered only sealed (I12), but a caller may send it values in the
  *   clear, and a `SchemaError` can quote its input, so both handlers parse
  *   their raw arguments by hand. `secret_request`'s result also needs `_meta`
- *   (I5), which a Toolkit result cannot carry.
+ *   (I5), which a Toolkit result cannot carry, and what is listed of them
+ *   depends on the client.
  *
  * The server speaks MCP 2026-07-28 and the three revisions before it, on one
  * connection if the client mixes them. They differ in how a question reaches
