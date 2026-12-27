@@ -22,7 +22,7 @@
  * Storage (P4, T4): `info` must name a shipped provider id with its fixed
  * label and a usable expiry policy, if any. A provider whose entries expire
  * runs the same suite: every `put` the suite makes without a lifetime gets
- * the policy's default, and listings must carry `expiresAt` and `revision`.
+ * the policy's default, and listings must carry `expiresAt`.
  * Its expiry section (T4, C4, T8) then also checks, under `TestClock`, the
  * chosen lifetime, a new lifetime and revision on overwrite, expiry
  * (`SecretExpired`, then gone), `sweep` and `remove`.
@@ -52,6 +52,7 @@ import {
 } from "../../src/provider/SecretProvider.ts"
 import { makeCanary } from "./canary.ts"
 import { assertNoLeaks } from "./leak-scanner.ts"
+import { resolveListed, resolveOne } from "./resolve.ts"
 
 export interface ContractSeedField {
   readonly name: string
@@ -221,39 +222,25 @@ export const providerContract = (target: ContractTarget): void => {
     })
 
   /**
-   * For a provider whose entries expire, the suite's calls are completed the
-   * way the server completes them: a `put` without a lifetime gets the
-   * default one (T4), and a `resolve` without a revision gets the one listing
-   * reports now, as a prompt would have shown it (C4). So every test runs
-   * unchanged; the lifetime and revision tests use the provider as it is.
+   * The suite's calls, completed the way the server completes them: a
+   * `resolve` without a revision gets the one listing reports now, as a
+   * prompt would have been built from it (C4), and for a provider whose
+   * entries expire a `put` without a lifetime gets the default one (T4). The
+   * lifetime and revision tests use the provider as it is.
    */
   const asPrompted = (provider: SecretProvider["Service"]): SecretProvider["Service"] => {
     const expiry = provider.info.expiry
-    if (expiry === undefined) return provider
     return {
       ...provider,
       put: (name, fields, options) =>
         provider.put(
           name,
           fields,
-          options.ttlSeconds === undefined
-            ? { ...options, ttlSeconds: expiry.defaultSeconds }
-            : options,
+          expiry === undefined || options.ttlSeconds !== undefined
+            ? options
+            : { ...options, ttlSeconds: expiry.defaultSeconds },
         ),
-      // Hostile input goes through untouched: it must fail before any backend call.
-      resolve: (r, shown) =>
-        shown.revision !== undefined ||
-        Result.isFailure(parseSecretName(r.name)) ||
-        Result.isFailure(parseFieldName(r.field))
-          ? provider.resolve(r, shown)
-          : Effect.flatMap(
-              Effect.orElseSucceed(provider.list, () => []),
-              (list) =>
-                provider.resolve(r, {
-                  ...shown,
-                  revision: list.find((m) => m.name === r.name)?.revision ?? null,
-                }),
-            ),
+      resolve: resolveListed(provider),
     }
   }
 
@@ -289,15 +276,14 @@ export const providerContract = (target: ContractTarget): void => {
                 "fields",
                 "name",
                 ...(m.updatedAt === undefined ? [] : ["updatedAt"]),
-                // T4, C4: only a store that expires lists an expiry and a revision.
-                ...(expires ? ["expiresAt", "revision"] : []),
+                "revision",
+                // T4: only a store that expires lists an expiry.
+                ...(expires ? ["expiresAt"] : []),
               ].sort(),
             )
             for (const f of m.fields) expect(Object.keys(f).sort()).toEqual(["name", "sensitive"])
-            if (expires) {
-              expect(Date.parse(m.expiresAt ?? "")).toBeGreaterThan(now)
-              expect(m.revision).toMatch(REVISION_PATTERN)
-            }
+            expect(m.revision).toMatch(REVISION_PATTERN)
+            if (expires) expect(Date.parse(m.expiresAt ?? "")).toBeGreaterThan(now)
           }
           assertNoLeaks("list result", show(list))
         }),
@@ -319,15 +305,15 @@ export const providerContract = (target: ContractTarget): void => {
       const { seed, token, user, pass } = seedFixture()
       return withProvider(seed, (provider) =>
         Effect.gen(function* () {
-          const t = yield* provider.resolve(ref("GITHUB_TOKEN"), NO_LINK)
+          const t = yield* resolveOne(provider, ref("GITHUB_TOKEN"), NO_LINK)
           expect(Redacted.isRedacted(t.value)).toBe(true)
           expect(Redacted.value(t.value)).toBe(token)
           expect(t.sensitive).toBe(true)
-          const explicit = yield* provider.resolve(ref("GITHUB_TOKEN.value"), NO_LINK)
+          const explicit = yield* resolveOne(provider, ref("GITHUB_TOKEN.value"), NO_LINK)
           expect(Redacted.value(explicit.value)).toBe(token)
-          const p = yield* provider.resolve(ref("db-login.password"), NO_LINK)
+          const p = yield* resolveOne(provider, ref("db-login.password"), NO_LINK)
           expect([Redacted.value(p.value), p.sensitive]).toEqual([pass, true])
-          const u = yield* provider.resolve(ref("db-login.username"), NO_LINK)
+          const u = yield* resolveOne(provider, ref("db-login.username"), NO_LINK)
           expect([Redacted.value(u.value), u.sensitive]).toEqual([user, false])
           assertNoLeaks("Redacted string/JSON form", show([t, explicit, p, u]))
         }),
@@ -338,11 +324,13 @@ export const providerContract = (target: ContractTarget): void => {
       const { seed } = seedFixture()
       return withProvider(seed, (provider) =>
         Effect.gen(function* () {
-          const missing = yield* Effect.flip(provider.resolve(ref("MISSING"), NO_LINK))
-          expect(missing._tag).toBe("SecretNotFound")
-          const noField = yield* Effect.flip(provider.resolve(ref("db-login.token"), NO_LINK))
+          const missing = yield* Effect.flip(resolveOne(provider, ref("MISSING"), NO_LINK))
+          // A store that finds an entry by its revision (1Password) cannot
+          // tell a name that was never listed from one that was replaced.
+          expect(missing._tag).toMatch(/^Secret(NotFound|Changed)$/)
+          const noField = yield* Effect.flip(resolveOne(provider, ref("db-login.token"), NO_LINK))
           expect(noField._tag).toBe("FieldNotFound")
-          const bare = yield* Effect.flip(provider.resolve(ref("db-login"), NO_LINK))
+          const bare = yield* Effect.flip(resolveOne(provider, ref("db-login"), NO_LINK))
           expect(bare._tag).toBe("FieldNotFound") // NAME means NAME.value
           const errors = [missing, noField, bare]
           assertNoLeaks("resolve errors", show(errors))
@@ -358,7 +346,7 @@ export const providerContract = (target: ContractTarget): void => {
             yield* rejectedBeforeBackend(probe, provider.exists(bad as SecretName))
             yield* rejectedBeforeBackend(
               probe,
-              provider.resolve({ name: bad, field: "value" } as unknown as SecretRef, NO_LINK),
+              resolveOne(provider, { name: bad, field: "value" } as unknown as SecretRef, NO_LINK),
             )
             yield* rejectedBeforeBackend(
               probe,
@@ -370,7 +358,8 @@ export const providerContract = (target: ContractTarget): void => {
           for (const bad of HOSTILE_FIELDS) {
             yield* rejectedBeforeBackend(
               probe,
-              provider.resolve(
+              resolveOne(
+                provider,
                 { name: n("GITHUB_TOKEN"), field: bad } as unknown as SecretRef,
                 NO_LINK,
               ),
@@ -437,7 +426,7 @@ export const providerContract = (target: ContractTarget): void => {
           yield* provider.put(n("NEW_PLAIN"), [put("value", false, plain)], { overwrite: false })
 
           const got = (r: string) =>
-            Effect.map(provider.resolve(ref(r), NO_LINK), (x) => [
+            Effect.map(resolveOne(provider, ref(r), NO_LINK), (x) => [
               Redacted.value(x.value),
               x.sensitive,
             ])
@@ -483,7 +472,7 @@ export const providerContract = (target: ContractTarget): void => {
           assertNoLeaks("put error", show(error))
           assertNoLeaks("put error", error.message)
           expect(
-            Redacted.value((yield* provider.resolve(ref("GITHUB_TOKEN"), NO_LINK)).value),
+            Redacted.value((yield* resolveOne(provider, ref("GITHUB_TOKEN"), NO_LINK)).value),
           ).toBe(token)
         }),
       )
@@ -498,23 +487,23 @@ export const providerContract = (target: ContractTarget): void => {
         Effect.gen(function* () {
           // A login becomes a single token: the old fields are gone.
           yield* provider.put(n("db-login"), [put("value", true, replacement)], { overwrite: true })
-          const v = yield* provider.resolve(ref("db-login"), NO_LINK)
+          const v = yield* resolveOne(provider, ref("db-login"), NO_LINK)
           expect([Redacted.value(v.value), v.sensitive]).toEqual([replacement, true])
           expect(
-            (yield* Effect.flip(provider.resolve(ref("db-login.password"), NO_LINK)))._tag,
+            (yield* Effect.flip(resolveOne(provider, ref("db-login.password"), NO_LINK)))._tag,
           ).toBe("FieldNotFound")
           // A token is replaced by a token with different sensitivity, then by a login.
           yield* provider.put(n("GITHUB_TOKEN"), [put("value", false, newUser)], {
             overwrite: true,
           })
-          const t = yield* provider.resolve(ref("GITHUB_TOKEN"), NO_LINK)
+          const t = yield* resolveOne(provider, ref("GITHUB_TOKEN"), NO_LINK)
           expect([Redacted.value(t.value), t.sensitive]).toEqual([newUser, false])
           yield* provider.put(
             n("GITHUB_TOKEN"),
             [put("username", false, newUser), put("password", true, newPass)],
             { overwrite: true },
           )
-          const p = yield* provider.resolve(ref("GITHUB_TOKEN.password"), NO_LINK)
+          const p = yield* resolveOne(provider, ref("GITHUB_TOKEN.password"), NO_LINK)
           expect([Redacted.value(p.value), p.sensitive]).toEqual([newPass, true])
           const list = mine(yield* provider.list)
           expect(list.map((m) => m.name)).toEqual([n("GITHUB_TOKEN"), n("db-login")])
@@ -538,7 +527,7 @@ export const providerContract = (target: ContractTarget): void => {
       return withProvider([], (provider) =>
         Effect.gen(function* () {
           yield* provider.put(n("SHORT"), [put("value", true, short)], { overwrite: false })
-          const r = yield* provider.resolve(ref("SHORT"), NO_LINK)
+          const r = yield* resolveOne(provider, ref("SHORT"), NO_LINK)
           expect([Redacted.value(r.value), r.sensitive]).toEqual([short, true])
         }),
       )
@@ -751,7 +740,7 @@ export const providerContract = (target: ContractTarget): void => {
               })
               const token = yield* valueCalls(
                 probe,
-                provider.resolve(ref("LINKED.token"), expectLink("npm")),
+                resolveOne(provider, ref("LINKED.token"), expectLink("npm")),
               )
               expect([Redacted.value(token.result.value), token.result.sensitive]).toEqual([
                 npm,
@@ -759,7 +748,7 @@ export const providerContract = (target: ContractTarget): void => {
               ])
               const value = yield* valueCalls(
                 probe,
-                provider.resolve(ref("LINKED"), expectLink("plain")),
+                resolveOne(provider, ref("LINKED"), expectLink("plain")),
               )
               // The target field is not sensitive; the link is (S5).
               expect([Redacted.value(value.result.value), value.result.sensitive]).toEqual([
@@ -767,7 +756,7 @@ export const providerContract = (target: ContractTarget): void => {
                 true,
               ])
               if (probe !== undefined) expect([token.count, value.count]).toEqual([1, 1])
-              const u = yield* provider.resolve(ref("LINKED.user"), NO_LINK)
+              const u = yield* resolveOne(provider, ref("LINKED.user"), NO_LINK)
               expect([Redacted.value(u.value), u.sensitive]).toEqual([user, false])
               assertNoLeaks("Redacted forms", show([token.result, value.result, u]))
             }),
@@ -777,7 +766,7 @@ export const providerContract = (target: ContractTarget): void => {
     )
 
     linkTest(
-      "C4: resolve fails with SecretChanged and reads nothing when the link differs from what the prompt showed",
+      "C4: resolve fails with SecretChanged and returns no value when the link differs from what the prompt showed",
       () => {
         const { user, options } = linkFixture()
         return withProvider(
@@ -789,17 +778,20 @@ export const providerContract = (target: ContractTarget): void => {
                 links: [linkTo("token", "npm")],
               })
               const cases = [
-                // link -> shown as not a link
-                provider.resolve(ref("LINKED.token"), NO_LINK),
+                // link -> shown as not a link: only the item itself can say so
+                { attempt: resolveOne(provider, ref("LINKED.token"), NO_LINK), read: 1 },
                 // not a link -> shown as a link
-                provider.resolve(ref("LINKED.user"), expectLink("npm")),
+                { attempt: resolveOne(provider, ref("LINKED.user"), expectLink("npm")), read: 0 },
                 // a different target
-                provider.resolve(ref("LINKED.token"), expectLink("plain")),
+                {
+                  attempt: resolveOne(provider, ref("LINKED.token"), expectLink("plain")),
+                  read: 0,
+                },
               ]
-              for (const c of cases) {
-                const { result: error, count } = yield* valueCalls(probe, Effect.flip(c))
+              for (const { attempt, read } of cases) {
+                const { result: error, count } = yield* valueCalls(probe, Effect.flip(attempt))
                 expect(error._tag).toBe("SecretChanged")
-                expect(count).toBe(0)
+                expect(count).toBeLessThanOrEqual(read)
                 noReference(error)
               }
             }),
@@ -845,19 +837,19 @@ export const providerContract = (target: ContractTarget): void => {
             const name = n("LINKED")
             yield* provider.put(name, [], { overwrite: false, links: [linkTo("value", "npm")] })
             yield* provider.put(name, [put("value", true, typed)], { overwrite: true })
-            const v = yield* provider.resolve(ref("LINKED"), NO_LINK)
+            const v = yield* resolveOne(provider, ref("LINKED"), NO_LINK)
             expect(Redacted.value(v.value)).toBe(typed)
             expect(
-              (yield* Effect.flip(provider.resolve(ref("LINKED"), expectLink("npm"))))._tag,
+              (yield* Effect.flip(resolveOne(provider, ref("LINKED"), expectLink("npm"))))._tag,
             ).toBe("SecretChanged")
             const listed = mine(yield* provider.list).find((m) => m.name === name)
             expect(listed?.fields.map((f) => [f.name, f.sensitive, f.link])).toEqual([
               ["value", true, undefined],
             ])
             yield* provider.put(name, [], { overwrite: true, links: [linkTo("value", "npm")] })
-            const l = yield* provider.resolve(ref("LINKED"), expectLink("npm"))
+            const l = yield* resolveOne(provider, ref("LINKED"), expectLink("npm"))
             expect(Redacted.value(l.value)).toBe(npm)
-            expect((yield* Effect.flip(provider.resolve(ref("LINKED"), NO_LINK)))._tag).toBe(
+            expect((yield* Effect.flip(resolveOne(provider, ref("LINKED"), NO_LINK)))._tag).toBe(
               "SecretChanged",
             )
           }),
@@ -926,22 +918,22 @@ export const providerContract = (target: ContractTarget): void => {
           const other = "0123456789abcdef0123456789abcdef"
           const listed = mine(yield* provider.list).find((m) => m.name === n("GITHUB_TOKEN"))
           const current = listed?.revision ?? null
-          if (provider.info.expiry === undefined) expect(current).toBe(null)
-          else expect(current).toMatch(REVISION_PATTERN)
-          const ok = yield* provider.resolve(ref("GITHUB_TOKEN"), { link: null, revision: current })
+          expect(current).toMatch(REVISION_PATTERN)
+          const ok = yield* resolveOne(provider, ref("GITHUB_TOKEN"), {
+            link: null,
+            revision: current,
+          })
           expect(Redacted.value(ok.value)).toBe(token)
           const changed = yield* Effect.flip(
-            provider.resolve(ref("GITHUB_TOKEN"), { link: null, revision: other }),
+            resolveOne(provider, ref("GITHUB_TOKEN"), { link: null, revision: other }),
           )
           expect(changed._tag).toBe("SecretChanged")
-          if (provider.info.expiry !== undefined) {
-            const missing = yield* Effect.flip(raw.resolve(ref("GITHUB_TOKEN"), NO_LINK))
-            expect(missing._tag).toBe("SecretChanged")
-          }
+          const missing = yield* Effect.flip(resolveOne(raw, ref("GITHUB_TOKEN"), NO_LINK))
+          expect(missing._tag).toBe("SecretChanged")
           for (const bad of ["", "ABCDEF0123456789ABCDEF0123456789", "0".repeat(31), 7]) {
             yield* rejectedBeforeBackend(
               probe,
-              provider.resolve(ref("GITHUB_TOKEN"), { link: null, revision: bad as string }),
+              resolveOne(provider, ref("GITHUB_TOKEN"), { link: null, revision: bad as string }),
             )
           }
         }),
@@ -990,10 +982,10 @@ export const providerContract = (target: ContractTarget): void => {
           expect(second?.revision).not.toBe(first?.revision)
           // C4: the revision the old prompt showed no longer resolves.
           const stale = yield* Effect.flip(
-            provider.resolve(ref("TTL_KEY"), { link: null, revision: first?.revision ?? null }),
+            resolveOne(provider, ref("TTL_KEY"), { link: null, revision: first?.revision ?? null }),
           )
           expect(stale._tag).toBe("SecretChanged")
-          const fresh = yield* provider.resolve(ref("TTL_KEY"), {
+          const fresh = yield* resolveOne(provider, ref("TTL_KEY"), {
             link: null,
             revision: second?.revision ?? null,
           })
@@ -1015,7 +1007,7 @@ export const providerContract = (target: ContractTarget): void => {
           expect(yield* provider.exists(name)).toBe(true)
           yield* TestClock.adjust("1 second")
           const expired = yield* Effect.flip(
-            provider.resolve(ref("SHORT_LIVED"), { link: null, revision }),
+            resolveOne(provider, ref("SHORT_LIVED"), { link: null, revision }),
           )
           expect(expired._tag).toBe("SecretExpired")
           assertNoLeaks("expired error", `${show(expired)}\n${expired.message}`)
@@ -1045,7 +1037,7 @@ export const providerContract = (target: ContractTarget): void => {
           expect(provider.sweep).toBeDefined()
           if (provider.sweep !== undefined) yield* provider.sweep
           expect(mine(yield* provider.list).map((m) => m.name)).toEqual([n("KEPT")])
-          const gone = yield* Effect.flip(provider.resolve(ref("SWEPT"), NO_LINK))
+          const gone = yield* Effect.flip(resolveOne(provider, ref("SWEPT"), NO_LINK))
           expect(gone._tag).toBe("SecretNotFound")
         }),
       ))

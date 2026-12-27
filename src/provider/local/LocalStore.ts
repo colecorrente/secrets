@@ -76,7 +76,7 @@ import {
   MAX_FIELDS,
 } from "../../domain/limits.ts"
 import { byName, FieldMetadata, SecretMetadata } from "../../domain/metadata.ts"
-import type { SecretName, SecretRef } from "../../domain/names.ts"
+import type { SecretName } from "../../domain/names.ts"
 import { type ExpiryPolicy, isExpiryPolicy, PROVIDER_LABELS } from "../../domain/storage.ts"
 import {
   checkExpectation,
@@ -87,7 +87,7 @@ import {
   type ProviderInfo,
   type PutField,
   type PutOptions,
-  type ResolveExpectation,
+  type ResolveRequest,
   SecretProvider,
   type SecretProviderService,
 } from "../SecretProvider.ts"
@@ -604,13 +604,10 @@ export const makeWithIo = (
         }, storeUnreachable)
       })
 
-    const resolve: SecretProviderService["resolve"] = (
-      input: SecretRef,
-      inputExpect: ResolveExpectation,
-    ) =>
+    const resolveOne = (request: ResolveRequest) =>
       Effect.gen(function* () {
-        const ref = yield* checkRef(input)
-        const expect = yield* checkExpectation(inputExpect)
+        const ref = yield* checkRef(request.ref)
+        const expect = yield* checkExpectation(request)
         const nowMs = yield* Clock.currentTimeMillis
         const secret = ref.name
         return yield* withDir((dirFd, stat) => {
@@ -784,7 +781,7 @@ export const makeWithIo = (
           info,
           list,
           exists,
-          resolve,
+          resolve: (requests) => Effect.forEach(requests, resolveOne),
           put,
           remove,
           sweep,

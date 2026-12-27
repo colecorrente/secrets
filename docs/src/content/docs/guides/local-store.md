@@ -90,8 +90,13 @@ secrets remove NAME
   STAGING_DB  local store  2026-12-07 15:05 UTC (in 1 hour)           password (secret), username
   ```
 
+  If 1Password can't be read, it prints the local store's secrets, then why
+  on a line of its own (on stderr), and exits with 1. The first line names
+  the stores that were read.
+
 - **`secrets remove NAME`** deletes a secret from the local store, after you
-  confirm (default No). It never touches 1Password.
+  confirm (default No). It never touches 1Password, and works while 1Password
+  is locked.
 
 Rules: values are only ever read at the hidden prompt, never from an
 argument, the environment or a pipe, so `secrets add` and `secrets remove`

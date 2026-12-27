@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NodeServices } from "@effect/platform-node"
@@ -8,11 +8,13 @@ import { makeCanary } from "../../../test/support/canary.ts"
 import {
   type Category,
   type FailMode,
+  type FakeItem,
   type FakeOp,
   isMetadataOnlyOpCall,
   type SeedItem,
   setupFakeOp,
   vaultOf,
+  writeState,
 } from "../../../test/support/fake-op/index.ts"
 import { assertNoLeaks } from "../../../test/support/leak-scanner.ts"
 import {
@@ -22,8 +24,9 @@ import {
   providerContract,
   secretName,
 } from "../../../test/support/provider-contract.ts"
+import { resolveOne, resolveShown } from "../../../test/support/resolve.ts"
 import { matchesEnvNamePattern } from "../../domain/env.ts"
-import type { LinkFailed } from "../../domain/errors.ts"
+import type { LinkFailed, ProviderUnavailable } from "../../domain/errors.ts"
 import { parseSecretRef, type SecretRef } from "../../domain/names.ts"
 import type { LinkReference } from "../../domain/reference.ts"
 import {
@@ -36,11 +39,15 @@ import { OP_RESERVED_ENV } from "./env.ts"
 import { categoryForShape, itemTemplate, linksFromTags, linkTag, tagsFor } from "./mapping.ts"
 import * as OnePassword from "./OnePassword.ts"
 import { parseOpReference } from "./reference.ts"
+import { failedText, UNAVAILABLE_TEXT } from "./unavailable.ts"
 
 const fakes: Array<FakeOp> = []
 afterAll(() => {
   for (const f of fakes) f.cleanup()
 })
+
+/** Every `op` call but the version check. */
+const itemLog = (fake: FakeOp) => fake.log().filter((r) => r.argv[0] === "item")
 
 const fakeOp = (
   items: ReadonlyArray<SeedItem>,
@@ -99,6 +106,22 @@ const seedItemFor = (secret: ContractSeedSecret): SeedItem => {
   }
 }
 
+/** The item `title` in the fake's `Agents`. */
+const itemIn = (fake: FakeOp, title: string): FakeItem => {
+  const item = fake
+    .state()
+    .vaults.find((v) => v.name === "Agents")
+    ?.items.find((i) => i.title === title)
+  if (item === undefined) throw new Error("test setup: no such item")
+  return item
+}
+
+/** What a prompt for the item `title` was built from (C4), written independently of `schema.ts`. */
+const shownNow = (fake: FakeOp, title: string, link: string | null = null): ResolveExpectation => {
+  const { id, version } = itemIn(fake, title)
+  return { link: link as LinkReference | null, revision: `${id}.${version}` }
+}
+
 /** Every argv the fake `op` saw is checked for canaries too. */
 const scanLog = (fake: FakeOp) => {
   for (const rec of fake.log()) assertNoLeaks("op argv", rec.argv.join(" "))
@@ -144,7 +167,7 @@ const exerciseAll = Effect.gen(function* () {
   const provider = yield* SecretProvider
   yield* provider.list
   yield* provider.exists(secretName("A_KEY"))
-  yield* provider.resolve(ref("A_KEY"), NO_LINK)
+  yield* resolveShown(provider, ref("A_KEY"), NO_LINK)
   yield* provider.put(secretName("NEW"), [pf("value", true, makeCanary())], { overwrite: false })
   yield* provider.put(secretName("NEW"), [pf("value", true, makeCanary())], { overwrite: true })
 })
@@ -154,7 +177,7 @@ describe("OnePassword provider: op invocations", () => {
     const fake = fakeOp([{ title: "A_KEY", fields: { value: makeCanary() } }])
     return Effect.gen(function* () {
       yield* exerciseAll
-      const itemCalls = fake.log().filter((r) => r.argv[0] === "item")
+      const itemCalls = itemLog(fake)
       expect(new Set(itemCalls.map((r) => r.argv[1]))).toEqual(
         new Set(["list", "get", "create", "edit"]),
       )
@@ -181,10 +204,12 @@ describe("OnePassword provider: op invocations", () => {
       const provider = yield* SecretProvider
       expect((yield* provider.list).map((m) => m.name)).toEqual(["MINE"])
       expect(yield* provider.exists(secretName("THEIRS"))).toBe(false)
-      expect(Redacted.value((yield* provider.resolve(ref("MINE"), NO_LINK)).value)).toBe(mine)
-      expect((yield* Effect.flip(provider.resolve(ref("THEIRS"), NO_LINK)))._tag).toBe(
-        "SecretNotFound",
+      expect(Redacted.value((yield* resolveShown(provider, ref("MINE"), NO_LINK)).value)).toBe(mine)
+      const theirsId = fake.state().vaults.find((v) => v.name === "Private")?.items[0]?.id
+      const e = yield* Effect.flip(
+        resolveOne(provider, ref("THEIRS"), { link: null, revision: `${theirsId}.1` }),
       )
+      expect(e._tag).toBe("SecretNotFound")
       yield* provider.put(secretName("THEIRS"), [pf("value", true, makeCanary())], {
         overwrite: true,
       })
@@ -197,12 +222,12 @@ describe("OnePassword provider: op invocations", () => {
   })
 
   it.effect(
-    "P3: positionals follow `--` and are op item IDs or `-`; field names only in flag values",
+    "P3: positionals follow `--` and are op item IDs or `-`; no secret or field name is in argv",
     () => {
       const fake = fakeOp([{ title: "A_KEY", fields: { value: makeCanary() } }])
       return Effect.gen(function* () {
         yield* exerciseAll
-        for (const rec of fake.log().filter((r) => r.argv[0] === "item")) {
+        for (const rec of itemLog(fake)) {
           const dashdash = rec.argv.indexOf("--")
           const before = dashdash === -1 ? rec.argv : rec.argv.slice(0, dashdash)
           const after = dashdash === -1 ? [] : rec.argv.slice(dashdash + 1)
@@ -211,12 +236,11 @@ describe("OnePassword provider: op invocations", () => {
             expect(after).toHaveLength(1)
             expect(after[0]).toMatch(rec.argv[1] === "create" ? /^-$/ : /^[a-z0-9]{26}$/)
           }
-          // No secret name in argv at all: items are addressed by ID.
+          // Items are addressed by ID and read whole. (A store's tags name fields.)
           expect(before).not.toContain("A_KEY")
           expect(before).not.toContain("NEW")
+          if (rec.argv[1] === "get") expect(before.join(" ")).not.toContain("value")
         }
-        const get = fake.log().find((r) => r.argv[1] === "get")
-        expect(get?.argv).toContain("label=value")
       }).pipe(Effect.provide(providerFor(fake)))
     },
   )
@@ -230,7 +254,7 @@ describe("OnePassword provider: op invocations", () => {
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
         yield* provider.list
-        yield* provider.resolve(ref("A_KEY"), NO_LINK)
+        yield* resolveShown(provider, ref("A_KEY"), NO_LINK)
         yield* provider.put(secretName("NEW"), [pf("value", true, v1)], { overwrite: false })
         yield* provider.put(secretName("NEW"), [pf("value", true, v2)], { overwrite: true })
         for (const rec of fake.log()) {
@@ -257,7 +281,7 @@ describe("OnePassword provider: op invocations", () => {
       const provider = yield* SecretProvider
       yield* provider.list
       yield* provider.exists(secretName("A_KEY"))
-      expect(fake.log().map((r) => r.argv.slice(0, 2))).toEqual([
+      expect(itemLog(fake).map((r) => r.argv.slice(0, 2))).toEqual([
         ["item", "list"],
         ["item", "list"],
       ])
@@ -265,21 +289,39 @@ describe("OnePassword provider: op invocations", () => {
   })
 
   it.effect(
-    "C2/S8: resolve makes exactly one value-returning call, for the requested field only",
+    "C2 S8: any number of fields of one item cost one `op item get`, and only those fields are returned",
     () => {
+      const [username, password, other] = [makeCanary("u"), makeCanary("p"), makeCanary("other")]
       const fake = fakeOp([
-        {
-          title: "db",
-          category: "LOGIN",
-          fields: { username: makeCanary(), password: makeCanary() },
-        },
+        { title: "db", category: "LOGIN", fields: { username, password, other } },
+        { title: "API", fields: { credential: makeCanary("api") } },
       ])
       return Effect.gen(function* () {
-        yield* (yield* SecretProvider).resolve(ref("db.password"), NO_LINK)
-        const valueCalls = fake.log().filter((r) => !isMetadataOnlyOpCall(r.argv))
-        expect(valueCalls).toHaveLength(1)
-        expect(valueCalls[0]?.argv).toEqual(
-          expect.arrayContaining(["get", "--fields", "label=password"]),
+        const provider = yield* SecretProvider
+        const db = shownNow(fake, "db")
+        const fields = yield* provider.resolve([
+          { ref: ref("db.password"), ...db },
+          // Falls back to `credential`: still the same one call.
+          { ref: ref("API"), ...shownNow(fake, "API") },
+          { ref: ref("db.username"), ...db },
+        ])
+        expect(fields.map((f) => Redacted.value(f.value))).toEqual([
+          password,
+          itemIn(fake, "API").fields[0]?.value,
+          username,
+        ])
+        expect(itemLog(fake).map((r) => r.argv)).toEqual(
+          [itemIn(fake, "db"), itemIn(fake, "API")].map(({ id }) => [
+            "item",
+            "get",
+            "--vault",
+            "Agents",
+            "--format",
+            "json",
+            "--reveal",
+            "--",
+            id,
+          ]),
         )
       }).pipe(Effect.provide(providerFor(fake)))
     },
@@ -395,7 +437,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
         ["web-login", ["password:true", "username:false"]],
       ])
       expect(list[0]?.updatedAt).toBe("2026-01-02T03:04:05Z")
-      expect(fake.log()).toHaveLength(1)
+      expect(itemLog(fake)).toHaveLength(1)
       assertNoLeaks("list", JSON.stringify(list))
     }).pipe(Effect.provide(providerFor(fake)))
   })
@@ -407,7 +449,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
         const got = (r: string) =>
-          Effect.map(provider.resolve(ref(r), NO_LINK), (x) => [
+          Effect.map(resolveShown(provider, ref(r), NO_LINK), (x) => [
             Redacted.value(x.value),
             x.sensitive,
           ])
@@ -429,19 +471,19 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
     return Effect.gen(function* () {
       const provider = yield* SecretProvider
       const tag = (r: string) =>
-        Effect.map(Effect.flip(provider.resolve(ref(r), NO_LINK)), (e) => e._tag)
+        Effect.map(Effect.flip(resolveShown(provider, ref(r), NO_LINK)), (e) => e._tag)
       expect(yield* tag("API.username")).toBe("FieldNotFound") // empty built-in
       expect(yield* tag("web-login")).toBe("FieldNotFound") // a login has no primary
       expect(yield* tag("NOTE")).toBe("FieldNotFound")
       expect(yield* tag("NOTE.dup")).toBe("SecretAmbiguous")
       expect(yield* tag("TAGGED.account")).toBe("FieldNotFound") // hints are not authoritative
-      const errors = yield* Effect.flip(provider.resolve(ref("NOTE.dup"), NO_LINK))
+      const errors = yield* Effect.flip(resolveShown(provider, ref("NOTE.dup"), NO_LINK))
       assertNoLeaks("errors", `${errors.message}\n${JSON.stringify(errors)}`)
     }).pipe(Effect.provide(providerFor(fake)))
   })
 
   it.effect(
-    "P5: fail closed: two items with one title list once but cannot be resolved or replaced",
+    "P5: fail closed: two items with one title list once, as a duplicate no run can use, and cannot be replaced",
     () => {
       const fake = fakeOp([
         { title: "TWICE", fields: { value: makeCanary() } },
@@ -449,11 +491,11 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
       ])
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
-        expect((yield* provider.list).map((m) => m.name)).toEqual(["TWICE"])
+        const list = yield* provider.list
+        expect(list.map((m) => [m.name, m.duplicate, m.revision])).toEqual([
+          ["TWICE", true, undefined],
+        ])
         expect(yield* provider.exists(secretName("TWICE"))).toBe(true)
-        expect((yield* Effect.flip(provider.resolve(ref("TWICE"), NO_LINK)))._tag).toBe(
-          "SecretAmbiguous",
-        )
         const put = provider.put(secretName("TWICE"), [pf("value", true, makeCanary())], {
           overwrite: true,
         })
@@ -487,7 +529,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
         ["notesPlain", "STRING"],
         ["password", "CONCEALED"],
       ])
-      expect(Redacted.value((yield* provider.resolve(ref("KEEP"), NO_LINK)).value)).toBe(next)
+      expect(Redacted.value((yield* resolveShown(provider, ref("KEEP"), NO_LINK)).value)).toBe(next)
     }).pipe(Effect.provide(providerFor(fake)))
   })
 
@@ -536,7 +578,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
 
 describe("OnePassword provider: failures", () => {
   type Op = "list" | "exists" | "resolve" | "put" | "overwrite"
-  const run = (op: Op) =>
+  const run = (op: Op, fake: FakeOp) =>
     Effect.gen(function* () {
       const provider = yield* SecretProvider
       switch (op) {
@@ -545,7 +587,7 @@ describe("OnePassword provider: failures", () => {
         case "exists":
           return yield* provider.exists(secretName("A_KEY"))
         case "resolve":
-          return yield* provider.resolve(ref("A_KEY"), NO_LINK)
+          return yield* resolveOne(provider, ref("A_KEY"), shownNow(fake, "A_KEY"))
         case "put":
           return yield* provider.put(secretName("NEW"), [pf("value", true, makeCanary("leak"))], {
             overwrite: false,
@@ -563,20 +605,32 @@ describe("OnePassword provider: failures", () => {
     return fake
   }
 
-  const cases: Array<readonly [FailMode, string | undefined, Op, string]> = []
-  for (const op of ["list", "exists", "resolve", "put", "overwrite"] as const) {
-    cases.push(["not-signed-in", undefined, op, "not-signed-in"])
-    for (const mode of ["stderr-leak", "malformed-json", "wrong-shape", "crash"] as const) {
-      cases.push([mode, undefined, op, "failed"])
-    }
+  const reasons: Record<Exclude<FailMode, "killed">, ProviderUnavailable["reason"]> = {
+    "no-account": "not-signed-in",
+    "not-signed-in": "not-signed-in",
+    "app-unreachable": "app-unreachable",
+    "not-approved": "not-approved",
+    "bad-token": "invalid-token",
+    "stderr-leak": "failed",
+    "malformed-json": "unexpected-output",
+    "wrong-shape": "unexpected-output",
+    crash: "failed",
   }
-  // The value-returning and value-writing calls themselves.
-  for (const mode of ["stderr-leak", "malformed-json", "wrong-shape", "crash"] as const) {
-    cases.push([mode, "item get", "resolve", "failed"])
+  const cases: Array<readonly [FailMode, string, Op, string]> = []
+  for (const [mode, reason] of Object.entries(reasons) as Array<[FailMode, string]>) {
+    cases.push([mode, "item list", "list", reason])
+    // The value-returning call itself, and those that write.
+    cases.push([mode, "item get", "resolve", reason])
+    if (reason === "unexpected-output") continue
+    cases.push([mode, "item create", "put", reason])
+    cases.push([mode, "item edit", "overwrite", reason])
   }
-  for (const mode of ["stderr-leak", "crash"] as const) {
-    cases.push([mode, "item create", "put", "failed"])
-    cases.push([mode, "item edit", "overwrite", "failed"])
+  cases.push(["killed", "item list", "put", "failed"], ["killed", "item get", "resolve", "failed"])
+  cases.push(["killed", "item create", "put", "unconfirmed"])
+  cases.push(["killed", "item edit", "overwrite", "unconfirmed"])
+  for (const op of ["exists", "put", "overwrite"] as const) {
+    cases.push(["stderr-leak", "item list", op, "failed"])
+    cases.push(["wrong-shape", "item list", op, "unexpected-output"])
   }
 
   it.effect.each(cases)(
@@ -584,7 +638,7 @@ describe("OnePassword provider: failures", () => {
     ([mode, on, op, reason]) => {
       const fake = failing(mode, on)
       return Effect.gen(function* () {
-        const error = yield* Effect.flip(run(op))
+        const error = yield* Effect.flip(run(op, fake))
         expect(error._tag).toBe("ProviderUnavailable")
         if (error._tag === "ProviderUnavailable") expect(error.reason).toBe(reason)
         assertNoLeaks(
@@ -598,12 +652,92 @@ describe("OnePassword provider: failures", () => {
     },
   )
 
+  it("every text for 1Password being unavailable is in the troubleshooting page, word for word", () => {
+    const flat = (text: string) => text.replace(/\s+/g, " ")
+    const page = flat(
+      readFileSync(
+        new URL("../../../docs/src/content/docs/reference/troubleshooting.md", import.meta.url),
+        "utf8",
+      ),
+    )
+    const texts = [...Object.values(UNAVAILABLE_TEXT), failedText(undefined), failedText(1)]
+    for (const text of texts) expect(page).toContain(text)
+  })
+
+  it.effect(
+    "P1 P5: the vault named in another letter case, or by its ID, is the same vault: its secrets are listed and read, and none is stored twice",
+    () => {
+      const value = makeCanary()
+      const fake = fakeOp([{ title: "A_KEY", fields: { value } }])
+      const id = fake.state().vaults.find((v) => v.name === "Agents")?.id as string
+      return Effect.forEach(["agents", "AGENTS", id], (vault) =>
+        Effect.gen(function* () {
+          const provider = yield* SecretProvider
+          expect((yield* provider.list).map((m) => m.name)).toEqual(["A_KEY"])
+          const read = yield* resolveShown(provider, ref("A_KEY"), NO_LINK)
+          expect(Redacted.value(read.value)).toBe(value)
+          const e = yield* Effect.flip(
+            provider.put(secretName("A_KEY"), [pf("value", true, makeCanary())], {
+              overwrite: false,
+            }),
+          )
+          expect(e._tag).toBe("SecretAlreadyExists")
+        }).pipe(Effect.provide(providerFor(fake, vault))),
+      ).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            const agents = fake.state().vaults.find((v) => v.name === "Agents")
+            expect(agents?.items.map((i) => i.title)).toEqual(["A_KEY"])
+          }),
+        ),
+      )
+    },
+  )
+
   it.effect("fails closed when the vault does not exist", () => {
     const fake = fakeOp([])
     return Effect.gen(function* () {
       const error = yield* Effect.flip((yield* SecretProvider).list)
       expect(error._tag === "ProviderUnavailable" && error.reason).toBe("vault-not-found")
     }).pipe(Effect.provide(providerFor(fake, "Nope")))
+  })
+
+  it.effect.each([
+    "2.32.0",
+    "1.99.9",
+    "2.33.0-beta.02",
+    "",
+    "op 2.44.0",
+    "2.44",
+    "2.44.0; 1.0.0",
+    "99999.0.0",
+  ])(
+    "I6 L1: an op that says %j for its version is not used: nothing is listed, read or stored",
+    (version) => {
+      const fake = setupFakeOp({
+        version,
+        vaults: { Agents: [{ title: "A_KEY", fields: { value: makeCanary() } }] },
+      })
+      fakes.push(fake)
+      return Effect.gen(function* () {
+        for (const op of ["list", "exists", "resolve", "put", "overwrite"] as const) {
+          const error = yield* Effect.flip(run(op, fake))
+          expect(error._tag === "ProviderUnavailable" && error.reason).toBe("too-old")
+          expect(error.message).toContain("2.33.0 or newer")
+        }
+        expect(itemLog(fake)).toEqual([])
+      }).pipe(Effect.provide(providerFor(fake)))
+    },
+  )
+
+  it.effect("I6 L1: op is asked for its version once, before its first call", () => {
+    const fake = fakeOp([{ title: "A_KEY", fields: { value: makeCanary() } }])
+    return Effect.gen(function* () {
+      yield* exerciseAll
+      const asked = fake.log().map((r) => r.argv.join(" ") === "--version")
+      expect(asked.indexOf(true)).toBe(0)
+      expect(asked.lastIndexOf(true)).toBe(0)
+    }).pipe(Effect.provide(providerFor(fake)))
   })
 
   it.effect("fails closed when op is not installed", () =>
@@ -686,11 +820,11 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           overwrite: false,
           links: [pl("value", "op://Linked/one/token")],
         })
-        yield* provider.resolve(ref("L"), expectRef("op://Linked/one/token"))
+        yield* resolveShown(provider, ref("L"), expectRef("op://Linked/one/token"))
         yield* provider.put(secretName("L"), [pf("value", true, makeCanary())], {
           overwrite: true,
         })
-        const calls = fake.log().filter((r) => r.argv[0] === "item")
+        const calls = itemLog(fake)
         for (const rec of calls) {
           const vault = vaultOf(rec.argv)
           expect(["Agents", "Linked"], rec.argv.join(" ")).toContain(vault)
@@ -704,7 +838,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
   )
 
   it.effect(
-    "P3 L4: a link's item and section never reach argv; its field is one `label=` value; the positional is the target's ID",
+    "P3 L4: of a link only its vault reaches argv; the positional is the target's ID",
     () => {
       const v = makeCanary("sectioned")
       const fake = fakeOp(
@@ -729,7 +863,8 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         },
       )
       return Effect.gen(function* () {
-        const r = yield* (yield* SecretProvider).resolve(
+        const r = yield* resolveShown(
+          yield* SecretProvider,
           ref("S"),
           expectRef("op://Linked/My Item.v2/Sec 1/api key.v1"),
         )
@@ -737,24 +872,13 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         const id = fake.state().vaults.find((x) => x.name === "Linked")?.items[0]?.id
         const get = fake.log().filter((x) => x.argv[1] === "get")
         expect(get.map((x) => x.argv)).toEqual([
-          [
-            "item",
-            "get",
-            "--vault",
-            "Linked",
-            "--format",
-            "json",
-            "--reveal",
-            "--fields",
-            "label=api key.v1",
-            "--",
-            id,
-          ],
+          ["item", "get", "--vault", "Linked", "--format", "json", "--reveal", "--", id],
         ])
         for (const rec of fake.log()) {
           const joined = rec.argv.join("\u0000")
           expect(joined).not.toContain("My Item")
           expect(joined).not.toContain("Sec 1")
+          expect(joined).not.toContain("api key")
           expect(joined).not.toContain("op://")
         }
       }).pipe(Effect.provide(linkedProvider(fake)))
@@ -762,7 +886,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
   )
 
   it.effect(
-    "S8 C2: storing a link makes only metadata-only calls before the write; resolving it reads one field of the target",
+    "S8 C2: storing a link makes only metadata-only calls before the write; resolving it reads its target only",
     () => {
       const fake = fakeOp([], { Linked: targets() })
       return Effect.gen(function* () {
@@ -771,25 +895,28 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           overwrite: false,
           links: [pl("value", "op://Linked/one/token")],
         })
-        const shape = () => fake.log().map((r) => [r.argv[1], vaultOf(r.argv)])
+        const shape = () => itemLog(fake).map((r) => [r.argv[1], vaultOf(r.argv)])
         expect(shape()).toEqual([
           ["list", "Agents"],
           ["list", "Linked"],
           ["create", "Agents"],
         ])
-        const created = fake.log()[2]
+        const created = itemLog(fake)[2]
         // A link-only secret is a Secure Note with no stored fields.
         expect(JSON.parse(created?.stdin ?? "")).toEqual({
           title: "L",
           category: "SECURE_NOTE",
           fields: [],
         })
-        const before = fake.log().length
-        const r = yield* provider.resolve(ref("L"), expectRef("op://Linked/one/token"))
+        const before = itemLog(fake).length
+        const r = yield* resolveOne(
+          provider,
+          ref("L"),
+          shownNow(fake, "L", "op://Linked/one/token"),
+        )
         expect(Redacted.value(r.value)).toBe(target)
         expect(
-          fake
-            .log()
+          itemLog(fake)
             .slice(before)
             .map((x) => [x.argv[1], vaultOf(x.argv), isMetadataOnlyOpCall(x.argv)]),
         ).toEqual([
@@ -847,7 +974,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           ["agents", "op://Agents/one/token"],
         ] as const) {
           const e = yield* Effect.flip(
-            provider.resolve(ref(`PLANTED.${field}`), expectRef(reference)),
+            resolveShown(provider, ref(`PLANTED.${field}`), expectRef(reference)),
           )
           expect(linkFailure(e)).toBe("not-allowed")
           checkError(e)
@@ -855,7 +982,8 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         // A link wins over a stored field of the same name: never read.
         expect(
           Redacted.value(
-            (yield* provider.resolve(ref("PLANTED.ok"), expectRef("op://Linked/one/token"))).value,
+            (yield* resolveShown(provider, ref("PLANTED.ok"), expectRef("op://Linked/one/token")))
+              .value,
           ),
         ).toBe(target)
         expect(fake.log().some((r) => vaultOf(r.argv) === "Private")).toBe(false)
@@ -882,7 +1010,9 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         const provider = yield* SecretProvider
         expect(provider.references).toBeUndefined()
         expect((yield* provider.list)[0]?.fields.map((f) => f.link)).toEqual([{ invalid: true }])
-        const e = yield* Effect.flip(provider.resolve(ref("P"), expectRef("op://Linked/one/token")))
+        const e = yield* Effect.flip(
+          resolveShown(provider, ref("P"), expectRef("op://Linked/one/token")),
+        )
         expect(linkFailure(e)).toBe("not-allowed")
         expect(fake.log().some((r) => vaultOf(r.argv) === "Linked")).toBe(false)
       }).pipe(Effect.provide(linkedProvider(fake, [])))
@@ -907,6 +1037,31 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
   })
 
   it.effect(
+    "L4: a link's vault that fails says so as the store does, unless it is out of reach",
+    () => {
+      const fake = fakeOp(
+        [{ title: "P", tags: [linkTagOf("value", "op://Linked/one/token")], fields: {} }],
+        { Linked: targets() },
+      )
+      return Effect.gen(function* () {
+        const provider = yield* SecretProvider
+        const shown = shownNow(fake, "P", "op://Linked/one/token")
+        const outcome = Effect.map(Effect.flip(resolveOne(provider, ref("P"), shown)), (e) =>
+          e._tag === "ProviderUnavailable" || e._tag === "LinkFailed" ? e.reason : e._tag,
+        )
+        for (const [mode, expected] of [
+          ["bad-token", "invalid-token"],
+          ["not-approved", "not-approved"],
+          ["crash", "unreachable"],
+        ] as const) {
+          fake.setFailMode(mode, "item get")
+          expect(yield* outcome).toBe(expected)
+        }
+      }).pipe(Effect.provide(linkedProvider(fake)))
+    },
+  )
+
+  it.effect(
     "L4: a link vault out of reach fails as unreachable, never with the SECRETS_VAULT text, and stores nothing",
     () => {
       const fake = fakeOp(
@@ -916,7 +1071,9 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
       )
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
-        const e = yield* Effect.flip(provider.resolve(ref("P"), expectRef("op://Linked/one/token")))
+        const e = yield* Effect.flip(
+          resolveShown(provider, ref("P"), expectRef("op://Linked/one/token")),
+        )
         expect(linkFailure(e)).toBe("unreachable")
         checkError(e)
         const w = yield* Effect.flip(
@@ -974,7 +1131,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         const provider = yield* SecretProvider
         for (const [field, [reference, reason]] of Object.entries(cases)) {
           const e = yield* Effect.flip(
-            provider.resolve(ref(`CASES.${field}`), expectRef(reference)),
+            resolveShown(provider, ref(`CASES.${field}`), expectRef(reference)),
           )
           expect(linkFailure(e), field).toBe(reason)
           expect(e.message).toContain(`CASES field ${field}`)
@@ -996,7 +1153,11 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           overwrite: false,
           links: [pl("value", `op://Linked/${manyId}/token`)],
         })
-        const r = yield* provider.resolve(ref("BYID"), expectRef(`op://Linked/${manyId}/token`))
+        const r = yield* resolveShown(
+          provider,
+          ref("BYID"),
+          expectRef(`op://Linked/${manyId}/token`),
+        )
         expect(r.sensitive).toBe(true)
       }).pipe(Effect.provide(linkedProvider(fake)))
     },
@@ -1018,7 +1179,9 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
     )
     return Effect.gen(function* () {
       const provider = yield* SecretProvider
-      const e = yield* Effect.flip(provider.resolve(ref("P"), expectRef("op://Linked/hop/token")))
+      const e = yield* Effect.flip(
+        resolveShown(provider, ref("P"), expectRef("op://Linked/hop/token")),
+      )
       expect(linkFailure(e)).toBe("chain")
       checkError(e)
       const w = yield* Effect.flip(
@@ -1097,13 +1260,15 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           expect([f.name, f.sensitive, f.link]).toEqual([f.name, true, { invalid: true }])
         }
         for (const field of Object.keys(hostile)) {
-          const e = yield* Effect.flip(provider.resolve(ref(`HOSTILE.${field}`), expectRef(good)))
+          const e = yield* Effect.flip(
+            resolveShown(provider, ref(`HOSTILE.${field}`), expectRef(good)),
+          )
           expect(linkFailure(e), field).toBe("invalid")
           checkError(e)
         }
-        expect(fake.log().every((r) => r.argv[1] === "list" && vaultOf(r.argv) === "Agents")).toBe(
-          true,
-        )
+        expect(
+          itemLog(fake).every((r) => r.argv[1] === "list" && vaultOf(r.argv) === "Agents"),
+        ).toBe(true)
       }).pipe(Effect.provide(linkedProvider(fake)))
     },
   )
@@ -1131,7 +1296,9 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
       yield* provider.put(secretName("KEEP"), [pf("value", true, typed)], { overwrite: true })
       const tags = () => fake.state().vaults.find((v) => v.name === "Agents")?.items[0]?.tags
       expect(tags()).toEqual(["work", "secrets/field/value/concealed"])
-      expect(Redacted.value((yield* provider.resolve(ref("KEEP"), NO_LINK)).value)).toBe(typed)
+      expect(Redacted.value((yield* resolveShown(provider, ref("KEEP"), NO_LINK)).value)).toBe(
+        typed,
+      )
       yield* provider.put(secretName("KEEP"), [pf("user", false, makeCanary())], {
         overwrite: true,
         links: [pl("value", "op://Linked/one/token")],
@@ -1164,7 +1331,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         expect(tag).toBe(linkTagOf("value", reference))
         expect((yield* provider.list)[0]?.fields[0]?.link).toEqual({ reference })
         expect(
-          Redacted.value((yield* provider.resolve(ref("LONG"), expectRef(reference))).value),
+          Redacted.value((yield* resolveShown(provider, ref("LONG"), expectRef(reference))).value),
         ).toBe(v)
       }).pipe(Effect.provide(linkedProvider(fake)))
     },
@@ -1190,26 +1357,152 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
   )
 })
 
-// A scripted `op` printing field JSON the fake `op` never would: sections in
-// shapes we do not expect.
-describe("OnePassword provider: section information it cannot use", { timeout: 30_000 }, () => {
-  const dir = mkdtempSync(join(tmpdir(), "secrets-op-sections-"))
+// Something happens to the item between the listing a prompt was built from
+// and the call that reads it.
+describe("OnePassword provider: what was approved", { timeout: 30_000 }, () => {
+  const setItems = (fake: FakeOp, change: (items: ReadonlyArray<FakeItem>) => Array<FakeItem>) => {
+    const state = fake.state()
+    writeState(fake.statePath, {
+      ...state,
+      vaults: state.vaults.map((v) => (v.name === "Agents" ? { ...v, items: change(v.items) } : v)),
+    })
+  }
+  const linkTo = (reference: string) => {
+    const hex = Buffer.from(reference, "utf8").toString("hex")
+    return `secrets/link/value/${hex.length}x${hex}`
+  }
+  const one = "op://Linked/one/token"
+  const two = "op://Linked/two/token"
+  const NEW_ID = "abcdefghijklmnopqrstuvwxyz"
+
+  const changes: ReadonlyArray<
+    readonly [string, (item: FakeItem) => ReadonlyArray<FakeItem>, string]
+  > = [
+    ["edited", (i) => [{ ...i, version: i.version + 1 }], "SecretChanged"],
+    // Its version says nothing here, so each is caught by what it changes.
+    ["renamed", (i) => [{ ...i, title: "OTHER" }], "SecretChanged"],
+    ["made a link", (i) => [{ ...i, tags: [linkTo(one)] }], "SecretChanged"],
+    ["deleted", () => [], "SecretNotFound"],
+    ["archived", (i) => [{ ...i, archived: true }], "SecretNotFound"],
+    ["replaced by another of its name", (i) => [{ ...i, id: NEW_ID }], "SecretNotFound"],
+  ]
+  it.effect.each(changes)("C4: an item %s after the prompt is not used", ([, change, tag]) => {
+    const fake = fakeOp([{ title: "A_KEY", fields: { value: makeCanary() } }])
+    return Effect.gen(function* () {
+      const provider = yield* SecretProvider
+      const shown = shownNow(fake, "A_KEY")
+      expect((yield* resolveOne(provider, ref("A_KEY"), shown)).sensitive).toBe(true)
+      setItems(fake, ([item]) => [...change(item as FakeItem)])
+      const error = yield* Effect.flip(resolveOne(provider, ref("A_KEY"), shown))
+      expect(error._tag).toBe(tag)
+      assertNoLeaks("error", `${error.message}\n${JSON.stringify(error)}`)
+    }).pipe(Effect.provide(providerFor(fake, "Agents", ["Linked"])))
+  })
+
+  const linkChanges: typeof changes = [
+    ["edited", (i) => [{ ...i, version: i.version + 1 }], "SecretChanged"],
+    ["renamed", (i) => [{ ...i, title: "OTHER" }], "SecretChanged"],
+    ["linked elsewhere", (i) => [{ ...i, tags: [linkTo(two)] }], "SecretChanged"],
+    ["made a value", (i) => [{ ...i, tags: [] }], "SecretChanged"],
+    ["deleted", () => [], "SecretNotFound"],
+    ["replaced by another of its name", (i) => [{ ...i, id: NEW_ID }], "SecretNotFound"],
+  ]
+  it.effect.each(linkChanges)(
+    "C4 S8: a link %s after the prompt is not followed, and no value is read",
+    ([, change, tag]) => {
+      const fake = fakeOp([{ title: "L", tags: [linkTo(one)], fields: {} }], {
+        Linked: ["one", "two"].map((title) => ({ title, fields: { token: makeCanary() } })),
+      })
+      return Effect.gen(function* () {
+        const provider = yield* SecretProvider
+        const shown = shownNow(fake, "L", one)
+        setItems(fake, ([item]) => [...change(item as FakeItem)])
+        const error = yield* Effect.flip(resolveOne(provider, ref("L"), shown))
+        expect(error._tag).toBe(tag)
+        expect(itemLog(fake).map((r) => [r.argv[1], vaultOf(r.argv)])).toEqual([["list", "Agents"]])
+      }).pipe(Effect.provide(providerFor(fake, "Agents", ["Linked"])))
+    },
+  )
+
+  it.effect(
+    "C2 S8: links of one request cost one listing per vault and one `op item get` per target, after every check",
+    () => {
+      const values = [makeCanary("user"), makeCanary("pass"), makeCanary("two"), makeCanary("own")]
+      const [user, pass, second, own] = values as [string, string, string, string]
+      const tags = Object.entries({
+        user: "op://Linked/one/user",
+        pass: "op://Linked/one/pass",
+        second: two,
+        gone: "op://Linked/none/token",
+      }).map(([field, reference]) => linkTo(reference).replace("/value/", `/${field}/`))
+      const fake = fakeOp([{ title: "L", tags, fields: { own } }], {
+        Linked: [
+          { title: "one", fields: { user, pass } },
+          { title: "two", fields: { token: second } },
+        ],
+      })
+      return Effect.gen(function* () {
+        const provider = yield* SecretProvider
+        const request = (field: string, link: string | null) => ({
+          ref: ref(`L.${field}`),
+          ...shownNow(fake, "L", link),
+        })
+        const requests = [
+          request("user", "op://Linked/one/user"),
+          request("own", null),
+          request("second", two),
+          request("pass", "op://Linked/one/pass"),
+        ]
+        const fields = yield* provider.resolve(requests)
+        expect(fields.map((f) => Redacted.value(f.value))).toEqual([user, own, second, pass])
+        const calls = () => itemLog(fake).map((r) => [r.argv[1], vaultOf(r.argv)])
+        const checks = [
+          ["list", "Agents"],
+          ["list", "Linked"],
+        ]
+        expect(calls()).toEqual([
+          ...checks,
+          ["get", "Linked"],
+          ["get", "Agents"],
+          ["get", "Linked"],
+        ])
+        // One link that cannot be followed, and nothing is read for the others.
+        const before = itemLog(fake).length
+        const error = yield* Effect.flip(
+          provider.resolve([...requests, request("gone", "op://Linked/none/token")]),
+        )
+        expect(error._tag).toBe("LinkFailed")
+        expect(calls().slice(before)).toEqual(checks)
+      }).pipe(Effect.provide(providerFor(fake, "Agents", ["Linked"])))
+    },
+  )
+})
+
+// A scripted `op` printing JSON the fake `op` never would.
+describe("OnePassword provider: output the fake op never prints", { timeout: 30_000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "secrets-op-scripted-"))
   afterAll(() => rmSync(dir, { recursive: true, force: true }))
   let n = 0
   const ID = "abcdefghijklmnopqrstuvwxyz"
   const ID2 = "zyxwvutsrqponmlkjihgfedcba"
   const sh = (v: unknown) => `printf '%s' '${JSON.stringify(v).replaceAll("'", "'\\''")}'`
 
-  /** An `op` that lists `agents` / `linked` by `--vault` and answers every `item get` with `field`. */
-  const scriptedOp = (agents: unknown, linked: unknown, field: unknown) => {
+  /** An `op` that lists the one item of `Agents` and of `Linked`, and gives each whole as in `get`. */
+  const scriptedOp = (
+    agents: object,
+    linked: object,
+    get: { readonly agents?: object; readonly linked?: object },
+  ) => {
     const path = join(dir, `op${n++}`)
     writeFileSync(
       path,
       `#!/bin/sh
 case "$1 $2 $4" in
-  "item list Agents") ${sh(agents)} ;;
-  "item list Linked") ${sh(linked)} ;;
-  "item get Agents"|"item get Linked") ${sh(field)} ;;
+  "item list Agents") ${sh([agents])} ;;
+  "item list Linked") ${sh([linked])} ;;
+  "item get Agents") ${sh({ ...agents, ...get.agents })} ;;
+  "item get Linked") ${sh({ ...linked, ...get.linked })} ;;
+  --version*) echo 2.44.0 ;;
   *) exit 1 ;;
 esac
 `,
@@ -1219,17 +1512,31 @@ esac
   }
   const agentsVault = { id: "v1", name: "Agents" }
   const linkedVault = { id: "v2", name: "Linked" }
-  const unusable: ReadonlyArray<unknown> = [
-    42,
-    "Prod",
-    null,
-    [],
-    [{ id: "Prod", label: "Prod" }],
-    {},
-    { id: 5 },
-    { label: { text: "Prod" } },
-    { id: "", label: "" },
+  const PROD = [{ id: "s1", label: "Prod" }]
+  /** A field's `section` and its item's `sections`. */
+  const unusable: ReadonlyArray<readonly [section: unknown, sections: unknown]> = [
+    ...[42, "Prod", null, [], PROD, {}, { id: 5 }, { label: { text: "Prod" } }].map(
+      (section) => [section, PROD] as const,
+    ),
+    [{ id: "", label: "" }, [{ id: "", label: "Prod" }]],
+    ...[
+      undefined,
+      42,
+      "Prod",
+      null,
+      {},
+      PROD[0],
+      [null, 5, "Prod"],
+      [{ id: "s2", label: "Prod" }],
+    ].map((sections) => [{ id: "s1" }, sections] as const),
+    [{ id: "s1" }, [{ id: "s1", label: { text: "Prod" } }]],
   ]
+  /** `LINKED` in `Agents`, whose `token` is a link to `reference`. */
+  const linkedItem = (reference: string) => {
+    const hex = Buffer.from(reference, "utf8").toString("hex")
+    const tags = [`secrets/link/token/${hex.length}x${hex}`]
+    return { id: ID, title: "LINKED", vault: agentsVault, tags }
+  }
   const run = <A, E>(op: string, f: (p: SecretProvider["Service"]) => Effect.Effect<A, E>) =>
     Effect.gen(function* () {
       const p = yield* OnePassword.make({
@@ -1241,17 +1548,125 @@ esac
       return yield* f(p)
     }).pipe(Effect.provide(NodeServices.layer))
 
+  it.live("all calls of one operation share one deadline, and op is killed when it is over", () =>
+    Effect.gen(function* () {
+      const reference = "op://Linked/one/token"
+      const fields = [{ type: "CONCEALED", label: "token", value: makeCanary() }]
+      const target = { id: ID2, title: "one", version: 1, vault: linkedVault, fields }
+      const quick = scriptedOp(linkedItem(reference), target, {})
+      const pids = join(dir, "slow.pids")
+      const slow = join(dir, "slow-op")
+      writeFileSync(slow, `#!/bin/sh\necho $$ >> ${pids}\nsleep 0.6\nexec ${quick} "$@"\n`)
+      chmodSync(slow, 0o755)
+      // The version, two listings and the item: 2.4 s, 0.6 s each.
+      const read = (timeout: number) =>
+        OnePassword.make({ vault: "Agents", command: slow, timeout, linkVaults: ["Linked"] }).pipe(
+          Effect.flatMap((p) =>
+            resolveOne(p, ref("LINKED.token"), { link: reference as LinkReference, revision: ID }),
+          ),
+          Effect.result,
+          Effect.provide(NodeServices.layer),
+        )
+      const late = yield* read(2000)
+      expect(Result.isFailure(late) && late.failure).toMatchObject({
+        _tag: "ProviderUnavailable",
+        reason: "timed-out",
+      })
+      for (const pid of readFileSync(pids, "utf8").trim().split("\n").map(Number)) {
+        expect(() => process.kill(pid, 0), `op ${pid} is still there`).toThrow()
+      }
+      expect(Result.isSuccess(yield* read(20_000))).toBe(true)
+    }),
+  )
+
+  it.live(
+    "I2 I6: a store whose time is up says that nothing was stored only if op was not given the secret yet",
+    () =>
+      Effect.gen(function* () {
+        const path = join(dir, "hanging-op")
+        const pid = join(dir, "hanging.pid")
+        const started = join(dir, "started")
+        const item = { id: ID, title: "OLD", version: 1, vault: agentsVault }
+        /** `stuck` is the `op item` command that never ends. */
+        const put = (stuck: string, name: string) => {
+          const listed = stuck === "list" ? "" : `[ "$2" = list ] && { ${sh([item])}; exit 0; }\n`
+          writeFileSync(
+            path,
+            `#!/bin/sh\n[ "$1" = --version ] && { echo 2.44.0; exit 0; }\n${listed}` +
+              `echo "$2" >> ${started}\necho $$ > ${pid}\nexec sleep 1000\n`,
+          )
+          chmodSync(path, 0o755)
+          return OnePassword.make({ vault: "Agents", command: path, timeout: 1000 }).pipe(
+            Effect.flatMap((p) =>
+              p.put(secretName(name), [pf("value", true, makeCanary())], { overwrite: true }),
+            ),
+            Effect.flip,
+            // As intake does.
+            Effect.uninterruptible,
+            Effect.provide(NodeServices.layer),
+          )
+        }
+        for (const [stuck, name, reason] of [
+          ["list", "NEW", "timed-out"],
+          ["create", "NEW", "unconfirmed"],
+          ["edit", "OLD", "unconfirmed"],
+        ] as const) {
+          expect(yield* put(stuck, name), stuck).toMatchObject({
+            _tag: "ProviderUnavailable",
+            reason,
+          })
+          expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0), stuck).toThrow()
+        }
+        expect(readFileSync(started, "utf8")).toBe("list\ncreate\nedit\n")
+      }),
+  )
+
   it.live("L4: a plain (non-link) field resolves whatever its section information looks like", () =>
     Effect.gen(function* () {
-      for (const section of unusable) {
+      for (const [section, sections] of unusable) {
         const v = makeCanary("plain")
         const op = scriptedOp(
-          [{ id: ID, title: "PLAIN", category: "SECURE_NOTE", vault: agentsVault }],
-          [],
-          { id: "f", type: "CONCEALED", label: "token", value: v, section },
+          { id: ID, title: "PLAIN", category: "SECURE_NOTE", vault: agentsVault },
+          {},
+          {
+            agents: {
+              sections,
+              fields: [{ id: "f", type: "CONCEALED", label: "token", value: v, section }],
+            },
+          },
         )
-        const r = yield* run(op, (p) => p.resolve(ref("PLAIN.token"), NO_LINK))
-        expect(Redacted.value(r.value), JSON.stringify(section)).toBe(v)
+        const r = yield* run(op, (p) => resolveShown(p, ref("PLAIN.token"), NO_LINK))
+        expect(Redacted.value(r.value), JSON.stringify([section, sections])).toBe(v)
+      }
+    }),
+  )
+
+  it.live("L4: a link may name a section by its label or its ID", () =>
+    Effect.gen(function* () {
+      for (const [section, sections, name] of [
+        [{ id: "s1" }, PROD, "Prod"],
+        [{ id: "s1" }, PROD, "s1"],
+        [{ id: "s1", label: "Prod" }, undefined, "Prod"],
+      ] as const) {
+        const v = makeCanary("linked")
+        const reference = `op://Linked/one/${name}/token`
+        const op = scriptedOp(
+          linkedItem(reference),
+          { id: ID2, title: "one", vault: linkedVault },
+          {
+            linked: {
+              sections,
+              fields: [
+                { type: "CONCEALED", label: "token", value: makeCanary("elsewhere") },
+                { type: "CONCEALED", label: "token", value: v, section },
+              ],
+            },
+          },
+        )
+        const r = yield* run(op, (p) =>
+          resolveShown(p, ref("LINKED.token"), { link: reference as LinkReference }),
+        )
+        expect(Redacted.value(r.value), name).toBe(v)
       }
     }),
   )
@@ -1260,27 +1675,25 @@ esac
     "L4: a link naming a section never matches a field whose section information is unusable (field-not-found); without a section it still resolves",
     () =>
       Effect.gen(function* () {
-        for (const section of unusable) {
+        for (const [section, sections] of unusable) {
           for (const reference of ["op://Linked/one/Prod/token", "op://Linked/one/token"]) {
             const v = makeCanary("linked")
-            const hex = Buffer.from(reference, "utf8").toString("hex")
             const op = scriptedOp(
-              [
-                {
-                  id: ID,
-                  title: "LINKED",
-                  category: "SECURE_NOTE",
-                  vault: agentsVault,
-                  tags: [`secrets/link/token/${hex.length}x${hex}`],
+              linkedItem(reference),
+              { id: ID2, title: "one", category: "SECURE_NOTE", vault: linkedVault },
+              {
+                linked: {
+                  sections,
+                  fields: [{ id: "f", type: "CONCEALED", label: "token", value: v, section }],
                 },
-              ],
-              [{ id: ID2, title: "one", category: "SECURE_NOTE", vault: linkedVault }],
-              { id: "f", type: "CONCEALED", label: "token", value: v, section },
+              },
             )
             const r = yield* Effect.result(
-              run(op, (p) => p.resolve(ref("LINKED.token"), { link: reference as LinkReference })),
+              run(op, (p) =>
+                resolveShown(p, ref("LINKED.token"), { link: reference as LinkReference }),
+              ),
             )
-            const what = `${reference} ${JSON.stringify(section)}`
+            const what = `${reference} ${JSON.stringify([section, sections])}`
             if (reference.includes("/Prod/")) {
               expect(Result.isFailure(r), what).toBe(true)
               if (Result.isFailure(r)) {
@@ -1293,6 +1706,125 @@ esac
           }
         }
       }),
+  )
+
+  it.live(
+    "C4: the item read is the item, version and vault that were approved, whatever op answers",
+    () =>
+      Effect.gen(function* () {
+        const plain = { id: ID, title: "A_KEY", version: 3, vault: agentsVault }
+        const fields = [{ type: "CONCEALED", label: "value", value: makeCanary() }]
+        const outcome = (listed: object, got: object) =>
+          run(scriptedOp(listed, {}, { agents: { fields, ...got } }), (p) =>
+            Effect.result(resolveShown(p, ref("A_KEY"), NO_LINK)),
+          ).pipe(Effect.map((r) => (Result.isFailure(r) ? r.failure._tag : "read")))
+        expect(yield* outcome(plain, {})).toBe("read")
+        // Listed without a version, the item's ID alone.
+        const unversioned = { ...plain, version: undefined }
+        expect(yield* outcome(unversioned, {})).toBe("read")
+        expect(yield* outcome(unversioned, { version: 3 })).toBe("read")
+        expect(yield* outcome(unversioned, { id: ID2 })).toBe("SecretChanged")
+        expect(yield* outcome(plain, { version: 4 })).toBe("SecretChanged")
+        expect(yield* outcome(plain, { version: undefined })).toBe("SecretChanged")
+        expect(yield* outcome(plain, { id: ID2 })).toBe("SecretChanged")
+        expect(yield* outcome(plain, { vault: linkedVault })).toBe("SecretChanged")
+        // Without the vault's name, the ID the listing gave says which one it is.
+        for (const name of ["", undefined]) {
+          expect(yield* outcome(plain, { vault: { id: "v1", name } })).toBe("read")
+          expect(yield* outcome(plain, { vault: { id: "v2", name } })).toBe("SecretChanged")
+        }
+        expect(yield* outcome(plain, { vault: { id: "v1", name: "Other" } })).toBe("SecretChanged")
+      }),
+  )
+
+  it.live(
+    "P1: a listing that is `null` or nothing is an empty vault, into which a secret can be stored; anything else that is no list is refused",
+    () =>
+      Effect.gen(function* () {
+        const listing = (list: string) => {
+          const path = join(dir, `op${n++}`)
+          writeFileSync(
+            path,
+            `#!/bin/sh
+case "$1 $2" in
+  "item list") ${list} ;;
+  "item create") cat > /dev/null ;;
+  --version*) echo 2.44.0 ;;
+  *) exit 1 ;;
+esac
+`,
+          )
+          chmodSync(path, 0o755)
+          return path
+        }
+        for (const empty of ["echo null", ":", "echo", "echo '[]'"]) {
+          yield* run(listing(empty), (p) =>
+            Effect.gen(function* () {
+              expect(yield* p.list, empty).toEqual([])
+              expect(yield* p.exists(secretName("NEW")), empty).toBe(false)
+              yield* p.put(secretName("NEW"), [pf("value", true, makeCanary())], {
+                overwrite: false,
+              })
+            }),
+          )
+        }
+        for (const other of ["echo '{}'", "echo '[null]'", "echo none", "echo null; exit 1"]) {
+          const error = yield* run(listing(other), (p) => Effect.flip(p.list))
+          expect(error._tag, other).toBe("ProviderUnavailable")
+        }
+      }),
+  )
+
+  it.live(
+    "P1 L4: a listing with an item of another vault is refused whole, never taken for an empty vault, and nothing is read or stored",
+    () =>
+      Effect.gen(function* () {
+        const reference = "op://Linked/one/token"
+        const other = { id: "v3", name: "Elsewhere" }
+        const mine = linkedItem(reference)
+        const target = { id: ID2, title: "one", version: 1, vault: linkedVault }
+        const refused = (
+          agents: object,
+          linked: object,
+          f: (p: SecretProvider["Service"]) => Effect.Effect<unknown, { readonly message: string }>,
+        ) =>
+          Effect.map(Effect.flip(run(scriptedOp(agents, linked, {}), f)), (e) => {
+            expect(e.message).toContain("listed another vault than the one it was asked for")
+            expect(e.message).not.toContain("Elsewhere")
+          })
+        const put = (links: ReadonlyArray<PutLink>) => (p: SecretProvider["Service"]) =>
+          p.put(secretName("NEW"), links.length > 0 ? [] : [pf("value", true, makeCanary())], {
+            overwrite: false,
+            links,
+          })
+        const link: PutLink = { name: fieldName("value"), reference: reference as LinkReference }
+        const resolveIt = (p: SecretProvider["Service"]) =>
+          resolveOne(p, ref("LINKED.token"), { link: link.reference, revision: ID })
+        const misplaced = { ...mine, vault: other }
+        yield* refused(misplaced, target, (p) => p.list)
+        yield* refused(misplaced, target, (p) => p.exists(secretName("LINKED")))
+        yield* refused(misplaced, target, resolveIt)
+        yield* refused(misplaced, target, put([]))
+        yield* refused(mine, { ...target, vault: other }, resolveIt)
+        yield* refused(mine, { ...target, vault: other }, put([link]))
+      }),
+  )
+
+  it.live("L4 C4: a link's target that changed since it was checked is not used", () =>
+    Effect.gen(function* () {
+      const reference = "op://Linked/one/token"
+      const target = { id: ID2, title: "one", version: 1, vault: linkedVault }
+      const fields = [{ type: "CONCEALED", label: "token", value: makeCanary() }]
+      const outcome = (got: object) =>
+        run(scriptedOp(linkedItem(reference), target, { linked: { fields, ...got } }), (p) =>
+          Effect.result(resolveShown(p, ref("LINKED.token"), { link: reference as LinkReference })),
+        ).pipe(Effect.map((r) => (Result.isFailure(r) ? r.failure._tag : "read")))
+      expect(yield* outcome({})).toBe("read")
+      expect(yield* outcome({ version: 2 })).toBe("SecretChanged")
+      expect(yield* outcome({ id: ID })).toBe("SecretChanged")
+      expect(yield* outcome({ vault: agentsVault })).toBe("SecretChanged")
+      expect(yield* outcome({ tags: linkedItem(reference).tags })).toBe("SecretChanged")
+    }),
   )
 })
 
@@ -1316,8 +1848,9 @@ describe("OnePassword provider: storage", () => {
       expect(list.map((m) => m.name)).toEqual(["A_KEY", "b-login"])
       for (const m of list) {
         expect(m.expiresAt).toBeUndefined()
-        expect(m.revision).toBeUndefined()
         expect(m.unusable).toBeUndefined()
+        // C4: the item, and its version.
+        expect(m.revision).toBe(shownNow(fake, m.name).revision)
       }
     }).pipe(Effect.provide(providerFor(fake)))
   })
@@ -1347,7 +1880,7 @@ describe("OnePassword provider: storage", () => {
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
         const error = yield* Effect.flip(
-          provider.resolve(ref("A_KEY"), {
+          resolveShown(provider, ref("A_KEY"), {
             link: null,
             revision: "0123456789abcdef0123456789abcdef",
           }),
@@ -1383,7 +1916,7 @@ describe("OnePassword provider: values of several lines", { timeout: 30_000 }, (
         }
         expect(template.fields.filter((f) => f.value === value)).toHaveLength(1)
         scanLog(fake)
-        const r = yield* provider.resolve(ref("PEM"), NO_LINK)
+        const r = yield* resolveShown(provider, ref("PEM"), NO_LINK)
         expect(Buffer.from(Redacted.value(r.value)).equals(Buffer.from(value))).toBe(true)
       }).pipe(Effect.provide(providerFor(fake)))
     },
@@ -1408,9 +1941,9 @@ describe("OnePassword provider: values of several lines", { timeout: 30_000 }, (
       )
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
-        const hand = yield* provider.resolve(ref("HAND"), NO_LINK)
+        const hand = yield* resolveShown(provider, ref("HAND"), NO_LINK)
         expect(Redacted.value(hand.value)).toBe(crlf)
-        const linked = yield* provider.resolve(ref("LINKED"), {
+        const linked = yield* resolveShown(provider, ref("LINKED"), {
           link: "op://Linked/one/token" as LinkReference,
         })
         expect(Redacted.value(linked.value)).toBe(bare)

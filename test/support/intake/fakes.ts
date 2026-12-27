@@ -25,7 +25,13 @@ import {
   PROVIDER_LABELS,
   type ProviderId,
 } from "../../../src/domain/storage.ts"
-import { AlreadyExists, LinkTargetFailed, SinkUnavailable } from "../../../src/intake/errors.ts"
+import {
+  AlreadyExists,
+  LinkTargetFailed,
+  type SinkError,
+  SinkUnavailable,
+  SinkUnconfirmed,
+} from "../../../src/intake/errors.ts"
 import {
   IntakePage,
   type IntakePageInput,
@@ -61,6 +67,10 @@ export type SinkMode =
   | "ok"
   /** Fail with SinkUnavailable. */
   | "unavailable"
+  /** Fail with SinkUnconfirmed. */
+  | "unconfirmed"
+  /** Never answer. */
+  | "hang"
   /** Die with an Error whose message contains the submitted values (must not leak). */
   | "defect"
   /** Fail with LinkTargetFailed when the store carries a link. */
@@ -110,11 +120,13 @@ export const makeFakeSink = (): FakeSink => {
     name: SecretName,
     fields: ReadonlyArray<SinkField>,
     options: SinkStoreOptions,
-  ): Effect.Effect<void, AlreadyExists | SinkUnavailable | LinkTargetFailed> =>
-    Effect.suspend((): Effect.Effect<void, AlreadyExists | SinkUnavailable | LinkTargetFailed> => {
+  ): Effect.Effect<void, SinkError> =>
+    Effect.suspend((): Effect.Effect<void, SinkError> => {
       calls++
       const links = options.links ?? []
       if (mode === "unavailable") return Effect.fail(new SinkUnavailable())
+      if (mode === "unconfirmed") return Effect.fail(new SinkUnconfirmed())
+      if (mode === "hang") return Effect.never
       if (mode === "link-failed" && links.length > 0) return Effect.fail(new LinkTargetFailed())
       if (mode === "defect") {
         const values = fields.map((f) => Redacted.value(f.value)).join(",")

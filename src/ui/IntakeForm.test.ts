@@ -165,7 +165,11 @@ describe("the form", () => {
   }
 
   for (const [tag, made, text] of [
-    ["Unavailable", cases.Unavailable.make({}), /couldn't take the secret/],
+    [
+      "Unavailable",
+      cases.Unavailable.make({}),
+      /1Password couldn't take the secret\. Nothing was stored\. It may be locked, or its service account may not be allowed to write to this vault\./,
+    ],
     [
       "Unconfirmed",
       cases.Unconfirmed.make({}),
@@ -598,6 +602,20 @@ describe("where and for how long", () => {
     expect(view.all("b")).toEqual([])
     expect(scanForLeaks(view.html)).toEqual([])
     expect(scanForLeaks(s.send(choseStore("local"), choseLifetime(3600)).html)).toEqual([])
+  })
+
+  it("P5: a failed save into the local store says that a locked 1Password can be why", () => {
+    const text =
+      "The local store couldn't take the secret right now. Nothing was stored. Try again; if you also use 1Password, unlock it first: secrets looks there for the same name."
+    // An overwrite is offered the local store only, whatever else is enabled.
+    for (const session of [bothStores, localOnly]) {
+      const view = show(session).send(
+        changed("value", LONG_ENOUGH),
+        SUBMIT,
+        came(cases.Unavailable.make({})),
+      )
+      expect(byText(view, text)).toBeDefined()
+    }
   })
 
   it("I6: an overwrite in the local store says it keeps no copy of the old version", () => {

@@ -68,7 +68,8 @@ const deletePrefixed = (op: string, vault: string, prefix: string): number => {
     stdio: ["ignore", "pipe", "ignore"],
   })
   if (listed.status !== 0) throw new Error(`live cleanup: op item list failed (${listed.status})`)
-  const items = JSON.parse(listed.stdout) as ReadonlyArray<ListedItem>
+  // An empty vault may be `null` or nothing, as for the provider.
+  const items = (JSON.parse(listed.stdout.trim() || "null") ?? []) as ReadonlyArray<ListedItem>
   let deleted = 0
   for (const item of items) {
     if (!item.title.startsWith(prefix) || !/^[a-z0-9]{26}$/.test(item.id)) continue
@@ -260,8 +261,12 @@ describe("live wiring (fake op)", () => {
   })
 
   it("cleanup removes only this run's prefixed items", () => {
-    const run = (args: ReadonlyArray<string>, stdin: string) =>
-      spawnSync(fake.opPath, args, { input: stdin, stdio: ["pipe", "ignore", "ignore"] }).status
+    // `op` takes a template from a pipe only, and `input` is a socket.
+    const run = (args: ReadonlyArray<string>, input: string) =>
+      spawnSync("/bin/sh", ["-c", 'cat | "$0" "$@"', fake.opPath, ...args], {
+        input,
+        stdio: ["pipe", "ignore", "ignore"],
+      }).status
     const template = JSON.stringify({
       title: `${prefix}LEFTOVER`,
       category: "API_CREDENTIAL",

@@ -39,6 +39,7 @@ import { makeCanary } from "../support/canary.ts"
 import { submitForm } from "../support/e2e/app-form.ts"
 import { leaksIn, runCli, runPty } from "../support/e2e/cli.ts"
 import {
+  type E2EServer,
   type ElicitationAnswer,
   noTranspilerCacheEnv,
   privateRuntimeDir,
@@ -831,6 +832,178 @@ describe(`both stores enabled (${serverMode()})`, () => {
   })
 })
 
+describe(`one name twice in 1Password (${serverMode()})`, () => {
+  it("P5 C1 I6: it is listed as ambiguous for the agent and in the terminal, and a run or a form for it is refused before anyone is asked", async () => {
+    const server = await startServer({
+      apps: true,
+      seed: {
+        vaults: {
+          Agents: [
+            { title: "DUP", fields: { value: makeCanary() } },
+            { title: "DUP", fields: { value: makeCanary() } },
+            { title: "ONCE", fields: { value: makeCanary() } },
+          ],
+        },
+      },
+      elicitation: { answers: [] },
+    })
+    const listed = await listSecrets(server)
+    expect(listed.map((s) => [s.name, s.ambiguous])).toEqual([
+      ["DUP", true],
+      ["ONCE", undefined],
+    ])
+    const why =
+      "Secret DUP is ambiguous: 1Password holds more than one secret of that name, so none is " +
+      "used; ask the user to remove or rename all but one."
+    const ran = await server.callTool("run", { command: ["true"], env: { K: "DUP" } })
+    expect(ran.isError).toBe(true)
+    expect(resultText(ran)).toBe(`${why} Nothing was run.`)
+    const asked = await server.callTool("secret_request", { name: "DUP", reason: "t" })
+    expect(asked.isError).toBe(true)
+    expect(asked._meta?.[META_KEY]).toBeUndefined()
+    expect(resultText(asked)).toBe(`${why} Nothing was stored.`)
+    expect(server.elicitations).toEqual([])
+    expect(server.opLog().filter((r) => r.argv[1] === "get")).toEqual([])
+    const env = cliEnvFor(
+      server,
+      { ...server.fakeOp.env, SECRETS_PROVIDERS: "onepassword" },
+      server.fakeOp.binDir,
+    )
+    const cli = runCli(["list"], env)
+    expect(cli.stdout).toMatch(/\nDUP .*\[more than one secret has this name: every run/)
+    expect(cli.stderr).toBe("")
+  })
+})
+
+describe(`both stores enabled, one of them unreadable (${serverMode()})`, () => {
+  const BOTH = ["local", "onepassword"] as const
+
+  /** `secrets_list`, which must succeed: its secrets by name, and the stores it could not read. */
+  const partly = async (server: E2EServer) => {
+    const r = ok(await server.callTool("secrets_list"))
+    // First, for a client that cuts off a long result.
+    const order = ["unavailable", "secrets"].filter((k) => k in (r.structuredContent as object))
+    expect(Object.keys(r.structuredContent as object)).toEqual(order)
+    expect(resultText(r).startsWith(`{"${order[0]}":`)).toBe(true)
+    const body = r.structuredContent as {
+      secrets: ReadonlyArray<{ name: string }>
+      unavailable?: ReadonlyArray<{ provider: string; message: string }>
+    }
+    return { names: body.secrets.map((s) => s.name), unavailable: body.unavailable }
+  }
+
+  it("P5 S7 S6 C1: with 1Password locked, secrets_list and secrets list still show the local secrets and name 1Password, secrets remove works, and every run binding a secret and every save is refused, saying why; all of it works again once it is unlocked", async () => {
+    const server = await startServer({
+      apps: true,
+      providers: [...BOTH],
+      seed: { vaults: { Agents: [{ title: "THERE", fields: { value: makeCanary() } }] } },
+      elicitation: { answers: [approver().answer] },
+    })
+    const here = await writeLocal(server, "HERE")
+    await writeLocal(server, "OLD")
+    expect(await partly(server)).toEqual({
+      names: ["HERE", "OLD", "THERE"],
+      unavailable: undefined,
+    })
+    // A form that is open when 1Password locks.
+    const form = ok(await server.callTool("secret_request", { name: "NEW", reason: "t" }))
+    const submit = () =>
+      submitForm(server, {
+        token: appToken(form),
+        fields: { value: { value: makeCanary(), sensitive: true } },
+        storage: { provider: "local", ttlSeconds: HOUR },
+      })
+
+    server.fakeOp.setFailMode("not-signed-in")
+    const listed = await partly(server)
+    expect(listed.names).toEqual(["HERE", "OLD"])
+    expect(listed.unavailable).toEqual([
+      { provider: "onepassword", message: expect.stringContaining("not signed in") },
+    ])
+    const why =
+      "1Password could not be read: the 1Password CLI (op) has no account or is not signed in;"
+    const remedy = "leave onepassword out of SECRETS_PROVIDERS and restart the server"
+    const sentinel = join(server.dir, "sentinel")
+    const refused = await server.callTool("run", {
+      command: touch(sentinel),
+      env: { K: "HERE" },
+    })
+    expect(refused.isError).toBe(true)
+    expect(resultText(refused)).toContain(why)
+    expect(resultText(refused)).toContain(`${remedy}. Nothing was run.`)
+    const asked = await server.callTool("secret_request", { name: "OTHER", reason: "t" })
+    expect(asked.isError).toBe(true)
+    expect(asked._meta?.[META_KEY]).toBeUndefined()
+    expect(resultText(asked)).toContain(why)
+    expect(resultText(asked)).toContain(`${remedy}. Nothing was stored.`)
+    expect(ok(await submit()).structuredContent).toEqual({ error: "unavailable" })
+    expect(existsSync(entryPath(server.storeDir, "NEW"))).toBe(false)
+    expect(server.elicitations).toEqual([])
+
+    // The user's terminal, with the same settings.
+    const env = cliEnvFor(
+      server,
+      { ...server.fakeOp.env, SECRETS_PROVIDERS: "local,onepassword" },
+      server.fakeOp.binDir,
+    )
+    const cli = runCli(["list"], env)
+    expect(cli.status).toBe(1)
+    expect(cli.stdout.split("\n")[0]).toBe("Stores: local store")
+    expect(cli.stdout).toMatch(/\nHERE\s.*\nOLD\s/)
+    expect(cli.stderr).toBe(`secrets: ${listed.unavailable?.[0]?.message}\n`)
+    if (ptyOk) {
+      const added = runPty(["add", "OTHER"], env, [])
+      expect(added.status).toBe(1)
+      expect(added.stderr.toString()).toContain(`secrets: ${why}`)
+      expect(added.stderr.toString()).toContain(`${remedy}. Nothing was stored\n`)
+      expect(added.text).not.toContain("typing is not shown")
+      const removed = runPty(["remove", "OLD"], env, [
+        { expect: "Remove OLD" },
+        { send: "y" },
+        { expect: "Removed OLD" },
+      ])
+      expect(removed.status, removed.stderr.toString()).toBe(0)
+      expect((await partly(server)).names).toEqual(["HERE"])
+    }
+
+    server.fakeOp.setFailMode(undefined)
+    expect((await partly(server)).unavailable).toBeUndefined()
+    expect(ok(await submit()).structuredContent).toMatchObject({ status: "stored" })
+    await settle()
+    expect(ranCount(sentinel)).toBe(0)
+    const ran = await server.callTool("run", { command: digests("K"), env: { K: "HERE" } })
+    expect(output(ran).stdout).toBe(`K ${sha256(here.values.value as string)}\n`)
+  })
+
+  it("P5 T1: with the local store unreadable, secrets_list still shows the 1Password secrets, and a run binding one is refused; an error only when neither store answers", async () => {
+    const server = await startServer({
+      providers: [...BOTH],
+      seed: { vaults: { Agents: [{ title: "THERE", fields: { value: makeCanary() } }] } },
+    })
+    await writeLocal(server, "HERE")
+    chmodSync(server.storeDir, 0o755)
+    const localText = "the local store's directory is missing or not private to you"
+    expect(await partly(server)).toEqual({
+      names: ["THERE"],
+      unavailable: [{ provider: "local", message: expect.stringContaining(localText) }],
+    })
+    const refused = await server.callTool("run", { command: ["true"], env: { K: "THERE" } })
+    expect(refused.isError).toBe(true)
+    expect(resultText(refused)).toContain(`The local store could not be read: ${localText}. Until`)
+    expect(resultText(refused)).toContain(
+      "leave local out of SECRETS_PROVIDERS and restart the server. Nothing was run.",
+    )
+    expect(server.elicitations).toEqual([])
+    expect(server.opLog().filter((r) => r.argv[1] === "get")).toEqual([])
+
+    server.fakeOp.setFailMode("stderr-leak")
+    const none = await server.callTool("secrets_list")
+    expect(none.isError).toBe(true)
+    expect(resultText(none)).toContain(localText)
+    expect(resultText(none)).toContain("1Password unavailable")
+  })
+})
+
 // ===========================================================================
 // 5. Start-up: settings and the store directory
 // ===========================================================================
@@ -888,6 +1061,10 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
     "secrets keeps secrets in a local store by default, and this environment is set up " +
     "for 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword"
   const STORES = "(use a comma-separated list of local and onepassword)"
+  const BOTH = { SECRETS_PROVIDERS: "local,onepassword" }
+  const CONNECT =
+    "1Password Connect is not supported: a Connect server cannot list or store items; unset " +
+    "OP_CONNECT_HOST and OP_CONNECT_TOKEN and use a service account or the desktop app"
 
   it.each<[string, Record<string, string>]>([
     ["SECRETS_VAULT", { SECRETS_VAULT: "Agents" }],
@@ -915,6 +1092,18 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
       expect(existsSync(join(r.runtime, "secrets"))).toBe(false)
     },
   )
+
+  it("P6: a Connect server's variables change nothing while only the local store is enabled, or while they are empty", () => {
+    const connect = { OP_CONNECT_HOST: "http://127.0.0.1:1", OP_CONNECT_TOKEN: makeCanary() }
+    for (const [env, stores] of [
+      [{ SECRETS_PROVIDERS: "local", ...connect }, "local"],
+      [{ ...BOTH, OP_CONNECT_HOST: "", OP_CONNECT_TOKEN: "" }, "local,onepassword"],
+    ] as const) {
+      const r = start(env)
+      expect(r.stderr).toContain(`providers: "${stores}"`)
+      expect(r.stdout).toMatch(/^\{"/)
+    }
+  })
 
   it("P6: an empty 1Password credential variable is not a 1Password setting: the server starts on the local store", () => {
     const r = start({ OP_SERVICE_ACCOUNT_TOKEN: "", OP_SESSION_x: "" })
@@ -958,6 +1147,8 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
       { SECRETS_PROVIDERS: "local", SECRETS_LINK_VAULTS: "Shared" },
       "SECRETS_LINK_VAULTS is set but 1Password is not enabled; add onepassword to SECRETS_PROVIDERS or unset SECRETS_LINK_VAULTS",
     ],
+    ["OP_CONNECT_HOST with 1Password", { ...BOTH, OP_CONNECT_HOST: "http://127.0.0.1:1" }, CONNECT],
+    ["OP_CONNECT_TOKEN with 1Password", { ...BOTH, OP_CONNECT_TOKEN: "x" }, CONNECT],
   ])("P4 P6: %s refuses to start (exit 78, fixed text); no store is created", (_, env, text) => {
     const r = start(env)
     expect(r.status, r.stderr).toBe(78)

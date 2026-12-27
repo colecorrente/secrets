@@ -42,7 +42,8 @@ export const requestTool = new McpSchema.Tool({
     "in a separate prompt. With the local form, that prompt is shown inside a secret_request " +
     "call: if a call returned pending and the user says they linked a field, call " +
     "secret_request again with the same name and fields. Result status: stored, pending (the " +
-    "form is open; wait for the user), declined, cancelled, expired, exists or failed. A " +
+    "form is open; wait for the user), declined, cancelled, expired, exists, failed or " +
+    "unconfirmed (it may be stored: look with secrets_list before you ask again). A " +
     "stored result names the store (provider) and, for a store that expires, storedUntil: tell " +
     "the user, and do not use the secret after that time. Then use it with run.",
   inputSchema: {

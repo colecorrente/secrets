@@ -47,7 +47,8 @@
  *   spent and the user is asked to approve the link in their MCP client, L1),
  *   400 `{"error":"invalid","fields":{"<f>":"<problem>"},"proof":P}` (a missing or refused
  *   `storage` is `"fields":{}`: the choice is never echoed),
- *   409 `{"error":"exists","proof":P}`, 503 `{"error":"unavailable","proof":P}`.
+ *   409 `{"error":"exists","proof":P}`, 503 `{"error":"unavailable","proof":P}`,
+ *   504 `{"error":"unconfirmed","proof":P}` (it may have been stored).
  * - `/s/<t>/cancel` `{"challenge":C}` -> 200 `{"status":"cancelled","proof":P}`.
  * - Any of them, for an unknown, used, expired, cancelled or confirming token: 404
  *   `{"error":"gone"}` (no proof: identical for every such token, I5).
@@ -144,6 +145,7 @@ const submitStatus: Record<SubmitResult["_tag"], number> = {
   invalid: 400,
   exists: 409,
   unavailable: 503,
+  unconfirmed: 504,
 }
 
 /** The JSON body for an authenticated result, with its proof. */

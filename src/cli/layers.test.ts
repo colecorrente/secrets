@@ -7,6 +7,7 @@ import { Approval } from "../approval/Approval.ts"
 import { UserChannel, type UserChannelService } from "../approval/UserChannel.ts"
 import { LOCAL_SWEEP_INTERVAL_SECONDS } from "../domain/limits.ts"
 import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
+import { ProviderGuardRefused, STUCK_TEXT } from "../guard/Exclusive.ts"
 import * as Registry from "../provider/Registry.ts"
 import type { ServerSettings } from "./config.ts"
 import { guarded, localStoreDir, sweepLayer } from "./layers.ts"
@@ -63,6 +64,23 @@ describe("server wiring", () => {
         Effect.provide(guarded(SETTINGS).pipe(Layer.provide(NodeServices.layer))),
       )
     },
+  )
+
+  it.effect(
+    "P5 X6: a refusal of the guard ends every listing as it is: it is no store that could not be read",
+    () =>
+      Effect.gen(function* () {
+        const secrets = yield* Registry.SecretRegistry
+        descendants.gone = false
+        for (const listing of [secrets.listAvailable, secrets.list]) {
+          const error = yield* Effect.flip(listing as Effect.Effect<unknown, Error>)
+          expect(error).toBeInstanceOf(ProviderGuardRefused)
+          expect(error.message).toBe(STUCK_TEXT)
+        }
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => (descendants.gone = true))),
+        Effect.provide(guarded(SETTINGS).pipe(Layer.provide(NodeServices.layer))),
+      ),
   )
 
   it("T1 X6: the local store is `store` inside the per-user lock directory, one level deeper in a runtime directory", () => {

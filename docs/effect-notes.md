@@ -215,7 +215,8 @@ server keeps working.
 
 - `ChildProcess.make(cmd, args, { extendEnv, env, stdin, stdout, stderr, detached, killSignal, forceKillAfter })`.
   `env` values may be `Redacted` (unwrapped only for the child); `stdin` may
-  be `"ignore"` or a `Stream<Uint8Array>`. Without `extendEnv: true`, `env`
+  be `"ignore"` or a `Stream<Uint8Array>`, which the child gets on a UNIX
+  socket, not a pipe (Node and Bun both). Without `extendEnv: true`, `env`
   replaces the environment (no `PATH`).
 - `spawner.spawn(cmd)` needs a `Scope` and gives `stdout`/`stderr` streams and
   `exitCode`. Spawn failures are `PlatformError` with `reason._tag`

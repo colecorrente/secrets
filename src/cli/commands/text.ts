@@ -207,7 +207,7 @@ const expiryColumn = (secret: ListedSecret, nowMs: number): string => {
 /**
  * S7, T9: `secrets list` as lines of text: a header, then one row per
  * secret with its name, store, expiry and fields (secret or not, or link).
- * A name two stores hold is marked (P5). No value, no length.
+ * A name that is held more than once is marked (P5). No value, no length.
  */
 export const renderList = (
   stores: string,
@@ -221,7 +221,7 @@ export const renderList = (
     PROVIDER_LABELS[s.provider],
     expiryColumn(s, nowMs),
     fieldsColumn(s) +
-      (s.ambiguous ? " [another store has this name: every run binding it is refused]" : ""),
+      (s.ambiguous ? " [more than one secret has this name: every run binding it is refused]" : ""),
   ])
   const header = ["NAME", "STORE", "EXPIRES", "FIELDS"]
   const widths = header.map((h, i) =>

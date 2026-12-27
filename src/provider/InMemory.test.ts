@@ -3,6 +3,7 @@ import { Effect, Redacted, Result } from "effect"
 import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { providerContract, secretName } from "../../test/support/provider-contract.ts"
+import { resolveOne, resolveShown } from "../../test/support/resolve.ts"
 import type { LinkReference } from "../domain/reference.ts"
 import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
 import * as InMemory from "./InMemory.ts"
@@ -59,7 +60,7 @@ describe("InMemory links", () => {
         ])
         const resolveBad = (field: string) =>
           Effect.flip(
-            provider.resolve({ name: secretName("SEEDED"), field } as never, {
+            resolveShown(provider, { name: secretName("SEEDED"), field } as never, {
               link: "mem://whatever" as LinkReference,
             }),
           )
@@ -145,19 +146,19 @@ describe("InMemory storage", () => {
         const [listed] = yield* provider.list
         expect(listed?.expiresAt).toBe(new Date(HOUR * 1000).toISOString())
         const revision = listed?.revision ?? null
-        const ok = yield* provider.resolve(tokenRef, { link: null, revision })
+        const ok = yield* resolveOne(provider, tokenRef, { link: null, revision })
         expect(Redacted.value(ok.value)).toBe(canary)
 
         yield* TestClock.adjust(`${HOUR - 1} seconds`)
         expect(yield* provider.exists(secretName("TOKEN"))).toBe(true)
         yield* TestClock.adjust("1 second")
-        const expired = yield* Effect.flip(provider.resolve(tokenRef, { link: null, revision }))
+        const expired = yield* Effect.flip(resolveOne(provider, tokenRef, { link: null, revision }))
         expect(expired._tag).toBe("SecretExpired")
         expect(expired.message).not.toContain(canary)
         expect(yield* provider.list).toEqual([])
         expect(yield* provider.exists(secretName("TOKEN"))).toBe(false)
         // Gone once seen: now simply not found.
-        const gone = yield* Effect.flip(provider.resolve(tokenRef, { link: null, revision }))
+        const gone = yield* Effect.flip(resolveOne(provider, tokenRef, { link: null, revision }))
         expect(gone._tag).toBe("SecretNotFound")
       }).pipe(Effect.provide(expiring())),
   )
@@ -175,10 +176,10 @@ describe("InMemory storage", () => {
       expect(after?.revision).not.toBe(before?.revision)
       expect(after?.expiresAt).toBe(new Date((10 + 2 * HOUR) * 1000).toISOString())
       const stale = yield* Effect.flip(
-        provider.resolve(tokenRef, { link: null, revision: before?.revision ?? null }),
+        resolveOne(provider, tokenRef, { link: null, revision: before?.revision ?? null }),
       )
       expect(stale._tag).toBe("SecretChanged")
-      const fresh = yield* provider.resolve(tokenRef, {
+      const fresh = yield* resolveOne(provider, tokenRef, {
         link: null,
         revision: after?.revision ?? null,
       })

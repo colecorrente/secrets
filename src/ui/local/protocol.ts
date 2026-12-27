@@ -14,7 +14,8 @@
  *    `{error:"gone"}` is `Gone` (the session ended before the store; the
  *    server cannot authenticate it without telling unknown tokens apart,
  *    I5). Any other reply counts only if its status matches its body and its
- *    proof verifies; otherwise it is `Unconfirmed`. A 202
+ *    proof verifies; otherwise it is `Unconfirmed`. The server's own 504
+ *    `{error:"unconfirmed",proof}` means the same, so it needs no case. A 202
  *    `{status:"confirming",proof}` (a submit with a link, waiting for the
  *    user's approval in their MCP client) is proven like a 200 `stored`.
  *

@@ -22,6 +22,7 @@ Bun is spawned as a separate Bun process from the tests
 - [The provider contract](#the-provider-contract)
 - [The local store's tests](#the-local-stores-tests)
 - [The command-line tests](#the-command-line-tests)
+- [A real `op` without an account](#a-real-op-without-an-account)
 - [The live run against a real `op`](#the-live-run-against-a-real-op)
 - [The intake black-box harness](#the-intake-black-box-harness)
 - [Form tests](#form-tests)
@@ -320,9 +321,10 @@ oracle in `test/support/intake/proof.ts`).
 ## The fake `op`
 
 `test/support/fake-op/` is an `op` executable that tests put first on `PATH`.
-It follows the real CLI's documented flags and JSON shapes closely enough
-that the provider code is the same for both (sources:
-[design.md, 7.2](design.md#72-how-1password-maps-onto-it)). It runs under
+It follows the real CLI's flags, JSON shapes, texts and exit codes closely
+enough that the provider code is the same for both, and was compared with `op`
+2.44.0 and 2.32.0 where that needs no account
+([design.md, 7.4](design.md#74-unverified-against-a-real-op)). It runs under
 `node` with type stripping (plain TypeScript, `node:` imports only, no build);
 Node keeps the result in `node_modules/.cache/fake-op`, which halves a call.
 
@@ -347,23 +349,33 @@ happened before approval. `isMetadataOnlyOpCall(argv)` is the allowlist of
 calls that cannot return a value (`--version`, `whoami`, `item list`,
 `vault list`); use it on the log to prove S8.
 
-Fail modes (`FailMode` in `index.ts`): `not-signed-in` (as the real CLI);
-`stderr-leak` (every stored value on stderr, exit 1); `malformed-json` (exit
-0, truncated JSON containing values); `wrong-shape` (exit 0, valid JSON of the
-wrong shape containing values, which a `SchemaError` would quote); `crash`
-(exit 2, no output).
+Fail modes (`FailMode` in `index.ts`): `no-account`, `not-signed-in`,
+`app-unreachable`, `not-approved`, `bad-token` (texts and exit codes of the
+real CLI; those of `not-signed-in` and `not-approved` were not seen from it);
+`stderr-leak` (every stored value on stderr, exit 1);
+`malformed-json` (exit 0, truncated JSON containing values); `wrong-shape`
+(exit 0, valid JSON of the wrong shape containing values, which a
+`SchemaError` would quote); `crash` (exit 2, no output); `killed` (does what
+it is told, then ends by SIGKILL).
 
 Implemented: `op --version`, `op whoami [--format json]`, and `op item`
 `list`, `get`, `create`, `edit`, `delete` (`commands/item.ts`). Values arrive
-only over stdin as a JSON template: assignment statements (`label=value`
-positionals) and `--template <file>` are refused. `item create` defaults
-`--vault` to `Private` as `op` does; `item edit` replaces title and fields
-from the piped template and refuses a category change. Created and edited
-items get missing category built-ins added, empty (an assumption: see
-[design.md, 7.4](design.md#74-unverified-against-a-real-op)); seeds
+only over stdin as a JSON template, and like `op` only from a pipe: Node's
+`input` and `stdio: "pipe"` give a child a socket, from which `item create -`
+fails and `item edit` exits 0 and changes nothing but the version. Assignment
+statements (`label=value` positionals) and `--template <file>` are refused.
+`item create` defaults `--vault` to `Private` as `op` does; `item edit`
+replaces title and fields from the piped template and refuses a category
+change. Created and edited items get missing category built-ins added, empty
+(an assumption, as is that `--vault` ignores letter case); seeds
 (`SeedItem`) get none, and a `SeedField` with an `id` is a built-in. Global
-flags are accepted; unknown flags fail as cobra would. Errors go to stderr as
-`[ERROR] <date> <message>` with exit 1, in the real CLI's wording.
+flags are accepted; unknown flags fail as cobra would. With both variables of a
+Connect server set, even empty, every `item` command but `get` refuses. Errors
+go to stderr as `[ERROR] <date> <message>` with exit 1 (9 for a bad token), in
+the real CLI's wording. Not seen from a real `op`, but taken from the sources
+[design.md, 7.4](design.md#74-unverified-against-a-real-op) names: the texts for
+a session that ended, for a request dismissed in the app, and for a vault or an
+item that does not exist.
 
 To add a command: write a handler in `commands/`, register it in `COMMANDS`
 (`main.ts`), read values only through `ctx.readStdin()` (so the log records
@@ -401,8 +413,9 @@ has `remove`; P4) and, for a provider whose entries expire, an expiry section
 under `TestClock` (T4, C4, T8): the chosen lifetime, a new lifetime and
 revision on overwrite, expiry (`SecretExpired`, then gone), `sweep` and
 `remove`. For such a provider every `put` the rest of the suite makes gets
-the policy's default lifetime, and listings must carry `expiresAt` and
-`revision`.
+the policy's default lifetime, and listings must carry `expiresAt`. Every
+provider lists a `revision`; the suite resolves with the one listed, as `run`
+does (`resolveListed`, `test/support/resolve.ts`).
 
 A new provider gets a test file that calls `providerContract` with a fake of
 its backend that records calls.
@@ -478,6 +491,25 @@ The pseudo-terminal tests need Linux and `python3` (`ptyOk`), so on macOS
 
 `test/redteam/process/localstore.redteam.test.ts` uses the same helpers
 (`makeCliHome`, `runCli`, `runPty`) for its attacks on the commands.
+
+## A real `op` without an account
+
+`src/provider/onepassword/OpCli.real.test.ts` runs a real `op` through
+`makeOpCli`. It is skipped unless opted in:
+
+```sh
+SECRETS_REAL_OP=/path/to/op bunx vitest run src/provider/onepassword/OpCli.real.test.ts
+```
+
+It needs no 1Password account and touches none: `op` gets a home and a
+configuration of its own, none of your `OP_*` variables, and the desktop app
+switched off. A Connect server's stand-in on `127.0.0.1`, written in the file,
+gives it one item with canary values. It shows that the input we pipe arrives
+whole, that `OpItem` reads a real `op item get`, that the failures it can cause
+are sorted as we think, and that a killed `op daemon` does no harm. Run it with
+each new version of `op`, and say in
+[design.md, 7.4](design.md#74-unverified-against-a-real-op) with which it
+passed (last: 2.44.0 and 2.32.0).
 
 ## The live run against a real `op`
 

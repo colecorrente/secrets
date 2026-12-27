@@ -6,8 +6,7 @@
  * unknown flags are an error. Being strict here is deliberate: a provider bug
  * that passes a wrong flag should fail in tests the way it would against `op`.
  */
-import { appendFileSync, readFileSync } from "node:fs"
-import { isatty } from "node:tty"
+import { appendFileSync, fstatSync, readFileSync } from "node:fs"
 import type { FakeOpState } from "./state.ts"
 import { readState, writeState } from "./state.ts"
 
@@ -95,8 +94,12 @@ export interface Context {
   readonly failMode: string | undefined
   readonly state: () => FakeOpState
   readonly save: (next: FakeOpState) => void
-  /** Reads all of stdin. Call only for commands that take stdin (`-`, item create). */
-  readonly readStdin: () => string
+  /**
+   * All of stdin, for a command that takes a template there. Like `op`, only a
+   * pipe counts: from a socket (what Node and Bun give a child for "pipe"), a
+   * file or a terminal nothing is read, and the answer is undefined.
+   */
+  readonly readStdin: () => string | undefined
   readonly out: (text: string) => void
   readonly err: (text: string) => void
 }
@@ -120,10 +123,10 @@ export const makeContext = (
       writeState(statePath, next)
     },
     readStdin: () => {
-      // Not `process.stdin.isTTY`: that opens the descriptor without blocking,
-      // and a read before the first byte is there then fails with EAGAIN.
-      if (stdin === null) stdin = isatty(0) ? "" : readFileSync(0, "utf8")
-      return stdin
+      // Not `process.stdin`: that opens the descriptor without blocking, and a
+      // read before the first byte is there then fails with EAGAIN.
+      if (stdin === null && fstatSync(0).isFIFO()) stdin = readFileSync(0, "utf8")
+      return stdin === null || stdin.trim() === "" ? undefined : stdin
     },
     stdinRead: () => stdin,
     out: (text) => process.stdout.write(text),

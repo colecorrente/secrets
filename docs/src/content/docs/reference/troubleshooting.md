@@ -26,6 +26,13 @@ SECRETS_PROVIDERS or unset SECRETS_VAULT`** (or the same for
 `SECRETS_LINK_VAULTS`; exit code 78). These settings only mean something for
 1Password.
 
+**`1Password Connect is not supported: a Connect server cannot list or store
+items; unset OP_CONNECT_HOST and OP_CONNECT_TOKEN and use a service account or
+the desktop app`** (exit code 78). `op` uses a Connect server whenever these
+variables are set. Leave them out of the server's environment, or
+set them to nothing there, and sign in
+[another way](../guides/1password.md#set-it-up).
+
 **`secrets: the local store is not enabled (SECRETS_PROVIDERS does not
 include local); secrets add and remove work only while it is`** (exit
 code 78). The terminal's `SECRETS_PROVIDERS` leaves out `local`.
@@ -83,8 +90,15 @@ value as exposed.
 
 **`Secret NAME is ambiguous: local store and 1Password each hold a secret of
 that name (letter case ignored), so neither is used`**. In `secrets list` the
-name is marked `[another store has this name: ...]`. Remove one copy: the
-local one with `secrets remove NAME`, the 1Password one in 1Password.
+name is marked `[more than one secret has this name: ...]`. Remove one copy:
+the local one with `secrets remove NAME`, the 1Password one in 1Password.
+
+**`The local store could not be read: ... Until it can be, no secret is used or
+stored, since the local store may hold one of the same name. Fix that, or leave
+local out of SECRETS_PROVIDERS and restart the server`**. You have both stores
+enabled, and the local one failed while the server was running. The middle part
+says why; the messages below explain it. Your 1Password secrets are listed but
+cannot be used until it is fixed.
 
 **`Local store unavailable (store-unavailable): the local store's directory
 is missing or not private to you`**. `secrets mcp` then does not start
@@ -247,17 +261,87 @@ longer value.
 
 ## 1Password
 
-**`the 1Password CLI (op) was not found on PATH`.** Add `op`'s directory to
-the server's `PATH` in the client's configuration; clients started from a
-desktop launcher often have a shorter `PATH` than your terminal.
+**`1Password could not be read: ... Until it can be, no secret is used or
+stored, since 1Password may hold one of the same name. Fix that, or leave
+onepassword out of SECRETS_PROVIDERS and restart the server`**. You have both
+stores enabled, and 1Password did not answer. The middle part is one of the
+messages below. Nothing was run or stored, also when the secret is in the local
+store: see
+[When 1Password is locked](../guides/1password.md#when-1password-is-locked).
 
-**`the 1Password CLI is not signed in`.** Unlock the 1Password app or set
-`OP_SERVICE_ACCOUNT_TOKEN` for the server. Check with `op whoami` in the same
-environment.
+With 1Password as the only store, and in the lists, the messages follow
+`1Password unavailable (...):`. To see what `op` says, run `op vault list`
+(which prints names only) in a terminal that has the `OP_*` variables of the
+server.
 
-**`the configured vault (SECRETS_VAULT) does not exist or is not
-accessible`.** Create the `Agents` vault, set `SECRETS_VAULT`, or give the
-service account access to the vault.
+**`the 1Password CLI (op) was not found on PATH; install it, or add its
+directory to PATH`.** Set `PATH` in the client's configuration for the server:
+clients started from a desktop launcher often have a shorter one than your
+terminal.
+
+**`the 1Password CLI (op) on PATH is older than 2.33.0 or does not say its
+version; install 2.33.0 or newer`.**
+[Update the CLI](https://developer.1password.com/docs/cli/get-started/) and
+check with `op --version`. If your terminal shows a newer one, the server's
+`PATH` finds another `op` first.
+
+**`the 1Password CLI (op) has no account or is not signed in; turn on the CLI
+integration in the 1Password app (Settings, Developer), or set
+OP_SERVICE_ACCOUNT_TOKEN`.** The switch is called "Integrate with 1Password
+CLI". The token goes into the server's environment
+([Set it up](../guides/1password.md#set-it-up)).
+
+**`the 1Password CLI (op) cannot reach the 1Password app; start and unlock the
+app, and turn on its CLI integration (Settings, Developer)`.** The app must run
+on the same computer and as the same user as your MCP client.
+
+**`the request was not approved in the 1Password app; try again and approve it
+there`.** 1Password asks for its own approval, besides the one of `secrets`.
+
+**`OP_SERVICE_ACCOUNT_TOKEN is not a service account token; copy the whole token
+again, or create a new one`.** The token starts with `ops_`, and is long: check
+that nothing was cut off, and that there are no quotes in the value.
+
+**`the 1Password CLI (op) did not answer in time; 1Password may be locked or
+waiting for your approval; unlock the app, or approve there, and try again`.**
+`secrets` waits 45 seconds. The app may show its request behind other windows.
+
+**`1Password did not confirm in time that the secret was stored; look in 1Password before you try again`.**
+`op` was given the secret and then took too long or was stopped, so the item
+may be there or not. The form says that secrets "didn't confirm" it. Look for
+the item in 1Password. If it is not there, try again; if this happens every
+time, check that `cat` is in the server's `PATH`.
+
+**`the 1Password CLI (op) cannot reach exactly one vault with the name or ID in
+SECRETS_VAULT (Agents if it is not set); create it, give the service account
+access to it, or set SECRETS_VAULT to the vault's ID`.** The ID, in
+`op vault list`, helps when two vaults have one name.
+
+**`the 1Password CLI (op) listed another vault than the one it was asked for; in
+SECRETS_VAULT and SECRETS_LINK_VAULTS, write each vault's name as 1Password
+shows it`.** Nothing was used from that vault.
+
+**`the 1Password CLI (op) printed something that secrets cannot read; update it
+and try again`** or **`the 1Password CLI (op) printed more than secrets
+reads`.** If it stays, please report it with the output of `op --version`.
+
+**``the 1Password CLI (op) failed with exit code 1; to see why, run
+`op vault list` in a terminal that has the server's OP_ variables``** (the
+number varies) or **`the 1Password CLI (op) could
+not be run`.** Anything else, such as no connection to 1Password or a service
+account that was deleted. `secrets` never shows what `op` printed, since it can
+hold values.
+
+**`Secret NAME changed after you approved`.** The item, or what a field of it
+links to, was changed in 1Password while the prompt was open. Nothing was run;
+ask the agent to try again, and look at the new prompt.
+[More](../guides/1password.md#a-secret-that-changed-after-you-approved)
+
+**`Secret NAME is ambiguous: 1Password holds more than one secret of that name, so none is used`.**
+Two items in the vault have this title. Rename or delete one in 1Password.
+
+**`Secret NAME is ambiguous: more than one item (or field) matches it`.** Two
+fields of the item have this label. Rename or delete one in 1Password.
 
 **`Secret NAME field FIELD is a link that cannot be used: its stored
 reference is not valid or its vault is not allowed`.** The link points into

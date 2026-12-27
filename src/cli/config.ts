@@ -40,6 +40,7 @@ import { type InvalidProviders, parseProviderSettings } from "../domain/provider
 import type { ExpiryPolicy, ProviderId } from "../domain/storage.ts"
 import {
   isOnePasswordVariable,
+  OP_CONNECT_ENV,
   OP_CREDENTIAL_ENV,
   OP_RESERVED_ENV,
 } from "../provider/onepassword/env.ts"
@@ -166,7 +167,7 @@ export interface ServerSettings {
 const clampSeconds = (value: number, min: number, max: number): Duration.Duration =>
   Duration.seconds(Math.min(max, Math.max(min, value)))
 
-export { InvalidProviders, MIGRATION_TEXT } from "../domain/providerSettings.ts"
+export { CONNECT_TEXT, InvalidProviders, MIGRATION_TEXT } from "../domain/providerSettings.ts"
 
 /** The 1Password vault when `SECRETS_VAULT` is unset. */
 export const DEFAULT_VAULT = "Agents"
@@ -178,16 +179,20 @@ export interface EnvironmentFacts {
    * prefix X3 reserves (`OP_RESERVED_ENV`), not only the credentials.
    */
   readonly onePasswordVariableSet: boolean
+  /** P6: `OP_CONNECT_HOST` or `OP_CONNECT_TOKEN` is set to a non-empty value. */
+  readonly connectVariableSet: boolean
 }
 
 /** P6: the facts of `env` (the process environment by default). */
 export const environmentFacts = (
   env: Readonly<Record<string, string | undefined>> = process.env,
-): EnvironmentFacts => ({
-  onePasswordVariableSet: Object.entries(env).some(
-    ([name, value]) => value !== undefined && value !== "" && isOnePasswordVariable(name),
-  ),
-})
+): EnvironmentFacts => {
+  const set = Object.keys(env).filter((name) => env[name] !== undefined && env[name] !== "")
+  return {
+    onePasswordVariableSet: set.some(isOnePasswordVariable),
+    connectVariableSet: set.some((name) => OP_CONNECT_ENV.includes(name)),
+  }
+}
 
 /**
  * Resolve `config`: clamp the durations, parse `SECRETS_PASS_ENV`,
@@ -208,7 +213,7 @@ export const resolveSettings = (
           defaultProvider: config.defaultProvider,
           vaultSet: config.vault !== undefined,
           linkVaultsSet: config.linkVaults !== "",
-          onePasswordVariableSet: env.onePasswordVariableSet,
+          ...env,
         }),
       ),
     ]),

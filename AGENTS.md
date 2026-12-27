@@ -237,6 +237,10 @@ One file: `bunx vitest run <path>`; one project: `bunx vitest run --project
   starts the server or a command sets its own private 0700
   `XDG_RUNTIME_DIR` (the harness and `makeCliHome` do), or it would lock
   and create `/run/user/<uid>/secrets/store` on the developer's machine.
+- After a change to `src/provider/onepassword/OpCli.ts`, and with each new
+  version of `op`, run the real one, without an account:
+  `SECRETS_REAL_OP=/path/to/op bunx vitest run src/provider/onepassword/OpCli.real.test.ts`
+  ([testing.md](docs/testing.md#a-real-op-without-an-account)).
 - Everything else: [docs/testing.md](docs/testing.md).
 
 ## How to
@@ -250,8 +254,10 @@ protection in a scratch copy and see the test fail
 **Add a provider.** Implement `SecretProviderService`
 (`src/provider/SecretProvider.ts`) in `src/provider/<name>/`: an `info`
 (`id`, fixed `label`, `location`, `expiry` policy or `undefined`,
-`removable`), metadata-only `list`/`exists`, `resolve` the only
-value-returning call (it must honour the frozen `link` and `revision`, C4),
+`removable`), metadata-only `list`/`exists` (every entry a run can use has a
+`revision`, C4; a name the store holds twice is listed once, as `duplicate`
+and without one, which the registry turns into `ambiguous`, P5), `resolve` the
+only value-returning call (it must honour the frozen `link` and `revision`, C4),
 `put` (values on stdin or in owner-only files, never argv; `ttlSeconds`
 exactly when it expires entries), optional `remove` and `sweep`, inputs
 re-validated (`checkName`, `checkRef`, `checkPutContent`,

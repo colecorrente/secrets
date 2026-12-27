@@ -125,8 +125,8 @@ export interface BindingState {
   readonly storeLabel: string
   /** C3: where the store keeps it (1Password's vault); `undefined` for the local store. */
   readonly location: string | undefined
-  /** C4: the entry's revision as listed, or `null` for a store without revisions. */
-  readonly revision: string | null
+  /** C4: the entry's revision as listed. Not shown. */
+  readonly revision: string
   /** T4: when the entry expires, epoch ms, or `null` for a store that does not expire. */
   readonly expiresAt: number | null
 }
@@ -338,7 +338,8 @@ const isStoreState = (s: BindingState): boolean =>
   isProviderId(s.provider) &&
   s.storeLabel === PROVIDER_LABELS[s.provider] &&
   (s.location === undefined || typeof s.location === "string") &&
-  (s.revision === null || (typeof s.revision === "string" && REVISION_PATTERN.test(s.revision))) &&
+  typeof s.revision === "string" &&
+  REVISION_PATTERN.test(s.revision) &&
   (s.expiresAt === null ||
     (Number.isSafeInteger(s.expiresAt) && Math.abs(s.expiresAt) <= MAX_DATE_MS))
 

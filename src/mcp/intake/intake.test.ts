@@ -16,6 +16,7 @@ import {
   overwriteRefusedResult,
   type Store,
   submitBody,
+  submitResult,
   urlElicitationMessage,
 } from "./messages.ts"
 
@@ -150,6 +151,27 @@ describe("stored results (I2, I11)", () => {
     )
   })
 
+  it("I2: of a store that may have happened, nothing says that nothing was stored, to the agent or the App", () => {
+    const outcome = { _tag: "unconfirmed" } as const
+    const asked = outcomeResult(args, outcome, [ONEPASSWORD])
+    expect(asked.structuredContent).toMatchObject({ status: "unconfirmed", name: "NPM" })
+    const results = [
+      asked,
+      submitResult(submitBody(outcome)),
+      submitResult(linkOutcomeBody(outcome)),
+    ]
+    for (const r of results) {
+      expect((r.content[0] as { text: string }).text).not.toMatch(/nothing was stored/i)
+    }
+    // Without `structuredContent` the App shows "sent, but not confirmed".
+    expect(results.slice(1).map((r) => r.structuredContent)).toEqual([undefined, undefined])
+    // The form may be cancelled, or gone, after such a store.
+    for (const body of [{ status: "cancelled" }, { error: "gone" }] as const) {
+      const { content } = submitResult(body)
+      expect((content[0] as { text: string }).text).not.toMatch(/nothing was stored/i)
+    }
+  })
+
   it("I11: the texts name the store, never a password manager", () => {
     const texts = [
       messages.appPending(args, until),
@@ -158,6 +180,7 @@ describe("stored results (I2, I11)", () => {
       messages.overwriteUnsupported(args, "onepassword"),
       messages.noForm(),
       messages.linkFailed(args),
+      messages.unconfirmed(args),
       urlElicitationMessage(args, offers(LOCAL, ONEPASSWORD)),
     ]
     for (const t of texts) expect(t).not.toMatch(/password manager/)

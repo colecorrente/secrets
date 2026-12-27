@@ -57,8 +57,9 @@ State each of these plainly in user documentation.
   configuration, where a service-account token usually sits; read the
   environment of a running approved command; and,
   with 1Password's desktop-app integration, probably reuse the user's CLI
-  authorization from the same terminal session for up to ten minutes (inferred
-  from 1Password's documentation, not tested). In that setup `secrets` still
+  authorization from the same terminal session (inferred from 1Password's
+  documentation, not tested). That lasts as long as it is used at least every
+  ten minutes, up to 12 hours. In that setup `secrets` still
   keeps values out of transcripts, context and `.env` files, and asks before
   each use, but it is not a barrier against a hostile agent. For that, run the
   agent's shell sandboxed away from `op`, the 1Password socket and the MCP
@@ -200,7 +201,8 @@ State each of these plainly in user documentation.
   process group is killed when the run ends (X5). Not covered: a process
   started outside the server's tree through another daemon (`systemd-run
   --user`, a tmux or screen server, `at`, D-Bus activation); on macOS any
-  process that calls `setsid`; and every child once the server itself is
+  process that calls `setsid`, the `op daemon` of 1Password's own CLI included
+  (it ends itself after 24 hours without use); and every child once the server itself is
   killed with SIGKILL, which an approved command can do. A survivor of any of
   these can read the environment of later `op` calls, including a
   service-account token, and can answer a later prompt. A command that stops
@@ -421,6 +423,12 @@ Secret values live in-process only as `Redacted`.
   The server writes them nowhere else: not to a log, a cache, a temporary
   directory or a file of 1Password's. With only 1Password enabled, the server
   writes no value to disk.
+- What 1Password is to store goes to `op` through a pipe filled by `cat`, the
+  only input `op` takes a template from: never as shell text, an argument, a
+  variable or a file. If it is cut short, `op` is killed before it can take
+  the end of the pipe for the end of the template.
+- `op` runs with `OP_CACHE=false` and `OP_DEBUG=false`, whatever the server's
+  environment says.
 - Provider CLI stderr is classified into a fixed category and dropped, never
   surfaced; provider output is capped while streaming; and output that may
   echo a value (after a store) is discarded unread. The local store's
@@ -445,13 +453,15 @@ unit for the local store (`src/provider/local/LocalStore.test.ts`,
 No tool returns a secret value. There is no reveal tool. Listing returns names,
 field names, per-field sensitivity hints, whether a field is a link,
 timestamps, the store each secret is in and, for a store that expires, when
-it expires, and nothing else. It never returns what a link points to.
+it expires, and nothing else. It never returns what a link points to. For a
+store that could not be listed (P5) it returns the store's id and its fixed
+error text (S6).
 
 - `secrets_list` marks a linked field `linked: true`, and a link whose stored
   reference cannot be read back or is not allowed (L3, L4) also
   `invalidLink: true`: the agent learns that a run binding it is refused, not
   why or where it points.
-- A name held by two stores is marked `ambiguous: true` (P5), and a local
+- A name held more than once is marked `ambiguous: true` (P5), and a local
   entry that fails its checks `unusable: true` with no fields (T2, T7); the
   agent learns that a run binding it is refused, not why. An expired local
   secret is not listed at all (T4). 1Password secrets list no expiry.
@@ -474,6 +484,8 @@ leak.
 - What a link points to is read from item metadata (1Password: tags), and
   storing a link checks its target with metadata-only calls. No
   value-returning call is made when a link is created.
+- After approval, `op item get` is made once per item that holds a bound
+  field, or that a bound link points to, and for no other item.
 - In the local store, `list` and `exists` read only an entry's fixed prefix
   and its header (at most 16 KiB), never a byte of its values section. The
   header holds no value and no value's length.
@@ -538,12 +550,13 @@ an explicit `approve: true` (the form's default is false).
 
 No provider call that returns a secret value happens before approval, for any
 secret (see S8). After approval, only the secrets named in that request are
-resolved. For a linked secret, exactly one field of the one item it links to
-is read.
+resolved, and only the bound fields leave the store. For a linked secret, that
+is one field of the one item it links to.
 
-- In the local store, `resolve` reads one entry file, only after approval,
-  and only for a secret named in the approved request. Fields not bound are
-  dropped before `resolve` returns.
+- A store can only be read a secret at a time: the local store's entry file,
+  or an item of 1Password, which `op` always fetches whole. Only those of
+  secrets named in the approved request are read, and only after approval.
+  Fields not bound are dropped before `resolve` returns.
 - This is about what the server reads. An approved command can read the
   local store's files itself (C3, and
   [What this does not protect](#what-this-does-not-protect)).
@@ -712,18 +725,27 @@ The request is frozen before the prompt and the same object is executed.
 - Whether each bound field is a link, and its reference, are frozen with the
   request. If either differs when it is resolved, the run fails and nothing
   runs.
-- The store of each bound secret, and the revision of a local entry, are
-  frozen with the request. `resolve` reads only from that store and never
-  consults the other one, so a secret of the same name saved in the other
-  store after the prompt cannot take its place. A different revision (the
-  entry was overwritten while the prompt was open) fails with
-  `SecretChanged`, an entry that expired before it is resolved with
-  `SecretExpired`, and nothing runs. A secret already expired when the
-  request is frozen refuses the run before anyone is asked.
+- The store of each bound secret, and its revision there, are frozen with the
+  request. `resolve` reads only from that store and never consults the other
+  one, so a secret of the same name saved in the other store after the prompt
+  cannot take its place. A different revision (the secret was changed or
+  replaced while the prompt was open) fails with `SecretChanged`, an entry
+  that expired before it is resolved with `SecretExpired`, and nothing runs. A
+  secret already expired when the request is frozen refuses the run before
+  anyone is asked.
+- In 1Password the revision is the item's ID and its `version`, which every
+  change raises (the ID alone, should `op` give no version). The item is read
+  by that ID, and what `op` then returns must be that item at that version,
+  with the name, vault and link state of the listing. An item deleted since is
+  not found, whatever now has its name.
+- A bound link is checked against a listing before anything is read. The
+  prompt shows its reference, not the version of the item it points to: a
+  target changed before the listing after approval is read as it then is.
 
 **Proof:** unit (`src/approval/request.test.ts`, `src/mcp/run.test.ts`, with
 `TestClock` for expiry, `src/provider/Registry.test.ts`,
-`src/provider/local/LocalStore.test.ts`, `src/guard/Exclusive.test.ts`,
+`src/provider/local/LocalStore.test.ts`,
+`src/provider/onepassword/OnePassword.test.ts`, `src/guard/Exclusive.test.ts`,
 the provider contract `test/support/provider-contract.ts`); integration on
 Bun (`src/provider/local/LocalStore.bun.test.ts`); e2e, with the
 link changed in the fake `op` while the prompt is open
@@ -1000,7 +1022,10 @@ attach a debugger.
   directory (T1), so servers that share a store share the lock. Servers that
   chose different lock directories also use different stores (see
   [Known gaps](#known-gaps-in-the-proof)).
-- `op` runs with `OP_CACHE=false`.
+- `op` leaves a background process (`op daemon`), whatever `OP_CACHE` says,
+  that keeps the environment `op` was given, a service-account token included.
+  On Linux it is killed with everything else that a call leaves (X5), before
+  anything the user approves can run.
 - The server refuses to start when 1Password credentials are present and the
   scrub failed, and on Linux when it could not make itself non-dumpable or a
   child subreaper.
@@ -1081,6 +1106,12 @@ The agent cannot choose where a provider call goes.
   touched only to check a link the user has just approved (metadata only)
   and to resolve an approved run (C2). The agent cannot name a vault, and no
   link reaches a vault missing from `SECRETS_LINK_VAULTS`.
+- An item is in that vault if the vault `op` reports for it has the configured
+  ID or, ignoring case, name. An item that is read, and whose vault `op`
+  reports without a name, is in it if the vault has the ID the listing gave. A
+  listing with an item of any other vault is refused whole: it is never taken
+  for an empty vault, in which a store would put a second item of the same
+  name (P5).
 - Local store: every file operation is inside the one store directory the
   server chose (T1). The only agent-derived part of a path is a validated
   secret name (P2), hex-encoded (T5).
@@ -1114,9 +1145,10 @@ provider contract `test/support/provider-contract.ts`; on the command line,
 
 Agent strings and user-typed references are never parsed as provider CLI
 flags: they are validated, and passed after `--` or as flag values.
-References are parsed against a strict grammar (L3), and only their vault and
-field parts reach argv, as flag values. Positionals remain IDs from the
-provider's own output.
+References are parsed against a strict grammar (L3), and only their vault part
+reaches argv, as a flag value. A field is looked up in what `op` returned, so
+its name reaches argv only in the tags a store writes. Positionals remain IDs
+from the provider's own output.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts` and the
 provider contract); redteam-core with a hostile `op`
@@ -1141,25 +1173,42 @@ redteam-process (`test/redteam/process/startup.redteam.test.ts`,
 
 #### P5 — Duplicates fail closed, across stores too
 
-Two stored items with the same name fail closed: resolving or storing reports
-the ambiguity and never picks one.
+Two stored items with the same name fail closed: a run or a store reports the
+ambiguity and never picks one.
 
+- In 1Password this is decided when the vault is listed: the name is listed
+  once, with `ambiguous: true`, and every run binding it, and every
+  `secret_request` for it, is refused before anyone is asked. An item that
+  gets the name after the listing changes nothing, since the approval is bound
+  to an item (C4).
 - Two non-empty fields with the same label in one item fail the same way when
   that field is resolved.
 - Two items matching a link's target, or two fields matching its field, fail
   the same way.
 - A name held by two stores (compared ignoring ASCII case) is listed in both
-  with `ambiguous: true`, and every run binding it is refused before the
-  prompt.
+  with `ambiguous: true`, and refused in the same way.
 - Saving a name that another store holds (ignoring ASCII case) is refused
-  (`exists`), never moved. If the other store cannot be checked, the save
-  fails closed.
+  (`exists`), never moved.
+- While an enabled store cannot be listed, nobody can tell whether it holds
+  the same name. So every run that binds a secret is refused before the
+  prompt, from whichever store, and nothing new is saved in another store.
+  The refusal is fixed text that names the store, says why this stops the
+  call and what the user can do. `secret_submit` alone does not name it: it
+  answers `unavailable`, as for every store failure.
+- `secrets_list` and `secrets list` show what the stores that answered hold
+  and name each store that did not; when none answered they show the errors
+  only. Nothing is decided on such a partial listing: the registry gives it a
+  type of its own (`Listing`), and a run or a save asks for the complete one,
+  which fails instead. A local store that is not private at start still
+  refuses the start as a whole (T1).
 - Within the local store, names are unique ignoring ASCII case.
-- Within 1Password, names are matched exactly, as before.
+- Within 1Password, names are matched exactly.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts`,
 `src/provider/Registry.test.ts`, `src/mcp/run.test.ts`,
-`src/provider/local/LocalStore.test.ts`, `src/cli/commands/add.test.ts`);
+`src/mcp/tools.test.ts`, `src/provider/local/LocalStore.test.ts`,
+`src/cli/commands/add.test.ts`, `src/cli/commands/list.test.ts`,
+`src/cli/layers.test.ts`, `src/ui/IntakeForm.test.ts`);
 integration on Bun (`src/provider/local/LocalStore.bun.test.ts`); e2e
 (`test/e2e/run-prompt.test.ts`, `test/e2e/cli.test.ts`,
 `test/e2e/local-store.test.ts`); redteam-core with a hostile `op`
@@ -1193,6 +1242,11 @@ The binary takes configuration only from its environment and arguments.
   of range is clamped.
 - `SECRETS_VAULT` or `SECRETS_LINK_VAULTS` set while 1Password is not
   enabled refuses to start, so links never silently stop working.
+- `OP_CONNECT_HOST` or `OP_CONNECT_TOKEN` set to a non-empty value while
+  1Password is enabled refuses to start: with them `op` talks to a Connect
+  server, which can neither list nor store items. With the local store alone
+  they change nothing. An `OP_*` variable set to nothing counts as not set, and
+  `op` does not get it, since it would take two empty ones for a server.
 - When `SECRETS_PROVIDERS` is unset (or empty) and `SECRETS_VAULT`,
   `SECRETS_LINK_VAULTS` or any `OP_*` variable is set to a non-empty value
   (the prefix X3 reserves, not only the credentials: `OP_ACCOUNT` counts),
@@ -1256,11 +1310,19 @@ and, for a store that expires, the time it is kept until (`storedUntil`)
 only; it never contains a reference. On its way in from the in-chat form it
 is encrypted (I12).
 
+Once 1Password was given a value and did not say how that ended (a timeout,
+an `op` that died), neither the user nor the agent is told that nothing was
+stored: not then, and not after a failed retry or a cancel. The form says that
+it is not confirmed, and `secret_request` ends as `unconfirmed`.
+
 **Proof:** e2e canary scan (`test/e2e/intake.test.ts`,
 `test/e2e/intake.browser.test.ts`); unit (`src/ui/form/update.test.ts`,
 `src/ui/form/store.test.ts`: "I2: typed values are absent from every message
 and state, however they are printed"; `src/ui/IntakeForm.test.ts`,
-`src/intake/validate.test.ts`); integration (`src/intake/localhost.blackbox.test.ts`,
+`src/intake/validate.test.ts`; a store that may have happened:
+`src/provider/onepassword/OnePassword.test.ts`,
+`src/intake/IntakeSessions.test.ts`, `src/mcp/intake/intake.test.ts`, and e2e
+`test/e2e/intake.test.ts`); integration (`src/intake/localhost.blackbox.test.ts`,
 `src/ui/local.browser.test.ts`, `src/ui/form.browser.test.ts`); redteam-intake
 (`test/redteam/intake/http.redteam.test.ts`).
 
@@ -1401,7 +1463,10 @@ that says so.
 - Every other answer, and a client that cannot show the approval, leaves the
   secret untouched.
 - In 1Password, an approved overwrite edits the item in place, so the
-  provider's history keeps the old version.
+  provider's history keeps the old version. The tags it writes replace those
+  of the item, so that no link the overwrite replaced stays (L1). An `op`
+  older than 2.33.0 adds them instead: `op --version` is asked before the
+  first call, and an `op` that is older, or does not say, is not used at all.
 - In the local store, an approved overwrite replaces the entry file
   atomically (T3) and keeps no history; the approval says so instead of
   1Password's history sentence. The overwrite sets a new lifetime (T4).
@@ -1804,7 +1869,9 @@ A link points to one field of one item in a vault listed in
 `SECRETS_LINK_VAULTS` (default: none, which turns linking off), never into the
 configured vault, under any of its names.
 
-- Resolving reads that field only.
+- Resolving reads that item only, and nothing but that field leaves
+  `resolve` (C2). A target that changed between its check and its reading is
+  not used.
 - These fail closed with fixed text naming the secret and field: a target
   vault that is unreachable; an item missing or ambiguous (P5); a field
   missing or ambiguous; a field of type OTP; a target that itself carries a
@@ -1824,8 +1891,9 @@ configured vault, under any of its names.
 - Storing a link checks only that the target item exists, is unique and is
   not itself a link; the field is checked when the link is resolved.
 - A reference that names a section matches only a field whose section the
-  provider reports in a shape it can read (1Password: a string `id` or
-  `label`); otherwise the field is not found. Section information it cannot
+  provider reports in a shape it can read (1Password: the field's section has
+  a string `id`, and the item's `sections` a string `label` for it); otherwise
+  the field is not found. Section information it cannot
   read never breaks the reading of plain (non-link) fields.
 
 **Proof:** unit (`src/provider/onepassword/reference.test.ts`,
@@ -2036,7 +2104,9 @@ argument or the environment, and none prints one.
 
 - `secrets list` prints names, stores, fields (secret or not) and expiries,
   for whichever stores are enabled (1Password alone too), as printable ASCII
-  only. `secrets add` and `secrets remove` need the local store enabled.
+  only. Its first line names the stores it read; each store it could not read
+  is one line of fixed text on stderr, and the exit code is then 1 (P5).
+  `secrets add` and `secrets remove` need the local store enabled.
 - Overwriting with `secrets add` needs a confirmation whose default is No,
   and is refused when another store has the name (P5).
 - `secrets add` ends by saying until when the entry is kept. When the store
@@ -2099,7 +2169,8 @@ argument or the environment, and none prints one.
   it is not a barrier against a program that fakes a terminal.
 
 **Proof:** unit (`src/cli/commands/add.test.ts`,
-`src/cli/commands/text.test.ts`); e2e, on pipes and on a pseudo-terminal
+`src/cli/commands/list.test.ts`, `src/cli/commands/text.test.ts`); e2e, on
+pipes and on a pseudo-terminal
 (`test/e2e/cli.test.ts`, and the commands against a running server,
 `test/e2e/local-store.test.ts`); redteam-process, on a pseudo-terminal: the
 echo of refused arguments, type-ahead, control characters, signals in the
@@ -2187,7 +2258,8 @@ never the user's NAME").
   Node (tests) and Bun (the binary) run their behavioural suites on both.
 - **Provider contract.** One shared test suite runs against every provider:
   in-memory, the local store, 1Password via a fake `op`, and 1Password via
-  the real `op` (opt-in, needs an account).
+  the real `op` (opt-in, needs an account). What needs none is checked by an
+  opt-in test of its own ([testing.md](testing.md#a-real-op-without-an-account)).
 - **Adversarial tests.** `test/redteam/` holds attacks on each area, organised
   by invariant and titled by what holds when the test passes. Each file's
   header records who wrote it: an independent reviewer attacking the code,
@@ -2208,16 +2280,25 @@ never the user's NAME").
 
 ## Known gaps in the proof
 
-- Nothing has been run against a real `op` or a real 1Password account. The
-  live contract suite (`SECRETS_LIVE_OP=1`) exists for that.
+- Nothing has been run against a 1Password account: no item was ever listed,
+  created or edited there, and no approval in the 1Password app was seen. The
+  live contract suite (`SECRETS_LIVE_OP=1`) exists for that. Without an
+  account, `op` 2.44.0 and 2.32.0 were compared with what the provider and the
+  fake `op` assume ([design.md, 7.4](design.md#74-unverified-against-a-real-op)),
+  and an opt-in test repeats part of it (`SECRETS_REAL_OP`,
+  `src/provider/onepassword/OpCli.real.test.ts`).
+- C4 in 1Password rests on the `version` of an item being the same in
+  `op item list` and `op item get`, and changing with every edit. That is
+  unverified. Were they different, every run would be refused; were a listing
+  without versions, the approval would be bound to the item's ID alone.
 - Values of several lines in 1Password are proven only against the fake
   `op` (`src/provider/onepassword/OnePassword.test.ts`: "S6 I9: a canonical
   value of several lines goes to op only on stdin, in the JSON template
   with its LF bytes, never in argv; resolve returns it byte for byte", "L4
   I9: an item made elsewhere, or the target of a link, whose field has CR LF
   line endings or no final line break is resolved as it is, never
-  rewritten"). That a real `op` keeps the line breaks of a concealed field
-  is unverified. The 1Password app shows a concealed field on one line and
+  rewritten"). A real `op` gives such a value back as it is; that it stores
+  one with its line breaks is unverified. The 1Password app shows a concealed field on one line and
   may flatten its line breaks when the field is edited there.
 - `secrets` has not been used with a real MCP client. How a client cuts off an
   approval form was measured for one: Claude Code 2.1.357, with a stand-in
@@ -2259,8 +2340,10 @@ never the user's NAME").
 - The leak scanner lags the masker for JSON escapes other than JavaScript's
   (Go, Python and PHP styles, every character escaped) and for line-wrapped
   base64 and hex; the masker's own tests cover those.
-- `op` is run with `OP_CACHE=false` on the strength of 1Password's
-  documentation; that this stops its background helper is unchecked.
+- That `op daemon` is gone after every call was seen once with `op` 2.44.0
+  under the compiled server, on Linux; the tests use a stand-in for it. On
+  macOS, where nothing stops it, whether an approved command can read the
+  environment it was started with is unchecked.
 - The per-user lock is tamper-proof only on a runtime directory in a
   root-owned parent (`/run/user/<uid>`). The fallback directory (macOS, or no
   runtime directory) can be renamed by a same-user process. Any same-user
@@ -2323,17 +2406,12 @@ never the user's NAME").
   drive's cache), are unverified by hand.
 - Bun runtime downloads are pinned by SHA-256 taken from Bun's release
   checksums file; its GPG signature was not checked.
-- Links have not been used against a real `op`: that a link tag of up to
+- Links have not been used with a 1Password account: that a link tag of up to
   450 characters round-trips through `--tags` and `item list` (a tag cut
   short is refused, not misread, L3); the wording of `item list` for a vault
-  a service account cannot reach; `--fields label=X` with spaces and dots,
-  and the `section` it returns; whether `--fields label=X` returns every
-  field with that label (if only the first, two fields with one label are
-  not detected as ambiguous); `item create` with no fields; and whether `op`
-  matches vault names, item titles and field labels by letter case (we match
-  exactly; users should copy a reference with 1Password's "Copy Secret
-  Reference"). See [design.md, 7.4](design.md#74-unverified-against-a-real-op).
-- The `section` of a field in `op item get` output is read loosely: if a
-  real `op` prints it in a shape we do not expect, links that name a section
-  find no field (closed); plain reads are unaffected.
+  a service account cannot reach; `item create` with no fields; and which
+  vault `op` takes for a name in another letter case (an item of any other
+  vault than the one asked for refuses the listing, P1). We match item titles
+  and field labels exactly: users should copy a reference with 1Password's
+  "Copy Secret Reference".
 - How real clients show the link approval is unverified.

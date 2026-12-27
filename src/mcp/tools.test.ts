@@ -2,11 +2,13 @@
  * `secrets_list` field summaries (S7): a link says only that it is one.
  */
 import { describe, expect, it } from "@effect/vitest"
+import { Effect } from "effect"
+import { ProviderUnavailable } from "../domain/errors.ts"
 import { FieldMetadata } from "../domain/metadata.ts"
 import type { FieldName } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
-import type { ListedSecret } from "../provider/Registry.ts"
-import { fieldSummary, SecretsList, secretSummary } from "./tools.ts"
+import type { ListedSecret, Listing } from "../provider/Registry.ts"
+import { fieldSummary, listSecrets, SecretsList, secretSummary } from "./tools.ts"
 
 const field = (link?: FieldMetadata["link"]) =>
   new FieldMetadata({
@@ -92,9 +94,65 @@ describe("secrets_list fields", () => {
       "`expiresAt`",
       "`ambiguous: true`",
       "`unusable: true`",
+      "`unavailable`",
     ]) {
       expect(description).toContain(text)
     }
     expect(description).not.toContain("password manager")
   })
+})
+
+describe("secrets_list with a store that cannot be read", () => {
+  const listed = (listing: Listing) => listSecrets({ listAvailable: Effect.succeed(listing) })
+  const secret = {
+    name: "NPM",
+    provider: "local",
+    ambiguous: false,
+    fields: [],
+  } as unknown as ListedSecret
+  const summary = { name: "NPM", provider: "local", fields: [] }
+  const unlisted = {
+    provider: "onepassword",
+    error: new ProviderUnavailable({ reason: "not-signed-in", detail: "fixed" }),
+  } as const
+  const text = "1Password unavailable (not-signed-in): fixed"
+
+  it.effect(
+    "P5 S7: the secrets of the store that answered, and the other store's id and fixed text",
+    () =>
+      Effect.gen(function* () {
+        const local = { id: "local" } as never
+        expect(
+          yield* listed({
+            _tag: "partial",
+            answered: [local],
+            found: [secret],
+            unlisted: [unlisted],
+          }),
+        ).toEqual({
+          secrets: [summary],
+          unavailable: [{ provider: "onepassword", message: text }],
+        })
+        // A store that answered and is empty is not a failure.
+        expect(
+          yield* listed({ _tag: "partial", answered: [local], found: [], unlisted: [unlisted] }),
+        ).toEqual({ secrets: [], unavailable: [{ provider: "onepassword", message: text }] })
+        // Nothing about stores when every one was read.
+        expect(yield* listed({ _tag: "complete", secrets: [secret] })).toEqual({
+          secrets: [summary],
+        })
+      }),
+  )
+
+  it.effect("P5: an error with every store's fixed text only when none answered", () =>
+    Effect.gen(function* () {
+      const none = { _tag: "partial", answered: [], found: [] } as const
+      const one = yield* Effect.flip(listed({ ...none, unlisted: [unlisted] }))
+      expect(one.message).toBe(text)
+      const both = yield* Effect.flip(
+        listed({ ...none, unlisted: [{ ...unlisted, provider: "local" }, unlisted] }),
+      )
+      expect(both.message).toBe(`${text}. ${text}`)
+    }),
+  )
 })

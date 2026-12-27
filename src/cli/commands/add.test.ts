@@ -15,6 +15,8 @@ import {
 import { Prompt } from "effect/cli"
 import { makeCanary } from "../../../test/support/canary.ts"
 import { secretName } from "../../../test/support/provider-contract.ts"
+import { resolveOne } from "../../../test/support/resolve.ts"
+import { ProviderUnavailable } from "../../domain/errors.ts"
 import { LOCAL_EXPIRY_POLICY } from "../../domain/storage.ts"
 import * as InMemory from "../../provider/InMemory.ts"
 import * as Registry from "../../provider/Registry.ts"
@@ -718,7 +720,7 @@ describe("secrets add and remove: the flow", () => {
           ["password", true],
           ["user", false],
         ])
-        const resolved = yield* registry.resolve({ name: NAME, field: "password" } as never, {
+        const resolved = yield* resolveOne(registry, { name: NAME, field: "password" } as never, {
           link: null,
           provider: "local",
           revision: listed[0]?.revision ?? null,
@@ -776,6 +778,42 @@ describe("secrets add and remove: the flow", () => {
       }),
   )
 
+  it.effect(
+    "P5 T9: while 1Password cannot be read, add refuses before any value is asked for, or after it if that is when it happens; the text says why and that nothing was stored",
+    () =>
+      Effect.gen(function* () {
+        const text =
+          "1Password could not be read: fixed. Until it can be, no secret is used or stored, " +
+          "since 1Password may hold one of the same name. Fix that, or leave onepassword out of " +
+          "SECRETS_PROVIDERS and restart the server. Nothing was stored"
+        for (const readable of [0, 1]) {
+          const local = yield* InMemory.make([], { expiry: LOCAL_EXPIRY_POLICY })
+          const op = yield* InMemory.make()
+          let lists = 0
+          const locked = Effect.suspend(() =>
+            lists++ < readable
+              ? op.list
+              : Effect.fail(new ProviderUnavailable({ reason: "not-signed-in", detail: "fixed" })),
+          )
+          const registry = yield* Registry.make([local, { ...op, list: locked }], {
+            defaultProvider: "local",
+            reservedEnv: [],
+          })
+          const term = scriptedTerminal([[ENTER], [...typed(makeCanary()), ENTER]])
+          const io = recordingIo()
+          const exit = yield* Effect.exit(
+            addSecret(registry, { name: NAME, fields: ["value"] as never, ttlSeconds: 3600 }).pipe(
+              withTerminal(term, io),
+            ),
+          )
+          expect(failureOf(exit)).toEqual(new CommandFailed({ text, code: 1 }))
+          expect(term.left()).toBe(readable === 0 ? 2 : 0)
+          expect(io.out).toEqual([])
+          expect(yield* local.list).toEqual([])
+        }
+      }),
+  )
+
   it.effect("I6 T9: replacing a local secret needs a confirmation whose default is No", () =>
     Effect.gen(function* () {
       const old = makeCanary()
@@ -797,7 +835,7 @@ describe("secrets add and remove: the flow", () => {
       )
       const after = (yield* registry.list)[0]
       expect(after?.revision).not.toBe(before)
-      const resolved = yield* registry.resolve({ name: NAME, field: "value" } as never, {
+      const resolved = yield* resolveOne(registry, { name: NAME, field: "value" } as never, {
         link: null,
         provider: "local",
         revision: after?.revision ?? null,
@@ -840,7 +878,7 @@ describe("secrets add and remove: the flow", () => {
         expect((failureOf(replaced) as CommandFailed).text).toBe(MORE_THAN_ONE_LINE_TEXT)
         const after = (yield* existing.list)[0]
         expect(after?.revision).toBe(before)
-        const resolved = yield* existing.resolve({ name: NAME, field: "value" } as never, {
+        const resolved = yield* resolveOne(existing, { name: NAME, field: "value" } as never, {
           link: null,
           provider: "local",
           revision: after?.revision ?? null,
@@ -872,7 +910,7 @@ describe("secrets add and remove: the flow", () => {
         expect(term.left()).toBe(0)
         const listed = (yield* registry.list)[0]
         const read = (field: string) =>
-          registry.resolve({ name: NAME, field } as never, {
+          resolveOne(registry, { name: NAME, field } as never, {
             link: null,
             provider: "local",
             revision: listed?.revision ?? null,

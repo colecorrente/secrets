@@ -137,8 +137,8 @@ const fresh: AppConfig = {
   providers: undefined,
   vault: undefined,
 }
-const noCredential = { onePasswordVariableSet: false }
-const credential = { onePasswordVariableSet: true }
+const noCredential = { onePasswordVariableSet: false, connectVariableSet: false }
+const credential = { onePasswordVariableSet: true, connectVariableSet: false }
 
 describe("store settings (P4, P6)", () => {
   it.effect(
@@ -320,6 +320,14 @@ describe("store settings (P4, P6)", () => {
       expect(environmentFacts({ [name]: "x" }).onePasswordVariableSet, name).toBe(false)
     }
     expect(environmentFacts({}).onePasswordVariableSet).toBe(false)
+  })
+
+  it("P6: either variable of a Connect server counts, but only when non-empty", () => {
+    for (const name of ["OP_CONNECT_HOST", "OP_CONNECT_TOKEN"]) {
+      expect(environmentFacts({ [name]: "x" }).connectVariableSet, name).toBe(true)
+      expect(environmentFacts({ [name]: "" }).connectVariableSet, name).toBe(false)
+    }
+    expect(environmentFacts({ OP_SERVICE_ACCOUNT_TOKEN: "x" }).connectVariableSet).toBe(false)
   })
 
   it.effect(

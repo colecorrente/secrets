@@ -848,6 +848,31 @@ describe(`secrets list and remove (${serverMode()})`, () => {
     }
   })
 
+  it("P5 T9 S6: with 1Password failing, list prints the local store, then one line of fixed text on stderr, and exits 1; with 1Password alone it prints no list at all", () => {
+    const op = setupFakeOp({
+      vaults: { Agents: [{ title: "GH", fields: { token: makeCanary() } }] },
+    })
+    const h = home({ pathFirst: op.binDir })
+    const list = (providers: string) =>
+      runCli(["list"], h.env({ ...op.env, SECRETS_PROVIDERS: providers }))
+    try {
+      for (const mode of ["not-signed-in", "stderr-leak"] as const) {
+        op.setFailMode(mode)
+        const both = list("local,onepassword")
+        expect(both.status, mode).toBe(1)
+        // Of the store that was read, and it is empty.
+        expect(both.stdout, mode).toBe("Stores: local store\nNo secrets.\n")
+        expect(both.stderr, mode).toMatch(/^secrets: 1Password unavailable \([^\n]+\n$/)
+        const alone = list("onepassword")
+        expect(alone, mode).toEqual({ ...both, stdout: "" })
+        expect(leaksIn("stderr", both.stderr), mode).toEqual([])
+      }
+      for (const call of op.log()) expect(isMetadataOnlyOpCall(call.argv)).toBe(true)
+    } finally {
+      op.cleanup()
+    }
+  })
+
   it("T9 S7 S8: with 1Password alone, list works and shows names and fields, never a value; no item title or field label prints an escape sequence", () => {
     const hostile = [`\x1b]0;${makeCanary()}\x07`, `EVIL\x1b[2J`, `BAD\u202Ename`, `ok\rCRLF`]
     const op = setupFakeOp({
@@ -981,6 +1006,12 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
       expect(migration.status).toBe(78)
       expect(migration.stderr).toContain(
         "this environment is set up for 1Password; set SECRETS_PROVIDERS to choose",
+      )
+      const connect = { SECRETS_PROVIDERS: "local,onepassword", OP_CONNECT_HOST: "http://x" }
+      const refused = runCli(args, h.env(connect))
+      expect(refused.status).toBe(78)
+      expect(refused.stderr).toBe(
+        "secrets: 1Password Connect is not supported: a Connect server cannot list or store items; unset OP_CONNECT_HOST and OP_CONNECT_TOKEN and use a service account or the desktop app\n",
       )
     },
   )

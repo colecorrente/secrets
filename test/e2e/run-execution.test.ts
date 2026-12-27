@@ -389,8 +389,6 @@ describe(`run execution (${serverMode()})`, () => {
       env: {
         OP_SERVICE_ACCOUNT_TOKEN: makeCanary("sa"),
         OP_SESSION_abcdef: makeCanary("session"),
-        OP_CONNECT_TOKEN: makeCanary("connect"),
-        OP_CONNECT_HOST: "http://127.0.0.1:1",
         OP_ACCOUNT: "acct",
         OTHER_VAR: "kept",
         // X7: passing a provider credential is refused at startup, so it is not tried here.
@@ -409,12 +407,7 @@ describe(`run execution (${serverMode()})`, () => {
     expect(JSON.parse(out.stdout)).toEqual({ op: [], other: "kept", token: true })
     const get = server.opLog().find((r) => r.argv[0] === "item" && r.argv[1] === "get")
     expect(get?.opEnv).toEqual(
-      expect.arrayContaining([
-        "OP_SERVICE_ACCOUNT_TOKEN",
-        "OP_SESSION_abcdef",
-        "OP_CONNECT_TOKEN",
-        "OP_CONNECT_HOST",
-      ]),
+      expect.arrayContaining(["OP_ACCOUNT", "OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_abcdef"]),
     )
   })
 

@@ -45,9 +45,11 @@ describe("secrets list: the text", () => {
     expect(lines[0]).toBe('Stores: local store, 1Password (vault "Agents")')
     expect(lines[1]).toMatch(/^NAME\s+STORE\s+EXPIRES\s+FIELDS$/)
     expect(lines[2]).toMatch(
-      /^NPM\s+local store\s+2026-12-07 13:30 UTC \(in 1 hour 30 min\)\s+value \(secret\) \[another store has this name/,
+      /^NPM\s+local store\s+2026-12-07 13:30 UTC \(in 1 hour 30 min\)\s+value \(secret\) \[more than one secret has this name/,
     )
-    expect(lines[3]).toMatch(/^npm\s+1Password\s+never\s+token \(link\), user \[another store/)
+    expect(lines[3]).toMatch(
+      /^npm\s+1Password\s+never\s+token \(link\), user \[more than one secret/,
+    )
     expect(lines[4]).toMatch(
       /^OLD\s+local store\s+-\s+unusable: remove it with `secrets remove OLD`$/,
     )

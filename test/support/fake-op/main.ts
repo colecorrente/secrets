@@ -12,6 +12,10 @@
  * ./index.ts writes an `op` shim that does so, so the CLI under test finds
  * it on PATH whether it runs from source or as the compiled binary.
  *
+ * Compared with `op` 2.44.0 and 2.32.0 without an account (docs/design.md 7.4
+ * has what was seen and what is only assumed): the version, the pipe on stdin,
+ * the shape of a whole item, `--fields`, Connect and the failure texts.
+ *
  * To add a command: implement it in ./commands/ and register it in COMMANDS.
  */
 import {
@@ -24,8 +28,6 @@ import {
   parseArgs,
 } from "./cli.ts"
 import { ITEM_COMMANDS } from "./commands/item.ts"
-
-export const FAKE_OP_VERSION = "2.32.0"
 
 type Handler = (ctx: Context, args: ReadonlyArray<string>) => number
 
@@ -65,15 +67,38 @@ const allValues = (ctx: Context): ReadonlyArray<string> =>
     .vaults.flatMap((v) => v.items.flatMap((i) => i.fields.map((f) => f.value ?? "")))
     .filter((v) => v !== "")
 
+/** Without `[ERROR]` and a time, unlike every other text. */
+const NO_ACCOUNT = `No accounts configured for use with 1Password CLI.
+
+ - Turn on the 1Password desktop app integration to sign in with the accounts you've added to the app: https://www.1password.dev/cli/app-integration/ for details.
+ - Add an account manually with 'op account add' and sign in by entering your password on the command line. See 'op account add --help' for details.
+ - Authenticate using a 1Password service account by setting the 'OP_SERVICE_ACCOUNT_TOKEN' environment variable to your service account token. Learn more: https://www.1password.dev/service-accounts/
+ - Use 1Password CLI with a Connect server by setting the 'OP_CONNECT_HOST' and 'OP_CONNECT_TOKEN' environment variables to your Connect host and token, respectively. Learn more: https://www.1password.dev/connect/
+`
+
+/** The failure mode, if it applies to this command. */
+const failModeOf = (ctx: Context): string | undefined => {
+  const path = (process.env.FAKE_OP_FAIL_ON ?? "").split(" ")
+  return path[0] === "" || path.every((word, i) => ctx.argv[i] === word) ? ctx.failMode : undefined
+}
+
 const applyFailMode = (ctx: Context): number | undefined => {
-  const on = process.env.FAKE_OP_FAIL_ON
-  if (on !== undefined && on !== "") {
-    const path = on.split(" ")
-    if (!path.every((word, i) => ctx.argv[i] === word)) return undefined
-  }
-  switch (ctx.failMode) {
+  const mode = failModeOf(ctx)
+  switch (mode) {
     case undefined:
+    case "killed": // Afterwards, in `main`.
       return undefined
+    case "no-account":
+      ctx.err(NO_ACCOUNT)
+      return 1
+    case "app-unreachable":
+      throw new OpError(
+        "connecting to desktop app: cannot connect to 1Password app, make sure it is running",
+      )
+    case "not-approved":
+      throw new OpError("authorization prompt dismissed, please try again")
+    case "bad-token":
+      throw new OpError("failed to DecodeSACredentials: failed to parseToken, format is invalid", 9)
     case "not-signed-in":
       throw new OpError(
         "You are not currently signed in. Please run `op signin --help` for instructions",
@@ -90,14 +115,14 @@ const applyFailMode = (ctx: Context): number | undefined => {
     case "crash":
       return 2
     default:
-      throw new OpError(`fake op: unknown FAKE_OP_FAIL mode "${ctx.failMode}"`, 99)
+      throw new OpError(`fake op: unknown FAKE_OP_FAIL mode "${mode}"`, 99)
   }
 }
 
 const run = (ctx: Context): number => {
   const [first, ...rest] = ctx.argv
   if (first === "--version" || first === "-v") {
-    ctx.out(`${FAKE_OP_VERSION}\n`)
+    ctx.out(`${ctx.state().version}\n`)
     return 0
   }
   const failed = applyFailMode(ctx)
@@ -129,6 +154,7 @@ const main = (): void => {
       .sort(),
     exitCode,
   })
+  if (failModeOf(ctx) === "killed") process.kill(process.pid, "SIGKILL")
   process.exitCode = exitCode
 }
 

@@ -44,7 +44,7 @@ import { Argument, Command, Flag, Prompt } from "effect/cli"
 import type { FieldName, SecretName } from "../../domain/names.ts"
 import { PROVIDER_LABELS } from "../../domain/storage.ts"
 import { userLock } from "../../process/userLock.ts"
-import type { SecretRegistryService } from "../../provider/Registry.ts"
+import type { RegistryError, SecretRegistryService } from "../../provider/Registry.ts"
 import type { PutField } from "../../provider/SecretProvider.ts"
 import { readHidden } from "./hiddenPrompt.ts"
 import {
@@ -94,6 +94,12 @@ const ask = <A>(prompt: Prompt.Prompt<A>) => Prompt.run(prompt).pipe(Effect.mapE
 /** P5: the ASCII case-folded name, as the registry compares across stores. */
 const fold = (name: string) => name.replace(/[A-Z]/g, (c) => c.toLowerCase())
 
+/** P5: with a store that could not be checked, nothing was stored; the text says so. */
+const storeFailure = (error: RegistryError) =>
+  error._tag === "StoreUnread"
+    ? new CommandFailed({ text: `${error.message}. Nothing was stored`, code: EXIT_FAILURE })
+    : providerFailure(error)
+
 /**
  * Whether `name` may be stored, and whether that replaces a local entry.
  * Refuses a name another store holds (any case) and a local entry that
@@ -101,7 +107,7 @@ const fold = (name: string) => name.replace(/[A-Z]/g, (c) => c.toLowerCase())
  */
 const checkName = (registry: SecretRegistryService, name: SecretName) =>
   Effect.gen(function* () {
-    const listed = yield* Effect.mapError(registry.list, providerFailure)
+    const listed = yield* Effect.mapError(registry.list, storeFailure)
     const same = listed.filter((s) => fold(s.name) === fold(name))
     const elsewhere = same.find((s) => s.provider !== "local")
     if (elsewhere !== undefined) {
@@ -190,7 +196,7 @@ export const addSecret = (
               text: `${name} was stored by someone else in the meantime. Nothing was stored`,
               code: EXIT_FAILURE,
             })
-          : providerFailure(error),
+          : storeFailure(error),
     )
     yield* io.out(storedLine(name, fields, nowMs + ttlSeconds * 1000, nowMs, runtimeDir))
   }).pipe(Effect.scoped)

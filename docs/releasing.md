@@ -23,7 +23,9 @@ permanent.
    on Linux and macOS, and gitleaks) and the Docs workflow. A failure is
    understood and fixed, not run again until it passes.
 4. **The [manual test](#manual-test) passes** on a build of that commit. Its
-   release gates (steps 8, 15 and 16) have no exceptions.
+   release gates (steps 8, 15 and 16) have no exceptions. The
+   [one with 1Password](#manual-test-with-1password) passes too, or the
+   documents still say that no 1Password account was used.
 5. **The [release-day wording](#what-to-change-on-release-day) is ready** on
    a branch, not merged.
 
@@ -280,3 +282,103 @@ system and the result of every step.
     `secrets` entry from the second client the way you added it. The installed
     `~/.local/bin/secrets` stays (the release replaces it), and so do the
     conversations in the clients' histories, which hold no canary.
+
+## Manual test with 1Password
+
+About an hour, by a person. It shows what only an account can show
+([design.md 7.4](design.md#74-unverified-against-a-real-op)).
+
+- **Use a 1Password account made for this test**, never your own, with one
+  empty vault named `Agents`. Values are invented, as in the
+  [manual test](#manual-test), whose rules hold here too.
+- Make two service accounts for that vault: one that may read and write, one
+  that may only read ([how](src/content/docs/guides/1password.md#a-service-account)).
+- Note the versions of `op` and of the 1Password app, the system, and every
+  result. Where a step says to note something, no answer is wrong, but the
+  documents have to say it.
+
+1. In the checkout, in a terminal of its own, type the token that may write:
+
+   ```sh
+   read -rs OP_SERVICE_ACCOUNT_TOKEN; export OP_SERVICE_ACCOUNT_TOKEN
+   op item list --vault Agents --format json
+   ```
+
+   Note what it prints for an empty vault. *Expect `[]`, `null` or nothing.*
+2. **The contract, live:**
+
+   ```sh
+   SECRETS_LIVE_OP=1 SECRETS_LIVE_VAULT=Agents \
+     bunx vitest run src/provider/onepassword/OnePassword.live.test.ts
+   ```
+
+   *Expect every test to pass, and the vault to be empty again.*
+3. **Versions (C4).** In the app, make a Password item `VERSIONS` in the vault.
+   Then run both, edit the password in the app, and run both again:
+
+   ```sh
+   op item list --vault Agents --format json | grep -E '"(title|version)"'
+   op item get VERSIONS --vault Agents --format json | grep '"version"'
+   ```
+
+   *Expect one number from both, and a higher one from both after the edit.* If
+   they differ, `secrets` refuses every run. If the listing has none, an
+   approval does not notice an edit. Stop in both cases.
+4. Add the server to the client with `SECRETS_PROVIDERS=onepassword` and the
+   token that may write, as the
+   [guide](src/content/docs/guides/1password.md#set-it-up) says. Make a value of
+   several lines:
+
+   ```sh
+   printf 'canary-%s\n' first second third > ~/secrets-test/lines
+   cat ~/secrets-test/lines; cksum < ~/secrets-test/lines
+   ```
+
+   Ask for a secret named CANARY_LINES, paste the value into the form and store
+   it. Then ask: "Use secrets to run `sh -c 'printf %s "$T" | cksum'` with
+   CANARY_LINES as T." *Expect the two numbers of `cksum`.*
+5. Change a line of the file and have the agent replace CANARY_LINES with it.
+   *Expect a prompt about the replacement, then the new numbers from the same
+   run, and in the app one item, with the old version in its history.*
+6. **A change while the prompt is open (C4).** Ask for `touch edited` with
+   CANARY_LINES as T. With the prompt open, edit a field of the item in the app,
+   then approve. *Expect "changed after you approved" and no file.* The same
+   with `touch renamed`, and give the item another title; then name it
+   CANARY_LINES again. The same with `touch deleted`, and delete the item.
+   *Expect "changed after you approved" or "was not found", and neither file.*
+7. In the app, make a Login item CANARY_LOGIN with a username and a password.
+   Ask to run `sh -c 'echo "$U $P"'` with CANARY_LOGIN.username as U and
+   CANARY_LOGIN.password as P. *Expect one approval, the username, and
+   `[secret:CANARY_LOGIN.password]`.*
+8. **A service account that may only read.** Put its token into the client's
+   configuration and restart the client. Repeat step 7. *Expect it to work.*
+   Then ask for a secret named CANARY_DENIED and store a value in the form.
+   *Expect "1Password couldn't take the secret. Nothing was stored.", and no
+   such item in the app.*
+9. **The desktop app.** Take the token out of the configuration, set the app up
+   as the [guide](src/content/docs/guides/1password.md#the-desktop-app) says, and
+   restart the client. Note how often the app asks you for: `secrets_list`; two
+   runs with CANARY_LOGIN; storing CANARY_APP. Note it again after ten minutes
+   without any call, and after you lock the app. Dismiss one of its requests.
+   *Expect "the request was not approved in the 1Password app".* Leave one
+   unanswered for a minute. *Expect "did not answer in time".*
+10. On macOS, run `pgrep -fl "op daemon"` after a run, and once more after you
+    quit the client. Note whether a process stays. On Linux, *expect none after
+    a run*.
+11. Clean up: delete the items in the app, both service accounts and
+    `~/secrets-test/lines`, remove the server from the client, and close the
+    terminal of step 1.
+
+Then correct what is no longer true, with the versions, the system and the
+date, and no more than was tried:
+
+| File | What it says |
+|---|---|
+| `README.md`, Status | "a real 1Password account" |
+| `docs/src/content/docs/index.md` | "yet used with a real 1Password account or a real MCP client" |
+| `docs/src/content/docs/project/status.md` | "**1Password has not been tried with an account.**" |
+| `docs/src/content/docs/guides/1password.md` | "No 1Password account has been used with"; under The desktop app, "How often is not verified" |
+| `docs/testing.md`, The live run | "It has never been run", and under The fake `op` the texts that were not seen |
+| `docs/design.md`, 7.4 | the whole section; what was seen moves to "Seen" |
+| `docs/design.md`, "What is not proven yet" and "Unverified against reality" | "run against a 1Password account", "no 1Password account" |
+| `docs/security.md`, Known gaps | the first three items, links, and `op daemon` |

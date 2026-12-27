@@ -57,7 +57,7 @@ Terms used throughout:
 
 | Tool | Visible to | What it does |
 |---|---|---|
-| `secrets_list` | model | Names, the store of each, field names, a sensitivity hint per field, last-change times and, for a local secret, when it expires. Never values. |
+| `secrets_list` | model | Names, the store of each, field names, a sensitivity hint per field, last-change times and, for a local secret, when it expires; each store that could not be read, and why (`unavailable`). Never values. |
 | `run` | model | Runs one exact argv with chosen secrets as environment variables, after the user approves that exact request. Output comes back masked. |
 | `secret_request` | model | Asks the user to type a new secret into a form (in the chat, or on a `127.0.0.1` page). The user chooses the store and, for the local store, the lifetime; the value goes from the form to that store. |
 | `secret_submit` | MCP App only | How the in-chat form sends the values and the store choice, encrypted for the server (I12). Requires the session's one-time token. |
@@ -522,7 +522,10 @@ with no word of why: "secrets keeps
 secrets in a local store by default, and this environment is set up for
 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or
 local,onepassword". A desktop-app user with the default vault who set
-nothing cannot be told apart and gets the local store. X3 is not affected:
+nothing cannot be told apart and gets the local store. **A Connect server**
+(`OP_CONNECT_HOST` or `OP_CONNECT_TOKEN` non-empty) refuses with
+`CONNECT_TEXT` while 1Password is enabled: `op item list`, `create` and `edit`
+all refuse to work with one. X3 is not affected:
 `OP_*` stays reserved for children whether or not 1Password is enabled. The
 store location is not configurable; it follows the lock directory, and so
 `XDG_RUNTIME_DIR` ([7.3](#73-the-local-store)).
@@ -582,7 +585,7 @@ has a sweep (1Password has none, so no `op` runs for it).
 | Command | What it does |
 |---|---|
 | `secrets add NAME [--field F]... [--ttl Nm\|Nh\|Nd]` | Checks the name across every enabled store (P5: one another store holds, ignoring ASCII case, is refused; a local one is replaced only after a confirmation whose default is No). Then, per field, asks whether it is secret (default yes, S5) and reads the value at `hiddenPrompt.ts`'s prompt; stores into the local store with the lifetime (`--ttl`, `^[1-9][0-9]{0,4}[mhd]$` within 60 s..7 days, default `SECRETS_LOCAL_TTL_SECONDS`); prints the name, the fields and until when (and, when the store is in a runtime directory, "The system may delete it earlier, when you log out or restart."). |
-| `secrets list` | Every secret of every enabled store (1Password too, with the same `op item list`): name, store, expiry, fields (secret or not, or a link); unusable local entries and names two stores hold are marked. No terminal needed. |
+| `secrets list` | Every secret of every enabled store (1Password too, with the same `op item list`): name, store, expiry, fields (secret or not, or a link); unusable local entries and names held more than once are marked. A store that cannot be read is one line on stderr after the others' secrets, and the exit code is 1 (P5). No terminal needed. |
 | `secrets remove NAME` | Over a registry of the local store alone (it never calls `op`): deletes a live or unusable entry after a confirmation whose default is No. |
 
 What keeps values out of everything but the store:
@@ -711,12 +714,10 @@ sequenceDiagram
   H->>U: approval form
   Note over U: C1: approve true
   U-->>H: accept
-  loop each reference
-    H->>G: resolve(ref, frozen store, link, revision)
-    G->>P: that store only: op item get or entry file
-    P-->>G: value
-    G-->>H: Redacted value
-  end
+  H->>G: resolve(refs, each with its frozen store, link, revision)
+  G->>P: each frozen store: op item get or entry file
+  P-->>G: values
+  G-->>H: Redacted values
   H->>G: run(request, values)
   Note over G: lock, sweep
   G->>R: run
@@ -753,14 +754,16 @@ sequenceDiagram
    it to the end of step 7. Steps 1 and 2 need nothing but the request, so a
    bad one is refused at once.
 3. **List** (`listBindings`). One metadata-only `secrets.list` of the
-   registry, over every enabled store (S8, C2); every referenced secret name
-   must be listed (an expired local entry is not), and for each bound field
-   it records a `BindingState`: the store that holds it, whether it is a link
-   and the reference it reads, and for a local entry its revision and
-   expiry. Refused here, before anyone is asked: a missing secret; a name two
-   stores hold, ignoring ASCII case (P5); an unusable local entry (T2, T7); a
-   bound field listed as an invalid link (L3, L4); a listing whose store,
-   expiry or revision does not fit the store (a local entry without a
+   registry, over every enabled store (S8, C2), which fails if one of them
+   cannot be read, whichever store the secrets are in (P5); every referenced
+   secret name must be listed (an expired local entry is not), and for each
+   bound field it records a `BindingState`: the store that holds it, whether
+   it is a link and the reference it reads, its revision, and for a local
+   entry its expiry. Refused here, before anyone is asked: a missing secret; a
+   name two stores hold, ignoring ASCII case, or one store holds twice (P5);
+   an unusable local entry (T2, T7); a bound field listed as an invalid link
+   (L3, L4); a listing whose store, expiry or revision does not fit the store
+   (an entry without a
    revision, say); an entry that expired between the listing and now (T4).
    Skipped when the request binds no secret.
 4. **Freeze** (`freezeRunRequest`). Adds each bound field's state, renders
@@ -772,8 +775,9 @@ sequenceDiagram
    one `Object.freeze`d object holding the values and the prompt's two texts
    (C4).
 5. **Approval** (the `Ask` the gate hands out, C1, C5). See [4.2](#42-the-approval-prompt).
-6. **Resolve.** Each distinct reference is resolved once, through the guard,
-   only now (C2), from the store frozen with the request only (the registry
+6. **Resolve.** The distinct references are resolved together, through the
+   guard, one call per store, only now (C2), each from the store frozen with
+   the request only (the registry
    never consults the other store, so a same-named secret saved there after
    the prompt cannot take its place), passing the link state and revision
    the prompt showed: a different one ends the call (`SecretChanged`, C4), an
@@ -786,8 +790,8 @@ sequenceDiagram
    masked `stdout`/`stderr`, the bindings with whether each was masked, and
    `notes` (`runNotes`) in a fixed order.
 
-The lock is taken separately for the listing, for each resolve, and for the
-run; it is never held while the prompt is open. (The approval gate is another
+The lock is taken separately for the listing, for each store resolved from,
+and for the run; it is never held while the prompt is open. (The approval gate is another
 lock, of this server only.) Between resolving and running,
 the values exist only in the hardened server process. Cancelling the MCP call
 (`notifications/cancelled`) interrupts the handler: before step 7 nothing has
@@ -827,10 +831,10 @@ flowchart TD
 | valid? | `checkRunRequest` refuses a field. |
 | cwd ok? | The working directory does not exist or is not a directory. |
 | gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 60 seconds (C6). |
-| secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
+| secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores or two items hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
 | prompt fits? | `freezeRunRequest` refuses: the prompt's message, links included, would exceed 3900 characters, or a bound secret has expired by the time it is frozen. |
 | approved? | Something an earlier command left behind cannot be killed, so nobody is asked (C6); the client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
-| values ok? | Resolving fails (not found, field not found, ambiguous, unusable, unavailable), a link or a local revision differs from what the prompt showed (`SecretChanged`), the entry expired while the prompt was open (`SecretExpired`), a link cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
+| values ok? | Resolving fails (not found, field not found, ambiguous, unusable, unavailable), a link or a revision differs from what the prompt showed (`SecretChanged`), the entry expired while the prompt was open (`SecretExpired`), a link cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
 | lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
 | maskable? | A sensitive value is under 8 code points, a value is too large, or it collides with the mask token. |
 | spawned? | Command not found, permission denied, the cwd vanished, or another spawn failure. |
@@ -1465,7 +1469,7 @@ stored and resolved is in [7.2](#72-how-1password-maps-onto-it).
      neither take nor cancel it.
 3. The pending cap: at most 8 sessions (`MAX_PENDING_INTAKES`, I1).
 4. `checkOverwrite` (I6): a metadata-only `secrets.find` across every
-   store. A name two stores hold is refused here (P5). If the secret exists,
+   store. A name held more than once is refused here (P5). If the secret exists,
    its listed fields name the item's other known fields (`removedFields`),
    and the user is asked through the form-mode approval whether the form may
    replace it (`renderOverwritePrompt`, naming the store, and for a local
@@ -1560,8 +1564,10 @@ sequenceDiagram
   `{error: "invalid", fields}` or `{error: "gone" | "exists" |
   "unavailable"}`: the localhost answers without a proof, since the App talks
   through the host, not HTTP. A storage choice the session did not offer is
-  `{error: "invalid", fields: {}}` and keeps the session. The form shows anything else, and any transport
-  error, as sent but not confirmed.
+  `{error: "invalid", fields: {}}` and keeps the session. The form shows
+  anything else, and any transport error, as sent but not confirmed; so a
+  store that may have happened (`unconfirmed`, 6.4) has no
+  `structuredContent`.
 - **What the App sends is encrypted for the server** (I12), because the client
   relays it and may log it. `src/domain/sealedSubmit.ts` is the format, used
   by both sides; `src/domain/hpke.ts` is the part of HPKE (RFC 9180) it
@@ -1601,7 +1607,8 @@ sequenceDiagram
   the link approval of the same client inside that call, settles the session,
   and returns `stored`, `declined` (anything but an approval, including a
   timeout, a client that cannot show it, and the session expiring first),
-  `failed` (approved, but the store failed) or the error `exists`. After the
+  `failed` (approved, but the store failed), the error `exists`, or nothing
+  the form could read (`unconfirmed`, 6.4). After the
   token is spent a failure is always `failed`, never the retryable
   `unavailable`. The App waits up to 65 minutes for such a call and shows
   "Approve the link prompt in your client" meanwhile. In MCP 2026-07-28 the
@@ -1743,7 +1750,7 @@ submit that carries a link moves it to `confirming` instead of storing.
 ```mermaid
 stateDiagram-v2
   [*] --> pending: create
-  pending --> pending: invalid or unavailable
+  pending --> pending: invalid, unavailable or unconfirmed
   pending --> stored: store ok
   pending --> exists: already exists
   pending --> cancelled: cancel or shutdown
@@ -1752,6 +1759,7 @@ stateDiagram-v2
   confirming --> stored: approved, store ok
   confirming --> exists: approved, already exists
   confirming --> failed: approved, store failed
+  confirming --> unconfirmed: approved, may be stored
   confirming --> declined: not approved
   confirming --> cancelled: cancel or shutdown
   confirming --> expired: TTL elapsed
@@ -1761,6 +1769,7 @@ stateDiagram-v2
   expired --> [*]
   declined --> [*]
   failed --> [*]
+  unconfirmed --> [*]
 ```
 
 `cancelled` covers the user's Cancel in either form, a URL elicitation that
@@ -1774,7 +1783,7 @@ Who moves a session:
 | `create` | `secret_request` (6.1) |
 | pending to stored, exists, pending, confirming | a submit: the page's POST or the App's `secret_submit` |
 | pending to cancelled | the form's Cancel (by token: `cancel` for the page, `cancelSealed` for the App; each knows only its own sessions), `session.cancel` from `secret_request` (URL prompt refused or interrupted), shutdown |
-| confirming to stored, exists, failed | `LinkApproval.settle(true)`: the user's explicit approval, asked by `secret_submit` (App) or a `secret_request` call (localhost) |
+| confirming to stored, exists, failed, unconfirmed | `LinkApproval.settle(true)`: the user's explicit approval, asked by `secret_submit` (App) or a `secret_request` call (localhost) |
 | confirming to declined | `settle(false)`: any other answer, a client that cannot show the approval, the asking call being cancelled |
 | confirming to cancelled | `session.cancel` or shutdown (the page's Cancel has only the spent token, so it gets `gone`) |
 | either to expired | the session's TTL |
@@ -1790,6 +1799,13 @@ Who moves a session:
   is `unavailable` (a locked password manager, say), leaves the session
   pending so the user can correct or retry. The value is not kept; the page
   sends it again.
+- **A store that may have happened** (`SinkUnconfirmed`; I2). The session stays
+  open, so the user can look in 1Password and try again; if the secret is
+  there, the retry ends as `exists` (or replaces it again, for an overwrite).
+  From then on `unavailable` is answered as `unconfirmed`, and every outcome
+  but `stored` and `exists` is `unconfirmed`, since `cancelled`, `expired` and
+  `failed` tell the agent that nothing was stored. A session that is shut
+  down during a store ends the same way.
 - **Confirming (L1), a deliberate exception to "no retention".** A valid
   submit with at least one link stores nothing. The session leaves the token
   index (`open`) for a separate set (`confirming`), so its token answers like
@@ -1842,10 +1858,12 @@ Who moves a session:
   the per-user lock only once the user has submitted (or approved the link),
   never while they type or decide. The registry refuses a name the other
   store holds, ignoring ASCII case (P5), and fails closed if the other store
-  cannot be listed. The sink exposes the enabled stores (`providers`,
-  `defaultProvider`), each store's reference syntax (`referencesFor`) and
-  passes links to `put`. `SecretAlreadyExists` becomes `exists`;
-  `LinkFailed` becomes `LinkTargetFailed`; every other failure becomes
+  cannot be listed; to the form that is `unavailable`, whose text for the
+  local store says that a locked 1Password can be why. The sink exposes the
+  enabled stores (`providers`, `defaultProvider`), each store's reference
+  syntax (`referencesFor`) and passes links to `put`. `SecretAlreadyExists` becomes `exists`;
+  `LinkFailed` becomes `LinkTargetFailed`; `ProviderUnavailable` with the
+  reason `unconfirmed` becomes `SinkUnconfirmed`; every other failure becomes
   `unavailable` (before the token is spent) or `failed` (after it). Causes
   are never logged. The localhost `stored` reply stays exactly `{status,
   proof}`; the store and lifetime go only to the tool result.
@@ -1938,7 +1956,8 @@ The protocol is in `src/intake/proof.ts` (server) and `src/ui/proof.ts` with
   where the purpose is `hello`, `submit` or `cancel`, the challenge is 32
   fresh random bytes the page chose for that request, and the result is
   `ready`, `stored`, `confirming` (HTTP 202: a submit with a link, L1),
-  `exists`, `unavailable`, `cancelled` or `invalid:` with the sorted
+  `exists`, `unavailable`, `unconfirmed` (HTTP 504: the page shows it as it
+  shows a missing answer), `cancelled` or `invalid:` with the sorted
   `field=problem` pairs.
 - **Submit**: the page first posts `/hello` with a fresh challenge. Unless a
   200 `{status: "ready", proof}` verifies, it sends nothing: a network error
@@ -2164,7 +2183,7 @@ agent's text preselects one.
 ```mermaid
 flowchart TD
   req(["secret_request(name, fields, reason)"]) --> exists{"name held<br/>by a store?"}
-  exists -- "by both" --> amb["refused: ambiguous (P5)"]
+  exists -- "more than once" --> amb["refused: ambiguous (P5)"]
   exists -- "no" --> all["offer: every enabled store,<br/>configured default selected"]
   exists -- "by one" --> ow{"overwrite<br/>approved? (I6)"}
   ow -- "no" --> kept["secret untouched"]
@@ -2216,9 +2235,9 @@ flowchart TD
 | Member | Contract |
 |---|---|
 | `info` | Constant, no backend call: `id` (`local` or `onepassword`), the fixed `label`, `location` (1Password's vault; `undefined` for the local store), `expiry` (the `ExpiryPolicy` of a store whose entries expire, else `undefined`) and `removable`. |
-| `list` | Metadata only, sorted by name: names, fields with a sensitivity hint (may be empty), last change; with `info.expiry`, also `expiresAt` and `revision` per entry, an entry that failed its checks as `unusable` with no fields, and no expired entry. Makes no call that returns a value (S8). |
+| `list` | Metadata only, sorted by name: names, fields with a sensitivity hint (may be empty), last change and `revision` (C4; for `resolve` only, never shown); with `info.expiry`, also `expiresAt` per entry, and no expired entry. An entry no run can use has no revision: `unusable` (it failed its checks) or `duplicate` (the store holds the name twice, P5). Makes no call that returns a value (S8). |
 | `exists(name)` | Metadata only (S8). An expired entry does not exist. |
-| `resolve(ref, { link, revision })` | The value of one field, `Redacted`, and whether it is sensitive. The only value-returning operation; called only after approval (C2). `link` and `revision` are what the prompt showed (a reference or `null`; the entry's revision, or `null` for a store without revisions); a difference fails with `SecretChanged` (C4). A linked field reads exactly one field of the item it links to and is always sensitive (L4, S5). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`, and for an expiring store `SecretExpired` and `SecretUnusable`. |
+| `resolve([{ ref, link, revision }])` | Everything one approved request reads from this store, at once: per field its value, `Redacted`, and whether it is sensitive, in the order asked, or one error. The only value-returning operation; called only after approval (C2). `link` and `revision` are what the prompt was built from (a reference or `null`; the entry's revision as listed); a difference fails with `SecretChanged` (C4). A linked field reads exactly one field of the item it links to and is always sensitive (L4, S5). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`, and for an expiring store `SecretExpired` and `SecretUnusable`. |
 | `put(name, fields, { overwrite, links?, ttlSeconds? })` | Store; values reach the backend over stdin or into an owner-only file, never argv (S6). Without `overwrite`, an existing name fails with `SecretAlreadyExists` (I6). `links` stores fields as links (L1); each target is checked with metadata-only calls first (S8), failing with `LinkFailed`. `ttlSeconds` is required, within `info.expiry`, exactly when the store expires entries, and refused otherwise (`InvalidInput`). An overwrite sets a new lifetime and revision. |
 | `remove` | Delete a secret, or `undefined` (1Password: deleting stays in 1Password). Present exactly when `info.removable`. |
 | `sweep` | Delete expired entries and a crash's temporary files, or `undefined` when nothing expires. Never reads a value. |
@@ -2243,13 +2262,29 @@ that span stores live there and nowhere else:
   listing (closed: without it nothing can say a name is not held twice).
   Each listed secret carries its `provider`. A name two providers hold,
   compared ignoring ASCII case, is returned from both, each marked
-  `ambiguous` (P5): never hidden, never merged.
+  `ambiguous` (P5): never hidden, never merged. An entry its provider marks
+  `duplicate` is `ambiguous` too, and nothing past the registry knows the
+  difference.
+- `listAvailable` is for showing only (`secrets_list`, `secrets list`). It
+  asks every provider and returns a `Listing`: `complete` with `secrets`, or
+  `partial` with the providers that `answered`, the secrets `found` there and
+  the `unlisted` providers, each with its own error. The two have no secrets
+  under the same name, so a caller has to say which one it means, and `run`
+  and every save use `list` or `find`, which have no partial answer.
+- Where `list`, `find` or `put` fails because one of several providers could
+  not be listed, the error is `StoreUnread`: it names the store, says why that
+  stops the call, quotes the provider's fixed text and says what the user can
+  do. With one provider it is that provider's own error. A refusal of the
+  guard (busy, leftovers) is about this process, not a store: `cli/layers.ts`
+  tells the registry so (`stopsEveryCall`), and it ends any listing at once,
+  as it is, without another wait for the lock.
 - `find(name)` is the listing narrowed to one name: `none`, `one` or
   `ambiguous`.
 - `resolve`, `put` and `remove` take a provider id and go to that provider
   only; one that is not enabled is `InvalidInput` (`storage`). So `run`
   reads from the store frozen with its request and never consults the other
-  one (C4).
+  one (C4). `resolve` takes an id with each request and calls each provider
+  once.
 - `put` lists every other provider first and refuses a name one of them
   holds, ignoring case, whatever `overwrite` says: a secret is never moved
   or shadowed. If another provider cannot be listed, nothing is written. Two
@@ -2278,10 +2313,19 @@ hostile input is rejected before any call (P2, P3).
 `src/provider/onepassword/OnePassword.ts` and the pure mapping in
 `src/provider/onepassword/mapping.ts`:
 
-- **A secret is an item** titled `NAME` in the one configured vault. Items
-  whose title is not a valid secret name are invisible. Two items with the same
-  title make the name unusable: `resolve` and `put` fail with
-  `SecretAmbiguous` (P5); `list` shows the first and logs a warning.
+- **A secret is an item** titled `NAME` in the one configured vault, which
+  `SECRETS_VAULT` names by its ID or its name. `op` is given that name as
+  written, and every item it lists must be in a vault of that ID or, ignoring
+  case, that name (`confined`): one item elsewhere refuses the listing, of a
+  link vault too, since `op` may take a name for another vault than we do.
+  Items whose title is not a valid secret name are invisible. Two items with the same
+  title make the name unusable: `list` shows the first, marked `duplicate`
+  and without a revision, and logs a warning; `run` refuses it before the
+  prompt and `put` fails with `SecretAmbiguous` (P5).
+- **A revision** (C4) is the item's ID and `version`, `<id>.<version>`
+  (`revisionOf`, `src/provider/onepassword/schema.ts`). `resolve` reads the
+  item by that ID, and `checkShown` holds what `op` returns against the
+  revision, the name, the vault and the link state the prompt was built from.
 - **A field is a field label.** `NAME.field` looks up the field labelled
   exactly `field` (case-sensitive). Empty fields do not count; no match is
   `FieldNotFound`, two non-empty matches are `SecretAmbiguous`. `NAME` means
@@ -2345,14 +2389,20 @@ hostile input is rejected before any call (P2, P3).
   item as above. Failures are `LinkFailed` with a fixed reason naming the
   secret and field, never the reference; a `vault-not-found` from a link
   vault is `unreachable`, never the `SECRETS_VAULT` text.
+- **Resolving** reads whole items: `op item get --vault V --format json
+  --reveal -- <id>`, once per item however many of its fields a request
+  binds. Not `--fields`: `op` fetches the whole item for it all the same,
+  and returns only the first of several fields with one label, ignoring
+  case, so an ambiguity would go unseen (P5). Decoding (`OpItem`) wraps every
+  value in `Redacted`, and `resolve` returns only the fields asked for.
 - **Resolving a link** never uses `op read`: the configured vault's listing
-  (to find the link), the target vault's listing (to find the one item by ID
-  or exact title), then `op item get --vault <link vault> --format json
-  --reveal --fields label=<field> -- <target id>`, filtered by exact label
-  and, when the reference has one, by section label or ID. A field's
-  `section` is decoded loosely (any JSON); only an object with a string `id`
-  or `label` can match, so section information in an unexpected shape makes
-  a sectioned link `field-not-found` and never breaks plain reads. Missing,
+  (to check that the item still has the link, C4), the target vault's listing
+  (to find the one item by ID or exact title), then the target as above, its
+  fields filtered by exact label and, when the reference has one, by section
+  label or ID. A field names its section by ID only, and the label is in the
+  item's `sections` (`sectionNames`). Both are decoded loosely (any JSON), so
+  section information in an unexpected shape makes a sectioned link
+  `field-not-found` and never breaks plain reads. Missing,
   ambiguous (P5), unreachable, a target that is itself a link (`chain`) and
   an `OTP` field (`unsupported-field`) fail with `LinkFailed`. The value is
   always sensitive.
@@ -2368,47 +2418,85 @@ Which `op` calls are made:
 
 | Operation | `op` invocations | Returns values? |
 |---|---|---|
+| the first of any | `op --version`, once per process | no |
 | `list`, `exists` | `op item list --vault V --format json` | no |
-| `resolve` | the listing, then `op item get --vault V --format json --reveal --fields label=F -- ID` (once per label tried) | yes |
+| `resolve` | `op item get --vault V --format json --reveal -- ID`, once per item | yes, only after run approval |
 | `put` (new) | the listing, then `op item create --vault V --tags=... -- -` | stdout may echo values: drained unread |
 | `put` (overwrite) | the listing, then `op item edit --vault V --tags=... -- ID` | stdout drained unread |
 | `put` with links | additionally, before writing: `op item list --vault L --format json` per link vault `L` | no |
-| `resolve` of a link | the listing, then `op item list --vault L --format json`, then `op item get --vault L --format json --reveal --fields label=F -- TARGET_ID` | yes, only after run approval |
+| `resolve` with links | the listing, then `op item list --vault L --format json` per link vault, then `op item get --vault L --format json --reveal -- TARGET_ID` per target | yes, only after run approval |
+
+So a `run` with any number of fields of one item makes two calls: a listing
+before the prompt and one `op item get` after it. Each call may be one the
+1Password app asks the user to approve.
 
 How argv is built so that values and agent strings cannot misbehave in it:
 there is exactly one place that builds `op item` argv (`itemCommand`). It
 always appends `--vault` with the configured vault or a `LinkVault` from the
-reference parser (P1, L4). A link's item segment never reaches argv (it is
-matched against the listing), its section never does either, and its field
-goes in only as one `label=<field>` element (P3). Positional arguments are only
+reference parser (P1, L4). Of a link nothing else reaches argv: its item is
+matched against the listing, its section and field against the item (P3).
+Positional arguments are only
 item IDs taken from `op`'s own output and checked against `OP_ITEM_ID_PATTERN`
 (26 lowercase alphanumerics), or `-`, and always follow `--` (P3).
-Agent-derived strings appear only as flag values, and only after validation
-(field names in `label=F`). Values go only to stdin, inside a `Redacted`
+Agent-derived strings appear only as a flag value, and only after validation
+(field names in the `--tags` of a store). Values go only to stdin, inside a `Redacted`
 template (S6).
 
 `src/provider/onepassword/OpCli.ts` runs `op`:
 
-- It inherits the server's environment (it needs its own credentials) plus
-  `OP_CACHE=false`, so `op` does not start its background cache daemon, which
-  would outlive the call; the guard's sweep kills anything that does survive.
+- `op` must be `MIN_OP_VERSION` (2.33.0) or newer: before it, `op item edit
+  --tags` adds to an item's tags instead of replacing them, so an overwrite
+  would leave the old link tags (I6). `itemCommand` asks `op --version` before
+  the first call, and again only while the answer was not good enough. A beta
+  of 2.33.0 comes before it. The command needs no session and no approval.
+- A call without input is spawned directly, so the server is `op`'s parent:
+  the 1Password app ties an approval to the process that called `op`. A call
+  with input (a store) runs a constant `/bin/sh` script, `cat | "$0" "$@"`
+  with `op` and its arguments as positional parameters, because `op` reads a
+  template from a FIFO only. What Node and Bun give a child for stdin is a
+  socket: with one, `op` finds no data, and `op item edit` is reported to
+  change nothing and exit 0. If `cat` cannot start or stops early, the script
+  kills its process group while the pipe is still open (S6). If it fails
+  because `op` ended without reading everything, `op`'s exit status counts.
+- It inherits the server's environment (it needs its own credentials) with
+  `OP_ENV` on top, whatever the user set: `OP_CACHE=false`; `OP_DEBUG=false`
+  (debug output could go over the stderr cap); `OP_INCLUDE_ARCHIVE=false`.
+  `OP_*` variables that are set to nothing are left out: we count them as not
+  set, while `op` takes an empty `OP_CONNECT_HOST` beside an empty
+  `OP_CONNECT_TOKEN` for a Connect server.
+- `op` starts `op daemon` with its first call, also with `OP_CACHE=false`
+  (seen with 2.44.0 and 2.32.0): a process in a session of its own, with
+  `op`'s environment, that ends itself after 24 hours without use. The guard's
+  sweep kills it on Linux; the next call works beside the stale
+  `op-daemon.sock` it leaves in `XDG_RUNTIME_DIR`. macOS has no sweep, so it
+  stays there.
 - stdout is capped at 32 MiB and stderr at 64 KiB while streaming; exceeding
   either kills `op`.
-- stderr is only classified into a fixed category (`classifyStderr`:
-  not signed in, vault not found, item not found, field not found, failed)
-  and then dropped, because it can contain values.
-- Each call has a 30-second timeout (`OP_CALL_TIMEOUT_MS`). `op` leads its own
-  process group; on timeout or interruption the group gets `SIGTERM`, then
-  `SIGKILL` after 1 second.
+- stderr is only sorted into fixed kinds (`classifyStderr`) and then dropped,
+  because it can contain values. Each kind has its own fixed text that says
+  what to do (`provider/onepassword/unavailable.ts`), quoted word for word in
+  the troubleshooting page, which a unit test checks. Anything not recognised
+  is `failed`, with the exit code.
+- `list`, `exists`, `resolve` and `put` each have 45 seconds for all their `op`
+  calls together (`OP_DEADLINE_MS`): time enough to reach a fingerprint
+  reader, and less than the 60 seconds some MCP clients give a request.
+  Waiting for the guard's lock is not part of it. `op` runs in a process group
+  of its own; when the time is up, or on interruption, the group gets
+  `SIGTERM`, then `SIGKILL` after 1 second.
+- Once `op` was given something to store, only its own exit status says that
+  it stored nothing. When the time is up, a signal ends `op` or the script, or
+  the output is over its cap, the failure is `unconfirmed`: the item may be in
+  1Password (I2). Before that, a deadline is `timed-out`.
 - JSON output is decoded with Schemas whose errors are never surfaced
-  (`decodeJson` maps any failure to "unexpected output from the 1Password
-  CLI"), because a `SchemaError` can quote its input.
+  (`decodeJson` maps any failure to `unexpected-output`), because a
+  `SchemaError` can quote its input.
 
 The flags and JSON shapes were taken from the 1Password CLI reference
 (`op item`) and the types of the official `@1password/op-js` package (`Item`,
 `Field`, `ListAccount`, `OutputCategory`, `ResponseFieldType`); the reference
-pages do not document output shapes. The fake `op` the tests use follows the
-same sources ([testing.md](testing.md#the-fake-op)).
+pages do not document output shapes. What a real `op` was seen to do is in
+[7.4](#74-unverified-against-a-real-op); the fake `op` the tests use does the
+same ([testing.md](testing.md#the-fake-op)).
 
 ### 7.3 The local store
 
@@ -2539,43 +2627,65 @@ interleave inside it.
 
 ### 7.4 Unverified against a real `op`
 
-Nothing here has run against a real `op` yet ([security.md, Known
-gaps](security.md#known-gaps-in-the-proof)). These are the assumptions to
-check first with the live run ([testing.md](testing.md#the-live-run-against-a-real-op)):
+`secrets` has not been used with a 1Password account. What `op` does without
+one was compared with `op` 2.44.0 and 2.32.0 on Linux, with a stand-in for a
+Connect server, which can give single items.
 
-- `--` before positionals, including `op item create ... -- -`. The CLI
-  reference gives `op item create [ - ] [ <assignment>... ]` (the piped
-  template with `-` as the first argument) and
-  `op item edit { <itemName> | <itemID> | <shareLink> } [ <assignment> ... ]`,
-  which takes no `-` and reads piped input directly
-  (`cat x.json | op item edit item`). The provider and the fake match: the
-  fake refuses `item edit <id> -` as an assignment.
-- `op item edit <id>` reading a JSON template from piped stdin, replacing the
-  item's fields with the template's, and keeping the category as given.
-- `op item create` and `op item edit` accepting a template that omits some
-  built-in fields, and custom fields without an `id`; and whether `op` re-adds
-  omitted built-ins (the fake assumes it does, empty).
-- `--fields label=X --format json` including `value` for concealed fields
-  (`--reveal` is passed to be safe), returning an array for several matches,
-  matching labels exactly (case-sensitive), and the missing-field error text
-  (`isn't a field`, from user reports; older versions printed nothing, which
-  is also handled).
-- The stderr wording `classifyStderr` relies on.
-- Links: a link tag of up to 450 characters of `[a-z0-9_/]` round-trips
-  through `--tags` and `op item list` unchanged (a tag cut short is refused
-  by its length, never misread); the error wording of `op item list --vault
-  <unreachable>` for a service account (the fake prints the missing-vault
-  error); `--fields label=X` with spaces and dots in the label, and the
-  `section` object in `op item get` output (read loosely: an unexpected
-  shape makes a sectioned link `field-not-found`); whether `--fields
-  label=X` returns every field with that label, as the fake does (if a real
-  `op` returns only the first, the rule that two fields with one label fail
-  as ambiguous, P5, silently does not hold); `op item create` with an empty
-  `fields` array; whether `op` matches vault names case-sensitively (the
-  allowlist matches exactly, so a vault renamed to an allowed name becomes
-  linkable); and whether `op` matches item titles and field labels ignoring
-  case, versus our exact matching (users should paste what "Copy Secret
-  Reference" gives).
+**Seen with both versions.** Those marked (T) are repeated by the opt-in test
+([testing.md](testing.md#a-real-op-without-an-account)).
+
+- Input reaches `op` through `makeOpCli`'s pipe, whole (T, with `op inject`).
+  From a socket or a file it says "expected data on stdin but none found".
+- `op item get --vault V --format json --reveal -- <id>` prints the whole item
+  in the shape `OpItem` reads: `version`, `tags`, every field with its value
+  and line breaks, both fields of one label, a field's section by ID only and
+  its label in `sections` (T). Through a Connect server `vault.name` is empty;
+  so an item that is read without one counts as in the configured vault if the
+  vault's ID is the one the last listing gave. Another name is refused.
+- `--fields label=X` returns the first field of that label, ignoring case,
+  fails if any of several labels is missing, and fetches the whole item all
+  the same. We do not use it.
+- The texts for no account and a token that is none, and the refusals through
+  a Connect server (T); the one for a desktop app that is not there.
+- `OP_CONNECT_HOST` and `OP_CONNECT_TOKEN` count for `op` when both are there,
+  even empty.
+- `op daemon` is left by the first call, whatever `OP_CACHE` says, and the next
+  call works beside its stale socket (T). Under the compiled server, with
+  2.44.0, none was left after a call.
+- `op --version` prints the bare version, needs no account and starts nothing.
+
+**From 1Password's documentation, the binary or other users' reports only.**
+That without a pipe `op item create -` fails, while `op item edit` exits 0 and
+changes nothing; that `op item edit --tags` replaces the tags from 2.33.0 on,
+and adds to them before; the texts for a request dismissed or
+not answered in the desktop app, for a session that ended, and for a vault or
+item that does not exist.
+
+**Not verified: check these first with the live run**
+([testing.md](testing.md#the-live-run-against-a-real-op)).
+
+- `op item create ... -- -` and `op item edit ... -- <id>` with a template from
+  the pipe: that both read it, that `edit` replaces the item's fields and keeps
+  the category, and that both accept a template that omits built-in fields,
+  has custom fields without an `id`, or has no fields. Whether `op` then adds
+  the omitted built-ins (the fake assumes it does, empty). That `op` keeps the
+  line breaks of a concealed field.
+- What `op item list` prints for an empty vault: `[]`, `null` and nothing at
+  all are taken for an empty listing. That it gives each item's vault by name:
+  one without is refused as another vault, unless `SECRETS_VAULT` is an ID.
+- That `op item list` gives each item's `version`, the same one as `op item
+  get`, and that every edit changes it (C4). Without a version in the listing
+  an approval is bound to the item's ID alone; with another one than `get`
+  gives, every run would fail with `SecretChanged`.
+- Approvals in the 1Password app. It ties one to the program that called `op`;
+  how often it asks when that program has no terminal is unknown. For a call
+  without input that is the server, for a store the shell of the pipe.
+- Whether `op` ignores letter case in vault names (the fake assumes it does; the
+  provider works either way), and which vault it takes for a name that is not
+  exactly one's.
+- A link tag of up to 450 characters of `[a-z0-9_/]` going through `--tags` and
+  `op item list` unchanged (a tag cut short is refused by its length, never
+  misread); the text for a link vault that a service account cannot reach.
 
 ### 7.5 Adding another store
 
@@ -2684,7 +2794,7 @@ From `src/domain/limits.ts` unless another file is named:
 | Approval prompt, short form: message / note (`approval/layout.ts`) | 4 lines of 74 columns / 500 characters | C3 |
 | Kill grace / drain grace (`runner/Runner.ts`) | 2 s / 500 ms | X5 |
 | Descendant sweep timeout (`process/reaper.ts`) | 3 s | X5, X6 |
-| `op` call timeout / stdout / stderr (`provider/onepassword`) | 30 s / 32 MiB / 64 KiB | S6 |
+| One operation's `op` calls together / stdout / stderr of each (`provider/onepassword`) | 45 s / 32 MiB / 64 KiB | S6 |
 | Intake token / page key / CSP nonce (`intake/token.ts`) | 256 / 256 / 128 bits | I1, I10, I4 |
 | App submit timeout (`ui/mcp/main.ts`) | 5 minutes | none |
 
@@ -2736,7 +2846,8 @@ the projects and files.
 
 **What is not proven yet** (details in
 [Known gaps in the proof](security.md#known-gaps-in-the-proof)): nothing has
-run against a real `op` or 1Password account; no real MCP client, MCP Apps
+run against a 1Password account, and a real `op` only without one
+([7.4](#74-unverified-against-a-real-op)); no real MCP client, MCP Apps
 host or URL-elicitation client has been used, so how hosts render the store
 choice and `_meta` is unverified, and how they render the prompt was measured
 for Claude Code only, with a stand-in server
@@ -2910,6 +3021,7 @@ packages through `bun.lock` and the minimum release age.
 | One file per secret with a length-prefixed header. | A separate metadata file per secret. | Two files cannot be replaced atomically. The header gives the same metadata-only listing (S8) from one file. |
 | Refuse a loose directory or entry; never repair it. | `chmod` it back, as the lock directory's fallback does. | A loose file or directory may already have been read; repairing it would hide that. |
 | The store of each binding is frozen with the request; the registry routes by it. | A combined provider that looks a name up in each store. | With two stores holding one name, a lookup by name would pick one silently, and a secret saved in the other store after the prompt could take its place. Names held by both are refused instead (P5). |
+| While one enabled store cannot be read, show what the other holds, but refuse every run that binds a secret and every save (P5). | Fail the listing too; or run with the secrets of the store that answered. | Showing the local secrets decides nothing. Running with one could use a name that the other store holds too, and nobody would be told. A user who does not want to depend on 1Password leaves it out of `SECRETS_PROVIDERS`. |
 | Refuse to start when 1Password variables are set and `SECRETS_PROVIDERS` is not. | Use the local store silently, or enable both. | The user most likely meant 1Password: the local store would hide their 1Password secrets and put new ones in the weaker store unasked. |
 | `secrets add` reads values only at a hidden prompt on a terminal. | A value argument, a variable, or stdin from a pipe. | Arguments and variables end up in shell history and process listings, and a pipe is what an agent's shell would use. The terminal check is not a barrier, and is documented as such. |
 | No links in the local store. | Local entries that point to 1Password items. | A link would expire with its entry and need a second entry kind; the gain (teammates cannot forge links) matters little for one user. |
@@ -2931,7 +3043,8 @@ packages through `bun.lock` and the minimum release age.
   out to have more than one line (by timing, see
   [3.5](#35-the-store-commands)). No file chooser in the form, no delivery
   of a value to a command as a file; a line under 16 bytes printed on its
-  own is not masked; a real `op` keeping the line breaks is unverified.
+  own is not masked; that `op` keeps the line breaks when it stores one is
+  unverified.
 - **Sandboxing the approved command.** The minimal environment is not a
   sandbox (X7): the command runs as the user and can read the user's files,
   start daemons outside the server's tree, or kill the server with `SIGKILL`.
@@ -2939,8 +3052,8 @@ packages through `bun.lock` and the minimum release age.
 - **Approval caching** is deliberately absent in v1 (C5).
 - **macOS** hardening is best effort and tested in CI only; there is no subreaper, so
   only the process group is killed.
-- **Unverified against reality**: no real `op`, no real MCP client, no real
-  MCP Apps host, and the local store has been used only by the test suite
+- **Unverified against reality**: no 1Password account, no real MCP client, no
+  real MCP Apps host, and the local store has been used only by the test suite
   (see [9](#9-testing-and-verification)).
 - **What the design does not protect** at all, by intent: an agent with its own
   unsandboxed shell, what an approved command does with its secrets, transformed

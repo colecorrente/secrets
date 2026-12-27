@@ -65,9 +65,7 @@ const NoticeText = ({
 }) => {
   switch (notice) {
     case "unavailable":
-      return local
-        ? STORE_TEXT.localUnavailable
-        : "Your password manager couldn't take the secret right now (it may be locked). Nothing was stored. Unlock it and try again."
+      return local ? STORE_TEXT.localUnavailable : STORE_TEXT.onePasswordUnavailable
     case "unconfirmed":
       return local ? (
         STORE_TEXT.localUnconfirmed
@@ -75,7 +73,8 @@ const NoticeText = ({
         <>
           Your values were sent, but secrets didn't confirm whether they were stored. Check your
           password manager for <SecretName name={name} /> before trying again. Trying again is safe:
-          if it was stored, this page will say the request is no longer valid.
+          if it was stored, this page will say that it already exists or that the request is no
+          longer valid.
         </>
       )
     case "rejected":

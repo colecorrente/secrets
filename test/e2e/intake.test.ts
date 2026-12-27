@@ -714,6 +714,38 @@ describe(`secret intake (${serverMode()})`, () => {
     expect(tokenElsewhere(server, url.slice(-43))).toEqual([])
   })
 
+  it("I2 S6: op killed while it stores: nobody is told that nothing was stored, and the secret, which is there, is found with secrets_list", async () => {
+    const user = urlUser()
+    const server = await startServer({
+      env: { SECRETS_INTAKE_WAIT_SECONDS: "0" },
+      elicitation: { modes: ["url"], answers: [user.answer] },
+    })
+    server.fakeOp.setFailMode("killed", "item create")
+    ok(await request(server, { name: "LOST", reason: "t" }))
+    const page = await Page.loadPage((await user.seen).url)
+    await Page.hello(page)
+    const typed = { value: { value: makeCanary("lost"), sensitive: true } }
+    const sent = await Page.submit(page, typed)
+    expect([sent.status, sent.body.error]).toEqual([504, "unconfirmed"])
+    expect(sent.proves("unconfirmed")).toBe(true)
+    const listed = ok(await server.callTool("secrets_list"))
+    expect(JSON.stringify(listed.structuredContent)).toContain('"LOST"')
+    // Trying again does not store it twice.
+    expect((await Page.submit(page, typed)).body.error).toBe("exists")
+    expect(writes(server)).toHaveLength(1)
+  })
+
+  it("I2 S6: the same in App mode: the form gets no outcome, and the text claims none", async () => {
+    const server = await startServer({ apps: true })
+    server.fakeOp.setFailMode("killed", "item create")
+    const session = appSession(ok(await request(server, { name: "LOST", reason: "t" })))
+    const fields = { value: { value: makeCanary("lost"), sensitive: true } }
+    const r = ok(await submit(server, { token: session.token, fields }))
+    expect(r.structuredContent).toBeUndefined()
+    expect(resultText(r)).toBe("The result could not be confirmed.")
+    expect(writes(server)).toHaveLength(1)
+  })
+
   it("I1: URL mode, the user declines or cancels the link: the session ends, nothing is written", async () => {
     for (const action of ["decline", "cancel"] as const) {
       let url = ""

@@ -27,7 +27,12 @@ import { Duration, Effect, Layer, Schedule, type Stdio } from "effect"
 import * as Approval from "../approval/Approval.ts"
 import { LOCAL_SWEEP_INTERVAL_SECONDS } from "../domain/limits.ts"
 import * as Exclusive from "../guard/Exclusive.ts"
-import { AlreadyExists, LinkTargetFailed, SinkUnavailable } from "../intake/errors.ts"
+import {
+  AlreadyExists,
+  LinkTargetFailed,
+  SinkUnavailable,
+  SinkUnconfirmed,
+} from "../intake/errors.ts"
 import { IntakeListener, LISTEN } from "../intake/IntakeListener.ts"
 import * as IntakeServer from "../intake/IntakeServer.ts"
 import * as IntakeSessions from "../intake/IntakeSessions.ts"
@@ -53,7 +58,8 @@ import { DEFAULT_VAULT, type ServerSettings } from "./config.ts"
  * registry refuses a store that is not enabled and a name another store
  * holds (P5). `SecretAlreadyExists` becomes `AlreadyExists`
  * (I6); `LinkFailed` (a link's target could not be checked, L4) becomes
- * `LinkTargetFailed`; every other provider error becomes `SinkUnavailable`.
+ * `LinkTargetFailed`; a store that may have happened (`unconfirmed`) becomes
+ * `SinkUnconfirmed`; every other provider error becomes `SinkUnavailable`.
  * Their messages are fixed: provider errors carry no value either, but a
  * `LinkFailed` names the field, and intake reports none of it.
  *
@@ -95,7 +101,9 @@ export const sinkLayer: Layer.Layer<SecretSink, never, Registry.SecretRegistry> 
                 ? new AlreadyExists({ secret: name })
                 : error._tag === "LinkFailed"
                   ? new LinkTargetFailed()
-                  : new SinkUnavailable(),
+                  : error._tag === "ProviderUnavailable" && error.reason === "unconfirmed"
+                    ? new SinkUnconfirmed()
+                    : new SinkUnavailable(),
             ),
           ),
     })
@@ -180,6 +188,7 @@ export const guarded = (settings: ServerSettings) =>
       const registry = yield* Registry.make(providers, {
         defaultProvider: settings.defaultProvider,
         reservedEnv: OP_RESERVED_ENV,
+        stopsEveryCall: (error) => error instanceof Exclusive.ProviderGuardRefused,
       })
       const runner = guards.runner(yield* Runner.Runner)
       return Layer.mergeAll(

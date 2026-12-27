@@ -35,6 +35,7 @@ import { parseLinkVaults } from "../../../src/provider/onepassword/linkVaults.ts
 import * as OnePassword from "../../../src/provider/onepassword/OnePassword.ts"
 import type { SecretProvider } from "../../../src/provider/SecretProvider.ts"
 import { makeCanary } from "../../support/canary.ts"
+import { resolveShown } from "../../support/resolve.ts"
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "secrets-redteam-links-")))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
@@ -53,6 +54,7 @@ const hostileOp = (script: { list: string; get?: string; other?: string }) => {
   writeFileSync(
     path,
     `#!/bin/sh
+[ "$1" = --version ] && { echo 2.44.0; exit 0; }
 node -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + "\\n")' ${log} "$@"
 case "$1 $2" in
   "item list") ${script.list} ;;
@@ -90,6 +92,10 @@ const item = (title: string, id: string, vault: { id: string; name: string }, ex
   vault,
   ...extra,
 })
+
+/** `op item get`: `listed` as the listing has it, whole. */
+const whole = (listed: object, field: object, ...more: ReadonlyArray<object>) =>
+  json({ ...listed, fields: [field, ...more] })
 
 /** A listing per `--vault` value (`$4`). */
 const byVault = (lists: Record<string, unknown>) =>
@@ -151,12 +157,13 @@ describe("L4 P1: no link into the configured vault, whatever name reaches it", (
       Effect.gen(function* () {
         // Start-up cannot know the alias: the settings differ as written.
         expect(Result.isSuccess(parseLinkVaults("Agents", AGENTS_ID))).toBe(true)
+        const target = item("one", ID2, agents)
         const op = hostileOp({
           list: byVault({
             [AGENTS_ID]: [item("SELF", ID, agents, { tags: [linkTag("token", SELF_REF)] })],
-            Agents: [item("one", ID2, agents)],
+            Agents: [target],
           }),
-          get: json({ id: "t", type: "CONCEALED", label: "token", value: makeCanary("alias") }),
+          get: whole(target, { type: "CONCEALED", label: "token", value: makeCanary("alias") }),
         })
         const stored = yield* Effect.result(
           provider(config, op.path, (p) =>
@@ -169,7 +176,7 @@ describe("L4 P1: no link into the configured vault, whatever name reaches it", (
         expect(failure(stored)).toBe("not-allowed")
         const read = yield* Effect.result(
           provider(config, op.path, (p) =>
-            p.resolve(ref("SELF.token"), { link: SELF_REF as LinkReference }),
+            resolveShown(p, ref("SELF.token"), { link: SELF_REF as LinkReference }),
           ),
         )
         expect(failure(read)).toBe("not-allowed")
@@ -207,16 +214,17 @@ describe("L4 P1: no link into the configured vault, whatever name reaches it", (
     "L4 P1: resolving a link into the configured vault under its name is refused before any value is read",
     () =>
       Effect.gen(function* () {
+        const target = item("one", ID2, agents)
         const op = hostileOp({
           list: byVault({
             [AGENTS_ID]: [item("SELF", ID, agents, { tags: [linkTag("token", SELF_REF)] })],
-            Agents: [item("one", ID2, agents)],
+            Agents: [target],
           }),
-          get: json({ id: "t", type: "CONCEALED", label: "token", value: makeCanary("self") }),
+          get: whole(target, { type: "CONCEALED", label: "token", value: makeCanary("self") }),
         })
         const r = yield* Effect.result(
           provider(config, op.path, (p) =>
-            p.resolve(ref("SELF.token"), { link: SELF_REF as LinkReference }),
+            resolveShown(p, ref("SELF.token"), { link: SELF_REF as LinkReference }),
           ),
         )
         expect(failure(r)).toBe("not-allowed")
@@ -246,17 +254,20 @@ describe("L4 P5 P3: a reference reads exactly the item, section and field it nam
               Agents: [item("TOKEN", ID, agents, { tags: [linkTag("value", reference)] })],
               Linked: [item("one", ID2, linked)],
             }),
-            get: json({
-              id: "t",
-              type: "CONCEALED",
-              label: "token",
-              value: v,
-              ...(section === undefined ? {} : { section }),
-            }),
+            get: whole(
+              { ...item("one", ID2, linked), sections: [{ id: "s2", label: "Prod" }] },
+              {
+                id: "t",
+                type: "CONCEALED",
+                label: "token",
+                value: v,
+                ...(section === undefined ? {} : { section }),
+              },
+            ),
           })
           const r = yield* Effect.result(
             provider(config, op.path, (p) =>
-              p.resolve(ref("TOKEN"), { link: reference as LinkReference }),
+              resolveShown(p, ref("TOKEN"), { link: reference as LinkReference }),
             ),
           )
           expect(failure(r), JSON.stringify(section)).toBe("field-not-found")
@@ -274,7 +285,8 @@ describe("L4 P5 P3: a reference reads exactly the item, section and field it nam
             Agents: [item("TOKEN", ID, agents, { tags: [linkTag("value", reference)] })],
             Linked: [item("one", ID2, linked)],
           }),
-          get: json([
+          get: whole(
+            item("one", ID2, linked),
             {
               id: "a",
               type: "CONCEALED",
@@ -289,11 +301,11 @@ describe("L4 P5 P3: a reference reads exactly the item, section and field it nam
               value: makeCanary("b"),
               section: { id: "B" },
             },
-          ]),
+          ),
         })
         const r = yield* Effect.result(
           provider(config, op.path, (p) =>
-            p.resolve(ref("TOKEN"), { link: reference as LinkReference }),
+            resolveShown(p, ref("TOKEN"), { link: reference as LinkReference }),
           ),
         )
         expect(failure(r)).toBe("field-ambiguous")
@@ -301,7 +313,7 @@ describe("L4 P5 P3: a reference reads exactly the item, section and field it nam
   )
 
   it.live(
-    "L3 P3: an item named by ID matches that ID only; its argv carries the ID after `--` and the field as one `label=` value",
+    "L3 P3: an item named by ID matches that ID only; its argv carries the ID after `--` and no field",
     () =>
       Effect.gen(function* () {
         const reference = `op://Linked/${ID2}/api key.v2`
@@ -311,30 +323,23 @@ describe("L4 P5 P3: a reference reads exactly the item, section and field it nam
             Agents: [item("TOKEN", ID, agents, { tags: [linkTag("value", reference)] })],
             Linked: [item("other", ID2, linked), item(ID2.toUpperCase(), "a".repeat(26), linked)],
           }),
-          get: json({ id: "k", type: "CONCEALED", label: "api key.v2", value: v }),
+          get: whole(item("other", ID2, linked), {
+            id: "k",
+            type: "CONCEALED",
+            label: "api key.v2",
+            value: v,
+          }),
         })
         const r = yield* Effect.result(
           provider(config, op.path, (p) =>
-            p.resolve(ref("TOKEN"), { link: reference as LinkReference }),
+            resolveShown(p, ref("TOKEN"), { link: reference as LinkReference }),
           ),
         )
         expect(failure(r)).toBe("succeeded")
         if (Result.isSuccess(r)) expect(Redacted.value(r.success.value)).toBe(v)
         const gets = op.calls().filter((a) => a[1] === "get")
         expect(gets).toEqual([
-          [
-            "item",
-            "get",
-            "--vault",
-            "Linked",
-            "--format",
-            "json",
-            "--reveal",
-            "--fields",
-            "label=api key.v2",
-            "--",
-            ID2,
-          ],
+          ["item", "get", "--vault", "Linked", "--format", "json", "--reveal", "--", ID2],
         ])
       }),
   )

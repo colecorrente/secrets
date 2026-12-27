@@ -8,6 +8,7 @@
  * identifiers (secret names, field names) only.
  */
 import { Schema } from "effect"
+import { PROVIDER_IDS, PROVIDER_LABELS } from "./storage.ts"
 
 /** Agent input failed validation (P2, X4). Never includes the input. */
 export class InvalidInput extends Schema.TaggedError<InvalidInput>()("InvalidInput", {
@@ -74,8 +75,19 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
   {
     reason: Schema.Literals([
       "not-installed",
+      // 1Password: what its CLI answered, or that it did not.
+      "too-old",
       "not-signed-in",
+      "app-unreachable",
+      "not-approved",
+      "invalid-token",
+      "timed-out",
+      // The only one after which a `put` may have stored the secret.
+      "unconfirmed",
       "vault-not-found",
+      "other-vault",
+      "unexpected-output",
+      "output-too-large",
       "failed",
       // The local store (T1, T3, T6).
       "store-unavailable",
@@ -86,8 +98,29 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
   },
 ) {
   override get message(): string {
-    const what = this.reason.startsWith("store-") ? "Local store" : "Password manager"
+    const what = this.reason.startsWith("store-") ? "Local store" : "1Password"
     return `${what} unavailable (${this.reason}): ${this.detail}`
+  }
+}
+
+/**
+ * P5: one of several enabled stores could not be listed, so a call that needs
+ * to know that a name is in one store only is refused. `detail` is why (the
+ * store's own fixed text, S6). No period at the end: callers append.
+ */
+export class StoreUnread extends Schema.TaggedError<StoreUnread>()("StoreUnread", {
+  store: Schema.Literals(PROVIDER_IDS),
+  detail: Schema.String,
+}) {
+  override get message(): string {
+    const label = PROVIDER_LABELS[this.store]
+    const [start, inside] =
+      this.store === "local" ? [`The ${label}`, `the ${label}`] : [label, label]
+    return (
+      `${start} could not be read: ${this.detail}. Until it can be, no secret is used or stored, ` +
+      `since ${inside} may hold one of the same name. Fix that, or leave ${this.store} out of ` +
+      "SECRETS_PROVIDERS and restart the server"
+    )
   }
 }
 
@@ -134,8 +167,8 @@ export class LinkFailed extends Schema.TaggedError<LinkFailed>()("LinkFailed", {
 }
 
 /**
- * C4: whether a field is a link, or what it links to, differs from what the
- * approval prompt showed. Nothing was read.
+ * C4: the secret, or what one of its fields links to, is not what the
+ * approval prompt was built from. No value was used.
  */
 export class SecretChanged extends Schema.TaggedError<SecretChanged>()("SecretChanged", {
   secret: Schema.String,
