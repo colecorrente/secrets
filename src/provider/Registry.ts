@@ -26,7 +26,7 @@ import {
   StoreUnread,
 } from "../domain/errors.ts"
 import { byName, type SecretMetadata } from "../domain/metadata.ts"
-import type { SecretName, SecretRef } from "../domain/names.ts"
+import type { SecretName } from "../domain/names.ts"
 import type { ReferenceSyntax } from "../domain/reference.ts"
 import { isProviderId, type ProviderId } from "../domain/storage.ts"
 import {
@@ -35,7 +35,7 @@ import {
   type PutField,
   type PutOptions,
   type ResolvedField,
-  type ResolveExpectation,
+  type ResolveRequest,
   SecretProvider,
   type SecretProviderService,
 } from "./SecretProvider.ts"
@@ -70,6 +70,11 @@ export type Listing =
 /** A provider's own error, or (P5) that one of several could not be read. */
 export type RegistryError = ProviderError | StoreUnread
 
+/** One field an approved request reads, from the store its prompt named (C4). */
+export interface StoreRequest extends ResolveRequest {
+  readonly provider: ProviderId
+}
+
 /** What `find` learned about a name across every provider (metadata only, S8). */
 export type Found =
   | { readonly _tag: "none" }
@@ -92,11 +97,13 @@ export interface SecretRegistryService {
   readonly listAvailable: Effect.Effect<Listing, ProviderError>
   /** S8: metadata only, every provider. */
   readonly find: (name: SecretName) => Effect.Effect<Found, RegistryError>
-  /** C2, C4: reads from `expect.provider` only, and only after approval. */
+  /**
+   * C2, C4: reads each request from its own `provider` only, and only after
+   * approval. In the order of `requests`; one call per provider.
+   */
   readonly resolve: (
-    ref: SecretRef,
-    expect: ResolveExpectation & { readonly provider: ProviderId },
-  ) => Effect.Effect<ResolvedField, ProviderError>
+    requests: ReadonlyArray<StoreRequest>,
+  ) => Effect.Effect<ReadonlyArray<ResolvedField>, ProviderError>
   /** I6, P5: `SecretAlreadyExists` if another provider has the name (any case). */
   readonly put: (
     provider: ProviderId,
@@ -155,7 +162,7 @@ const byNameThenOrder = (order: ReadonlyArray<ProviderId>) => (a: ListedSecret, 
  *   twice), with `StoreUnread` when there are others. A name another provider
  *   also holds, ignoring ASCII case, is returned from both, each marked
  *   `ambiguous` (P5): never hidden, never merged. Two entries of one provider
- *   are that provider's business (1Password refuses duplicates at `resolve`).
+ *   are that provider's business (1Password marks them `duplicate`).
  * - `listAvailable` asks every provider too, and reports each on its own.
  * - `find` is `list` narrowed to one name: `ambiguous` when two providers
  *   hold it ignoring case, otherwise the exact name or `none`.
@@ -262,10 +269,21 @@ const build = (
         const secret = matches.find((m) => m.name === name)
         return secret === undefined ? { _tag: "none" as const } : { _tag: "one" as const, secret }
       }),
-    resolve: (ref, expect) =>
-      route(expect.provider, (p) =>
-        p.resolve(ref, { link: expect.link, revision: expect.revision }),
-      ),
+    resolve: (requests) =>
+      Effect.gen(function* () {
+        const ids = [...new Set(requests.map((r) => r.provider))]
+        // Before anything is read from the others.
+        if (!ids.every((id) => byId.has(id))) return yield* notEnabled()
+        const resolved = new Map<StoreRequest, ResolvedField>()
+        for (const id of ids) {
+          const own = requests.filter((r) => r.provider === id)
+          const fields = yield* route(id, (p) =>
+            p.resolve(own.map(({ ref, link, revision }) => ({ ref, link, revision }))),
+          )
+          own.forEach((r, i) => resolved.set(r, fields[i] as ResolvedField))
+        }
+        return requests.map((r) => resolved.get(r) as ResolvedField)
+      }),
     put: (id, input, fields, putOptions) =>
       route(id, (p) =>
         Effect.gen(function* () {

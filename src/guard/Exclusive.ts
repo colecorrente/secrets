@@ -231,7 +231,7 @@ export const guardProvider = (
     ...provider,
     list: g(provider.list),
     exists: (name) => g(provider.exists(name)),
-    resolve: (ref, expect) => g(provider.resolve(ref, expect)),
+    resolve: (requests) => g(provider.resolve(requests)),
     put: (name, fields, putOptions) => g(provider.put(name, fields, putOptions)),
     remove: remove === undefined ? undefined : (name) => g(remove(name)),
     sweep: sweep === undefined ? undefined : g(sweep),

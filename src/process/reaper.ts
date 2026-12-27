@@ -2,7 +2,7 @@
  * Descendants of the server that outlive a run (X5, X6), Linux.
  *
  * A command can leave processes behind that escape its process group
- * (`setsid`, a double fork, a daemon such as `op`'s cache helper). Without
+ * (`setsid`, a double fork, a daemon such as `op daemon`). Without
  * this, such a process keeps running as the same user and reads the provider
  * token from the environment of every later `op` call, and the secrets of
  * every later run.

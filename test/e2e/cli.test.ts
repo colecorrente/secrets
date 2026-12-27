@@ -862,7 +862,7 @@ describe(`secrets list and remove (${serverMode()})`, () => {
         expect(both.status, mode).toBe(1)
         // Of the store that was read, and it is empty.
         expect(both.stdout, mode).toBe("Stores: local store\nNo secrets.\n")
-        expect(both.stderr, mode).toMatch(/^secrets: Password manager unavailable \([^\n]+\n$/)
+        expect(both.stderr, mode).toMatch(/^secrets: 1Password unavailable \([^\n]+\n$/)
         const alone = list("onepassword")
         expect(alone, mode).toEqual({ ...both, stdout: "" })
         expect(leaksIn("stderr", both.stderr), mode).toEqual([])
@@ -1006,6 +1006,12 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
       expect(migration.status).toBe(78)
       expect(migration.stderr).toContain(
         "this environment is set up for 1Password; set SECRETS_PROVIDERS to choose",
+      )
+      const connect = { SECRETS_PROVIDERS: "local,onepassword", OP_CONNECT_HOST: "http://x" }
+      const refused = runCli(args, h.env(connect))
+      expect(refused.status).toBe(78)
+      expect(refused.stderr).toBe(
+        "secrets: 1Password Connect is not supported: a Connect server cannot list or store items; unset OP_CONNECT_HOST and OP_CONNECT_TOKEN and use a service account or the desktop app\n",
       )
     },
   )

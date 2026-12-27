@@ -63,7 +63,7 @@ describe("secrets list with a store that cannot be read", () => {
         expect(r.out[0]).toBe("Stores: local store")
         expect(r.out[2]).toMatch(/^NPM\s+local store\s/)
         expect(r.out).toHaveLength(3)
-        expect(r.err).toEqual(["secrets: Password manager unavailable (failed): fixed"])
+        expect(r.err).toEqual(["secrets: 1Password unavailable (failed): fixed"])
         expect(r.code).toBe(1)
       }),
   )
@@ -76,8 +76,8 @@ describe("secrets list with a store that cannot be read", () => {
       const none = yield* listed(["NPM"], { local: unread("one"), op: unread("two") })
       expect(none.out).toEqual([])
       expect(none.err).toEqual([
-        "secrets: Password manager unavailable (failed): one",
-        "secrets: Password manager unavailable (failed): two",
+        "secrets: 1Password unavailable (failed): one",
+        "secrets: 1Password unavailable (failed): two",
       ])
       expect(none.code).toBe(1)
       const both = yield* listed([])

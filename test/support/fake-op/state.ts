@@ -79,6 +79,8 @@ export interface FakeAccount {
 }
 
 export interface FakeOpState {
+  /** What `op --version` prints. */
+  readonly version: string
   readonly signedIn: boolean
   readonly account: FakeAccount
   readonly vaults: ReadonlyArray<FakeVault>
@@ -171,6 +173,7 @@ export interface SeedItem {
 }
 
 export interface SeedState {
+  readonly version?: string
   readonly signedIn?: boolean
   /** See `FakeOpState.access`. */
   readonly access?: ReadonlyArray<string>
@@ -220,6 +223,7 @@ export const buildItem = (seed: SeedItem): FakeItem => {
 }
 
 export const buildState = (seed: SeedState): FakeOpState => ({
+  version: seed.version ?? "2.44.0",
   signedIn: seed.signedIn ?? true,
   account: {
     url: "my.1password.com",

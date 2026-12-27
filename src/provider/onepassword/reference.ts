@@ -15,11 +15,10 @@
  * The vault must be one of the link vaults the user configured
  * (`SECRETS_LINK_VAULTS`) and never the configured vault itself (L4).
  *
- * What reaches `op` argv (P3): the vault as the value of `--vault` (only
- * through a `LinkVault`, which only this module constructs) and the field as
- * `label=<field>`, one argv element. The item segment is matched against the
- * vault's listing, and the positional is the matching item's ID; the section
- * never reaches argv.
+ * What reaches `op` argv (P3): the vault, as the value of `--vault` and only
+ * through a `LinkVault`, which only this module constructs. The item segment
+ * is matched against the vault's listing, whose ID is then the positional; the
+ * section and the field are matched against the item.
  */
 import { Result } from "effect"
 import { MAX_REFERENCE_LENGTH } from "../../domain/limits.ts"

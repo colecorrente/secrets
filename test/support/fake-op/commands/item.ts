@@ -34,7 +34,10 @@ export const selectVaults = (
       ? state.vaults
       : state.vaults.filter((v) => state.access?.includes(v.name) === true)
   if (vault === undefined) return reachable
-  const found = reachable.find((v) => v.id === vault || v.name === vault)
+  // ASSUMPTION, unverified against a real `op`: letter case is ignored.
+  const found =
+    reachable.find((v) => v.id === vault || v.name === vault) ??
+    reachable.find((v) => v.name.toLowerCase() === vault.toLowerCase())
   if (found === undefined) {
     throw new OpError(
       `"${vault}" isn't a vault in this account. Specify the vault with its UUID or name.`,
@@ -63,7 +66,8 @@ const reference = (vault: FakeVault, item: FakeItem, field: FakeField) =>
 
 const fieldJson = (vault: FakeVault, item: FakeItem, field: FakeField) => ({
   id: field.id,
-  ...(field.section === undefined ? {} : { section: field.section }),
+  // The ID only: the label is in the item's `sections`.
+  ...(field.section === undefined ? {} : { section: { id: field.section.id } }),
   type: field.type,
   ...(field.purpose === undefined ? {} : { purpose: field.purpose }),
   label: field.label,
@@ -85,6 +89,24 @@ export const requireSignedIn = (state: FakeOpState): void => {
     )
   }
 }
+
+/** `op` uses a Connect server when both its variables are there, even empty. */
+const viaConnect = (): boolean =>
+  process.env.OP_CONNECT_HOST !== undefined && process.env.OP_CONNECT_TOKEN !== undefined
+
+type Command = (ctx: Context, args: ReadonlyArray<string>) => number
+
+/** A command that `op` refuses while it uses a Connect server. */
+const notConnect =
+  (name: string, command: Command): Command =>
+  (ctx, args) => {
+    if (viaConnect()) {
+      throw new OpError(
+        `"op item ${name}" doesn't work with Connect. Please unset 'OP_CONNECT_HOST' and 'OP_CONNECT_TOKEN' to use this command.`,
+      )
+    }
+    return command(ctx, args)
+  }
 
 const itemList = (ctx: Context, args: ReadonlyArray<string>): number => {
   const p = parseArgs(args, {
@@ -125,6 +147,11 @@ const itemGet = (ctx: Context, args: ReadonlyArray<string>): number => {
     throw new OpError("expected [{ <itemName> | <itemID> | <shareLink> | - }]")
   if (extra !== undefined) throw new OpError(`unexpected argument "${extra}"`)
   if (query === "-") throw new OpError("fake op: `item get -` is not implemented")
+  if (viaConnect() && !isJson(p)) {
+    throw new OpError(
+      "Connect can only be used in combination with the JSON output format. Configure '--format=json' or unset 'OP_CONNECT_HOST' and 'OP_CONNECT_TOKEN' environment variables",
+    )
+  }
   const state = ctx.state()
   requireSignedIn(state)
   const vault = flagValue(p, "vault")
@@ -151,10 +178,15 @@ const itemGet = (ctx: Context, args: ReadonlyArray<string>): number => {
   const [v, item] = matches[0] as readonly [FakeVault, FakeItem]
   const fieldsFlag = flagValue(p, "fields")
   if (fieldsFlag !== undefined) {
-    const labels = fieldsFlag.split(",").map((s) => s.trim().replace(/^label=/, ""))
-    const selected = item.fields.filter((f) => labels.includes(f.label))
-    if (selected.length === 0)
-      throw new OpError(`"${fieldsFlag}" isn't a field in the "${item.title}" item`)
+    // Per label the first field only, ignoring case; none may be missing.
+    const selected = fieldsFlag.split(",").map((s) => {
+      const label = s.trim().replace(/^label=/, "")
+      const found = item.fields.find((f) => f.label.toLowerCase() === label.toLowerCase())
+      if (found === undefined) {
+        throw new OpError(`"${label}" isn't a field in the "${item.title}" item`)
+      }
+      return found
+    })
     if (isJson(p)) {
       const out = selected.map((f) => fieldJson(v, item, f))
       ctx.out(json(out.length === 1 ? out[0] : out))
@@ -163,7 +195,8 @@ const itemGet = (ctx: Context, args: ReadonlyArray<string>): number => {
     }
     return 0
   }
-  if (isJson(p)) ctx.out(json(itemFull(v, item)))
+  // Through a Connect server, `op` leaves the vault's name empty.
+  if (isJson(p)) ctx.out(json(itemFull(viaConnect() ? { ...v, name: "" } : v, item)))
   else ctx.out(`ID:          ${item.id}\nTitle:       ${item.title}\nVault:       ${v.name}\n`)
   return 0
 }
@@ -286,7 +319,9 @@ const itemCreate = (ctx: Context, args: ReadonlyArray<string>): number => {
   const state = ctx.state()
   requireSignedIn(state)
   const vault = oneVault(state, flagValue(p, "vault"))
-  const template = piped ? parseTemplate(ctx.readStdin()) : { fields: [] }
+  const input = piped ? ctx.readStdin() : undefined
+  if (piped && input === undefined) throw new OpError("expected data on stdin but none found")
+  const template = input === undefined ? { fields: [] } : parseTemplate(input)
   const rawCategory = flagValue(p, "category") ?? template.category
   if (rawCategory === undefined) throw new OpError("a category is required: use --category")
   const category = normalizeCategory(rawCategory)
@@ -353,9 +388,10 @@ const itemEdit = (ctx: Context, args: ReadonlyArray<string>): number => {
   const state = ctx.state()
   requireSignedIn(state)
   const [vault, item] = findItem(state, flagValue(p, "vault"), query)
-  // op reads a piped template from stdin.
+  // Without a template on stdin `op` says nothing: it exits 0 and saves the
+  // item as it was, as a new version.
   const stdin = ctx.readStdin()
-  const template = stdin.trim() === "" ? undefined : parseTemplate(stdin)
+  const template = stdin === undefined ? undefined : parseTemplate(stdin)
   if (template?.category !== undefined && normalizeCategory(template.category) !== item.category) {
     throw new OpError("fake op: an item's category can't be changed")
   }
@@ -398,14 +434,12 @@ const itemDelete = (ctx: Context, args: ReadonlyArray<string>): number => {
   return 0
 }
 
-export const ITEM_COMMANDS: Readonly<
-  Record<string, (ctx: Context, args: ReadonlyArray<string>) => number>
-> = {
-  list: itemList,
-  ls: itemList,
+export const ITEM_COMMANDS: Readonly<Record<string, Command>> = {
+  list: notConnect("list", itemList),
+  ls: notConnect("list", itemList),
   get: itemGet,
-  create: itemCreate,
-  edit: itemEdit,
-  delete: itemDelete,
-  rm: itemDelete,
+  create: notConnect("create", itemCreate),
+  edit: notConnect("edit", itemEdit),
+  delete: notConnect("delete", itemDelete),
+  rm: notConnect("delete", itemDelete),
 }

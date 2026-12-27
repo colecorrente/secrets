@@ -253,17 +253,17 @@ describe(`processes left behind (${serverMode()})`, () => {
   )
 
   it.runIf(isLinux)(
-    "X6 X3: op runs with OP_CACHE=false, and a background process op leaves behind is killed before the next operation",
+    "X6 S6: op runs with nothing cached, no debug output and no archived items, whatever the server's environment says, and a background process it leaves behind is killed before the next operation",
     async () => {
       const wrap = mkdtempSync(join(tmpdir(), "secrets-e2e-opwrap-"))
       cleanup.push(() => rmSync(wrap, { recursive: true, force: true }))
       const daemon = join(wrap, "daemon.pid")
-      const cache = join(wrap, "cache.log")
+      const settings = join(wrap, "settings.log")
       writeFileSync(
         join(wrap, "op"),
         [
           "#!/bin/sh",
-          `printf '%s\\n' "\${OP_CACHE-unset}" >> ${JSON.stringify(cache)}`,
+          `echo "$OP_CACHE $OP_DEBUG $OP_INCLUDE_ARCHIVE" >> ${JSON.stringify(settings)}`,
           `if [ ! -e ${JSON.stringify(daemon)} ]; then`,
           `  setsid sleep 60 </dev/null >/dev/null 2>&1 & echo $! > ${JSON.stringify(daemon)}`,
           "fi",
@@ -273,13 +273,20 @@ describe(`processes left behind (${serverMode()})`, () => {
         { mode: 0o755 },
       )
       const server = await startServer({
-        env: { ...credentials(), PATH: [wrap, "/usr/bin", "/bin"].join(":") },
+        env: {
+          ...credentials(),
+          PATH: [wrap, "/usr/bin", "/bin"].join(":"),
+          OP_CACHE: "true",
+          OP_DEBUG: "true",
+          OP_INCLUDE_ARCHIVE: "true",
+        },
       })
       expect((await server.callTool("secrets_list")).isError ?? false).toBe(false)
       const pid = Number(readFileSync(daemon, "utf8"))
       cleanup.push(() => process.kill(pid, "SIGKILL"))
       expect(isProcessAlive(pid)).toBe(false)
-      expect(readFileSync(cache, "utf8").trim().split("\n")).toEqual(["false"])
+      const each = readFileSync(settings, "utf8").trim().split("\n")
+      expect(new Set(each)).toEqual(new Set(["false false false"]))
     },
   )
 })

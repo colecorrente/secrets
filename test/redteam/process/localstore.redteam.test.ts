@@ -399,6 +399,7 @@ describe("P6 P4 X3: the store choice is configuration, checked at start-up", () 
       { SECRETS_PROVIDERS: "local", SECRETS_DEFAULT_PROVIDER: canary },
       { SECRETS_PROVIDERS: "local", SECRETS_VAULT: "Agents" },
       { SECRETS_PROVIDERS: "local", SECRETS_LINK_VAULTS: "Shared" },
+      { SECRETS_PROVIDERS: "onepassword", OP_CONNECT_TOKEN: canary },
     ]) {
       const r = startMcp(h.env({ ...op.env, ...extra }))
       expect(r.status, JSON.stringify(extra)).toBe(78)

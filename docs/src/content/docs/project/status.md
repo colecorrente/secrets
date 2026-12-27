@@ -11,10 +11,13 @@ Early; do not rely on it for anything important yet.
 - **Tested only by the test suite.** The local store has been run only by the
   automated tests: on Linux, and on macOS only in CI. Nobody has used it by
   hand on either.
-- The `op` integration is tested against a fake `op` that follows the CLI's
-  documented behaviour, not a real 1Password account. That includes values
-  of several lines: the 1Password app shows a concealed field on one line
-  and may flatten its line breaks if you edit it there.
+- **1Password has not been tried with an account.** Everything is tested with a
+  stand-in for its CLI. The real one (`op` 2.44.0 and 2.32.0) was run without an
+  account, to compare how it takes input, prints an item and fails. Listing,
+  creating and editing items in a real vault, and the approvals in the desktop
+  app, are unverified.
+- The 1Password app shows a concealed field on one line and may flatten the line
+  breaks of a value of several lines if you edit it there.
 - `secrets` has not been used with a real MCP client. How Claude Code's
   approval dialog cuts off long texts was measured (version 2.1.357), and the
   approval prompt is built for that. How other clients display the prompt, and

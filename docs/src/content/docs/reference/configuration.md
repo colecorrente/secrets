@@ -25,7 +25,10 @@ whole number out of range is clamped.
 | `SECRETS_INTAKE_WAIT_SECONDS` | `45` | With the local-page form: how long `secret_request` waits before telling the agent the form is still open (clamped to 0 to 50). |
 | `SECRETS_PASS_ENV` | (none) | Extra variables an approved command gets, as comma-separated names, e.g. `AWS_PROFILE,SSH_AUTH_SOCK`. Every prompt names the ones that are set. Their values are **not masked** in output. At most 32; an invalid name or any `OP_*` name refuses. |
 
-`op` reads its own variables (`OP_SERVICE_ACCOUNT_TOKEN`, `OP_ACCOUNT`, ...).
+`op` reads its own variables: `OP_SERVICE_ACCOUNT_TOKEN`, or, with the desktop
+app and several accounts, `OP_ACCOUNT` (which one to use). 1Password Connect is
+not supported: with 1Password enabled, `OP_CONNECT_HOST` or `OP_CONNECT_TOKEN`
+refuses.
 No setting moves the local store, though it follows `XDG_RUNTIME_DIR`
 ([Where secrets are kept](../guides/local-store.md#where-secrets-are-kept)),
 and none takes or prints a secret value.

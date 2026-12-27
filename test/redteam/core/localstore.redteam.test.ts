@@ -38,6 +38,7 @@ import * as Registry from "../../../src/provider/Registry.ts"
 import type { SecretProviderService } from "../../../src/provider/SecretProvider.ts"
 import { makeCanary } from "../../support/canary.ts"
 import { scanForLeaks } from "../../support/leak-scanner.ts"
+import { resolveOne } from "../../support/resolve.ts"
 import {
   at,
   bodyText,
@@ -108,7 +109,7 @@ describe.runIf(isUnix)("T1: the store directory", () => {
       const calls = [
         store.list,
         store.exists(N("NPM")),
-        store.resolve(ref("NPM"), { link: null, revision: null }),
+        resolveOne(store, ref("NPM"), { link: null, revision: null }),
         store.put(N("OTHER"), [field("value", makeCanary())], {
           overwrite: false,
           ttlSeconds: 3600,
@@ -153,7 +154,7 @@ describe.runIf(isUnix)("T1: the store directory", () => {
     swap = true
     late.reads.length = 0
     expect(tagOf(await at(store.list))).toBe("ProviderUnavailable")
-    expect(tagOf(await at(store.resolve(ref("NPM"), { link: null, revision: null })))).toBe(
+    expect(tagOf(await at(resolveOne(store, ref("NPM"), { link: null, revision: null })))).toBe(
       "ProviderUnavailable",
     )
     expect(late.reads).toEqual([])
@@ -181,7 +182,7 @@ describe.runIf(isUnix)("T2: entry files are checked before they are read", () =>
     const s = await must(openStore(dir, rec.io))
     const listed = await must(s.list)
     expect(listed.map((m) => [m.name, m.unusable, m.fields.length])).toEqual([["NPM", true, 0]])
-    const r = await at(s.resolve(ref("NPM"), { link: null, revision: null }))
+    const r = await at(resolveOne(s, ref("NPM"), { link: null, revision: null }))
     expect(tagOf(r)).toBe("SecretUnusable")
     expect(rec.reads.filter((x) => x.path.endsWith(fileOf("NPM")))).toEqual([])
     for (const x of rec.reads) noLeak(`read of ${x.path}`, x.data.toString("latin1"))
@@ -196,7 +197,7 @@ describe.runIf(isUnix)("T2: entry files are checked before they are read", () =>
     const started = Date.now()
     const listed = await must(s.list)
     expect(listed.map((m) => [m.name, m.unusable])).toEqual([["PIPE", true]])
-    expect(tagOf(await at(s.resolve(ref("PIPE"), { link: null, revision: null })))).toBe(
+    expect(tagOf(await at(resolveOne(s, ref("PIPE"), { link: null, revision: null })))).toBe(
       "SecretUnusable",
     )
     expect(await must(s.sweep ?? Effect.void)).toBeUndefined()
@@ -220,7 +221,7 @@ describe.runIf(isUnix)("T2: entry files are checked before they are read", () =>
       ["ZERO", true],
     ])
     for (const name of ["AAA", "ADIR", "ZERO"]) {
-      expect(tagOf(await at(s.resolve(ref(name), { link: null, revision: null })))).toBe(
+      expect(tagOf(await at(resolveOne(s, ref(name), { link: null, revision: null })))).toBe(
         "SecretUnusable",
       )
     }
@@ -235,7 +236,7 @@ describe.runIf(isUnix)("T2: entry files are checked before they are read", () =>
       const rec = recordingIo()
       const s = await must(openStore(dir, rec.io))
       expect((await must(s.list)).map((m) => m.unusable)).toEqual([true])
-      expect(tagOf(await at(s.resolve(ref("NPM"), { link: null, revision: null })))).toBe(
+      expect(tagOf(await at(resolveOne(s, ref("NPM"), { link: null, revision: null })))).toBe(
         "SecretUnusable",
       )
       await must(s.sweep ?? Effect.void)
@@ -407,7 +408,10 @@ describe.runIf(isUnix)("T5 T7: hostile entry contents", () => {
       const entries = Result.isSuccess(listed) ? listed.success : []
       noLeak(`${label}: list`, JSON.stringify(entries))
       const m = entries.find((e) => e.name === "NPM")
-      const r = await at(s.resolve(ref("NPM"), { link: null, revision: m?.revision ?? null }), now)
+      const r = await at(
+        resolveOne(s, ref("NPM"), { link: null, revision: m?.revision ?? null }),
+        now,
+      )
       expect(Result.isFailure(r), `${label}: resolved a value`).toBe(true)
       expect(
         ["SecretUnusable", "SecretChanged", "SecretNotFound", "FieldNotFound"],
@@ -430,7 +434,7 @@ describe.runIf(isUnix)("T5 T7: hostile entry contents", () => {
       ["NPM", true],
     ])
     const deployRev = listed.find((m) => m.name === "DEPLOY")?.revision ?? null
-    expect(tagOf(await at(s.resolve(ref("NPM"), { link: null, revision: deployRev })))).toBe(
+    expect(tagOf(await at(resolveOne(s, ref("NPM"), { link: null, revision: deployRev })))).toBe(
       "SecretUnusable",
     )
   })
@@ -472,7 +476,7 @@ describe.runIf(isUnix)("T4: every entry expires", () => {
         label,
       ).toEqual([["NPM", true]])
       expect(
-        tagOf(await at(s.resolve(ref("NPM"), { link: null, revision: null }), now)),
+        tagOf(await at(resolveOne(s, ref("NPM"), { link: null, revision: null }), now)),
         label,
       ).toBe("SecretUnusable")
     }
@@ -493,7 +497,9 @@ describe.runIf(isUnix)("T4: every entry expires", () => {
     expect(existsSync(join(dir, fileOf("NPM")))).toBe(false)
     expect(await must(store.list, created + 30_000)).toEqual([])
     expect(
-      tagOf(await at(store.resolve(ref("NPM"), { link: null, revision: null }), created + 30_000)),
+      tagOf(
+        await at(resolveOne(store, ref("NPM"), { link: null, revision: null }), created + 30_000),
+      ),
     ).toBe("SecretNotFound")
   })
 
@@ -570,7 +576,7 @@ describe.runIf(isUnix)("T6: bounds", () => {
     const calls = [
       store.list,
       store.exists(N("NPM")),
-      store.resolve(ref("NPM"), { link: null, revision: null }),
+      resolveOne(store, ref("NPM"), { link: null, revision: null }),
       store.put(N("OTHER"), [field("value", makeCanary())], { overwrite: false, ttlSeconds: 60 }),
       store.remove?.(N("NPM")) ?? Effect.void,
     ]
@@ -602,7 +608,7 @@ describe.runIf(isUnix)("T6: bounds", () => {
       ["BIG", true],
       ["WIDE", true],
     ])
-    expect(tagOf(await at(s.resolve(ref("BIG"), { link: null, revision: null })))).toBe(
+    expect(tagOf(await at(resolveOne(s, ref("BIG"), { link: null, revision: null })))).toBe(
       "SecretUnusable",
     )
     expect(rec.reads.filter((x) => x.path.endsWith(fileOf("BIG")))).toEqual([])
@@ -673,7 +679,7 @@ describe.runIf(isUnix)("P1 T5: names and file names", () => {
     for (const name of forged) {
       const calls = [
         store.put(N(name), [field("value", makeCanary())], { overwrite: true, ttlSeconds: 60 }),
-        store.resolve(ref(name), { link: null, revision: null }),
+        resolveOne(store, ref(name), { link: null, revision: null }),
         store.exists(N(name)),
         store.remove?.(N(name)) ?? Effect.void,
       ]
@@ -700,10 +706,10 @@ describe.runIf(isUnix)("P5: names are unique ignoring case", () => {
       ["NPM", true],
       ["npm", true],
     ])
-    expect(tagOf(await at(s.resolve(ref("NPM"), { link: null, revision: a.header.rev })))).toBe(
+    expect(tagOf(await at(resolveOne(s, ref("NPM"), { link: null, revision: a.header.rev })))).toBe(
       "SecretUnusable",
     )
-    expect(tagOf(await at(s.resolve(ref("npm"), { link: null, revision: b.header.rev })))).toBe(
+    expect(tagOf(await at(resolveOne(s, ref("npm"), { link: null, revision: b.header.rev })))).toBe(
       "SecretUnusable",
     )
     for (const [name, overwrite] of [
@@ -845,7 +851,7 @@ describe.runIf(isUnix)("C4: the revision the prompt showed", () => {
       { link: "op://Shared/npm/token", revision: newRevision },
       { link: null, revision: (newRevision ?? "").toUpperCase() },
     ]) {
-      const r = await at(store.resolve(ref("NPM"), expectation as never))
+      const r = await at(resolveOne(store, ref("NPM"), expectation as never))
       expect(["SecretChanged", "InvalidInput"], JSON.stringify(expectation)).toContain(tagOf(r))
     }
     for (const x of rec.reads) noLeak("read", x.data.toString("latin1"))
@@ -944,12 +950,14 @@ describe.runIf(isUnix)("P5 C4: two stores through the registry", () => {
     ])
     calls.length = 0
     const rev = listed.find((m) => m.provider === "local")?.revision ?? null
-    const r = await must(reg.resolve(ref("npm"), { link: null, revision: rev, provider: "local" }))
+    const r = await must(
+      resolveOne(reg, ref("npm"), { link: null, revision: rev, provider: "local" }),
+    )
     expect(Redacted.value(r.value)).toBe(local)
     expect(calls).toEqual([])
     // And a 1Password expectation never reads the local entry of another case.
     const viaOp = await at(
-      reg.resolve(ref("npm"), { link: null, revision: null, provider: "onepassword" }),
+      resolveOne(reg, ref("npm"), { link: null, revision: null, provider: "onepassword" }),
     )
     expect(Result.isFailure(viaOp)).toBe(true)
     expect(errorTexts(viaOp)).not.toContain(local)
@@ -959,9 +967,9 @@ describe.runIf(isUnix)("P5 C4: two stores through the registry", () => {
     const { reg, calls } = await registry([])
     calls.length = 0
     for (const id of ["memory", "LOCAL", "", "__proto__", "constructor"]) {
-      expect(tagOf(await at(reg.resolve(ref("NPM"), { link: null, provider: id as never })))).toBe(
-        "InvalidInput",
-      )
+      expect(
+        tagOf(await at(resolveOne(reg, ref("NPM"), { link: null, provider: id as never }))),
+      ).toBe("InvalidInput")
       expect(
         tagOf(
           await at(

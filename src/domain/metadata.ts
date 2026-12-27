@@ -29,9 +29,9 @@ export class FieldMetadata extends Schema.Class<FieldMetadata>("secrets/domain/F
 
 /**
  * What may be said about a secret without reading it (S7, S8): its name, its
- * fields (when known; may be empty), when it last changed and, for a store
- * whose entries expire, when it expires and its revision. Never a value,
- * never a length.
+ * fields (when known; may be empty), when it last changed, its revision and,
+ * for a store whose entries expire, when it expires. Never a value, never a
+ * length.
  */
 export class SecretMetadata extends Schema.Class<SecretMetadata>("secrets/domain/SecretMetadata")({
   name: SecretName,
@@ -41,8 +41,13 @@ export class SecretMetadata extends Schema.Class<SecretMetadata>("secrets/domain
   updatedAt: Schema.optional(Schema.String),
   /** T4: ISO-8601 time the secret expires. Providers with expiry only; never for an expired one. */
   expiresAt: Schema.optional(Schema.String),
-  /** C4: opaque revision of the stored entry (32 lowercase hex). Local store only. */
+  /**
+   * C4: opaque revision of the stored entry, for `resolve` only: never shown
+   * to the agent or the user. Missing for an entry no run can use.
+   */
   revision: Schema.optional(Schema.String.check(Schema.isPattern(REVISION_PATTERN))),
+  /** P5: this store holds the name more than once; refuses every run. */
+  duplicate: Schema.optional(Schema.Literal(true)),
   /** T2/T7: listed so the user can see and remove it; no fields; refuses every run. */
   unusable: Schema.optional(Schema.Literal(true)),
 }) {}

@@ -950,7 +950,7 @@ describe(`both stores enabled, one of them unreadable (${serverMode()})`, () => 
     const none = await server.callTool("secrets_list")
     expect(none.isError).toBe(true)
     expect(resultText(none)).toContain(localText)
-    expect(resultText(none)).toContain("Password manager unavailable")
+    expect(resultText(none)).toContain("1Password unavailable")
   })
 })
 
@@ -1011,6 +1011,10 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
     "secrets keeps secrets in a local store by default, and this environment is set up " +
     "for 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword"
   const STORES = "(use a comma-separated list of local and onepassword)"
+  const BOTH = { SECRETS_PROVIDERS: "local,onepassword" }
+  const CONNECT =
+    "1Password Connect is not supported: a Connect server cannot list or store items; unset " +
+    "OP_CONNECT_HOST and OP_CONNECT_TOKEN and use a service account or the desktop app"
 
   it.each<[string, Record<string, string>]>([
     ["SECRETS_VAULT", { SECRETS_VAULT: "Agents" }],
@@ -1038,6 +1042,18 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
       expect(existsSync(join(r.runtime, "secrets"))).toBe(false)
     },
   )
+
+  it("P6: a Connect server's variables change nothing while only the local store is enabled, or while they are empty", () => {
+    const connect = { OP_CONNECT_HOST: "http://127.0.0.1:1", OP_CONNECT_TOKEN: makeCanary() }
+    for (const [env, stores] of [
+      [{ SECRETS_PROVIDERS: "local", ...connect }, "local"],
+      [{ ...BOTH, OP_CONNECT_HOST: "", OP_CONNECT_TOKEN: "" }, "local,onepassword"],
+    ] as const) {
+      const r = start(env)
+      expect(r.stderr).toContain(`providers: "${stores}"`)
+      expect(r.stdout).toMatch(/^\{"/)
+    }
+  })
 
   it("P6: an empty 1Password credential variable is not a 1Password setting: the server starts on the local store", () => {
     const r = start({ OP_SERVICE_ACCOUNT_TOKEN: "", OP_SESSION_x: "" })
@@ -1081,6 +1097,8 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
       { SECRETS_PROVIDERS: "local", SECRETS_LINK_VAULTS: "Shared" },
       "SECRETS_LINK_VAULTS is set but 1Password is not enabled; add onepassword to SECRETS_PROVIDERS or unset SECRETS_LINK_VAULTS",
     ],
+    ["OP_CONNECT_HOST with 1Password", { ...BOTH, OP_CONNECT_HOST: "http://127.0.0.1:1" }, CONNECT],
+    ["OP_CONNECT_TOKEN with 1Password", { ...BOTH, OP_CONNECT_TOKEN: "x" }, CONNECT],
   ])("P4 P6: %s refuses to start (exit 78, fixed text); no store is created", (_, env, text) => {
     const r = start(env)
     expect(r.status, r.stderr).toBe(78)

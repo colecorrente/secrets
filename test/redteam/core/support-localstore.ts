@@ -14,6 +14,7 @@ import { SecretRef } from "../../../src/domain/names.ts"
 import { LOCAL_EXPIRY_POLICY } from "../../../src/domain/storage.ts"
 import * as LocalStore from "../../../src/provider/local/LocalStore.ts"
 import type { SecretProviderService } from "../../../src/provider/SecretProvider.ts"
+import { resolveOne } from "../../support/resolve.ts"
 
 export const UID = process.getuid?.() ?? -1
 export const MIN = 60_000
@@ -286,7 +287,7 @@ export const resolveValue = async (
   const listed = await must(store.list, now)
   const m = listed.find((s) => s.name === name)
   const r = await must(
-    store.resolve(ref(name, fieldName), { link: null, revision: m?.revision ?? null }),
+    resolveOne(store, ref(name, fieldName), { link: null, revision: m?.revision ?? null }),
     now,
   )
   return Redacted.value(r.value)

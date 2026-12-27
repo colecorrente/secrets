@@ -70,5 +70,8 @@ export const isWithinExpiry = (policy: ExpiryPolicy, seconds: unknown): seconds 
   (seconds as number) >= policy.minSeconds &&
   (seconds as number) <= policy.maxSeconds
 
-/** C4: an entry revision as stores report it: 128 bits, lowercase hex. */
-export const REVISION_PATTERN = /^[0-9a-f]{32}$/
+/**
+ * C4: an entry revision as stores report it: 128 bits in lowercase hex (the
+ * local store), or a 1Password item's ID, with its version if there is one.
+ */
+export const REVISION_PATTERN = /^(?:[0-9a-f]{32}|[a-z0-9]{26}(?:\.[0-9]{1,10})?)$/

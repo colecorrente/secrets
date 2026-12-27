@@ -99,11 +99,7 @@ describe(`process hardening (${serverMode()})`, () => {
     expect(log.length).toBeGreaterThan(0)
     for (const rec of log) {
       expect(rec.opEnv).toEqual(
-        expect.arrayContaining([
-          "OP_SERVICE_ACCOUNT_TOKEN",
-          "OP_SESSION_myaccount",
-          "OP_CONNECT_TOKEN",
-        ]),
+        expect.arrayContaining(["OP_SERVICE_ACCOUNT_TOKEN", "OP_SESSION_myaccount"]),
       )
     }
   })

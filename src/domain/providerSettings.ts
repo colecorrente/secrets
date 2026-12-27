@@ -31,6 +31,11 @@ export const MIGRATION_TEXT =
   "secrets keeps secrets in a local store by default, and this environment is set up for " +
   "1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or local,onepassword"
 
+/** The fixed text refusing 1Password Connect (P6). */
+export const CONNECT_TEXT =
+  "1Password Connect is not supported: a Connect server cannot list or store items; unset " +
+  "OP_CONNECT_HOST and OP_CONNECT_TOKEN and use a service account or the desktop app"
+
 /** The store choice is invalid; the server refuses to start (exit 78). */
 export class InvalidProviders extends Schema.TaggedError<InvalidProviders>()("InvalidProviders", {
   reason: Schema.Literals([
@@ -40,6 +45,7 @@ export class InvalidProviders extends Schema.TaggedError<InvalidProviders>()("In
     "default-not-enabled",
     "onepassword-setting-without-onepassword",
     "migration",
+    "connect",
   ]),
   /** 1-based position of the offending `SECRETS_PROVIDERS` entry (`unknown`, `duplicate`, `empty`). */
   position: Schema.optional(Schema.Number),
@@ -66,6 +72,8 @@ export class InvalidProviders extends Schema.TaggedError<InvalidProviders>()("In
           `SECRETS_PROVIDERS or unset ${variable}`
         )
       }
+      case "connect":
+        return CONNECT_TEXT
       default:
         return MIGRATION_TEXT
     }
@@ -84,6 +92,8 @@ export interface ProviderSettingsInput {
   readonly linkVaultsSet: boolean
   /** Whether a 1Password variable is set (any `OP_*`, X3's `OP_RESERVED_ENV`, non-empty). */
   readonly onePasswordVariableSet: boolean
+  /** Whether a variable of a Connect server is set (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, non-empty). */
+  readonly connectVariableSet: boolean
 }
 
 export interface ProviderSettings {
@@ -98,7 +108,8 @@ export interface ProviderSettings {
  * entry ignored; ids exact (case-sensitive); every entry non-empty; no
  * repeats; unset means `local`, unless a 1Password setting or variable is
  * present (`migration`). `SECRETS_VAULT` and `SECRETS_LINK_VAULTS` are
- * refused unless `onepassword` is enabled. `SECRETS_DEFAULT_PROVIDER`:
+ * refused unless `onepassword` is enabled, and a Connect server's variables
+ * if it is: with them, `op` refuses to list. `SECRETS_DEFAULT_PROVIDER`:
  * defaults to `local` when enabled, else the first (only) store; otherwise it
  * must name an enabled store.
  */
@@ -137,6 +148,8 @@ export const parseProviderSettings = (
         )
       }
     }
+  } else if (input.connectVariableSet) {
+    return Result.fail(new InvalidProviders({ reason: "connect" }))
   }
   let defaultProvider: ProviderId
   if (input.defaultProvider === undefined) {

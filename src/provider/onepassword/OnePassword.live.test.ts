@@ -260,8 +260,12 @@ describe("live wiring (fake op)", () => {
   })
 
   it("cleanup removes only this run's prefixed items", () => {
-    const run = (args: ReadonlyArray<string>, stdin: string) =>
-      spawnSync(fake.opPath, args, { input: stdin, stdio: ["pipe", "ignore", "ignore"] }).status
+    // `op` takes a template from a pipe only, and `input` is a socket.
+    const run = (args: ReadonlyArray<string>, input: string) =>
+      spawnSync("/bin/sh", ["-c", 'cat | "$0" "$@"', fake.opPath, ...args], {
+        input,
+        stdio: ["pipe", "ignore", "ignore"],
+      }).status
     const template = JSON.stringify({
       title: `${prefix}LEFTOVER`,
       category: "API_CREDENTIAL",

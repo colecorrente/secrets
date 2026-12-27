@@ -115,7 +115,7 @@ describe("secrets_list with a store that cannot be read", () => {
     provider: "onepassword",
     error: new ProviderUnavailable({ reason: "not-signed-in", detail: "fixed" }),
   } as const
-  const text = "Password manager unavailable (not-signed-in): fixed"
+  const text = "1Password unavailable (not-signed-in): fixed"
 
   it.effect(
     "P5 S7: the secrets of the store that answered, and the other store's id and fixed text",

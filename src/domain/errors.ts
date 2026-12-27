@@ -8,7 +8,7 @@
  * identifiers (secret names, field names) only.
  */
 import { Schema } from "effect"
-import { PROVIDER_IDS, PROVIDER_LABELS, type ProviderId } from "./storage.ts"
+import { PROVIDER_IDS, PROVIDER_LABELS } from "./storage.ts"
 
 /** Agent input failed validation (P2, X4). Never includes the input. */
 export class InvalidInput extends Schema.TaggedError<InvalidInput>()("InvalidInput", {
@@ -75,8 +75,17 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
   {
     reason: Schema.Literals([
       "not-installed",
+      // 1Password: what its CLI answered, or that it did not.
+      "too-old",
       "not-signed-in",
+      "app-unreachable",
+      "not-approved",
+      "invalid-token",
+      "timed-out",
       "vault-not-found",
+      "other-vault",
+      "unexpected-output",
+      "output-too-large",
       "failed",
       // The local store (T1, T3, T6).
       "store-unavailable",
@@ -87,16 +96,9 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
   },
 ) {
   override get message(): string {
-    const what = this.reason.startsWith("store-") ? "Local store" : "Password manager"
+    const what = this.reason.startsWith("store-") ? "Local store" : "1Password"
     return `${what} unavailable (${this.reason}): ${this.detail}`
   }
-}
-
-/** What the user can do about a store that cannot be read. */
-const STORE_REMEDY: Readonly<Record<ProviderId, string>> = {
-  local: "Fix that, or leave local out of SECRETS_PROVIDERS",
-  onepassword:
-    "Fix that (usually: unlock 1Password or sign in), or leave onepassword out of SECRETS_PROVIDERS",
 }
 
 /**
@@ -112,7 +114,7 @@ export class StoreUnread extends Schema.TaggedError<StoreUnread>()("StoreUnread"
     return (
       `${this.store === "local" ? "The " : ""}${PROVIDER_LABELS[this.store]} could not be read, ` +
       "so secrets cannot tell whether it has a secret of the same name, and a name in two " +
-      `stores is never used. ${this.detail}. ${STORE_REMEDY[this.store]}`
+      `stores is never used. ${this.detail}. Fix that, or leave ${this.store} out of SECRETS_PROVIDERS`
     )
   }
 }
@@ -160,8 +162,8 @@ export class LinkFailed extends Schema.TaggedError<LinkFailed>()("LinkFailed", {
 }
 
 /**
- * C4: whether a field is a link, or what it links to, differs from what the
- * approval prompt showed. Nothing was read.
+ * C4: the secret, or what one of its fields links to, is not what the
+ * approval prompt was built from. No value was used.
  */
 export class SecretChanged extends Schema.TaggedError<SecretChanged>()("SecretChanged", {
   secret: Schema.String,
