@@ -189,8 +189,8 @@ session's server if it is stuck. `This secrets server is still running a command
 or using a store` means the same for this chat's own server: wait for its
 command to finish.
 
-**``--wizard and --completions cannot be used with `secrets mcp` ``** (exit
-code 64). Those options use stdin and stdout, which carry the MCP connection.
+**``--completions cannot be used with `secrets mcp` ``** (exit code 64). That
+option prints to stdout, which carries the MCP connection. Leave out `mcp`.
 
 ## Running commands
 

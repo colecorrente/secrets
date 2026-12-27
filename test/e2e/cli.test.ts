@@ -984,6 +984,24 @@ describe(`secrets list and remove (${serverMode()})`, () => {
 })
 
 describe(`settings, lock and hardening of the commands (${serverMode()})`, () => {
+  it.each([[["--wizard"]], [["list", "--wizard"]], [["add", "--wizard"]], [["mcp", "--wizard"]]])(
+    "T9: %j is an unknown option like any other: it starts nothing, and neither the help nor the completions offer it",
+    (args) => {
+      const h = home()
+      const r = runCli(args, h.env())
+      expect(r.status).not.toBe(0)
+      expect(r.stderr).toContain("secrets: unknown option; see the usage above\n")
+      expect(existsSync(h.storeDir)).toBe(false)
+      const command = args.slice(0, -1)
+      const help = runCli([...command, "--help"], h.env())
+      expect(help.stdout + help.stderr).toContain("--log-level")
+      expect(help.stdout + help.stderr).not.toContain("wizard")
+      const completions = runCli(["--completions", "bash"], h.env())
+      expect(completions.stdout).toContain("--log-level")
+      expect(completions.stdout).not.toContain("wizard")
+    },
+  )
+
   it.each([
     ["add", "NPM_TOKEN"],
     ["remove", "NPM_TOKEN"],

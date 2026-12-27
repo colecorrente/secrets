@@ -344,9 +344,9 @@ flowchart TD
   s0 -- "yes" --> x78a["exit 78"]
   s0 -- "no" --> s1["fatal-error and<br/>signal handlers"]
   s1 --> mcpq{"mcp?"}
-  mcpq -- "yes" --> wiz{"--wizard or<br/>--completions?"}
-  wiz -- "yes" --> x64["exit 64"]
-  wiz -- "no" --> guardout["take stdout<br/>for MCP"]
+  mcpq -- "yes" --> comp{"--completions?"}
+  comp -- "yes" --> x64["exit 64"]
+  comp -- "no" --> guardout["take stdout<br/>for MCP"]
   guardout --> harden
   mcpq -- "no" --> harden["harden: scrub OP_*,<br/>non-dumpable, subreaper"]
   harden --> refuse{"mustRefuse?"}
@@ -379,8 +379,8 @@ Step by step (`src/cli/startup.ts`):
    `SIGQUIT`, `SIGUSR1`, `SIGUSR2`, `SIGALRM`, ...) are turned into an orderly
    shutdown so finalizers run and a running command's process group is
    killed.
-2. **stdout for MCP.** For `secrets mcp`, the interactive flags that would use
-   stdin/stdout are refused (exit 64), then `guardStdout`
+2. **stdout for MCP.** For `secrets mcp`, `--completions`, which would print to
+   stdout, is refused (exit 64), then `guardStdout`
    (`process/stdoutGuard.ts`) takes stdout over. See [3.2](#32-the-stdout-guard).
    For a store command, a SIGHUP handler that exits through `process.exit`
    (so the terminal leaves raw mode); for `secrets add`, then

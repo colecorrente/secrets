@@ -1292,7 +1292,7 @@ describe(`start-up (${serverMode()})`, { timeout: 120_000 }, () => {
       ["mcp"],
     ],
     ["mcp: a refused Bun runtime variable", { NODE_PATH: "/nonexistent" }, ["mcp"]],
-    ["mcp: a flag that would use stdin and stdout", {}, ["mcp", "--wizard"]],
+    ["mcp: a flag that would print to stdout", {}, ["mcp", "--completions", "bash"]],
     ["mcp: a store directory that is not private", {}, ["mcp"], looseStore],
     [
       "mcp: a store directory that is not private, with 1Password too",

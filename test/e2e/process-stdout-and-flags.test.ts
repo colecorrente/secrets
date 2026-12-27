@@ -58,7 +58,7 @@ describe(`CLI flags under secrets mcp (${serverMode()})`, () => {
     })
   }
 
-  it.each([["--wizard"], ["--completions", "bash"], ["--completions=zsh"]])(
+  it.each([["--completions", "bash"], ["--completions=zsh"]])(
     "S1: `secrets mcp %s` is refused without touching stdout",
     (...flags) => {
       const r = runCli(flags)

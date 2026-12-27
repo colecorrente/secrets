@@ -237,9 +237,12 @@ server keeps working.
 
 `Command.make("name", { flags }, handler)`, `Command.withSubcommands`,
 `Command.run({ version })`, provided `BunServices.layer`, run with
-`BunRuntime.runMain`. The root command also gets `--log-level`,
-`--completions` and `--wizard` for free; the last two use stdin and stdout, so
-`src/cli/startup.ts` refuses them under `secrets mcp`.
+`BunRuntime.runMain`. Every command also gets `--help`, `--version`,
+`--log-level`, `--completions` and `--wizard` for free, unless a
+`CliConfig.layer({ builtIns })` names fewer. `src/cli/commands/usage.ts` leaves
+out `--wizard`, which picks a command after `src/cli/startup.ts` has prepared
+the process for the one on the command line. `--completions` prints to stdout,
+so `startup.ts` refuses it under `secrets mcp`.
 
 ## HTTP on Bun
 
