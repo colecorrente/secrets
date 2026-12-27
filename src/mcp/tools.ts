@@ -92,9 +92,9 @@ export const SecretsList = Tool.make("secrets_list", {
     "secret as NAME (its `value` field, or the item's primary secret) or NAME.field. A field " +
     "with `linked: true` reads an item the user linked it to; the user sees which one when " +
     "approving a run. A field with `invalidLink: true` cannot be used: ask the user to fix it. " +
-    "A secret with `ambiguous: true` is held by two stores under the same name (letter case " +
-    "ignored) and one with `unusable: true` failed the store's checks; neither can be used until " +
-    "the user removes a copy. `unavailable` is there only when a store could not be read: it " +
+    "A name with `ambiguous: true` is held more than once, by both stores (letter case ignored) " +
+    "or within one. One with `unusable: true` failed the store's checks. Neither can be " +
+    "used until the user removes a copy. `unavailable` is there only when a store could not be read: it " +
     "names the store and says why, and `secrets` then holds only what the other store has. Tell " +
     "the user. Until that store can be read, a secret you miss may be in it, `run` refuses every " +
     "command that uses a secret, and no new secret can be stored.",

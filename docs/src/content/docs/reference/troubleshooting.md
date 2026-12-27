@@ -90,8 +90,8 @@ value as exposed.
 
 **`Secret NAME is ambiguous: local store and 1Password each hold a secret of
 that name (letter case ignored), so neither is used`**. In `secrets list` the
-name is marked `[another store has this name: ...]`. Remove one copy: the
-local one with `secrets remove NAME`, the 1Password one in 1Password.
+name is marked `[more than one secret has this name: ...]`. Remove one copy:
+the local one with `secrets remove NAME`, the 1Password one in 1Password.
 
 **`The local store could not be read, so secrets cannot tell whether it has a
 secret of the same name, and a name in two stores is never used. ... Fix that,
@@ -334,9 +334,11 @@ links to, was changed in 1Password while the prompt was open. Nothing was run;
 ask the agent to try again, and look at the new prompt.
 [More](../guides/1password.md#a-secret-that-changed-after-you-approved)
 
+**`Secret NAME is ambiguous: 1Password holds more than one secret of that name, so none is used`.**
+Two items in the vault have this title. Rename or delete one in 1Password.
+
 **`Secret NAME is ambiguous: more than one item (or field) matches it`.** Two
-items in the vault have this title, or two fields of the item have this label.
-Rename or delete one in 1Password.
+fields of the item have this label. Rename or delete one in 1Password.
 
 **`Secret NAME field FIELD is a link that cannot be used: its stored
 reference is not valid or its vault is not allowed`.** The link points into

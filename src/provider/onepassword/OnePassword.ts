@@ -309,15 +309,12 @@ export const make = (config: OnePasswordConfig) =>
       const out: Array<SecretMetadata> = []
       for (const { name, items } of titled.sort(byName)) {
         const item = items[0] as OpItemSummary
-        // P5: with two items of one name, neither can be used.
-        if (items.length > 1) {
-          yield* Effect.logWarning("two items share a title; neither can be used", { secret: name })
-        }
         out.push(
           new SecretMetadata({
             name,
             fields: fieldHints(item, parseLink),
             ...(item.updated_at === undefined ? {} : { updatedAt: item.updated_at }),
+            // P5: with two items of one name, neither can be used.
             ...(items.length > 1 ? { duplicate: true } : { revision: revisionOf(item) }),
           }),
         )

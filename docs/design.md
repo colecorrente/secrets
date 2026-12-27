@@ -585,7 +585,7 @@ has a sweep (1Password has none, so no `op` runs for it).
 | Command | What it does |
 |---|---|
 | `secrets add NAME [--field F]... [--ttl Nm\|Nh\|Nd]` | Checks the name across every enabled store (P5: one another store holds, ignoring ASCII case, is refused; a local one is replaced only after a confirmation whose default is No). Then, per field, asks whether it is secret (default yes, S5) and reads the value at `hiddenPrompt.ts`'s prompt; stores into the local store with the lifetime (`--ttl`, `^[1-9][0-9]{0,4}[mhd]$` within 60 s..7 days, default `SECRETS_LOCAL_TTL_SECONDS`); prints the name, the fields and until when (and, when the store is in a runtime directory, "The system may delete it earlier, when you log out or restart."). |
-| `secrets list` | Every secret of every enabled store (1Password too, with the same `op item list`): name, store, expiry, fields (secret or not, or a link); unusable local entries and names two stores hold are marked. A store that cannot be read is one line on stderr after the others' secrets, and the exit code is 1 (P5). No terminal needed. |
+| `secrets list` | Every secret of every enabled store (1Password too, with the same `op item list`): name, store, expiry, fields (secret or not, or a link); unusable local entries and names held more than once are marked. A store that cannot be read is one line on stderr after the others' secrets, and the exit code is 1 (P5). No terminal needed. |
 | `secrets remove NAME` | Over a registry of the local store alone (it never calls `op`): deletes a live or unusable entry after a confirmation whose default is No. |
 
 What keeps values out of everything but the store:
@@ -1469,7 +1469,7 @@ stored and resolved is in [7.2](#72-how-1password-maps-onto-it).
      neither take nor cancel it.
 3. The pending cap: at most 8 sessions (`MAX_PENDING_INTAKES`, I1).
 4. `checkOverwrite` (I6): a metadata-only `secrets.find` across every
-   store. A name two stores hold is refused here (P5). If the secret exists,
+   store. A name held more than once is refused here (P5). If the secret exists,
    its listed fields name the item's other known fields (`removedFields`),
    and the user is asked through the form-mode approval whether the form may
    replace it (`renderOverwritePrompt`, naming the store, and for a local
@@ -2183,7 +2183,7 @@ agent's text preselects one.
 ```mermaid
 flowchart TD
   req(["secret_request(name, fields, reason)"]) --> exists{"name held<br/>by a store?"}
-  exists -- "by both" --> amb["refused: ambiguous (P5)"]
+  exists -- "more than once" --> amb["refused: ambiguous (P5)"]
   exists -- "no" --> all["offer: every enabled store,<br/>configured default selected"]
   exists -- "by one" --> ow{"overwrite<br/>approved? (I6)"}
   ow -- "no" --> kept["secret untouched"]
@@ -2262,7 +2262,9 @@ that span stores live there and nowhere else:
   listing (closed: without it nothing can say a name is not held twice).
   Each listed secret carries its `provider`. A name two providers hold,
   compared ignoring ASCII case, is returned from both, each marked
-  `ambiguous` (P5): never hidden, never merged.
+  `ambiguous` (P5): never hidden, never merged. An entry its provider marks
+  `duplicate` is `ambiguous` too, and nothing past the registry knows the
+  difference.
 - `listAvailable` is for showing only (`secrets_list`, `secrets list`). It
   asks every provider and returns a `Listing`: `complete` with `secrets`, or
   `partial` with the providers that `answered`, the secrets `found` there and

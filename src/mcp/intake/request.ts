@@ -59,7 +59,6 @@ import {
 } from "../../approval/Approval.ts"
 import { renderOverwritePrompt } from "../../approval/prompt.ts"
 import { UserChannel } from "../../approval/UserChannel.ts"
-import { SecretAmbiguous } from "../../domain/errors.ts"
 import { MAX_PENDING_INTAKES, MAX_REMOVED_FIELDS } from "../../domain/limits.ts"
 import type { FieldMetadata } from "../../domain/metadata.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../../domain/names.ts"
@@ -74,6 +73,7 @@ import {
 } from "../../intake/IntakeSessions.ts"
 import type { ListedSecret, SecretRegistry } from "../../provider/Registry.ts"
 import { secretRequestResultMeta } from "../../ui/index.ts"
+import { ambiguousText } from "../errors.ts"
 import { parseRequestArgs, type RequestArgs } from "./args.ts"
 import { type Channel, channelFor } from "./capabilities.ts"
 import { askLinkApprovalInTurn, type LinkDeps } from "./link.ts"
@@ -230,9 +230,9 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       if (Exit.isFailure(found)) return Result.fail(providerFailure(found.cause))
       if (found.value._tag === "none") return Result.succeed(undefined)
       if (found.value._tag === "ambiguous") {
-        // P5: held by two stores; refused before anyone is asked.
-        const ambiguous = new SecretAmbiguous({ secret: args.name })
-        return Result.fail(errorResult(messages.providerFailed(ambiguous.message)))
+        // P5: held more than once; refused before anyone is asked.
+        const why = ambiguousText(args.name, found.value.providers)
+        return Result.fail(errorResult(messages.providerFailed(why)))
       }
       return Result.succeed(found.value.secret)
     })

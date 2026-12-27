@@ -57,7 +57,7 @@ import {
   MAX_ARGS,
   MAX_ENV,
 } from "../approval/request.ts"
-import { LinkFailed, SecretAmbiguous, SecretExpired, SecretUnusable } from "../domain/errors.ts"
+import { LinkFailed, SecretExpired, SecretUnusable } from "../domain/errors.ts"
 import {
   MIN_SENSITIVE_LENGTH,
   RUN_OUTPUT_MAX_BYTES,
@@ -65,7 +65,7 @@ import {
   RUN_TIMEOUT_MAX_SECONDS,
 } from "../domain/limits.ts"
 import type { SecretName } from "../domain/names.ts"
-import { PROVIDER_LABELS, type ProviderId } from "../domain/storage.ts"
+import type { ProviderId } from "../domain/storage.ts"
 import { hasUnsafeText } from "../domain/unicode.ts"
 import { type ListedSecret, SecretRegistry } from "../provider/Registry.ts"
 import type { ResolvedField } from "../provider/SecretProvider.ts"
@@ -73,6 +73,7 @@ import { presentPassEnv } from "../runner/env.ts"
 import { type Injection, Runner, type RunResult } from "../runner/Runner.ts"
 import {
   adviceAfterNo,
+  ambiguousText,
   BY_WHOM,
   NOTHING_RUN,
   SecretsToolError,
@@ -185,12 +186,6 @@ export interface RunToolConfig {
 const foldAscii = (name: string): string =>
   name.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32))
 
-/** P5: the fixed text when two stores hold a bound name. Names the stores, never their contents. */
-export const ambiguousText = (name: SecretName, stores: ReadonlyArray<ProviderId>): string =>
-  `Secret ${name} is ambiguous: ${stores.map((id) => PROVIDER_LABELS[id]).join(" and ")} ` +
-  "each hold a secret of that name (letter case ignored), so neither is used; ask the user " +
-  `to remove one of them${NOTHING_RUN}`
-
 /** C4: the fixed text when what the listing said about a store cannot be used. */
 export const unknownStoreText = (name: SecretName): string =>
   `Secret ${name} cannot be used: which store holds it, or when it expires, could not be ` +
@@ -291,8 +286,8 @@ export const makeRunHandler = (config: RunToolConfig) =>
      * Refused before anyone is asked, each with fixed text naming the secret
      * only:
      *
-     * - P5: a name that two stores hold, ignoring ASCII case (`ambiguous`),
-     *   or one store holds twice (`duplicate`).
+     * - P5: a name that two stores hold, ignoring ASCII case, or one store
+     *   holds twice (`ambiguous`).
      * - T2, T7: a local entry that failed its checks (`unusable`).
      * - L3: a bound field listed as an invalid link (names the field too).
      * - C4: a store the registry does not know, an entry without a revision,
@@ -317,10 +312,7 @@ export const makeRunHandler = (config: RunToolConfig) =>
               listed.filter((s) => foldAscii(s.name) === foldAscii(name)).map((s) => s.provider),
             )
             const stores = secrets.providers.map((p) => p.id).filter((id) => holders.has(id))
-            return yield* toolError(ambiguousText(name, stores))
-          }
-          if (matches.some((s) => s.duplicate === true)) {
-            return yield* toToolError(new SecretAmbiguous({ secret: name }), NOTHING_RUN)
+            return yield* toolError(`${ambiguousText(name, stores)}${NOTHING_RUN}`)
           }
           if (matches.some((s) => s.unusable === true)) {
             return yield* toToolError(new SecretUnusable({ secret: name }), NOTHING_RUN)

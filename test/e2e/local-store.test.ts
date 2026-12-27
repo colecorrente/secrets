@@ -832,6 +832,49 @@ describe(`both stores enabled (${serverMode()})`, () => {
   })
 })
 
+describe(`one name twice in 1Password (${serverMode()})`, () => {
+  it("P5 C1 I6: it is listed as ambiguous for the agent and in the terminal, and a run or a form for it is refused before anyone is asked", async () => {
+    const server = await startServer({
+      apps: true,
+      seed: {
+        vaults: {
+          Agents: [
+            { title: "DUP", fields: { value: makeCanary() } },
+            { title: "DUP", fields: { value: makeCanary() } },
+            { title: "ONCE", fields: { value: makeCanary() } },
+          ],
+        },
+      },
+      elicitation: { answers: [] },
+    })
+    const listed = await listSecrets(server)
+    expect(listed.map((s) => [s.name, s.ambiguous])).toEqual([
+      ["DUP", true],
+      ["ONCE", undefined],
+    ])
+    const why =
+      "Secret DUP is ambiguous: 1Password holds more than one secret of that name, so none is " +
+      "used; ask the user to remove or rename all but one."
+    const ran = await server.callTool("run", { command: ["true"], env: { K: "DUP" } })
+    expect(ran.isError).toBe(true)
+    expect(resultText(ran)).toBe(`${why} Nothing was run.`)
+    const asked = await server.callTool("secret_request", { name: "DUP", reason: "t" })
+    expect(asked.isError).toBe(true)
+    expect(asked._meta?.[META_KEY]).toBeUndefined()
+    expect(resultText(asked)).toBe(`${why} Nothing was stored.`)
+    expect(server.elicitations).toEqual([])
+    expect(server.opLog().filter((r) => r.argv[1] === "get")).toEqual([])
+    const env = cliEnvFor(
+      server,
+      { ...server.fakeOp.env, SECRETS_PROVIDERS: "onepassword" },
+      server.fakeOp.binDir,
+    )
+    const cli = runCli(["list"], env)
+    expect(cli.stdout).toMatch(/\nDUP .*\[more than one secret has this name: every run/)
+    expect(cli.stderr).toBe("")
+  })
+})
+
 describe(`both stores enabled, one of them unreadable (${serverMode()})`, () => {
   const BOTH = ["local", "onepassword"] as const
 

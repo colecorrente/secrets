@@ -4,7 +4,8 @@
  *
  * - Every listed secret says which provider holds it (`provider`).
  * - P5: a name held by two providers, compared ignoring ASCII case, is listed
- *   in both with `ambiguous: true`, and `find` reports it as ambiguous.
+ *   in both with `ambiguous: true`, and `find` reports it as ambiguous. So is a
+ *   name one provider holds twice (`duplicate`), which it lists once.
  * - P5: `list`, `find` and `put` need every provider's listing and fail
  *   without it. Only `listAvailable`, which is for showing, answers with what
  *   the others hold, as a `Listing` that says so.
@@ -41,9 +42,12 @@ import {
 } from "./SecretProvider.ts"
 
 /** A listed secret and the provider that holds it. */
-export interface ListedSecret extends SecretMetadata {
+export interface ListedSecret extends Omit<SecretMetadata, "duplicate"> {
   readonly provider: ProviderId
-  /** P5: another provider holds the same name, ignoring ASCII case. Every run binding it is refused. */
+  /**
+   * P5: another provider holds the same name, ignoring ASCII case, or this one
+   * holds it more than once. Every run binding it is refused.
+   */
   readonly ambiguous: boolean
 }
 
@@ -79,6 +83,7 @@ export interface StoreRequest extends ResolveRequest {
 export type Found =
   | { readonly _tag: "none" }
   | { readonly _tag: "one"; readonly secret: ListedSecret }
+  /** P5: two providers, or one that holds the name more than once. */
   | { readonly _tag: "ambiguous"; readonly providers: ReadonlyArray<ProviderId> }
 
 export interface SecretRegistryService {
@@ -161,11 +166,12 @@ const byNameThenOrder = (order: ReadonlyArray<ProviderId>) => (a: ListedSecret, 
  *   listing (fail closed: without it, nothing can say a name is not held
  *   twice), with `StoreUnread` when there are others. A name another provider
  *   also holds, ignoring ASCII case, is returned from both, each marked
- *   `ambiguous` (P5): never hidden, never merged. Two entries of one provider
- *   are that provider's business (1Password marks them `duplicate`).
+ *   `ambiguous` (P5): never hidden, never merged. An entry its provider marks
+ *   `duplicate` is `ambiguous` too.
  * - `listAvailable` asks every provider too, and reports each on its own.
  * - `find` is `list` narrowed to one name: `ambiguous` when two providers
- *   hold it ignoring case, otherwise the exact name or `none`.
+ *   hold it ignoring case or one holds it twice, otherwise the exact name or
+ *   `none`.
  * - `resolve`, `put` and `remove` go to the named provider only (C4); one that
  *   is not enabled is `InvalidInput` (`storage`), and no provider is called.
  * - `put` first lists every other provider and refuses (`SecretAlreadyExists`)
@@ -194,7 +200,11 @@ const build = (
 
   const listOf = (p: SecretProviderService) =>
     Effect.map(p.list, (all) =>
-      all.map((m): ListedSecret => ({ ...m, provider: p.info.id, ambiguous: false })),
+      all.map(({ duplicate, ...m }): ListedSecret => ({
+        ...m,
+        provider: p.info.id,
+        ambiguous: duplicate === true,
+      })),
     )
 
   /** P5: `listOf` where every listing is needed; with one provider, its own error. */
@@ -265,8 +275,10 @@ const build = (
         const key = foldAscii(name)
         const matches = (yield* list).filter((m) => foldAscii(m.name) === key)
         const holders = [...new Set(matches.map((m) => m.provider))]
-        if (holders.length > 1) return { _tag: "ambiguous" as const, providers: holders }
         const secret = matches.find((m) => m.name === name)
+        if (holders.length > 1 || secret?.ambiguous === true) {
+          return { _tag: "ambiguous" as const, providers: holders }
+        }
         return secret === undefined ? { _tag: "none" as const } : { _tag: "one" as const, secret }
       }),
     resolve: (requests) =>

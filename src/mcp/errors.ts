@@ -8,6 +8,8 @@
  */
 import { Schema } from "effect"
 import type { NotApprovedReason } from "../approval/Approval.ts"
+import type { SecretName } from "../domain/names.ts"
+import { PROVIDER_LABELS, type ProviderId } from "../domain/storage.ts"
 
 /** The failure the Toolkit tools (`secrets_list`, `run`) report. */
 export class SecretsToolError extends Schema.TaggedError<SecretsToolError>()("SecretsToolError", {
@@ -53,6 +55,19 @@ export const ANOTHER_CALL =
   "The answer came with another tool or other arguments than the call the user was asked about, " +
   "so it was ignored and that call was stopped. No command was run. If it was to store a secret, " +
   "look with secrets_list before you ask again."
+
+/**
+ * P5: why a name that is held more than once is not used, by a run or by a
+ * form. Names the stores that hold it, never their contents.
+ */
+export const ambiguousText = (name: SecretName, stores: ReadonlyArray<ProviderId>): string => {
+  const held = stores.map((id) => PROVIDER_LABELS[id]).join(" and ")
+  return stores.length > 1
+    ? `Secret ${name} is ambiguous: ${held} each hold a secret of that name (letter case ` +
+        "ignored), so neither is used; ask the user to remove one of them"
+    : `Secret ${name} is ambiguous: ${held} holds more than one secret of that name, so none is ` +
+        "used; ask the user to remove or rename all but one"
+}
 
 export type OutcomeSuffix = typeof NOTHING_RUN | typeof NOTHING_STORED
 

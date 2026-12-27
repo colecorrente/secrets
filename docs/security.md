@@ -460,7 +460,7 @@ error text (S6).
   reference cannot be read back or is not allowed (L3, L4) also
   `invalidLink: true`: the agent learns that a run binding it is refused, not
   why or where it points.
-- A name held by two stores is marked `ambiguous: true` (P5), and a local
+- A name held more than once is marked `ambiguous: true` (P5), and a local
   entry that fails its checks `unusable: true` with no fields (T2, T7); the
   agent learns that a run binding it is refused, not why. An expired local
   secret is not listed at all (T4). 1Password secrets list no expiry.
@@ -1173,16 +1173,17 @@ redteam-process (`test/redteam/process/startup.redteam.test.ts`,
 Two stored items with the same name fail closed: a run or a store reports the
 ambiguity and never picks one.
 
-- In 1Password this is decided when the vault is listed: every run binding the
-  name is refused before the prompt. An item that gets the name after the
-  listing changes nothing, since the approval is bound to an item (C4).
+- In 1Password this is decided when the vault is listed: the name is listed
+  once, with `ambiguous: true`, and every run binding it, and every
+  `secret_request` for it, is refused before anyone is asked. An item that
+  gets the name after the listing changes nothing, since the approval is bound
+  to an item (C4).
 - Two non-empty fields with the same label in one item fail the same way when
   that field is resolved.
 - Two items matching a link's target, or two fields matching its field, fail
   the same way.
 - A name held by two stores (compared ignoring ASCII case) is listed in both
-  with `ambiguous: true`, and every run binding it is refused before the
-  prompt.
+  with `ambiguous: true`, and refused in the same way.
 - Saving a name that another store holds (ignoring ASCII case) is refused
   (`exists`), never moved.
 - While an enabled store cannot be listed, nobody can tell whether it holds
@@ -1198,7 +1199,7 @@ ambiguity and never picks one.
   which fails instead. A local store that is not private at start still
   refuses the start as a whole (T1).
 - Within the local store, names are unique ignoring ASCII case.
-- Within 1Password, names are matched exactly, as before.
+- Within 1Password, names are matched exactly.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts`,
 `src/provider/Registry.test.ts`, `src/mcp/run.test.ts`,

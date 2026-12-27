@@ -824,7 +824,7 @@ describe("run handler", () => {
       })
       const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
       expect(error.message).toBe(
-        "Secret ALPHA is ambiguous: more than one item (or field) matches it. Nothing was run.",
+        "Secret ALPHA is ambiguous: 1Password holds more than one secret of that name, so none is used; ask the user to remove or rename all but one. Nothing was run.",
       )
       expect(rec.events).toEqual(["list local", "list onepassword"])
     }),

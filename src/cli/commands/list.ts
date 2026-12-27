@@ -1,7 +1,7 @@
 /**
  * `secrets list` (T9, S7, S8): every secret of every enabled store, with its
  * store, its expiry and its fields (secret or not, or a link); unusable
- * local entries and names two stores hold (P5) are marked. Metadata only:
+ * local entries and names held more than once (P5) are marked. Metadata only:
  * never a value, never a length. Plain text; no terminal needed.
  *
  * 1Password is listed too when it is enabled (the same `op item list` as

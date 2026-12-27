@@ -302,6 +302,39 @@ describe("SecretRegistry over two providers", () => {
       }),
   )
 
+  it.effect(
+    "P5: a name one store holds twice is ambiguous too, listed once, also when it is the only store",
+    () =>
+      Effect.gen(function* () {
+        const inner = yield* InMemory.make(seedOf("ONCE", "TWICE"))
+        const op: SecretProviderService = {
+          ...inner,
+          list: Effect.map(inner.list, (all) =>
+            all.map((m) => (m.name === "TWICE" ? { ...m, duplicate: true as const } : m)),
+          ),
+        }
+        const local = yield* InMemory.make([], { expiry: LOCAL_EXPIRY_POLICY })
+        for (const stores of [[op], [local, op]]) {
+          const registry = yield* Registry.make(stores, {
+            defaultProvider: "onepassword",
+            reservedEnv: [],
+          })
+          const list = yield* registry.list
+          expect(list.map((m) => [m.name, m.ambiguous, "duplicate" in m])).toEqual([
+            ["ONCE", false, false],
+            ["TWICE", true, false],
+          ])
+          expect(yield* registry.find(secretName("TWICE"))).toEqual({
+            _tag: "ambiguous",
+            providers: ["onepassword"],
+          })
+          expect(yield* registry.find(secretName("ONCE"))).toMatchObject({ _tag: "one" })
+          // Within 1Password names differ by case.
+          expect(yield* registry.find(secretName("twice"))).toEqual({ _tag: "none" })
+        }
+      }),
+  )
+
   it.effect("P5: only ASCII letters are folded (no Unicode case mapping)", () =>
     Effect.gen(function* () {
       // A forged non-ASCII name from a provider must not fold onto an ASCII
