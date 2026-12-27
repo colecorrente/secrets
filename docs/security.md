@@ -942,9 +942,10 @@ Env var names must match `^[A-Za-z_][A-Za-z0-9_]*$`, be at most 128
 characters, be unique ignoring case, and not be refused by the denylist below
 or the provider's own (X3).
 
-**Proof:** unit, with must-allow and must-refuse tables
-(`src/domain/envDenylist.test.ts`, `src/domain/names.test.ts`,
-`src/domain/env.test.ts`, `src/runner/Runner.test.ts`); redteam-core
+**Proof:** unit (what must be refused, written out by what a program does with
+the value, `src/domain/envDenylist.test.ts`; what must be allowed,
+`src/domain/names.test.ts`; `src/domain/env.test.ts`,
+`src/runner/Runner.test.ts`); redteam-core
 (`test/redteam/core/domain.redteam.test.ts`,
 `test/redteam/core/runner.redteam.test.ts`).
 
