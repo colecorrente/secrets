@@ -1007,6 +1007,10 @@ because people store exactly those.
   killed but slow to die, nor one that forks and exits again and again, nor
   one that is hidden gets past it. If one cannot be killed, or is killed but
   does not die, nothing more runs until it is gone.
+- When something still ran after the command had ended, the result says that it
+  was stopped, in fixed text: never which, since the names and arguments of
+  processes are not the agent's to know. On macOS only the process group is
+  looked at.
 
 **Proof:** unit on Node (`src/runner/Runner.test.ts`,
 `src/guard/Exclusive.test.ts`); integration on Bun

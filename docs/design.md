@@ -809,7 +809,8 @@ sequenceDiagram
 7. **Execute.** `Runner.run` through the guard. See [4.5](#45-the-runner).
 8. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
    masked `stdout`/`stderr`, the bindings with whether each was masked, and
-   `notes` (`runNotes`) in a fixed order.
+   `notes` (`runNotes`) in a fixed order. One of them says that something the
+   command had left running was stopped (X5).
 
 The lock is taken separately for the listing, for each store resolved from,
 and for the run; it is never held while the prompt is open. (The approval gate is another
@@ -1235,6 +1236,13 @@ because the branded types are only a compile-time promise:
    Without it every run that leaves something behind would take 3 seconds
    longer. When the server ends, the group has less time
    ([3.4](#34-shutdown-and-signals)).
+9. After an exit in time, and before the scope closes, look whether something
+   the command started still runs (`isLeftRunning`, `src/process/reaper.ts`,
+   passed in by `cli/layers.ts`): on Linux any living child of the server, which
+   what the command left has become; on macOS the process group. If so, look
+   again 50 ms later, since the last parts of a pipeline may be about to end by
+   themselves. The answer goes into the result (`backgroundStopped`), nothing
+   else depends on it.
 
 Spawn errors are mapped to fixed-text errors (`mapSpawnError`), because the
 platform's own messages quote the command line.

@@ -152,6 +152,7 @@ const setup = (
             timedOut: false,
             truncated: false,
             invalidUtf8: false,
+            backgroundStopped: false,
             unmasked: [],
           }
         }),
@@ -577,6 +578,7 @@ describe("run handler", () => {
                 timedOut: false,
                 truncated: false,
                 invalidUtf8: false,
+                backgroundStopped: false,
                 unmasked: [],
               }
             }),

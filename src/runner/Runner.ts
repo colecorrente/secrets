@@ -96,6 +96,12 @@ export interface RunResult {
   readonly truncated: boolean
   /** Either stream had invalid UTF-8, which was replaced with U+FFFD. */
   readonly invalidUtf8: boolean
+  /**
+   * Something the command had started still ran when the command ended, and
+   * was stopped (X5). Never which: names and arguments of processes are not
+   * the agent's to know.
+   */
+  readonly backgroundStopped: boolean
   /** Labels of non-sensitive values shorter than `MIN_SENSITIVE_LENGTH`, injected without masking (S5). */
   readonly unmasked: ReadonlyArray<string>
 }
@@ -121,7 +127,16 @@ export interface RunnerConfig {
    * (default 500 ms).
    */
   readonly drainGrace?: Duration.Input
+  /**
+   * Whether something a command started still runs after the command (the
+   * leader of this process group) has ended. Only for the result; stopping it
+   * does not depend on the answer. Default: never known.
+   */
+  readonly isLeftRunning?: (pgid: number) => boolean
 }
+
+/** Time for the last processes of a command to end by themselves before they count as left running. */
+const LEFT_RUNNING_AGAIN = "50 millis"
 
 // --- Validation (pure) -------------------------------------------------------
 
@@ -266,13 +281,14 @@ const pump = (stream: Stream.Stream<Uint8Array, unknown>, into: OutputCollector)
 interface Execution {
   readonly exit: Result.Result<ChildProcessSpawner.ExitStatus, unknown>
   readonly timedOut: boolean
+  readonly backgroundStopped: boolean
 }
 
 // --- Result ------------------------------------------------------------------
 
 /** Turn the exit status and the collected streams into the caller's result. */
 const toRunResult = (
-  { exit, timedOut }: Execution,
+  { exit, timedOut, backgroundStopped }: Execution,
   collectors: Collectors,
   unmasked: ReadonlyArray<string>,
 ): RunResult => {
@@ -287,6 +303,7 @@ const toRunResult = (
     timedOut,
     truncated: stdout.truncated || stderr.truncated,
     invalidUtf8: stdout.invalidUtf8 || stderr.invalidUtf8,
+    backgroundStopped,
     unmasked,
   }
 }
@@ -306,6 +323,7 @@ export const make = (
     const parentEnv = config.parentEnv ?? (() => process.env)
     const killGrace = Duration.fromInputUnsafe(config.killGrace ?? "2 seconds")
     const drainGrace = Duration.fromInputUnsafe(config.drainGrace ?? "500 millis")
+    const isLeftRunning = config.isLeftRunning ?? (() => false)
 
     /**
      * The working directory exists and is a directory, checked right before
@@ -354,9 +372,15 @@ export const make = (
 
         const finished = yield* status.pipe(Effect.timeoutOption(timeout))
         let timedOut = false
+        let backgroundStopped = false
         let exit: Result.Result<ChildProcessSpawner.ExitStatus, unknown>
         if (Option.isSome(finished)) {
           exit = finished.value
+          // Before the scope closes, which stops it.
+          if (isLeftRunning(handle.pid)) {
+            yield* Effect.sleep(LEFT_RUNNING_AGAIN)
+            backgroundStopped = isLeftRunning(handle.pid)
+          }
         } else {
           timedOut = true
           // Kills the whole group: SIGTERM, then SIGKILL after killGrace.
@@ -365,7 +389,7 @@ export const make = (
           yield* drained
         }
         yield* Fiber.interruptAll(pumps)
-        return { exit, timedOut }
+        return { exit, timedOut, backgroundStopped }
       }).pipe(Effect.scoped)
 
     const run: RunnerService["run"] = (request, injections, options) =>

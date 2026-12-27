@@ -137,7 +137,7 @@ export const Run = Tool.dynamic("run", {
     "injected value (raw, base64, hex, URL- or JSON-encoded) is replaced by [secret:NAME]. " +
     `Output is capped at ${RUN_OUTPUT_MAX_BYTES} bytes per stream (\`truncated\`). The command runs ` +
     "without a shell, with stdin closed, in its own process group, which is killed on timeout " +
-    "or cancellation. It gets a minimal environment: the injected secrets, PATH, HOME, USER, " +
+    "or cancellation; what it leaves running in the background is stopped when it ends. It gets a minimal environment: the injected secrets, PATH, HOME, USER, " +
     "LOGNAME, SHELL, TMPDIR, TERM, TZ and locale variables, plus any variables the user chose to " +
     "pass through; nothing else of the server's environment. If a command needs another " +
     "variable, tell the user: only they can allow it. Check names with secrets_list first. " +
@@ -212,6 +212,12 @@ export const runNotes = (request: FrozenRunRequest, result: RunResult): Readonly
   if (result.timedOut) {
     notes.push(
       `The command was killed after ${request.timeoutSeconds} seconds (timedOut); output is partial.`,
+    )
+  }
+  if (result.backgroundStopped) {
+    notes.push(
+      "What the command left running in the background was stopped when it ended, as after every " +
+        "run. To use such a process, start it and use it in the same command.",
     )
   }
   if (result.truncated) {

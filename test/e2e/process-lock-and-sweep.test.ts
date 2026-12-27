@@ -304,6 +304,32 @@ describe(`processes left behind (${serverMode()})`, () => {
     },
   )
 
+  it.runIf(isUnix)(
+    "X5: the result says when something left running was stopped, without naming it, and only then",
+    async () => {
+      const quiet = "</dev/null >/dev/null 2>&1 &"
+      const left = [
+        `sleep 61.5 ${quiet} exit 0`,
+        // Holds the output open.
+        "sleep 61.5 & echo done",
+        ...(isLinux ? [`setsid sleep 61.5 ${quiet} exit 0`, `(sleep 61.5 ${quiet}) ; exit 0`] : []),
+      ]
+      const nothing = ["exit 0", "true & true & exit 0", "sleep 0.1 & wait"]
+      const server = await startServer({
+        elicitation: { answers: [...left, ...nothing].map(() => APPROVE) },
+      })
+      const notesOf = async (script: string) =>
+        output(await server.callTool("run", { command: ["/bin/sh", "-c", script] })).notes
+      for (const script of left) {
+        expect(await notesOf(script), script).toEqual([
+          "What the command left running in the background was stopped when it ended, as after every run. To use such a process, start it and use it in the same command.",
+        ])
+      }
+      for (const script of nothing) expect(await notesOf(script), script).toEqual([])
+    },
+    60_000,
+  )
+
   it.runIf(isLinux)(
     "X6 S6: op runs with nothing cached, no debug output and no archived items, whatever the server's environment says, and a background process it leaves behind is killed before the next operation",
     async () => {

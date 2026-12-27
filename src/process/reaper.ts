@@ -132,6 +132,25 @@ export const killChildren = (): void => {
   for (const child of directChildren(process.pid)) if (!child.killPending) sigkill(child.pid)
 }
 
+/**
+ * Whether something that a command started still runs once the command itself
+ * has ended (`pgid`: the process group it led). On Linux any child of this
+ * process that is not dead: what a command leaves is one, or is below one,
+ * since only one command runs at a time (X6). Elsewhere what is left of the
+ * group, all that can be found there.
+ */
+export const isLeftRunning = (pgid: number): boolean => {
+  if (native()?.platform === "linux") {
+    return directChildren(process.pid).some((child) => child.state !== "Z" && child.state !== "X")
+  }
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Whether this process has any child, dead or alive; true when in doubt. */
 const hasChild = (n: Extract<Native, { platform: "linux" }>): boolean => {
   const info = new Uint8Array(128) // siginfo_t
