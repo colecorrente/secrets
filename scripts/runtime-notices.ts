@@ -9,15 +9,32 @@
  * version of Bun is built from, and written unchanged (CRLF becomes LF):
  * Bun's own license file, the license of each native library its build fetches
  * (`scripts/build/deps/` in Bun's repository names the commits), of WebKit and
- * of the ICU built with it. Nothing is written if a download fails, if Bun's
- * build has a library `LICENSE_FILES` does not know, or if the running Bun is
- * not the pinned version built from the commit its tag names.
+ * of the ICU built with it; and, from their published archives, checked
+ * against the lock files, the licenses of the Rust crates and npm packages
+ * (`scripts/runtime-packages.ts`). Nothing is written if a download fails, if
+ * Bun's build has a library `LICENSE_FILES` does not know, if a package has no
+ * license text, or if the running Bun is not the pinned version built from the
+ * commit its tag names.
  */
 import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { readPins } from "./bun-runtimes.ts"
 import { COMPILE_FLAGS, RUNTIME_NOTICES_FILE } from "./release-targets.ts"
 import { repoRoot } from "./repo-root.ts"
+import {
+  cratesOf,
+  distinct,
+  licenseOf,
+  type LicensedPackage,
+  licenseTexts,
+  needsSource,
+  npmPackage,
+  npmPackagesOf,
+  type Package,
+  packagesSection,
+  unpack,
+  withMplText,
+} from "./runtime-packages.ts"
 
 interface Library {
   readonly title: string
@@ -85,8 +102,12 @@ const fail = (message: string): never => {
 const get = async (url: string, accept = "*/*"): Promise<Response> =>
   fetch(url, { headers: { accept, "user-agent": "runtime-notices" } })
 
-/** One file of a GitHub repository at a commit. */
-const file = async (repo: string, commit: string, path: string): Promise<string> => {
+/** One file of a GitHub repository at a commit, or undefined if it has none by that name. */
+const fileIfAny = async (
+  repo: string,
+  commit: string,
+  path: string,
+): Promise<string | undefined> => {
   const raw = path.split("/").map(encodeURIComponent).join("/")
   let response = await get(`https://raw.githubusercontent.com/${repo}/${commit}/${raw}`)
   if (response.status === 404) {
@@ -96,9 +117,13 @@ const file = async (repo: string, commit: string, path: string): Promise<string>
       "application/vnd.github.raw+json",
     )
   }
+  if (response.status === 404) return undefined
   if (!response.ok) return fail(`${repo}@${commit} ${path}: HTTP ${response.status}`)
   return (await response.text()).replaceAll("\r\n", "\n")
 }
+
+const file = async (repo: string, commit: string, path: string): Promise<string> =>
+  (await fileIfAny(repo, commit, path)) ?? fail(`${repo}@${commit} has no ${path}`)
 
 /** Verbatim, in a fence longer than any run of backticks in the text. */
 const fenced = (text: string): string => {
@@ -121,6 +146,76 @@ const section = async (library: Library, repo: string, commit: string): Promise<
     out += `\n\`${path}\`:\n\n${fenced(text)}`
   }
   return out
+}
+
+/** The license in a crate's repository, at the commit the crate was published from. */
+const textFromRepository = async (files: ReadonlyMap<string, string>): Promise<string[]> => {
+  const url = /^repository = "https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?[/"]/m
+  const repo = url.exec(files.get("Cargo.toml") ?? "")?.[1]
+  const vcs = JSON.parse(files.get(".cargo_vcs_info.json") ?? "{}") as { git?: { sha1: string } }
+  if (repo === undefined || vcs.git === undefined) return []
+  for (const path of ["LICENSE-MIT", "LICENSE", "LICENSE.md"]) {
+    const text = await fileIfAny(repo, vcs.git.sha1, path)
+    if (text !== undefined) return [text]
+  }
+  return []
+}
+
+const licensed = async (pkg: Package): Promise<LicensedPackage> => {
+  const response = await get(pkg.url)
+  if (!response.ok) return fail(`${pkg.url}: HTTP ${response.status}`)
+  const files = unpack(pkg, await response.bytes())
+  const license = licenseOf(pkg, files)
+  const inArchive = licenseTexts(license, files)
+  const texts = inArchive.length > 0 ? inArchive : await textFromRepository(files)
+  return { ...pkg, license, texts: texts.map((text) => text.replaceAll("\r\n", "\n")) }
+}
+
+/** The packages with their licenses, a few downloads at a time. */
+const allLicensed = async (packages: ReadonlyArray<Package>): Promise<LicensedPackage[]> => {
+  const wanted = distinct(packages)
+  const done: Array<LicensedPackage> = []
+  while (done.length < wanted.length) {
+    const next = wanted.slice(done.length, done.length + 8)
+    done.push(...(await Promise.all(next.map(licensed))))
+  }
+  return done
+}
+
+/** The Rust release Bun is built with: the commit of its sources. */
+const rustCommit = async (toolchain: string): Promise<string> => {
+  const date = /^channel = "nightly-(\d{4}-\d\d-\d\d)"$/m.exec(toolchain)?.[1]
+  const response = await get(
+    `https://static.rust-lang.org/dist/${date}/channel-rust-nightly-git-commit-hash.txt`,
+  )
+  const commit = response.ok ? (await response.text()).trim() : ""
+  return /^[0-9a-f]{40}$/.test(commit) ? commit : fail("no commit for Bun's Rust toolchain")
+}
+
+/**
+ * The npm packages in Node's build of minimatch, which Bun's `node:fs` has a
+ * copy of, and minimatch itself: the copy names them, Node's lock file at the
+ * commit the copy is from has their versions.
+ */
+const minimatchPackages = async (glob: string): Promise<ReadonlyArray<Package>> => {
+  const commit = /nodejs\/node\/blob\/([0-9a-f]{40})\/deps\/minimatch\/index\.js/.exec(glob)?.[1]
+  if (commit === undefined) return fail("no commit for the minimatch in Bun's node:fs")
+  const lock = JSON.parse(
+    await file("nodejs/node", commit, "deps/minimatch/package-lock.json"),
+  ) as {
+    version: string
+    packages: Record<string, { version: string; integrity: string } | undefined>
+  }
+  const inlined = [...glob.matchAll(/^ *"node_modules\/((?:@[\w.-]+\/)?[\w.-]+)\//gm)].map((m) => {
+    const found = lock.packages[`node_modules/${m[1]}`]
+    if (found === undefined) return fail(`Node's minimatch does not pin ${m[1]}`)
+    return npmPackage(m[1] as string, found.version, found.integrity)
+  })
+  if (inlined.length === 0) return fail("no packages in the minimatch in Bun's node:fs")
+  const published = await get(`https://registry.npmjs.org/minimatch/${lock.version}`)
+  if (!published.ok) return fail(`minimatch ${lock.version}: HTTP ${published.status}`)
+  const { dist } = (await published.json()) as { dist: { integrity: string } }
+  return [npmPackage("minimatch", lock.version, dist.integrity), ...inlined]
 }
 
 const main = async (): Promise<void> => {
@@ -172,6 +267,22 @@ const main = async (): Promise<void> => {
     }
   }
   for (const library of IN_BUN) sections.push(await section(library, "oven-sh/bun", bun))
+  const rust = await rustCommit(await inBun("rust-toolchain.toml"))
+  const std = { title: "The Rust standard library", files: ["LICENSE-MIT"] }
+  sections.push(await section(std, "rust-lang/rust", rust))
+
+  const crates = withMplText(
+    await allLicensed([
+      ...cratesOf(await inBun("Cargo.lock")),
+      ...cratesOf(await file("rust-lang/rust", rust, "library/Cargo.lock")),
+    ]),
+  )
+  const npm = await allLicensed([
+    ...npmPackagesOf(await inBun("src/node-fallbacks/bun.lock")),
+    ...npmPackagesOf(await inBun("packages/bun-error/bun.lock")),
+    ...(await minimatchPackages(await inBun("src/js/internal/fs/glob.ts"))),
+  ])
+  const mpl = [...crates, ...npm].filter(needsSource)
   // The LGPL texts first, then the others.
   const lgpl = sections.filter((s) => /^### (WebKit|TinyCC)/.test(s))
   const others = sections.filter((s) => !lgpl.includes(s))
@@ -182,8 +293,8 @@ const main = async (): Promise<void> => {
 
 Every \`secrets\` binary contains the runtime of [Bun](https://bun.sh) ${version},
 as its project publishes it. This file has Bun's own license file
-and the licenses of the native libraries Bun is built with. What the intake
-form and the server contain is in
+and the licenses of the native libraries, Rust crates and npm packages Bun is
+built with. What the intake form and the server contain is in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Written by \`scripts/runtime-notices.ts\` from the sources of Bun ${version}; do
@@ -193,6 +304,8 @@ not edit it by hand.
 - [Bun's license file](#buns-license-file)
 - [License texts: WebKit and TinyCC](#license-texts-webkit-and-tinycc)
 - [License texts: the other native libraries](#license-texts-the-other-native-libraries)
+- [Rust crates](#rust-crates)
+- [npm packages](#npm-packages)
 
 ## Sources, and using a changed library
 
@@ -220,12 +333,16 @@ To run \`secrets\` with a changed version of one of these libraries:
      src/bin.ts --outfile dist/secrets
    \`\`\`
 
+These packages are under the Mozilla Public License 2.0. Bun uses them as they
+were published, and this is their source code:
+
+${mpl.map((p) => `- \`${p.name}\` ${p.version}: <${p.url}>,\n  ${p.digest.replace("sha256-", "SHA-256 ")}`).join("\n")}
+
 ## Bun's license file
 
 \`LICENSE.md\` of Bun ${version}
 ([formatted](https://github.com/oven-sh/bun/blob/${bun}/LICENSE.md)).
-It does not name the Rust crates Bun uses; those are listed in
-[Bun's \`Cargo.lock\`](https://github.com/oven-sh/bun/blob/${bun}/Cargo.lock).
+It also names projects that parts of Bun's own source code were ported from.
 
 ${fenced(await inBun("LICENSE.md"))}
 ## License texts: WebKit and TinyCC
@@ -233,9 +350,31 @@ ${fenced(await inBun("LICENSE.md"))}
 ${lgpl.join("\n")}
 ## License texts: the other native libraries
 
-${others.join("\n")}`,
+${others.join("\n")}
+## Rust crates
+
+The ${crates.length} crates that the lock files of Bun
+([\`Cargo.lock\`](https://github.com/oven-sh/bun/blob/${bun}/Cargo.lock)) and of the Rust
+standard library
+([\`library/Cargo.lock\`](https://github.com/rust-lang/rust/blob/${rust}/library/Cargo.lock))
+name. Those files do not say what a crate is for: some of these are used only
+to build or test Bun, or only on other systems, and are not in the binary.
+Where a crate offers a choice of licenses that includes the MIT license, the
+text here is that one.
+
+${packagesSection(crates, fenced)}
+## npm packages
+
+The ${npm.length} packages in the browser versions of Node's modules, in the error page
+and in \`node:fs\` of Bun. The first two are in the binary, but \`secrets\` does
+not use them.
+
+${packagesSection(npm, fenced)}`,
   )
-  console.error(`runtime-notices: Bun ${version}, ${sections.length} libraries`)
+  console.error(
+    `runtime-notices: Bun ${version}, ${sections.length} libraries, ${crates.length} crates, ` +
+      `${npm.length} npm packages`,
+  )
 }
 
 if (import.meta.main) await main()

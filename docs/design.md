@@ -2915,10 +2915,18 @@ flowchart TD
   fonts in the intake form, the packages the server bundles, and the projects
   Effect adapted code from; `THIRD_PARTY_NOTICES_RUNTIME.md` covers the Bun
   runtime and is written by `scripts/runtime-notices.ts` from the sources the
-  pinned Bun is built from. Both are release files, in `SHA256SUMS` and the
-  attestation. `test/release/release-tools.test.ts` compares them with what
-  the bundler reports, the pinned Bun version and the library commits that
-  Bun itself reports.
+  pinned Bun is built from: the native libraries, and every Rust crate and npm
+  package that Bun's lock files name (`scripts/runtime-packages.ts`), also
+  those that are not in the binary, since a lock file does not say. A package
+  without a license text, or under a copyleft license other than the MPL 2.0
+  that offers no other, stops the script. Code that Bun's developers ported
+  into their own sources is named only as far as Bun's license file does. Both
+  are release files, in `SHA256SUMS` and the attestation.
+  `test/release/release-tools.test.ts` compares them with what the bundler
+  reports, the pinned Bun version, the library commits that Bun itself
+  reports, and the npm packages whose files are found in its binary. Rust
+  crates leave no name there: for those it only checks that the list belongs
+  to the commit Bun reports, and that each crate on it has a license text.
 - **Signing** (`scripts/release-sign.ts`, macOS). Bun leaves
   `secrets-darwin-x64` with the runtime's own Developer ID signature, which
   does not cover our code (darwin-arm64 gets a valid ad hoc signature from
