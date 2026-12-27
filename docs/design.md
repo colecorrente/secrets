@@ -2278,8 +2278,12 @@ hostile input is rejected before any call (P2, P3).
 `src/provider/onepassword/OnePassword.ts` and the pure mapping in
 `src/provider/onepassword/mapping.ts`:
 
-- **A secret is an item** titled `NAME` in the one configured vault. Items
-  whose title is not a valid secret name are invisible. Two items with the same
+- **A secret is an item** titled `NAME` in the one configured vault, which
+  `SECRETS_VAULT` names by its ID or its name. `op` is given that name as
+  written, and every item it lists must be in a vault of that ID or, ignoring
+  case, that name (`confined`): one item elsewhere refuses the listing, of a
+  link vault too, since `op` may take a name for another vault than we do.
+  Items whose title is not a valid secret name are invisible. Two items with the same
   title make the name unusable: `list` shows the first, marked `duplicate`
   and without a revision, and logs a warning; `run` refuses it before the
   prompt and `put` fails with `SecretAmbiguous` (P5).

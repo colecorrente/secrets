@@ -141,7 +141,7 @@ describe("S6: OpCli checks its output caps while the stream runs", () => {
 
 describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
   it.live(
-    "P3 P1: hostile item IDs and titles from `op item list` never reach argv; other vaults are ignored",
+    "P3 P1: hostile item IDs and titles from `op item list` never reach argv; an item of another vault refuses the listing",
     () =>
       Effect.gen(function* () {
         const op = hostileOp({
@@ -149,12 +149,14 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
             summary("GITHUB", "--vault=Private"),
             summary("GITHUB", "-"),
             summary("--reveal", ID),
-            summary("GITHUB", ID2, "Private"),
             summary("GITHUB ", ID),
             summary("G\u{399}THUB", ID), // Greek capital iota
           ]),
         })
         expect(yield* withProvider(op.path, (p) => p.list)).toEqual([])
+        const elsewhere = hostileOp({ list: json([summary("GITHUB", ID2, "Private")]) })
+        const listed = yield* Effect.result(withProvider(elsewhere.path, (p) => p.list))
+        expect(Result.isFailure(listed) && listed.failure._tag).toBe("ProviderUnavailable")
         // Nor does an item another store's revision or a hostile one names.
         for (const revision of ["--vault=Private", "-", `${ID2}/../x`, "0".repeat(32)]) {
           const r = yield* Effect.result(
@@ -368,7 +370,7 @@ describe("L3 L4 P3 P5 S5 S6: links against a hostile `op`", () => {
           [[linkedSummary("one", "--vault=Private"), linkedSummary("one", "-")], "item-not-found"],
           [
             [summary("one", ID2, "Private", { vault: { id: "v3", name: "Private" } })],
-            "item-not-found",
+            "ProviderUnavailable",
           ],
           [
             [linkedSummary("one "), linkedSummary("One"), linkedSummary("on\u0435")],

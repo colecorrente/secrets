@@ -34,7 +34,10 @@ export const selectVaults = (
       ? state.vaults
       : state.vaults.filter((v) => state.access?.includes(v.name) === true)
   if (vault === undefined) return reachable
-  const found = reachable.find((v) => v.id === vault || v.name === vault)
+  // ASSUMPTION, unverified against a real `op`: letter case is ignored.
+  const found =
+    reachable.find((v) => v.id === vault || v.name === vault) ??
+    reachable.find((v) => v.name.toLowerCase() === vault.toLowerCase())
   if (found === undefined) {
     throw new OpError(
       `"${vault}" isn't a vault in this account. Specify the vault with its UUID or name.`,

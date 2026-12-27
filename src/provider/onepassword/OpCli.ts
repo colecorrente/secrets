@@ -29,6 +29,7 @@ export type OpFailureKind =
   | "timed-out"
   | "output-too-large"
   | "unexpected-output"
+  | "other-vault"
   | "failed"
 
 /** An `op` invocation failed. Carries no stdout/stderr text (S6). */

@@ -259,6 +259,10 @@ environment.
 accessible`.** Create the `Agents` vault, set `SECRETS_VAULT`, or give the
 service account access to the vault.
 
+**`the 1Password CLI listed another vault than the one it was asked for; in
+SECRETS_VAULT and SECRETS_LINK_VAULTS, write each vault's name as 1Password
+shows it`.** Nothing was used from that vault.
+
 **`Secret NAME field FIELD is a link that cannot be used: its stored
 reference is not valid or its vault is not allowed`.** The link points into
 a vault `SECRETS_LINK_VAULTS` does not list, or its stored reference is

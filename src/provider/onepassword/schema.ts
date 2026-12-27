@@ -95,6 +95,10 @@ export const OP_ITEM_ID_PATTERN = /^[a-z0-9]{26}$/
 export const revisionOf = (item: OpItemSummary): string =>
   item.version === undefined ? item.id : `${item.id}.${item.version}`
 
+/** C4: whether `item` is the one `revision` names, at the version it names, if it does. */
+export const isRevision = (item: OpItemSummary, revision: string): boolean =>
+  revision === item.id || revision === revisionOf(item)
+
 /** The item a `revisionOf` names, or `undefined` for a revision of another store. */
 export const itemIdOf = (revision: string): string | undefined =>
   /^([a-z0-9]{26})(?:\.|$)/.exec(revision)?.[1]

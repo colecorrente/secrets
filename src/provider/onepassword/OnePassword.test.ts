@@ -636,6 +636,36 @@ describe("OnePassword provider: failures", () => {
     },
   )
 
+  it.effect(
+    "P1 P5: the vault named in another letter case, or by its ID, is the same vault: its secrets are listed and read, and none is stored twice",
+    () => {
+      const value = makeCanary()
+      const fake = fakeOp([{ title: "A_KEY", fields: { value } }])
+      const id = fake.state().vaults.find((v) => v.name === "Agents")?.id as string
+      return Effect.forEach(["agents", "AGENTS", id], (vault) =>
+        Effect.gen(function* () {
+          const provider = yield* SecretProvider
+          expect((yield* provider.list).map((m) => m.name)).toEqual(["A_KEY"])
+          const read = yield* resolveShown(provider, ref("A_KEY"), NO_LINK)
+          expect(Redacted.value(read.value)).toBe(value)
+          const e = yield* Effect.flip(
+            provider.put(secretName("A_KEY"), [pf("value", true, makeCanary())], {
+              overwrite: false,
+            }),
+          )
+          expect(e._tag).toBe("SecretAlreadyExists")
+        }).pipe(Effect.provide(providerFor(fake, vault))),
+      ).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            const agents = fake.state().vaults.find((v) => v.name === "Agents")
+            expect(agents?.items.map((i) => i.title)).toEqual(["A_KEY"])
+          }),
+        ),
+      )
+    },
+  )
+
   it.effect("fails closed when the vault does not exist", () => {
     const fake = fakeOp([])
     return Effect.gen(function* () {
@@ -1525,15 +1555,50 @@ esac
             Effect.result(resolveShown(p, ref("A_KEY"), NO_LINK)),
           ).pipe(Effect.map((r) => (Result.isFailure(r) ? r.failure._tag : "read")))
         expect(yield* outcome(plain, {})).toBe("read")
-        // Without a version, the item's ID alone.
-        expect(yield* outcome({ ...plain, version: undefined }, {})).toBe("read")
-        expect(yield* outcome({ ...plain, version: undefined }, { version: 3 })).toBe(
-          "SecretChanged",
-        )
+        // Listed without a version, the item's ID alone.
+        const unversioned = { ...plain, version: undefined }
+        expect(yield* outcome(unversioned, {})).toBe("read")
+        expect(yield* outcome(unversioned, { version: 3 })).toBe("read")
+        expect(yield* outcome(unversioned, { id: ID2 })).toBe("SecretChanged")
         expect(yield* outcome(plain, { version: 4 })).toBe("SecretChanged")
         expect(yield* outcome(plain, { version: undefined })).toBe("SecretChanged")
         expect(yield* outcome(plain, { id: ID2 })).toBe("SecretChanged")
         expect(yield* outcome(plain, { vault: linkedVault })).toBe("SecretChanged")
+      }),
+  )
+
+  it.live(
+    "P1 L4: a listing with an item of another vault is refused whole, never taken for an empty vault, and nothing is read or stored",
+    () =>
+      Effect.gen(function* () {
+        const reference = "op://Linked/one/token"
+        const other = { id: "v3", name: "Elsewhere" }
+        const mine = linkedItem(reference)
+        const target = { id: ID2, title: "one", version: 1, vault: linkedVault }
+        const refused = (
+          agents: object,
+          linked: object,
+          f: (p: SecretProvider["Service"]) => Effect.Effect<unknown, { readonly message: string }>,
+        ) =>
+          Effect.map(Effect.flip(run(scriptedOp(agents, linked, {}), f)), (e) => {
+            expect(e.message).toContain("listed another vault than the one it was asked for")
+            expect(e.message).not.toContain("Elsewhere")
+          })
+        const put = (links: ReadonlyArray<PutLink>) => (p: SecretProvider["Service"]) =>
+          p.put(secretName("NEW"), links.length > 0 ? [] : [pf("value", true, makeCanary())], {
+            overwrite: false,
+            links,
+          })
+        const link: PutLink = { name: fieldName("value"), reference: reference as LinkReference }
+        const resolveIt = (p: SecretProvider["Service"]) =>
+          resolveOne(p, ref("LINKED.token"), { link: link.reference, revision: ID })
+        const misplaced = { ...mine, vault: other }
+        yield* refused(misplaced, target, (p) => p.list)
+        yield* refused(misplaced, target, (p) => p.exists(secretName("LINKED")))
+        yield* refused(misplaced, target, resolveIt)
+        yield* refused(misplaced, target, put([]))
+        yield* refused(mine, { ...target, vault: other }, resolveIt)
+        yield* refused(mine, { ...target, vault: other }, put([link]))
       }),
   )
 
