@@ -22,6 +22,7 @@ export type ProofResult =
   | { readonly _tag: "confirming" }
   | { readonly _tag: "exists" }
   | { readonly _tag: "unavailable" }
+  | { readonly _tag: "unconfirmed" }
   | { readonly _tag: "cancelled" }
   | { readonly _tag: "invalid"; readonly fields: FieldProblems }
 

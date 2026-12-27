@@ -605,7 +605,7 @@ describe("OnePassword provider: failures", () => {
     return fake
   }
 
-  const reasons: Record<FailMode, ProviderUnavailable["reason"]> = {
+  const reasons: Record<Exclude<FailMode, "killed">, ProviderUnavailable["reason"]> = {
     "no-account": "not-signed-in",
     "not-signed-in": "not-signed-in",
     "app-unreachable": "app-unreachable",
@@ -625,6 +625,9 @@ describe("OnePassword provider: failures", () => {
     cases.push([mode, "item create", "put", reason])
     cases.push([mode, "item edit", "overwrite", reason])
   }
+  cases.push(["killed", "item list", "put", "failed"], ["killed", "item get", "resolve", "failed"])
+  cases.push(["killed", "item create", "put", "unconfirmed"])
+  cases.push(["killed", "item edit", "overwrite", "unconfirmed"])
   for (const op of ["exists", "put", "overwrite"] as const) {
     cases.push(["stderr-leak", "item list", op, "failed"])
     cases.push(["wrong-shape", "item list", op, "unexpected-output"])
@@ -1574,6 +1577,48 @@ esac
       }
       expect(Result.isSuccess(yield* read(20_000))).toBe(true)
     }),
+  )
+
+  it.live(
+    "I2 I6: a store whose time is up says that nothing was stored only if op was not given the secret yet",
+    () =>
+      Effect.gen(function* () {
+        const path = join(dir, "hanging-op")
+        const pid = join(dir, "hanging.pid")
+        const started = join(dir, "started")
+        const item = { id: ID, title: "OLD", version: 1, vault: agentsVault }
+        /** `stuck` is the `op item` command that never ends. */
+        const put = (stuck: string, name: string) => {
+          const listed = stuck === "list" ? "" : `[ "$2" = list ] && { ${sh([item])}; exit 0; }\n`
+          writeFileSync(
+            path,
+            `#!/bin/sh\n[ "$1" = --version ] && { echo 2.44.0; exit 0; }\n${listed}` +
+              `echo "$2" >> ${started}\necho $$ > ${pid}\nexec sleep 1000\n`,
+          )
+          chmodSync(path, 0o755)
+          return OnePassword.make({ vault: "Agents", command: path, timeout: 1000 }).pipe(
+            Effect.flatMap((p) =>
+              p.put(secretName(name), [pf("value", true, makeCanary())], { overwrite: true }),
+            ),
+            Effect.flip,
+            // As intake does.
+            Effect.uninterruptible,
+            Effect.provide(NodeServices.layer),
+          )
+        }
+        for (const [stuck, name, reason] of [
+          ["list", "NEW", "timed-out"],
+          ["create", "NEW", "unconfirmed"],
+          ["edit", "OLD", "unconfirmed"],
+        ] as const) {
+          expect(yield* put(stuck, name), stuck).toMatchObject({
+            _tag: "ProviderUnavailable",
+            reason,
+          })
+          expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0), stuck).toThrow()
+        }
+        expect(readFileSync(started, "utf8")).toBe("list\ncreate\nedit\n")
+      }),
   )
 
   it.live("L4: a plain (non-link) field resolves whatever its section information looks like", () =>

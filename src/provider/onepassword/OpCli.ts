@@ -28,6 +28,7 @@ export type OpFailureKind =
   | "not-approved"
   | "invalid-token"
   | "timed-out"
+  | "unconfirmed"
   | "vault-not-found"
   | "item-not-found"
   | "output-too-large"
@@ -47,7 +48,12 @@ export class OpFailure {
 }
 
 export interface OpRunOptions {
-  /** Piped to `op`'s stdin, all of it or none that `op` could take for all. */
+  /**
+   * What `op` is to store, piped to its stdin: all of it, or none that `op`
+   * could take for all. Once `op` was started with it, only `op`'s own exit
+   * status says that nothing was stored; without one the failure is
+   * `unconfirmed`.
+   */
   readonly stdin?: Redacted.Redacted<string>
   /**
    * Drain stdout without keeping it. For commands whose output may echo values
@@ -98,6 +104,8 @@ const PIPED = '{ cat || { echo && kill -9 0; }; } | "$0" "$@"'
 
 /** What a shell exits with when there is no such command. */
 const SHELL_NOT_FOUND = 127
+/** Above this, a shell reports the signal that ended its command. */
+const SHELL_SIGNALLED = 128
 
 const MAX_STDOUT = 32 * 1024 * 1024
 const MAX_STDERR = 64 * 1024
@@ -212,9 +220,14 @@ export const makeOpCli = (command: string) =>
           { concurrency: "unbounded" },
         ).pipe(
           Effect.mapError((e) =>
-            e instanceof TooLarge ? new OpFailure("output-too-large") : new OpFailure("failed"),
+            input !== undefined
+              ? new OpFailure("unconfirmed")
+              : new OpFailure(e instanceof TooLarge ? "output-too-large" : "failed"),
           ),
         )
+        if (input !== undefined && exitCode > SHELL_SIGNALLED) {
+          return yield* Effect.fail(new OpFailure("unconfirmed"))
+        }
         if (input !== undefined && exitCode === SHELL_NOT_FOUND) {
           return yield* Effect.fail(new OpFailure("not-installed"))
         }

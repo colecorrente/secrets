@@ -7,8 +7,8 @@
  * submitted value (see `validate.ts`). A session is identified by a 256-bit
  * single-use token (see `token.ts`), has a 256-bit page key for server
  * authentication on the localhost page (see `proof.ts`), and ends in exactly
- * one outcome: `stored`, `expired`, `cancelled`, `exists`, `declined` or
- * `failed`.
+ * one outcome: `stored`, `expired`, `cancelled`, `exists`, `declined`,
+ * `failed` or `unconfirmed`.
  *
  * States: `open` (the form is open; the token is live), `confirming` (a
  * valid submit carried a link and waits for the user's link approval; the
@@ -26,6 +26,10 @@
  * - A sink that is unavailable also leaves the session open (the user can
  *   retry once the password manager is unlocked). The value is not retained:
  *   the `Redacted` is dropped with the request and the page resends it.
+ * - `SinkUnconfirmed` (the store may have happened) also leaves the session
+ *   open. From then on nobody is told that nothing was stored: a later
+ *   `unavailable` is `unconfirmed` too, and so is the outcome, unless a retry
+ *   ends in `stored` or `exists`.
  * - `AlreadyExists` from the sink ends the session with outcome `exists`: the
  *   user cannot fix that from the page, and the agent needs to know (I6).
  * - L1: a valid submit that carries at least one link stores nothing. The
@@ -33,9 +37,9 @@
  *   spent; I5) and holds the validated fields, values as `Redacted`, until it
  *   is settled. The MCP side asks the user inside a tool call it has in
  *   flight (`PendingLink.claim`, then `LinkApproval.settle`): only an
- *   approval stores (outcome `stored`, `exists` or `failed`); anything else
- *   ends it `declined`. Expiry, cancel and shutdown end it with nothing
- *   stored. This is the one place intake keeps typed values beyond a request
+ *   approval stores (outcome `stored`, `exists`, `failed` or `unconfirmed`);
+ *   anything else ends it `declined`. Expiry, cancel and shutdown end it with
+ *   nothing stored. This is the one place intake keeps typed values beyond a request
  *   (design.md 6.4), and they are dropped when the session ends.
  * - Submits and settling on one session are serialized, so two concurrent
  *   submits can never both store. Expiry and cancellation wait for an
@@ -148,6 +152,8 @@ export type IntakeOutcome =
   | { readonly _tag: "declined" }
   /** L1: the link approval was given, but the store failed. Nothing was stored. */
   | { readonly _tag: "failed" }
+  /** A store was started, and nothing says whether it happened. */
+  | { readonly _tag: "unconfirmed" }
 
 /** What the form shows. Never includes the token. */
 export interface SessionView {
@@ -198,9 +204,9 @@ export interface LinkApproval {
   readonly outcome: Effect.Effect<IntakeOutcome>
   /**
    * `true` only for the user's explicit approval: stores, under the session
-   * lock and uninterruptibly (`stored`, `exists` or `failed`). `false` ends
-   * the session `declined`. Once the session has ended, returns its outcome
-   * and stores nothing.
+   * lock and uninterruptibly (`stored`, `exists`, `failed` or `unconfirmed`).
+   * `false` ends the session `declined`. Once the session has ended, returns
+   * its outcome and stores nothing.
    */
   readonly settle: (approved: boolean) => Effect.Effect<IntakeOutcome>
   /**
@@ -240,6 +246,8 @@ export type SubmitResult =
   | { readonly _tag: "invalid"; readonly fields: Readonly<Record<string, FieldProblem>> }
   | { readonly _tag: "exists" }
   | { readonly _tag: "unavailable" }
+  /** This submit, or an earlier one of the session, may have stored; the user may try again. */
+  | { readonly _tag: "unconfirmed" }
   /** L1: a valid submit with a link; the token is spent, nothing is stored yet. */
   | { readonly _tag: "confirming"; readonly link: PendingLink }
 
@@ -322,6 +330,8 @@ interface Entry {
   held: Held | undefined
   /** Whether a caller has claimed the link approval. */
   claimed: boolean
+  /** A store is under way, or one ended without saying whether it happened. */
+  maybeStored: boolean
   /** I12: set exactly while the session is open and takes sealed submits only. */
   recipient: Recipient | undefined
   /** L1: whether `claimLink` (a `secret_request` call) may claim it: the localhost path only. */
@@ -342,10 +352,15 @@ export const make = Effect.gen(function* () {
 
   // --- Ending a session ------------------------------------------------------
 
-  /** Ends a session. Call with `entry.lock` held (or from code that cannot race a store). */
-  const finish = (entry: Entry, outcome: IntakeOutcome) =>
+  /**
+   * Ends a session. Call with `entry.lock` held; without it (shutdown), a store
+   * under way ends the session `unconfirmed`.
+   */
+  const finish = (entry: Entry, ended: IntakeOutcome) =>
     Effect.gen(function* () {
       if (entry.state === "ended") return false
+      const known = !entry.maybeStored || ended._tag === "stored" || ended._tag === "exists"
+      const outcome: IntakeOutcome = known ? ended : { _tag: "unconfirmed" }
       if (entry.state === "open") open.delete(entry.key)
       else confirming.delete(entry)
       entry.state = "ended"
@@ -408,6 +423,36 @@ export const make = Effect.gen(function* () {
     ),
   )
 
+  // --- Storing ---------------------------------------------------------------
+
+  /**
+   * Give the sink what the user entered, with the session's lock held.
+   * `unavailable` (LinkTargetFailed, SinkUnavailable or a defect) says that
+   * nothing was stored, so after an earlier `unconfirmed` it is that again.
+   * Never log the cause: it is the sink's.
+   */
+  const store = (entry: Entry, { fields, links, storage }: Held) =>
+    Effect.gen(function* () {
+      const earlier = entry.maybeStored
+      entry.maybeStored = true
+      const result = yield* sink
+        .store(entry.view.name, fields, {
+          overwrite: entry.view.overwrite,
+          ...(links.length === 0 ? {} : { links }),
+          storage,
+        })
+        .pipe(
+          Effect.as("stored" as const),
+          Effect.catchTags({
+            AlreadyExists: () => Effect.succeed("exists" as const),
+            SinkUnconfirmed: () => Effect.succeed("unconfirmed" as const),
+          }),
+          Effect.catchCause(() => Effect.succeed("unavailable" as const)),
+        )
+      entry.maybeStored = earlier || result === "unconfirmed"
+      return result === "unavailable" && earlier ? ("unconfirmed" as const) : result
+    })
+
   // --- Link approval (L1) ------------------------------------------------------
 
   /**
@@ -433,21 +478,11 @@ export const make = Effect.gen(function* () {
             return yield* Deferred.await(entry.outcome)
           }
           const stored = yield* storedIn(held.storage)
-          const tag = yield* sink
-            .store(entry.view.name, held.fields, {
-              overwrite: entry.view.overwrite,
-              links: held.links,
-              storage: held.storage,
-            })
-            .pipe(
-              Effect.as("stored" as const),
-              Effect.catchTag("AlreadyExists", () => Effect.succeed("exists" as const)),
-              // LinkTargetFailed, SinkUnavailable or a defect: the token is
-              // spent, so this is final. Never log the cause, it is the sink's.
-              Effect.catchCause(() => Effect.succeed("failed" as const)),
-            )
-          if (tag === "failed") {
-            yield* Effect.logWarning(`intake: session ${entry.id} link store failed`)
+          const result = yield* store(entry, held)
+          // The token is spent, so whatever failed is final.
+          const tag = result === "unavailable" ? "failed" : result
+          if (tag === "failed" || tag === "unconfirmed") {
+            yield* Effect.logWarning(`intake: session ${entry.id} link store ${tag}`)
           }
           yield* end(entry, tag === "stored" ? { _tag: tag, ...stored } : { _tag: tag })
           return yield* Deferred.await(entry.outcome)
@@ -553,6 +588,7 @@ export const make = Effect.gen(function* () {
         state: "open",
         held: undefined,
         claimed: false,
+        maybeStored: false,
         recipient,
         claimableByRequest: request.linkClaimableByRequest === true,
         timer: undefined,
@@ -649,34 +685,23 @@ export const make = Effect.gen(function* () {
             yield* Effect.logDebug(`intake: session ${entry.id} refused a storage choice`)
             return malformed
           }
-          if (validation.links.length > 0) {
-            const link = yield* startConfirming(entry, {
-              fields: validation.fields,
-              links: validation.links,
-              storage: choice,
-            })
+          const held: Held = {
+            fields: validation.fields,
+            links: validation.links,
+            storage: choice,
+          }
+          if (held.links.length > 0) {
+            const link = yield* startConfirming(entry, held)
             return { _tag: "confirming", link } satisfies SubmitResult
           }
           const stored = yield* storedIn(choice)
-          const result = yield* sink
-            .store(entry.view.name, validation.fields, {
-              overwrite: entry.view.overwrite,
-              storage: choice,
-            })
-            .pipe(
-              Effect.as("stored" as const),
-              Effect.catchTag("AlreadyExists", () => Effect.succeed("exists" as const)),
-              // SinkUnavailable or a defect: never log the cause, it is the sink's.
-              Effect.catchCause(() => Effect.succeed("unavailable" as const)),
-            )
+          const result = yield* store(entry, held)
           if (result === "stored") {
             yield* end(entry, { _tag: "stored", ...stored })
             return { _tag: "stored", ...stored } satisfies SubmitResult
           }
           if (result === "exists") yield* end(entry, { _tag: "exists" })
-          if (result === "unavailable") {
-            yield* Effect.logWarning(`intake: session ${entry.id} store failed (unavailable)`)
-          }
+          else yield* Effect.logWarning(`intake: session ${entry.id} store failed (${result})`)
           return { _tag: result } satisfies SubmitResult
         }),
       )

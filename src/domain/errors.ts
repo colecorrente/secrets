@@ -82,6 +82,8 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
       "not-approved",
       "invalid-token",
       "timed-out",
+      // The only one after which a `put` may have stored the secret.
+      "unconfirmed",
       "vault-not-found",
       "other-vault",
       "unexpected-output",

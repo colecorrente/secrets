@@ -22,6 +22,16 @@ export class SinkUnavailable extends Schema.TaggedError<SinkUnavailable>()("Sink
 }
 
 /**
+ * `SecretSink.store`: the password manager was given the secret and did not
+ * say whether it stored it. Fixed text only.
+ */
+export class SinkUnconfirmed extends Schema.TaggedError<SinkUnconfirmed>()("SinkUnconfirmed", {}) {
+  override get message(): string {
+    return "The password manager did not confirm that the secret was stored"
+  }
+}
+
+/**
  * `SecretSink.store` with links: a link's target could not be checked or is
  * not usable (L4). Fixed text only: never the reference, never the provider's
  * reason (it names the target's vault or item).
@@ -35,7 +45,7 @@ export class LinkTargetFailed extends Schema.TaggedError<LinkTargetFailed>()(
   }
 }
 
-export type SinkError = AlreadyExists | SinkUnavailable | LinkTargetFailed
+export type SinkError = AlreadyExists | SinkUnavailable | SinkUnconfirmed | LinkTargetFailed
 
 /**
  * `IntakeSessions.create` refused the request. `reason` is one of a fixed set

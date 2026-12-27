@@ -304,6 +304,12 @@ that nothing was cut off, and that there are no quotes in the value.
 waiting for your approval; unlock the app, or approve there, and try again`.**
 `secrets` waits 45 seconds. The app may show its request behind other windows.
 
+**`1Password did not confirm in time that the secret was stored; look in 1Password before you try again`.**
+`op` was given the secret and then took too long or was stopped, so the item
+may be there or not. The form says that secrets "didn't confirm" it. Look for
+the item in 1Password. If it is not there, try again; if this happens every
+time, check that `cat` is in the server's `PATH`.
+
 **`SECRETS_VAULT does not name exactly one vault that the 1Password CLI (op) can
 reach; create the vault, give the service account access to it, or set
 SECRETS_VAULT to the vault's ID`.** Without `SECRETS_VAULT` the vault is

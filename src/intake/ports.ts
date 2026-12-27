@@ -81,7 +81,8 @@ export interface SecretSinkService {
    * `AlreadyExists` rather than replace an existing secret, and it never
    * moves or shadows a secret another store holds (I6, P5). Values go
    * straight to the store and are never logged or put in an error (I2, S6).
-   * A link whose target cannot be checked fails with `LinkTargetFailed`.
+   * A link whose target cannot be checked fails with `LinkTargetFailed`, a
+   * store that was started and may have happened with `SinkUnconfirmed`.
    * Any other failure should be `SinkUnavailable`; intake also treats a
    * defect as `SinkUnavailable` and does not log it.
    */

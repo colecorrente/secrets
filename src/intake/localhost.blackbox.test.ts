@@ -784,6 +784,17 @@ describe.each(["node", "bun"] as const)("intake over HTTP on %s", (runtime: Runt
       expect((await post(s, { value: c })).status).toBe(200)
       expect(scanForLeaks(t.stderr())).toEqual([])
     })
+
+    it("I2 I10: a store that may have happened is a proven 504, never `unavailable`; the user can retry", async () => {
+      const s = await create()
+      await t.sink({ mode: "unconfirmed" })
+      const ch = challenge()
+      const r = await post(s, { value: makeCanary() }, ch)
+      await t.sink({ mode: "ok" })
+      expect(r.status).toBe(504)
+      expect(proven(s, r, "submit", ch)).toEqual({ error: "unconfirmed" })
+      expect((await post(s, { value: makeCanary() })).status).toBe(200)
+    })
   })
 
   describe("I5: indistinguishable failures", () => {

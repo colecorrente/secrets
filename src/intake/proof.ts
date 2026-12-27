@@ -18,7 +18,8 @@
  *
  * - purpose `hello`, result `ready`
  * - purpose `submit`, result `stored` | `confirming` | `exists` |
- *   `unavailable` | `invalid:` + the sorted `field=problem` pairs joined by `,`
+ *   `unavailable` | `unconfirmed` | `invalid:` + the sorted `field=problem`
+ *   pairs joined by `,`
  *   (`confirming`: a submit with a link was accepted and waits for the
  *   user's link approval in their MCP client; L1)
  * - purpose `cancel`, result `cancelled`
@@ -38,6 +39,7 @@ export type ProofResult =
   | { readonly _tag: "confirming" }
   | { readonly _tag: "exists" }
   | { readonly _tag: "unavailable" }
+  | { readonly _tag: "unconfirmed" }
   | { readonly _tag: "cancelled" }
   | { readonly _tag: "invalid"; readonly fields: Readonly<Record<string, FieldProblem>> }
 

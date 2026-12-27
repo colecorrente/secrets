@@ -352,7 +352,8 @@ Fail modes (`FailMode` in `index.ts`): `no-account`, `not-signed-in`,
 real CLI); `stderr-leak` (every stored value on stderr, exit 1);
 `malformed-json` (exit 0, truncated JSON containing values); `wrong-shape`
 (exit 0, valid JSON of the wrong shape containing values, which a
-`SchemaError` would quote); `crash` (exit 2, no output).
+`SchemaError` would quote); `crash` (exit 2, no output); `killed` (does what
+it is told, then ends by SIGKILL).
 
 Implemented: `op --version`, `op whoami [--format json]`, and `op item`
 `list`, `get`, `create`, `edit`, `delete` (`commands/item.ts`). Values arrive

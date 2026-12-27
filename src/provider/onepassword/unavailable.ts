@@ -20,6 +20,8 @@ export const UNAVAILABLE_TEXT = {
     "OP_SERVICE_ACCOUNT_TOKEN is not a service account token; copy the whole token again, or create a new one",
   "timed-out":
     "the 1Password CLI (op) did not answer in time; 1Password may be locked or waiting for your approval; unlock the app, or approve there, and try again",
+  unconfirmed:
+    "1Password did not confirm in time that the secret was stored; look in 1Password before you try again",
   "vault-not-found":
     "SECRETS_VAULT does not name exactly one vault that the 1Password CLI (op) can reach; create the vault, give the service account access to it, or set SECRETS_VAULT to the vault's ID",
   "other-vault":

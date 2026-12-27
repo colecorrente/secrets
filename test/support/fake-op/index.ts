@@ -60,6 +60,7 @@ export const vaultOf = (argv: ReadonlyArray<string>): string | undefined => {
  *  - wrong-shape:   exit 0 with valid JSON of the wrong shape that contains stored values
  *                   (a schema decode error would quote it)
  *  - crash:         exit 2 with no output
+ *  - killed:        do as told, then end by SIGKILL without a word
  */
 export type FailMode =
   | "no-account"
@@ -71,6 +72,7 @@ export type FailMode =
   | "malformed-json"
   | "wrong-shape"
   | "crash"
+  | "killed"
 
 export interface FakeOp {
   /** Temp dir holding everything below; removed by `cleanup()`. */

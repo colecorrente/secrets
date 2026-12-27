@@ -66,7 +66,7 @@ import {
   linksFromTags,
   tagsFor,
 } from "./mapping.ts"
-import { isSupportedVersion, makeOpCli, OpFailure } from "./OpCli.ts"
+import { isSupportedVersion, makeOpCli, OpFailure, type OpFailureKind } from "./OpCli.ts"
 import {
   isLinkableVaultName,
   type LinkVault,
@@ -217,10 +217,12 @@ export const make = (config: OnePasswordConfig) =>
     const references = opReferenceSyntax(policy)
 
     const op = yield* makeOpCli(config.command ?? "op")
-    const withinDeadline = Effect.timeoutOrElse({
-      duration: config.timeout ?? OP_DEADLINE_MS,
-      orElse: () => Effect.fail(unavailable(new OpFailure("timed-out"))),
-    })
+    /** `kind`: what it means that the time is up, asked then. */
+    const withinDeadline = (kind: () => OpFailureKind = () => "timed-out") =>
+      Effect.timeoutOrElse({
+        duration: config.timeout ?? OP_DEADLINE_MS,
+        orElse: () => Effect.fail(unavailable(new OpFailure(kind()))),
+      })
 
     /** I6, L1: `op --version`, asked until it has once been new enough. */
     let supported = false
@@ -497,10 +499,12 @@ export const make = (config: OnePasswordConfig) =>
       })
     })
 
+    /** `writing` is called just before `op` is given something to store. */
     const put = Effect.fn("OnePassword.put")(function* (
       input: SecretName,
       inputFields: ReadonlyArray<PutField>,
       options: PutOptions,
+      writing: () => void,
     ) {
       const name = yield* checkName(input)
       const { fields, links } = yield* checkPutContent(inputFields, options.links ?? [], references)
@@ -524,6 +528,7 @@ export const make = (config: OnePasswordConfig) =>
         const ref = new SecretRef({ name, field: l.name })
         yield* findTarget(listed, ref, parsed.success, configuredVaultId)
       }
+      writing()
       if (current === undefined) {
         const category = categoryForShape(fields)
         yield* itemCommand(CONFIGURED, "create", ["-"], [`--tags=${tagsFor(fields, links)}`], {
@@ -547,10 +552,16 @@ export const make = (config: OnePasswordConfig) =>
 
     return SecretProvider.of({
       info,
-      list: withinDeadline(list),
-      exists: (name) => withinDeadline(exists(name)),
-      resolve: (requests) => withinDeadline(resolve(requests)),
-      put: (name, fields, options) => withinDeadline(put(name, fields, options)),
+      list: list.pipe(withinDeadline()),
+      exists: (name) => exists(name).pipe(withinDeadline()),
+      resolve: (requests) => resolve(requests).pipe(withinDeadline()),
+      put: (name, fields, options) =>
+        Effect.suspend(() => {
+          let written = false
+          return put(name, fields, options, () => {
+            written = true
+          }).pipe(withinDeadline(() => (written ? "unconfirmed" : "timed-out")))
+        }),
       remove: undefined,
       sweep: undefined,
       references,

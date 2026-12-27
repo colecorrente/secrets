@@ -1306,11 +1306,19 @@ and, for a store that expires, the time it is kept until (`storedUntil`)
 only; it never contains a reference. On its way in from the in-chat form it
 is encrypted (I12).
 
+Once 1Password was given a value and did not say how that ended (a timeout,
+an `op` that died), neither the user nor the agent is told that nothing was
+stored: not then, and not after a failed retry or a cancel. The form says that
+it is not confirmed, and `secret_request` ends as `unconfirmed`.
+
 **Proof:** e2e canary scan (`test/e2e/intake.test.ts`,
 `test/e2e/intake.browser.test.ts`); unit (`src/ui/form/update.test.ts`,
 `src/ui/form/store.test.ts`: "I2: typed values are absent from every message
 and state, however they are printed"; `src/ui/IntakeForm.test.ts`,
-`src/intake/validate.test.ts`); integration (`src/intake/localhost.blackbox.test.ts`,
+`src/intake/validate.test.ts`; a store that may have happened:
+`src/provider/onepassword/OnePassword.test.ts`,
+`src/intake/IntakeSessions.test.ts`, `src/mcp/intake/intake.test.ts`, and e2e
+`test/e2e/intake.test.ts`); integration (`src/intake/localhost.blackbox.test.ts`,
 `src/ui/local.browser.test.ts`, `src/ui/form.browser.test.ts`); redteam-intake
 (`test/redteam/intake/http.redteam.test.ts`).
 

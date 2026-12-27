@@ -20,18 +20,15 @@
  * `declined`, `failed`, or the error `exists`) is this call's, or in
  * 2026-07-28 that of the call which brings the answer (C7). The result never
  * contains a reference.
+ *
+ * A store that may have happened gives a result without `structuredContent`,
+ * like any other result that cannot be confirmed.
  */
 import { Cause, Effect, Option } from "effect"
 import type { IntakeSessions, PendingLink } from "../../intake/IntakeSessions.ts"
 import { parseSubmitArgs } from "./args.ts"
 import { askLinkApproval, type LinkDeps } from "./link.ts"
-import {
-  linkOutcomeBody,
-  MALFORMED,
-  submitBody,
-  submitResult,
-  submitUnconfirmedResult,
-} from "./messages.ts"
+import { linkOutcomeBody, MALFORMED, submitBody, submitResult } from "./messages.ts"
 
 export interface SubmitDeps extends LinkDeps {
   readonly sessions: IntakeSessions["Service"]
@@ -77,6 +74,6 @@ export const handleSubmitSafely = (deps: SubmitDeps, input: unknown) =>
     Effect.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)
         ? Effect.failCause(cause)
-        : Effect.succeed(submitUnconfirmedResult()),
+        : Effect.succeed(submitResult(undefined)),
     ),
   )

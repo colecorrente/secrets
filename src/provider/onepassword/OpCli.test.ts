@@ -113,7 +113,7 @@ describe("OpCli input", () => {
                 process.env.PATH = path
               }),
             )
-            expect(Result.isFailure(r) && r.failure).toMatchObject({ kind: "failed" })
+            expect(Result.isFailure(r) && r.failure.kind).toBe("unconfirmed")
           }
           expect(existsSync(accepted)).toBe(false)
         }),
@@ -126,6 +126,23 @@ describe("OpCli input", () => {
       const op = script("echo 'account is not signed in' >&2; exit 1")
       const r = yield* runOp(op, { stdin: "x".repeat(300_000) })
       expect(Result.isFailure(r) && r.failure).toMatchObject({ kind: "not-signed-in", exitCode: 1 })
+    }),
+  )
+
+  it.live("S6 I6: only op's own exit status says that it stored nothing", () =>
+    Effect.gen(function* () {
+      const kindOf = (body: string, stdin?: string) =>
+        Effect.map(runOp(script(body), { stdin }), (r) =>
+          Result.isFailure(r) ? r.failure.kind : "stored",
+        )
+      const read = "cat > /dev/null\n"
+      expect(yield* kindOf(`${read}exit 0`, "x")).toBe("stored")
+      expect(yield* kindOf(`${read}exit 9`, "x")).toBe("failed")
+      for (const end of ["kill -9 $$", "kill $$", "kill -9 0", "exec yes >&2"]) {
+        expect(yield* kindOf(`${read}${end}`, "x"), end).toBe("unconfirmed")
+      }
+      // Without input nothing is stored.
+      expect(yield* kindOf("kill -9 $$")).toBe("failed")
     }),
   )
 

@@ -23,6 +23,7 @@ const results: ReadonlyArray<Server.ProofResult> = [
   { _tag: "stored" },
   { _tag: "exists" },
   { _tag: "unavailable" },
+  { _tag: "unconfirmed" },
   { _tag: "cancelled" },
   { _tag: "invalid", fields: {} },
   { _tag: "invalid", fields: { b: "too_short", a: "invalid_characters" } },

@@ -76,14 +76,17 @@ const NO_ACCOUNT = `No accounts configured for use with 1Password CLI.
  - Use 1Password CLI with a Connect server by setting the 'OP_CONNECT_HOST' and 'OP_CONNECT_TOKEN' environment variables to your Connect host and token, respectively. Learn more: https://www.1password.dev/connect/
 `
 
+/** The failure mode, if it applies to this command. */
+const failModeOf = (ctx: Context): string | undefined => {
+  const path = (process.env.FAKE_OP_FAIL_ON ?? "").split(" ")
+  return path[0] === "" || path.every((word, i) => ctx.argv[i] === word) ? ctx.failMode : undefined
+}
+
 const applyFailMode = (ctx: Context): number | undefined => {
-  const on = process.env.FAKE_OP_FAIL_ON
-  if (on !== undefined && on !== "") {
-    const path = on.split(" ")
-    if (!path.every((word, i) => ctx.argv[i] === word)) return undefined
-  }
-  switch (ctx.failMode) {
+  const mode = failModeOf(ctx)
+  switch (mode) {
     case undefined:
+    case "killed": // Afterwards, in `main`.
       return undefined
     case "no-account":
       ctx.err(NO_ACCOUNT)
@@ -112,7 +115,7 @@ const applyFailMode = (ctx: Context): number | undefined => {
     case "crash":
       return 2
     default:
-      throw new OpError(`fake op: unknown FAKE_OP_FAIL mode "${ctx.failMode}"`, 99)
+      throw new OpError(`fake op: unknown FAKE_OP_FAIL mode "${mode}"`, 99)
   }
 }
 
@@ -151,6 +154,7 @@ const main = (): void => {
       .sort(),
     exitCode,
   })
+  if (failModeOf(ctx) === "killed") process.kill(process.pid, "SIGKILL")
   process.exitCode = exitCode
 }
 

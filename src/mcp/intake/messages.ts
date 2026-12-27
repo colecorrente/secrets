@@ -33,6 +33,7 @@ export type RequestStatus =
   | "expired"
   | "exists"
   | "failed"
+  | "unconfirmed"
 
 export const textResult = (
   text: string,
@@ -223,6 +224,10 @@ export const messages = {
     `The user approved linking the secret ${args.name}, but it could not be stored: a linked ` +
     "item could not be checked, or the store is unavailable. Nothing was stored. " +
     "Call secret_request again only if the user still wants to store it.",
+  /** The store may have the secret: no text may say that nothing was stored. */
+  unconfirmed: (args: RequestArgs) =>
+    `The user submitted the secret ${args.name}, but the store did not confirm in time that it ` +
+    "was stored: it may be there. Look with secrets_list before you ask again, and tell the user.",
   linkBusy: (args: RequestArgs) =>
     `The user is already being asked to approve a link for the secret ${args.name} in another ` +
     "call. Nothing was stored yet. Wait for that call to finish.",
@@ -341,6 +346,8 @@ export const outcomeResult = (
       return statusResult(args, "declined", messages.linkDeclined(args))
     case "failed":
       return statusResult(args, "failed", messages.linkFailed(args))
+    case "unconfirmed":
+      return statusResult(args, "unconfirmed", messages.unconfirmed(args))
   }
 }
 
@@ -352,11 +359,11 @@ export const outcomeResult = (
 export const MALFORMED: SecretSubmitResult = { error: "invalid", fields: {} }
 
 /**
- * The App's result for a submit. `confirming` is not expected here (the App
- * path settles the link approval inside the same call), but is kept for
- * completeness.
+ * The App's result for a submit; `undefined` when nothing says whether it was
+ * stored. `confirming` is not expected here (the App path settles the link
+ * approval inside the same call), but is kept for completeness.
  */
-export const submitBody = (result: SubmitResult): SecretSubmitResult => {
+export const submitBody = (result: SubmitResult): SecretSubmitResult | undefined => {
   switch (result._tag) {
     case "stored":
       return { status: "stored", ...storedFields(result) }
@@ -370,6 +377,8 @@ export const submitBody = (result: SubmitResult): SecretSubmitResult => {
       return { error: "exists" }
     case "unavailable":
       return { error: "unavailable" }
+    case "unconfirmed":
+      return undefined
   }
 }
 
@@ -378,7 +387,7 @@ export const submitBody = (result: SubmitResult): SecretSubmitResult => {
  * so a failure is the final status `failed`, never the retryable
  * `unavailable`; anything that is not an approval is `declined`.
  */
-export const linkOutcomeBody = (outcome: IntakeOutcome): SecretSubmitResult => {
+export const linkOutcomeBody = (outcome: IntakeOutcome): SecretSubmitResult | undefined => {
   switch (outcome._tag) {
     case "stored":
       return { status: "stored", ...storedFields(outcome) }
@@ -390,6 +399,8 @@ export const linkOutcomeBody = (outcome: IntakeOutcome): SecretSubmitResult => {
     case "expired":
     case "cancelled":
       return { status: "declined" }
+    case "unconfirmed":
+      return undefined
   }
 }
 
@@ -398,17 +409,16 @@ const SUBMIT_TEXT: Record<string, string> = {
   confirming: "Waiting for the user to approve the link. Nothing is stored until they do.",
   declined: "The link was not approved. Nothing was stored.",
   failed: "The link was approved, but storing failed. Nothing was stored.",
-  cancelled: "Cancelled. Nothing was stored.",
+  cancelled: "Cancelled.",
   invalid: "Some fields were refused. Nothing was stored.",
-  gone: "This form is no longer valid. Nothing was stored.",
+  gone: "This form is no longer valid.",
   exists: "The secret already exists. Nothing was stored.",
   unavailable: "The store is unavailable. Nothing was stored.",
 }
 
-export const submitResult = (body: SecretSubmitResult) => {
+/** Without a `body` there is no `structuredContent`, so the App shows "sent, but not confirmed". */
+export const submitResult = (body: SecretSubmitResult | undefined) => {
+  if (body === undefined) return textResult("The result could not be confirmed.", false)
   const key = "status" in body ? body.status : body.error
   return textResult(SUBMIT_TEXT[key] ?? "", false, { structuredContent: body })
 }
-
-/** An unexpected failure: no `structuredContent`, so the App shows "sent, but not confirmed". */
-export const submitUnconfirmedResult = () => textResult("The result could not be confirmed.", false)

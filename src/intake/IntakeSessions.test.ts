@@ -447,6 +447,61 @@ describe("IntakeSessions", () => {
     },
   )
 
+  it.effect(
+    "I2: after a store that may have happened, nothing says that nothing was stored: not a failed retry, not the outcome",
+    () => {
+      const { layer, sink } = setup()
+      return Effect.gen(function* () {
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
+        const c = makeCanary()
+        const unconfirmed = Effect.gen(function* () {
+          const s = yield* intake.create({ name, fields: [value], reason: "", ttl: "2 minutes" })
+          for (const mode of ["unconfirmed", "unavailable", "defect"] as const) {
+            sink.setMode(mode)
+            const r = yield* intake.submit(tokenOf(s), submitted({ value: c }))
+            expect(r, mode).toEqual({ _tag: "unconfirmed" })
+          }
+          expect(yield* s.isPending).toBe(true)
+          return s
+        })
+        const cancelled = yield* unconfirmed
+        expect(yield* intake.cancel(tokenOf(cancelled))).toEqual({ _tag: "cancelled" })
+        expect(yield* cancelled.outcome).toEqual({ _tag: "unconfirmed" })
+        const expired = yield* unconfirmed
+        yield* TestClock.adjust("2 minutes")
+        expect(yield* expired.outcome).toEqual({ _tag: "unconfirmed" })
+        // A retry that says how it ended is believed.
+        const stored = yield* unconfirmed
+        sink.setMode("ok")
+        expect(yield* intake.submit(tokenOf(stored), submitted({ value: c }))).toEqual(STORED)
+        expect(yield* stored.outcome).toEqual(STORED)
+        const exists = yield* unconfirmed
+        sink.setMode("ok")
+        yield* intake.submit(tokenOf(exists), submitted({ value: c }))
+        expect(yield* exists.outcome).toEqual({ _tag: "exists" })
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect("I2: shutdown during a store ends the session unconfirmed, not cancelled", () =>
+    Effect.gen(function* () {
+      const { layer, sink } = setup()
+      sink.setMode("hang")
+      const s = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
+          const created = yield* intake.create({ name, fields: [value], reason: "" })
+          yield* intake
+            .submit(tokenOf(created), submitted({ value: makeCanary() }))
+            .pipe(Effect.forkDetach({ startImmediately: true }))
+          while (sink.calls() === 0) yield* Effect.yieldNow
+          return created
+        }).pipe(Effect.provide(layer)),
+      )
+      expect(yield* s.outcome).toEqual({ _tag: "unconfirmed" })
+    }),
+  )
+
   it.effect("I1: concurrent submits on one session store exactly once", () => {
     const { layer, sink } = setup()
     return Effect.gen(function* () {
@@ -757,6 +812,9 @@ describe("IntakeSessions: links (L1)", () => {
           sink.setMode(mode)
           expect(yield* run).toEqual({ _tag: "failed" })
         }
+        // I2: `failed` says that nothing was stored.
+        sink.setMode("unconfirmed")
+        expect(yield* run).toEqual({ _tag: "unconfirmed" })
         sink.setMode("ok")
         sink.seedExisting([name])
         expect(yield* run).toEqual({ _tag: "exists" })

@@ -1564,8 +1564,10 @@ sequenceDiagram
   `{error: "invalid", fields}` or `{error: "gone" | "exists" |
   "unavailable"}`: the localhost answers without a proof, since the App talks
   through the host, not HTTP. A storage choice the session did not offer is
-  `{error: "invalid", fields: {}}` and keeps the session. The form shows anything else, and any transport
-  error, as sent but not confirmed.
+  `{error: "invalid", fields: {}}` and keeps the session. The form shows
+  anything else, and any transport error, as sent but not confirmed; so a
+  store that may have happened (`unconfirmed`, 6.4) has no
+  `structuredContent`.
 - **What the App sends is encrypted for the server** (I12), because the client
   relays it and may log it. `src/domain/sealedSubmit.ts` is the format, used
   by both sides; `src/domain/hpke.ts` is the part of HPKE (RFC 9180) it
@@ -1605,7 +1607,8 @@ sequenceDiagram
   the link approval of the same client inside that call, settles the session,
   and returns `stored`, `declined` (anything but an approval, including a
   timeout, a client that cannot show it, and the session expiring first),
-  `failed` (approved, but the store failed) or the error `exists`. After the
+  `failed` (approved, but the store failed), the error `exists`, or nothing
+  the form could read (`unconfirmed`, 6.4). After the
   token is spent a failure is always `failed`, never the retryable
   `unavailable`. The App waits up to 65 minutes for such a call and shows
   "Approve the link prompt in your client" meanwhile. In MCP 2026-07-28 the
@@ -1747,7 +1750,7 @@ submit that carries a link moves it to `confirming` instead of storing.
 ```mermaid
 stateDiagram-v2
   [*] --> pending: create
-  pending --> pending: invalid or unavailable
+  pending --> pending: invalid, unavailable or unconfirmed
   pending --> stored: store ok
   pending --> exists: already exists
   pending --> cancelled: cancel or shutdown
@@ -1756,6 +1759,7 @@ stateDiagram-v2
   confirming --> stored: approved, store ok
   confirming --> exists: approved, already exists
   confirming --> failed: approved, store failed
+  confirming --> unconfirmed: approved, may be stored
   confirming --> declined: not approved
   confirming --> cancelled: cancel or shutdown
   confirming --> expired: TTL elapsed
@@ -1765,6 +1769,7 @@ stateDiagram-v2
   expired --> [*]
   declined --> [*]
   failed --> [*]
+  unconfirmed --> [*]
 ```
 
 `cancelled` covers the user's Cancel in either form, a URL elicitation that
@@ -1778,7 +1783,7 @@ Who moves a session:
 | `create` | `secret_request` (6.1) |
 | pending to stored, exists, pending, confirming | a submit: the page's POST or the App's `secret_submit` |
 | pending to cancelled | the form's Cancel (by token: `cancel` for the page, `cancelSealed` for the App; each knows only its own sessions), `session.cancel` from `secret_request` (URL prompt refused or interrupted), shutdown |
-| confirming to stored, exists, failed | `LinkApproval.settle(true)`: the user's explicit approval, asked by `secret_submit` (App) or a `secret_request` call (localhost) |
+| confirming to stored, exists, failed, unconfirmed | `LinkApproval.settle(true)`: the user's explicit approval, asked by `secret_submit` (App) or a `secret_request` call (localhost) |
 | confirming to declined | `settle(false)`: any other answer, a client that cannot show the approval, the asking call being cancelled |
 | confirming to cancelled | `session.cancel` or shutdown (the page's Cancel has only the spent token, so it gets `gone`) |
 | either to expired | the session's TTL |
@@ -1794,6 +1799,13 @@ Who moves a session:
   is `unavailable` (a locked password manager, say), leaves the session
   pending so the user can correct or retry. The value is not kept; the page
   sends it again.
+- **A store that may have happened** (`SinkUnconfirmed`; I2). The session stays
+  open, so the user can look in 1Password and try again; if the secret is
+  there, the retry ends as `exists` (or replaces it again, for an overwrite).
+  From then on `unavailable` is answered as `unconfirmed`, and every outcome
+  but `stored` and `exists` is `unconfirmed`, since `cancelled`, `expired` and
+  `failed` tell the agent that nothing was stored. A session that is shut
+  down during a store ends the same way.
 - **Confirming (L1), a deliberate exception to "no retention".** A valid
   submit with at least one link stores nothing. The session leaves the token
   index (`open`) for a separate set (`confirming`), so its token answers like
@@ -1850,7 +1862,8 @@ Who moves a session:
   local store says that a locked 1Password can be why. The sink exposes the
   enabled stores (`providers`, `defaultProvider`), each store's reference
   syntax (`referencesFor`) and passes links to `put`. `SecretAlreadyExists` becomes `exists`;
-  `LinkFailed` becomes `LinkTargetFailed`; every other failure becomes
+  `LinkFailed` becomes `LinkTargetFailed`; `ProviderUnavailable` with the
+  reason `unconfirmed` becomes `SinkUnconfirmed`; every other failure becomes
   `unavailable` (before the token is spent) or `failed` (after it). Causes
   are never logged. The localhost `stored` reply stays exactly `{status,
   proof}`; the store and lifetime go only to the tool result.
@@ -1943,7 +1956,8 @@ The protocol is in `src/intake/proof.ts` (server) and `src/ui/proof.ts` with
   where the purpose is `hello`, `submit` or `cancel`, the challenge is 32
   fresh random bytes the page chose for that request, and the result is
   `ready`, `stored`, `confirming` (HTTP 202: a submit with a link, L1),
-  `exists`, `unavailable`, `cancelled` or `invalid:` with the sorted
+  `exists`, `unavailable`, `unconfirmed` (HTTP 504: the page shows it as it
+  shows a missing answer), `cancelled` or `invalid:` with the sorted
   `field=problem` pairs.
 - **Submit**: the page first posts `/hello` with a fresh challenge. Unless a
   200 `{status: "ready", proof}` verifies, it sends nothing: a network error
@@ -2467,6 +2481,10 @@ template (S6).
   Waiting for the guard's lock is not part of it. `op` runs in a process group
   of its own; when the time is up, or on interruption, the group gets
   `SIGTERM`, then `SIGKILL` after 1 second.
+- Once `op` was given something to store, only its own exit status says that
+  it stored nothing. When the time is up, a signal ends `op` or the script, or
+  the output is over its cap, the failure is `unconfirmed`: the item may be in
+  1Password (I2). Before that, a deadline is `timed-out`.
 - JSON output is decoded with Schemas whose errors are never surfaced
   (`decodeJson` maps any failure to `unexpected-output`), because a
   `SchemaError` can quote its input.
