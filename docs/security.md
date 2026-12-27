@@ -57,8 +57,9 @@ State each of these plainly in user documentation.
   configuration, where a service-account token usually sits; read the
   environment of a running approved command; and,
   with 1Password's desktop-app integration, probably reuse the user's CLI
-  authorization from the same terminal session for up to ten minutes (inferred
-  from 1Password's documentation, not tested). In that setup `secrets` still
+  authorization from the same terminal session (inferred from 1Password's
+  documentation, not tested). That lasts as long as it is used at least every
+  ten minutes, up to 12 hours. In that setup `secrets` still
   keeps values out of transcripts, context and `.env` files, and asks before
   each use, but it is not a barrier against a hostile agent. For that, run the
   agent's shell sandboxed away from `op`, the 1Password socket and the MCP

@@ -37,22 +37,24 @@ two ways:
   you can read, including an agent's own shell tool and a command you approve.
 - **[The 1Password desktop app](#the-desktop-app).** No token is stored, but
   `op` acts with your whole account, and an agent with its own shell in the
-  same session could probably reuse that authorization for up to ten minutes
-  (inferred from 1Password's documentation, not tested).
+  same session could probably reuse that authorization (inferred from
+  1Password's documentation, not tested). It lasts as long as it is used at
+  least every ten minutes, up to 12 hours.
 
 [1Password Connect](https://developer.1password.com/docs/connect/) is not
 supported: a Connect server cannot list or store items. `secrets` does not
 start with `OP_CONNECT_HOST` or `OP_CONNECT_TOKEN` set.
 
-**3. Add the server**, here with both stores and another vault, for all your
-projects (`--scope user`):
+**3. Add the server**, here with both stores, for all your projects
+(`--scope user`):
 
 ```sh
-claude mcp add --scope user secrets -e SECRETS_PROVIDERS=local,onepassword -e SECRETS_VAULT=Work-Agents -- secrets mcp
+claude mcp add --scope user secrets -e SECRETS_PROVIDERS=local,onepassword -- secrets mcp
 ```
 
 Other clients that read a JSON configuration take the same variables in an
-`env` block, like the one below.
+`env` block, like the one below. The server reads them when it starts: restart
+the client after every change.
 
 ### A service account
 
@@ -82,15 +84,30 @@ Other clients that read a JSON configuration take the same variables in an
    ```json
    "env": {
      "SECRETS_PROVIDERS": "local,onepassword",
-     "SECRETS_VAULT": "Work-Agents",
      "OP_SERVICE_ACCOUNT_TOKEN": "ops_..."
    }
    ```
 
+The token is then in the server's environment only, not in your terminal's. So
+if `SECRETS_PROVIDERS` is `local,onepassword` there too, `secrets add` refuses:
+it cannot check whether 1Password has the name. To add to the local store, leave
+1Password out:
+
+```sh
+SECRETS_PROVIDERS=local secrets add NAME
+```
+
+This does not look into 1Password. If the name is there too, every `run` that
+uses it is refused until you remove one copy.
+
 ### The desktop app
 
 Turn on **Integrate with 1Password CLI** in the app's settings, under
-**Developer**. With several accounts in the app, set `OP_ACCOUNT` for the server
+**Developer**. On Linux, first turn on **Unlock using system authentication**
+under **Security**, which needs PolKit
+([1Password's steps](https://www.1password.dev/cli/app-integration)). Then check
+it in a terminal: `op vault list` asks in the app and prints the names of your
+vaults. With several accounts in the app, set `OP_ACCOUNT` for the server
 to the sign-in address of the one that has the vault (`my.1password.com`).
 
 1Password asks for an approval of its own, in its app, besides the one that
@@ -130,7 +147,8 @@ block), with one of:
 - `local,onepassword`: both, with the local store preselected in the form.
 
 `secrets add`, `list` and `remove` read the same variables from your
-terminal, so set the same value there.
+terminal, so set the same value there (with a service account,
+[`add` needs `local`](#a-service-account)).
 
 If you used the 1Password desktop app with the default vault and set none of
 those variables, `secrets` cannot tell, and starts with the local store
