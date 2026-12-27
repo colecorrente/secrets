@@ -25,15 +25,18 @@ import type { RequestArgs } from "./args.ts"
 // Result builders
 // ---------------------------------------------------------------------------
 
-export type RequestStatus =
-  | "stored"
-  | "pending"
-  | "declined"
-  | "cancelled"
-  | "expired"
-  | "exists"
-  | "failed"
-  | "unconfirmed"
+export const REQUEST_STATUSES = [
+  "stored",
+  "pending",
+  "declined",
+  "cancelled",
+  "expired",
+  "exists",
+  "failed",
+  "unconfirmed",
+] as const
+
+export type RequestStatus = (typeof REQUEST_STATUSES)[number]
 
 export const textResult = (
   text: string,
@@ -53,8 +56,11 @@ const storedFields = (where: StoredIn) => ({
 })
 
 /**
- * A non-error `secret_request` result: the status, the name and field names,
- * the form's expiry, and for `stored` the store and `storedUntil` (I2, I11).
+ * A non-error `secret_request` result: the status, the text, the name and
+ * field names, the form's expiry, and for `stored` the store and `storedUntil`
+ * (I2, I11). The text is in both parts: clients give the model either `content`
+ * or, when there is one, only `structuredContent`, and what to do next is
+ * nowhere else.
  */
 export const statusResult = (
   args: RequestArgs,
@@ -69,6 +75,7 @@ export const statusResult = (
   textResult(text, false, {
     structuredContent: {
       status,
+      message: text,
       name: args.name,
       fields: [...args.fields],
       ...(extra.expiresAt === undefined

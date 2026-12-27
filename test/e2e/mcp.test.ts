@@ -168,6 +168,37 @@ describe(`secrets mcp (${serverMode()})`, () => {
     expect(submitted.structuredContent).toEqual({ error: "gone" })
   })
 
+  it("I5 S7: a client that gives the model only structuredContent loses none of the text, and never the token", async () => {
+    const server = await startServer({
+      apps: true,
+      elicitation: { answers: [APPROVE] },
+      seed: { vaults: { Agents: [canaryItem("TAKEN").item] } },
+    })
+    // The official client then checks each result against the tool's output schema.
+    await server.client.listTools()
+    const results = {
+      list: await server.callTool("secrets_list"),
+      run: await server.callTool("run", { command: js("console.log(1)") }),
+    }
+    for (const [tool, result] of Object.entries(results)) {
+      expect(result.structuredContent, tool).toBeDefined()
+      expect(JSON.parse(resultText(result)), tool).toEqual(result.structuredContent)
+    }
+    const asked = await server.callTool("secret_request", { name: "NEW", reason: "t" })
+    expect(asked.structuredContent).toEqual({
+      status: "pending",
+      message: resultText(asked),
+      name: "NEW",
+      fields: ["value"],
+      expiresAt: expect.any(String),
+    })
+    const { token, submitKey } = (asked._meta as Record<string, Record<string, string>>)[
+      "secrets/intake"
+    ]!
+    expect(JSON.stringify([asked.content, asked.structuredContent])).not.toContain(token)
+    expect(JSON.stringify([asked.content, asked.structuredContent])).not.toContain(submitKey)
+  })
+
   // A session says once what the client supports.
   it.runIf(isStateless)(
     "I5: in MCP 2026-07-28 the lists follow the capabilities of each request, and no list may be kept for another",

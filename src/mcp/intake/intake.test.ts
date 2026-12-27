@@ -147,14 +147,21 @@ describe("stored results (I2, I11)", () => {
     expect(submitBody(op)).toEqual({ status: "stored", provider: "onepassword" })
     expect(linkOutcomeBody(op)).toEqual({ status: "stored", provider: "onepassword" })
     const r = outcomeResult(args, local, [LOCAL])
+    const text = (r.content[0] as { text: string }).text
+    // Some clients give the model only `structuredContent`: the text is in it.
     expect(r.structuredContent).toEqual({
       status: "stored",
+      message: text,
       name: "NPM",
       fields: ["value"],
       provider: "local",
       storedUntil: "2026-12-08T14:05:00.000Z",
     })
-    const text = (r.content[0] as { text: string }).text
+    const { properties, required } = requestTool.outputSchema as Record<string, object>
+    expect(Object.keys(properties as object)).toEqual(
+      expect.arrayContaining(Object.keys(r.structuredContent as object)),
+    )
+    expect(required).toEqual(["status", "message", "name", "fields"])
     expect(text).toContain("in the local store on their computer, until 2026-12-08T14:05:00.000Z")
     expect((outcomeResult(args, op, [ONEPASSWORD]).content[0] as { text: string }).text).toContain(
       "The user stored the secret NPM (fields: value) in 1Password.",

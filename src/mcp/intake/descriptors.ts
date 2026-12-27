@@ -12,6 +12,7 @@
 import { McpSchema } from "effect/ai"
 import { MAX_FIELDS, MAX_REASON_LENGTH } from "../../domain/limits.ts"
 import { FIELD_NAME_PATTERN, SECRET_NAME_PATTERN } from "../../domain/names.ts"
+import { PROVIDER_IDS } from "../../domain/storage.ts"
 import {
   INTAKE_APP_MIME_TYPE,
   INTAKE_APP_URI,
@@ -21,6 +22,7 @@ import {
   secretSubmitToolMeta,
 } from "../../ui/index.ts"
 import { supportsMcpApps } from "./capabilities.ts"
+import { REQUEST_STATUSES } from "./messages.ts"
 
 export const REQUEST_TOOL_NAME = "secret_request"
 
@@ -75,6 +77,20 @@ const requestFields = {
     },
     required: ["name", "reason"],
     additionalProperties: false,
+  },
+  // `statusResult` (`messages.ts`). Clients may check a result against it.
+  outputSchema: {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: REQUEST_STATUSES },
+      message: { type: "string", description: "What happened, and what to do next." },
+      name: { type: "string" },
+      fields: { type: "array", items: { type: "string" } },
+      expiresAt: { type: "string", description: "Until when the form is open (UTC)." },
+      provider: { type: "string", enum: PROVIDER_IDS, description: "The store that has it." },
+      storedUntil: { type: "string", description: "When the store deletes it (UTC)." },
+    },
+    required: ["status", "message", "name", "fields"],
   },
   annotations: NOT_READ_ONLY,
 } as const

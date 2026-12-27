@@ -1568,6 +1568,12 @@ sequenceDiagram
   which core MCP lets clients show to the model (I5). The MCP Apps
   specification says hosts keep `_meta` out of model context; it does not
   require it, which is why security.md lists the host as out of scope.
+- Every result of `secret_request` that is not an error has its text twice: in
+  `content`, and as `message` in `structuredContent` (`statusResult`). Some
+  clients, Claude Code among them, give the model only `structuredContent` when
+  there is one, and the text says what to do next. The results of
+  `secrets_list` and `run` are the same JSON in both, and errors have only
+  `content`.
 - `secret_submit`, `_meta.ui` of `secret_request` and the App's resource are
   listed only for a client that says it supports MCP Apps, as that
   specification asks (`intakeTools`). Otherwise Claude Code tells the model
