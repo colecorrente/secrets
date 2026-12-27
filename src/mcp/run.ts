@@ -280,10 +280,13 @@ export const makeRunHandler = (config: RunToolConfig) =>
       )
 
     /**
-     * Step 3 (S8, C2, L3, P5, T4): one metadata-only listing; no value is
-     * read. Every referenced secret must be listed. Returns, per bound field
-     * (`linkKey`), its link (or `null`), the store that holds it, the
-     * entry's revision and expiry, for the prompt and for `resolve` (C4).
+     * Step 3 (S8, C2, L3, P5, T4): one metadata-only listing of every enabled
+     * store; no value is read. A store that cannot be listed refuses the run,
+     * whichever store holds its secrets: nobody could tell whether that one
+     * holds a name too (P5). Every referenced secret must be listed. Returns,
+     * per bound field (`linkKey`), its link (or `null`), the store that holds
+     * it, the entry's revision and expiry, for the prompt and for `resolve`
+     * (C4).
      * Refused before anyone is asked, each with fixed text naming the secret
      * only:
      *

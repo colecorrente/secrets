@@ -180,6 +180,7 @@ export const guarded = (settings: ServerSettings) =>
       const registry = yield* Registry.make(providers, {
         defaultProvider: settings.defaultProvider,
         reservedEnv: OP_RESERVED_ENV,
+        stopsEveryCall: (error) => error instanceof Exclusive.ProviderGuardRefused,
       })
       const runner = guards.runner(yield* Runner.Runner)
       return Layer.mergeAll(

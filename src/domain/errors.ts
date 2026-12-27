@@ -8,6 +8,7 @@
  * identifiers (secret names, field names) only.
  */
 import { Schema } from "effect"
+import { PROVIDER_IDS, PROVIDER_LABELS, type ProviderId } from "./storage.ts"
 
 /** Agent input failed validation (P2, X4). Never includes the input. */
 export class InvalidInput extends Schema.TaggedError<InvalidInput>()("InvalidInput", {
@@ -88,6 +89,31 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
   override get message(): string {
     const what = this.reason.startsWith("store-") ? "Local store" : "Password manager"
     return `${what} unavailable (${this.reason}): ${this.detail}`
+  }
+}
+
+/** What the user can do about a store that cannot be read. */
+const STORE_REMEDY: Readonly<Record<ProviderId, string>> = {
+  local: "Fix that, or leave local out of SECRETS_PROVIDERS",
+  onepassword:
+    "Fix that (usually: unlock 1Password or sign in), or leave onepassword out of SECRETS_PROVIDERS",
+}
+
+/**
+ * P5: one of several enabled stores could not be listed, so a call that needs
+ * to know that a name is in one store only is refused. `detail` is the store's
+ * own message (fixed text, S6). No period at the end: callers append.
+ */
+export class StoreUnread extends Schema.TaggedError<StoreUnread>()("StoreUnread", {
+  store: Schema.Literals(PROVIDER_IDS),
+  detail: Schema.String,
+}) {
+  override get message(): string {
+    return (
+      `${this.store === "local" ? "The " : ""}${PROVIDER_LABELS[this.store]} could not be read, ` +
+      "so secrets cannot tell whether it has a secret of the same name, and a name in two " +
+      `stores is never used. ${this.detail}. ${STORE_REMEDY[this.store]}`
+    )
   }
 }
 

@@ -21,8 +21,9 @@ import {
 import type { ApprovalPrompt } from "../approval/layout.ts"
 import { RUN_ARGUMENTS } from "../approval/request.ts"
 import { DEFAULT_PASS_ENV } from "../domain/env.ts"
+import { ProviderUnavailable } from "../domain/errors.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
-import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
+import { LOCAL_EXPIRY_POLICY, type ProviderId } from "../domain/storage.ts"
 import * as InMemory from "../provider/InMemory.ts"
 import { OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
 import * as Registry from "../provider/Registry.ts"
@@ -489,7 +490,8 @@ describe("run handler", () => {
    * Both stores enabled (local first, the default), each an in-memory
    * provider (the local one expiring like the local store), every call
    * recorded with the store's id. `during` runs while the prompt is open.
-   * `listLocal` rewrites the local listing (a store reporting a state).
+   * `listLocal` rewrites the local listing (a store reporting a state);
+   * `unread` is the store that cannot be listed.
    */
   const setupStores = (options: {
     readonly local?: (value: string) => ReadonlyArray<InMemory.SeedSecret>
@@ -498,6 +500,7 @@ describe("run handler", () => {
     readonly listLocal?: (
       listed: Effect.Success<SecretProviderService["list"]>,
     ) => Effect.Success<SecretProviderService["list"]>
+    readonly unread?: ProviderId
   }) => {
     const rec: Recorded = { events: [], expectations: [] }
     const value = makeCanary("store")
@@ -505,6 +508,9 @@ describe("run handler", () => {
       ...p,
       list: Effect.suspend(() => {
         rec.events.push(`list ${p.info.id}`)
+        if (p.info.id === options.unread) {
+          return Effect.fail(new ProviderUnavailable({ reason: "failed", detail: "fixed" }))
+        }
         return p.info.id === "local" && options.listLocal !== undefined
           ? Effect.map(p.list, options.listLocal)
           : p.list
@@ -739,6 +745,42 @@ describe("run handler", () => {
           )
           expect(rec.events).toEqual(["list local", "list onepassword"])
           expect(error.message).not.toContain(value)
+        }
+      }),
+  )
+
+  it.effect(
+    "P5: while one store cannot be read, a run binding a secret of the other is refused before any prompt, naming the store and what to do; one that binds none still runs",
+    () =>
+      Effect.gen(function* () {
+        for (const [unread, bound, why, remedy] of [
+          [
+            "onepassword",
+            "ALPHA",
+            "1Password could not be read",
+            "Fix that (usually: unlock 1Password or sign in), or leave onepassword out of SECRETS_PROVIDERS",
+          ],
+          [
+            "local",
+            "BETA",
+            "The local store could not be read",
+            "Fix that, or leave local out of SECRETS_PROVIDERS",
+          ],
+        ] as const) {
+          const { rec, run, value } = setupStores({
+            local: (v) => [{ name: ALPHA, fields: { value: v } }],
+            onepassword: (v) => [{ name: BETA, fields: { value: v } }],
+            unread,
+          })
+          const error = yield* Effect.flip(run({ command: ["true"], env: { T: bound } }))
+          expect(error.message).toBe(
+            `${why}, so secrets cannot tell whether it has a secret of the same name, and a name in two stores is never used. Password manager unavailable (failed): fixed. ${remedy}. Nothing was run.`,
+          )
+          expect(error.message).not.toContain(value)
+          expect(rec.events.filter((e) => !e.startsWith("list"))).toEqual([])
+          rec.events.length = 0
+          yield* run({ command: ["true"] })
+          expect(rec.events).toEqual(["ask", "run"])
         }
       }),
   )

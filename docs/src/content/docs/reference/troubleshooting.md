@@ -86,6 +86,13 @@ that name (letter case ignored), so neither is used`**. In `secrets list` the
 name is marked `[another store has this name: ...]`. Remove one copy: the
 local one with `secrets remove NAME`, the 1Password one in 1Password.
 
+**`The local store could not be read, so secrets cannot tell whether it has a
+secret of the same name, and a name in two stores is never used. ... Fix that,
+or leave local out of SECRETS_PROVIDERS`**. You have both stores enabled, and
+the local one failed while the server was running. The middle part says why;
+the messages below explain it. Your 1Password secrets cannot be used until it
+is fixed.
+
 **`Local store unavailable (store-unavailable): the local store's directory
 is missing or not private to you`**. `secrets mcp` then does not start
 (exit code 78); `secrets add`, `list` and `remove` exit with 1. The store's
@@ -246,6 +253,14 @@ Store the field as not secret if it is not secret (a username), or use a
 longer value.
 
 ## 1Password
+
+**`1Password could not be read, so secrets cannot tell whether it has a secret
+of the same name, and a name in two stores is never used. ... Fix that
+(usually: unlock 1Password or sign in), or leave onepassword out of
+SECRETS_PROVIDERS`**. You have both stores enabled, and 1Password did not
+answer. The middle part is one of the messages below. Nothing was run or
+stored, also when the secret is in the local store: see
+[When 1Password is locked](../guides/1password.md#when-1password-is-locked).
 
 **`the 1Password CLI (op) was not found on PATH`.** Add `op`'s directory to
 the server's `PATH` in the client's configuration; clients started from a

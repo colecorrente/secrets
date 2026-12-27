@@ -753,14 +753,15 @@ sequenceDiagram
    it to the end of step 7. Steps 1 and 2 need nothing but the request, so a
    bad one is refused at once.
 3. **List** (`listBindings`). One metadata-only `secrets.list` of the
-   registry, over every enabled store (S8, C2); every referenced secret name
-   must be listed (an expired local entry is not), and for each bound field
-   it records a `BindingState`: the store that holds it, whether it is a link
-   and the reference it reads, and for a local entry its revision and
-   expiry. Refused here, before anyone is asked: a missing secret; a name two
-   stores hold, ignoring ASCII case (P5); an unusable local entry (T2, T7); a
-   bound field listed as an invalid link (L3, L4); a listing whose store,
-   expiry or revision does not fit the store (a local entry without a
+   registry, over every enabled store (S8, C2), which fails if one of them
+   cannot be read, whichever store the secrets are in (P5); every referenced
+   secret name must be listed (an expired local entry is not), and for each
+   bound field it records a `BindingState`: the store that holds it, whether
+   it is a link and the reference it reads, and for a local entry its revision
+   and expiry. Refused here, before anyone is asked: a missing secret; a name
+   two stores hold, ignoring ASCII case (P5); an unusable local entry (T2,
+   T7); a bound field listed as an invalid link (L3, L4); a listing whose
+   store, expiry or revision does not fit the store (a local entry without a
    revision, say); an entry that expired between the listing and now (T4).
    Skipped when the request binds no secret.
 4. **Freeze** (`freezeRunRequest`). Adds each bound field's state, renders
@@ -2244,6 +2245,19 @@ that span stores live there and nowhere else:
   Each listed secret carries its `provider`. A name two providers hold,
   compared ignoring ASCII case, is returned from both, each marked
   `ambiguous` (P5): never hidden, never merged.
+- `listAvailable` is for showing only. It
+  asks every provider and returns a `Listing`: `complete` with `secrets`, or
+  `partial` with the providers that `answered`, the secrets `found` there and
+  the `unlisted` providers, each with its own error. The two have no secrets
+  under the same name, so a caller has to say which one it means, and `run`
+  and every save use `list` or `find`, which have no partial answer.
+- Where `list`, `find` or `put` fails because one of several providers could
+  not be listed, the error is `StoreUnread`: it names the store, says why that
+  stops the call, quotes the provider's fixed text and says what the user can
+  do. With one provider it is that provider's own error. A refusal of the
+  guard (busy, leftovers) is about this process, not a store: `cli/layers.ts`
+  tells the registry so (`stopsEveryCall`), and it ends any listing at once,
+  as it is, without another wait for the lock.
 - `find(name)` is the listing narrowed to one name: `none`, `one` or
   `ambiguous`.
 - `resolve`, `put` and `remove` take a provider id and go to that provider

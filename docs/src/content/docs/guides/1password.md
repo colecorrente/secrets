@@ -92,6 +92,18 @@ those variables, `secrets` cannot tell, and starts with the local store
 only: your 1Password secrets are then missing from `secrets_list`. Set
 `SECRETS_PROVIDERS` the same way.
 
+## When 1Password is locked
+
+With both stores enabled, a name can be in only one of them, and a name in
+both is never used. While `secrets` cannot read 1Password (it is locked, `op`
+is not signed in, there is no network), it cannot check that. So every command
+that uses a secret is refused before you are asked, also with a local secret,
+and so is storing a new secret in either store.
+
+Unlock 1Password or sign in, and have the agent try again. If you do not need
+1Password, leave `onepassword` out of `SECRETS_PROVIDERS` and restart the
+client.
+
 ## Linking to an existing item
 
 If the credential is already in 1Password, in another vault, a 1Password

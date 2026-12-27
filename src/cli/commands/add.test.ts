@@ -15,6 +15,7 @@ import {
 import { Prompt } from "effect/cli"
 import { makeCanary } from "../../../test/support/canary.ts"
 import { secretName } from "../../../test/support/provider-contract.ts"
+import { ProviderUnavailable } from "../../domain/errors.ts"
 import { LOCAL_EXPIRY_POLICY } from "../../domain/storage.ts"
 import * as InMemory from "../../provider/InMemory.ts"
 import * as Registry from "../../provider/Registry.ts"
@@ -773,6 +774,43 @@ describe("secrets add and remove: the flow", () => {
         expect(failure.text).toContain("npm_token is already in 1Password")
         expect(term.display).toEqual([])
         expect((yield* registry.list).map((s) => s.provider)).toEqual(["onepassword"])
+      }),
+  )
+
+  it.effect(
+    "P5 T9: while 1Password cannot be read, add refuses before any value is asked for, or after it if that is when it happens; the text says why and that nothing was stored",
+    () =>
+      Effect.gen(function* () {
+        const text =
+          "1Password could not be read, so secrets cannot tell whether it has a secret of the " +
+          "same name, and a name in two stores is never used. Password manager unavailable " +
+          "(not-signed-in): fixed. Fix that (usually: unlock 1Password or sign in), or leave " +
+          "onepassword out of SECRETS_PROVIDERS. Nothing was stored"
+        for (const readable of [0, 1]) {
+          const local = yield* InMemory.make([], { expiry: LOCAL_EXPIRY_POLICY })
+          const op = yield* InMemory.make()
+          let lists = 0
+          const locked = Effect.suspend(() =>
+            lists++ < readable
+              ? op.list
+              : Effect.fail(new ProviderUnavailable({ reason: "not-signed-in", detail: "fixed" })),
+          )
+          const registry = yield* Registry.make([local, { ...op, list: locked }], {
+            defaultProvider: "local",
+            reservedEnv: [],
+          })
+          const term = scriptedTerminal([[ENTER], [...typed(makeCanary()), ENTER]])
+          const io = recordingIo()
+          const exit = yield* Effect.exit(
+            addSecret(registry, { name: NAME, fields: ["value"] as never, ttlSeconds: 3600 }).pipe(
+              withTerminal(term, io),
+            ),
+          )
+          expect(failureOf(exit)).toEqual(new CommandFailed({ text, code: 1 }))
+          expect(term.left()).toBe(readable === 0 ? 2 : 0)
+          expect(io.out).toEqual([])
+          expect(yield* local.list).toEqual([])
+        }
       }),
   )
 
