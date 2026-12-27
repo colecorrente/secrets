@@ -1300,7 +1300,9 @@ TTL, and is bound to one secret name and list of field names.
 - Once its time is over a session takes nothing more, though its timer is late
   (the machine slept). A submit whose session ends while it is being decrypted
   (I12), by its time or by a shutdown, stores nothing.
-- Submits to one session are serialized, so concurrent submits store once.
+- Submits to one session are serialized, so concurrent submits store once. A
+  cancel, or the expiry, that comes while a store is under way waits for it: a
+  secret that was stored is reported as stored.
 
 **Proof:** unit, with `TestClock` (`src/intake/IntakeSessions.test.ts`,
 `src/intake/sealedSessions.test.ts`), and
