@@ -52,6 +52,7 @@ export type OpItem = typeof OpItem.Type
 
 /** A field that holds a value. */
 export interface FoundField {
+  /** `""`, a type nobody knows and so a sensitive one (S5), if `op` gave no text. */
   readonly type: string
   readonly value: Redacted.Redacted<string>
   readonly section: unknown
@@ -62,7 +63,13 @@ export const fieldsLabelled = (item: OpItem, label: string): ReadonlyArray<Found
   (item.fields ?? []).flatMap((f) => {
     const value: unknown = f.value === undefined ? undefined : Redacted.value(f.value)
     return f.label === label && typeof value === "string" && value !== ""
-      ? [{ type: String(f.type), value: Redacted.make(value), section: f.section }]
+      ? [
+          {
+            type: typeof f.type === "string" ? f.type : "",
+            value: Redacted.make(value),
+            section: f.section,
+          },
+        ]
       : []
   })
 

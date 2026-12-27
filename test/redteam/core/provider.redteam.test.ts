@@ -229,13 +229,15 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
     () =>
       Effect.gen(function* () {
         const v = makeCanary()
-        for (const type of ["OTP", "SSHKEY", "concealed", "string", "", "STRING ", 7, null]) {
+        const objects = [["STRING"], { toString: 1, valueOf: 1 }]
+        const texts = ["OTP", "SSHKEY", "concealed", "string", "", "STRING "]
+        for (const type of [...texts, 7, null, ...objects]) {
           const op = hostileOp({
             list: json([summary("TOKEN")]),
             get: whole(summary("TOKEN"), { id: "x", type, label: "value", value: v }),
           })
           const r = yield* withProvider(op.path, (p) => resolveShown(p, ref("TOKEN"), NO_LINK))
-          expect(r.sensitive, String(type)).toBe(true)
+          expect(r.sensitive, JSON.stringify(type)).toBe(true)
           expect(Redacted.value(r.value)).toBe(v)
         }
       }),
