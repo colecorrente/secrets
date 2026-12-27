@@ -1217,6 +1217,10 @@ The binary takes configuration only from its environment and arguments.
   of range is clamped.
 - `SECRETS_VAULT` or `SECRETS_LINK_VAULTS` set while 1Password is not
   enabled refuses to start, so links never silently stop working.
+- `OP_CONNECT_HOST` or `OP_CONNECT_TOKEN` set to a non-empty value while
+  1Password is enabled refuses to start: with them `op` talks to a Connect
+  server, which can neither list nor store items. With the local store alone
+  they change nothing.
 - When `SECRETS_PROVIDERS` is unset (or empty) and `SECRETS_VAULT`,
   `SECRETS_LINK_VAULTS` or any `OP_*` variable is set to a non-empty value
   (the prefix X3 reserves, not only the credentials: `OP_ACCOUNT` counts),

@@ -54,7 +54,6 @@ const output = (r: CallToolResult): RunOutput => {
 const credentials = () => ({
   OP_SERVICE_ACCOUNT_TOKEN: makeCanary("token"),
   OP_SESSION_myaccount: makeCanary("session"),
-  OP_CONNECT_TOKEN: makeCanary("connect"),
 })
 
 const freePort = () =>

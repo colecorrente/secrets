@@ -26,6 +26,13 @@ SECRETS_PROVIDERS or unset SECRETS_VAULT`** (or the same for
 `SECRETS_LINK_VAULTS`; exit code 78). These settings only mean something for
 1Password.
 
+**`1Password Connect is not supported: a Connect server cannot list or store
+items; unset OP_CONNECT_HOST and OP_CONNECT_TOKEN and use a service account or
+the desktop app`** (exit code 78). `op` uses a Connect server whenever these
+variables are set. Leave them out of the server's environment, or
+set them to nothing there, and sign in
+[another way](../guides/1password.md#set-it-up).
+
 **`secrets: the local store is not enabled (SECRETS_PROVIDERS does not
 include local); secrets add and remove work only while it is`** (exit
 code 78). The terminal's `SECRETS_PROVIDERS` leaves out `local`.

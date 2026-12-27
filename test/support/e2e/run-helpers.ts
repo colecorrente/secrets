@@ -91,7 +91,6 @@ export const linkedItem = (title: string, links: Readonly<Record<string, string>
 export const credentials = () => ({
   OP_SERVICE_ACCOUNT_TOKEN: makeCanary(),
   OP_SESSION_myaccount: makeCanary(),
-  OP_CONNECT_TOKEN: makeCanary(),
 })
 
 /** The item titled `title` in the fake op's `vault` now (the first one), if any. */

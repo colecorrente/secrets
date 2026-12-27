@@ -522,7 +522,10 @@ with no word of why: "secrets keeps
 secrets in a local store by default, and this environment is set up for
 1Password; set SECRETS_PROVIDERS to choose: onepassword, local, or
 local,onepassword". A desktop-app user with the default vault who set
-nothing cannot be told apart and gets the local store. X3 is not affected:
+nothing cannot be told apart and gets the local store. **A Connect server**
+(`OP_CONNECT_HOST` or `OP_CONNECT_TOKEN` non-empty) refuses with
+`CONNECT_TEXT` while 1Password is enabled: `op item list`, `create` and `edit`
+all refuse to work with one. X3 is not affected:
 `OP_*` stays reserved for children whether or not 1Password is enabled. The
 store location is not configurable; it follows the lock directory, and so
 `XDG_RUNTIME_DIR` ([7.3](#73-the-local-store)).

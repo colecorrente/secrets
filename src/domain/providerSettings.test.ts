@@ -8,6 +8,7 @@ const none: ProviderSettingsInput = {
   vaultSet: false,
   linkVaultsSet: false,
   onePasswordVariableSet: false,
+  connectVariableSet: false,
 }
 
 const reasonOf = (input: ProviderSettingsInput) => {
@@ -33,6 +34,14 @@ describe("parseProviderSettings", () => {
     }
     expect(reasonOf({ ...none, providers: "onepassword", vaultSet: true })).toBe("ok")
     expect(reasonOf({ ...none, providers: "local", onePasswordVariableSet: true })).toBe("ok")
+  })
+
+  it("P6: a Connect server's variables are refused exactly while 1Password is enabled", () => {
+    const set = { ...none, onePasswordVariableSet: true, connectVariableSet: true }
+    expect(reasonOf({ ...set, providers: "onepassword" })).toBe("connect")
+    expect(reasonOf({ ...set, providers: "local,onepassword" })).toBe("connect")
+    expect(reasonOf({ ...set, providers: "local" })).toBe("ok")
+    expect(reasonOf(set)).toBe("migration")
   })
 
   it("P4: only the shipped ids, exactly, each once, and none empty", () => {
