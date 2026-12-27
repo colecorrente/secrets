@@ -308,6 +308,15 @@ not be run`.** Anything else, such as no connection to 1Password or a service
 account that was deleted. `secrets` never shows what `op` printed, since it can
 hold values.
 
+**`Secret NAME changed after you approved`.** The item, or what a field of it
+links to, was changed in 1Password while the prompt was open. Nothing was run;
+ask the agent to try again, and look at the new prompt.
+[More](../guides/1password.md#a-secret-that-changed-after-you-approved)
+
+**`Secret NAME is ambiguous: more than one item (or field) matches it`.** Two
+items in the vault have this title, or two fields of the item have this label.
+Rename or delete one in 1Password.
+
 **`Secret NAME field FIELD is a link that cannot be used: its stored
 reference is not valid or its vault is not allowed`.** The link points into
 a vault `SECRETS_LINK_VAULTS` does not list, or its stored reference is

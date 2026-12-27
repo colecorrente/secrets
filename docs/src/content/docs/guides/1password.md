@@ -16,30 +16,33 @@ into one store while the other holds it (letter case is ignored when
 comparing), and a name held by both is refused at every `run` until you
 remove one copy.
 
-The `op` integration has been tested only against a fake `op`, never a real
-1Password account: see [Status](../project/status.md).
+No 1Password account has been used with `secrets` yet: see
+[Status](../project/status.md).
 
 ## Set it up
 
 **1. A vault for agents.** In 1Password, create a vault named **`Agents`**
 and put in it only the credentials agents may use. `secrets` never touches any
-other vault. To use a different one, set `SECRETS_VAULT`.
+other vault. To use a different one, set `SECRETS_VAULT` to its name or ID.
 
 **2. Let `op` reach 1Password.** Install the
 [1Password CLI](https://developer.1password.com/docs/cli/get-started/), version
-2.33.0 or newer (`op --version`; an older one is refused). `secrets` runs `op` from `PATH` with the environment the MCP client gives it.
-`op` can authenticate in two ways:
+2.33.0 or newer (`op --version`; an older one is refused). `secrets` runs `op`
+from `PATH` with the environment the MCP client gives it. `op` can sign in in
+two ways:
 
-- **A service account** (`OP_SERVICE_ACCOUNT_TOKEN`) with access to the
-  `Agents` vault only (read and write, if `secret_request` should store
-  items). Prefer this: a leaked token reaches that vault and nothing else. The
-  token sits in your MCP client's configuration file, which any program
-  running as you can read, including an agent's own shell tool and a command
-  you approve.
-- **The 1Password desktop app integration.** No token is stored, but `op`
-  acts with your whole account, and an agent with its own shell in the same
-  session could probably reuse that authorization for up to ten minutes
+- **[A service account](#a-service-account)** for the `Agents` vault only.
+  Prefer this: a leaked token reaches that vault and nothing else. The token
+  sits in your MCP client's configuration file, which any program running as
+  you can read, including an agent's own shell tool and a command you approve.
+- **[The 1Password desktop app](#the-desktop-app).** No token is stored, but
+  `op` acts with your whole account, and an agent with its own shell in the
+  same session could probably reuse that authorization for up to ten minutes
   (inferred from 1Password's documentation, not tested).
+
+[1Password Connect](https://developer.1password.com/docs/connect/) is not
+supported: a Connect server cannot list or store items. `secrets` does not
+start with `OP_CONNECT_HOST` or `OP_CONNECT_TOKEN` set.
 
 **3. Add the server**, here with both stores and another vault, for all your
 projects (`--scope user`):
@@ -48,20 +51,62 @@ projects (`--scope user`):
 claude mcp add --scope user secrets -e SECRETS_PROVIDERS=local,onepassword -e SECRETS_VAULT=Work-Agents -- secrets mcp
 ```
 
-**With a service account,** do not put the token in that command: it would
-stay in your shell's history. Run the command, close Claude Code, and add the
-token in an editor, in the `env` block of `secrets` under `mcpServers` in
-`~/.claude.json`:
+Other clients that read a JSON configuration take the same variables in an
+`env` block, like the one below.
 
-```json
-"env": {
-  "SECRETS_PROVIDERS": "local,onepassword",
-  "SECRETS_VAULT": "Work-Agents",
-  "OP_SERVICE_ACCOUNT_TOKEN": "ops_..."
-}
-```
+### A service account
 
-Other clients that read a JSON configuration take the same `env` block.
+1. [Create it](https://developer.1password.com/docs/service-accounts/get-started/)
+   with access to the `Agents` vault only: read, and write too if
+   `secret_request` should store items there. Do not let it create vaults. With
+   the CLI, signed in as yourself:
+
+   ```sh
+   op service-account create secrets --vault Agents:read_items,write_items
+   ```
+
+2. Copy the token (`ops_...`). 1Password shows it once.
+3. Check it in a clean environment, where nothing else can sign `op` in. This
+   asks for the token, so that it does not stay in your shell's history, and
+   prints the names of the items in the vault, never a value:
+
+   ```sh
+   env -i PATH="$PATH" HOME="$(mktemp -d)" bash -c 'read -rsp "Token: " OP_SERVICE_ACCOUNT_TOKEN; echo
+     export OP_SERVICE_ACCOUNT_TOKEN; op item list --vault Agents'
+   ```
+
+4. Give it to the server. Do not put it in the `claude mcp add` command: close
+   Claude Code and add it in an editor, in the `env` block of `secrets` under
+   `mcpServers` in `~/.claude.json`:
+
+   ```json
+   "env": {
+     "SECRETS_PROVIDERS": "local,onepassword",
+     "SECRETS_VAULT": "Work-Agents",
+     "OP_SERVICE_ACCOUNT_TOKEN": "ops_..."
+   }
+   ```
+
+### The desktop app
+
+Turn on **Integrate with 1Password CLI** in the app's settings, under
+**Developer**. With several accounts in the app, set `OP_ACCOUNT` for the server
+to the sign-in address of the one that has the vault (`my.1password.com`).
+
+1Password asks for an approval of its own, in its app, besides the one that
+`secrets` asks for in your client. How often is not verified: once for a while,
+or for every command. `secrets` calls `op` as little as it can: once to list the
+vault before it asks you, once per item after you approved. It waits 45 seconds
+for an answer.
+
+## A secret that changed after you approved
+
+An approval is for the item as it was when you were asked. If the item was
+edited, renamed, moved, deleted or replaced by another of its name before the
+command starts, the command does not run:
+`Secret NAME changed after you approved`, or `Secret NAME was not found`. The
+agent can ask again. For a [linked](#linking-to-an-existing-item) field this
+holds for the link, not for the item it points to.
 
 ## 1Password variables without a store choice
 
