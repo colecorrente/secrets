@@ -12,11 +12,11 @@
  * allowed, so the contract can exercise `link_not_allowed`.
  *
  * Storage: by default it stands in for 1Password (`id` "onepassword", no
- * expiry). With `expiry` it behaves like the local store for tests (T4,
- * C4): `id` defaults to "local", `put` requires `ttlSeconds`, listing
- * carries `expiresAt` and `revision` and hides expired entries, `resolve`
- * checks the revision and fails an expired entry with `SecretExpired`, and
- * `remove` and `sweep` exist. Time is the Effect `Clock` (`TestClock` works).
+ * expiry). With `expiry` it behaves like the local store for tests (T4):
+ * `id` defaults to "local", `put` requires `ttlSeconds`, listing carries
+ * `expiresAt` and hides expired entries, `resolve` fails an expired entry
+ * with `SecretExpired`, and `remove` and `sweep` exist. Time is the Effect
+ * `Clock` (`TestClock` works).
  */
 import { Clock, DateTime, Effect, Layer, Redacted, Ref, Result } from "effect"
 import {
@@ -46,7 +46,6 @@ import {
   type PutField,
   type PutOptions,
   type ResolveRequest,
-  revisionMatches,
   SecretProvider,
 } from "./SecretProvider.ts"
 
@@ -64,7 +63,7 @@ export interface SeedSecret {
   readonly updatedAt?: string
   /** With `expiry`: when it expires, in epoch ms (default: now plus the default lifetime). */
   readonly expiresAt?: number
-  /** With `expiry`: its revision (default: a random one). */
+  /** Its revision (default: a random one). */
   readonly revision?: string
 }
 
@@ -90,8 +89,7 @@ interface Stored {
   readonly updatedAt: string
   /** Epoch ms; only with `expiry`. */
   readonly expiresAt: number | undefined
-  /** Only with `expiry`. */
-  readonly revision: string | undefined
+  readonly revision: string
 }
 
 /** C4: a fresh 128-bit revision, lowercase hex. */
@@ -159,7 +157,7 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
           expiry === undefined
             ? undefined
             : (s.expiresAt ?? startMs + expiry.defaultSeconds * 1000),
-        revision: expiry === undefined ? undefined : (s.revision ?? newRevision()),
+        revision: s.revision ?? newRevision(),
       })
     }
     const store = yield* Ref.make<ReadonlyMap<SecretName, Stored>>(initial)
@@ -205,7 +203,7 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
                 ...(s.expiresAt === undefined
                   ? {}
                   : { expiresAt: new Date(s.expiresAt).toISOString() }),
-                ...(s.revision === undefined ? {} : { revision: s.revision }),
+                revision: s.revision,
               }),
           )
           .sort(byName),
@@ -247,7 +245,7 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
         return yield* new SecretExpired({ secret: ref.name })
       }
       // C4: the entry must be the revision the prompt showed.
-      if (!revisionMatches(expect.revision, secret.revision)) {
+      if (expect.revision !== secret.revision) {
         return yield* new SecretChanged({ secret: ref.name })
       }
       const field = secret.fields.get(ref.field)
@@ -299,7 +297,7 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
         updatedAt: now,
         // T4: an overwrite sets a new lifetime and a new revision.
         expiresAt: ttlSeconds === undefined ? undefined : nowMs + ttlSeconds * 1000,
-        revision: expiry === undefined ? undefined : newRevision(),
+        revision: newRevision(),
       }
       const written = yield* Ref.modify(store, (m) => {
         const existing = m.get(name)

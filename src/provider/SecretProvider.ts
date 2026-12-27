@@ -13,10 +13,10 @@
  * only when it is what the approval prompt showed (C4).
  *
  * Storage (T4, C4): `info` says which provider this is and whether its
- * entries expire. A provider with an expiry policy requires `ttlSeconds` on
- * every `put`, lists `expiresAt` and `revision`, hides expired entries, and
- * checks the revision the prompt showed at `resolve`. Every other provider
- * refuses `ttlSeconds` and has no revisions.
+ * entries expire. Every provider lists a `revision` of each entry and checks
+ * at `resolve` the one the prompt was built from. A provider with an expiry
+ * policy requires `ttlSeconds` on every `put`, lists `expiresAt` and hides
+ * expired entries; every other provider refuses `ttlSeconds`.
  */
 import { Context, Effect, Redacted, Result } from "effect"
 import type { EnvNamePattern } from "../domain/env.ts"
@@ -82,18 +82,13 @@ export interface PutOptions {
 }
 
 /**
- * C4: what the approval prompt showed for the field being resolved: the
- * reference it links to, or `null` for a field that is not a link, and the
- * entry's revision. Any difference fails with `SecretChanged` before a value
- * is read.
+ * C4: what the approval prompt was built from for the field being resolved:
+ * the reference it links to, or `null` for a field that is not a link, and
+ * the entry's revision as listed. Any difference, and a missing revision,
+ * fails with `SecretChanged`, and no value leaves `resolve`.
  */
 export interface ResolveExpectation {
   readonly link: LinkReference | null
-  /**
-   * C4: the revision the prompt showed. A provider that reports revisions
-   * (one with `info.expiry`) requires it to equal the current one; any other
-   * provider requires it to be absent or `null`. Otherwise `SecretChanged`.
-   */
   readonly revision?: string | null | undefined
 }
 
@@ -114,10 +109,11 @@ export interface SecretProviderService {
   readonly info: ProviderInfo
 
   /**
-   * Metadata only: names, fields (name + sensitivity, when known), timestamps.
-   * Sorted by name. S8: makes no provider call that returns a value.
-   * T4: with `info.expiry`, every entry carries `expiresAt` and `revision`
-   * (an `unusable` one carries neither), and expired entries are not listed.
+   * Metadata only: names, fields (name + sensitivity, when known), timestamps
+   * and revisions (C4). Sorted by name. S8: makes no provider call that
+   * returns a value. T4: with `info.expiry`, every entry carries `expiresAt`,
+   * and expired entries are not listed. An entry no run can use, `unusable`
+   * or `duplicate`, carries neither.
    */
   readonly list: Effect.Effect<ReadonlyArray<SecretMetadata>, ProviderError>
 
@@ -220,8 +216,8 @@ export const checkRef = (ref: unknown): Effect.Effect<SecretRef, InvalidInput> =
 
 /**
  * C4: re-validate what the prompt showed (a brand can be forged with a cast):
- * the link state, and a revision that is absent, `null` or 32 lowercase hex.
- * The result always has `revision`, `null` when absent.
+ * the link state, and a revision that is absent, `null` or as stores report
+ * them. The result always has `revision`, `null` when absent.
  */
 export const checkExpectation = (
   expect: unknown,
@@ -239,14 +235,6 @@ export const checkExpectation = (
   }
   return Effect.fail(new InvalidInput({ kind: "reference", reason: "not a valid expectation" }))
 }
-
-/**
- * C4: whether the revision the prompt showed (from `checkExpectation`) is the
- * entry's current one. `current` is `undefined` for a provider without
- * revisions, which then requires that none was shown.
- */
-export const revisionMatches = (expected: string | null, current: string | undefined): boolean =>
-  current === undefined ? expected === null : expected === current
 
 /**
  * T4, I11: `ttlSeconds` against the provider's expiry policy: required and a

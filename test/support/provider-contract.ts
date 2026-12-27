@@ -22,7 +22,7 @@
  * Storage (P4, T4): `info` must name a shipped provider id with its fixed
  * label and a usable expiry policy, if any. A provider whose entries expire
  * runs the same suite: every `put` the suite makes without a lifetime gets
- * the policy's default, and listings must carry `expiresAt` and `revision`.
+ * the policy's default, and listings must carry `expiresAt`.
  * Its expiry section (T4, C4, T8) then also checks, under `TestClock`, the
  * chosen lifetime, a new lifetime and revision on overwrite, expiry
  * (`SecretExpired`, then gone), `sweep` and `remove`.
@@ -52,7 +52,7 @@ import {
 } from "../../src/provider/SecretProvider.ts"
 import { makeCanary } from "./canary.ts"
 import { assertNoLeaks } from "./leak-scanner.ts"
-import { resolveOne } from "./resolve.ts"
+import { resolveListed, resolveOne } from "./resolve.ts"
 
 export interface ContractSeedField {
   readonly name: string
@@ -222,45 +222,25 @@ export const providerContract = (target: ContractTarget): void => {
     })
 
   /**
-   * For a provider whose entries expire, the suite's calls are completed the
-   * way the server completes them: a `put` without a lifetime gets the
-   * default one (T4), and a `resolve` without a revision gets the one listing
-   * reports now, as a prompt would have shown it (C4). So every test runs
-   * unchanged; the lifetime and revision tests use the provider as it is.
+   * The suite's calls, completed the way the server completes them: a
+   * `resolve` without a revision gets the one listing reports now, as a
+   * prompt would have been built from it (C4), and for a provider whose
+   * entries expire a `put` without a lifetime gets the default one (T4). The
+   * lifetime and revision tests use the provider as it is.
    */
   const asPrompted = (provider: SecretProvider["Service"]): SecretProvider["Service"] => {
     const expiry = provider.info.expiry
-    if (expiry === undefined) return provider
     return {
       ...provider,
       put: (name, fields, options) =>
         provider.put(
           name,
           fields,
-          options.ttlSeconds === undefined
-            ? { ...options, ttlSeconds: expiry.defaultSeconds }
-            : options,
+          expiry === undefined || options.ttlSeconds !== undefined
+            ? options
+            : { ...options, ttlSeconds: expiry.defaultSeconds },
         ),
-      // Hostile input goes through untouched: it must fail before any backend call.
-      resolve: (requests) =>
-        requests.every(
-          (r) =>
-            r.revision !== undefined ||
-            Result.isFailure(parseSecretName(r.ref.name)) ||
-            Result.isFailure(parseFieldName(r.ref.field)),
-        )
-          ? provider.resolve(requests)
-          : Effect.flatMap(
-              Effect.orElseSucceed(provider.list, () => []),
-              (list) =>
-                provider.resolve(
-                  requests.map((r) => ({
-                    ...r,
-                    revision:
-                      r.revision ?? list.find((m) => m.name === r.ref.name)?.revision ?? null,
-                  })),
-                ),
-            ),
+      resolve: resolveListed(provider),
     }
   }
 
@@ -296,15 +276,14 @@ export const providerContract = (target: ContractTarget): void => {
                 "fields",
                 "name",
                 ...(m.updatedAt === undefined ? [] : ["updatedAt"]),
-                // T4, C4: only a store that expires lists an expiry and a revision.
-                ...(expires ? ["expiresAt", "revision"] : []),
+                "revision",
+                // T4: only a store that expires lists an expiry.
+                ...(expires ? ["expiresAt"] : []),
               ].sort(),
             )
             for (const f of m.fields) expect(Object.keys(f).sort()).toEqual(["name", "sensitive"])
-            if (expires) {
-              expect(Date.parse(m.expiresAt ?? "")).toBeGreaterThan(now)
-              expect(m.revision).toMatch(REVISION_PATTERN)
-            }
+            expect(m.revision).toMatch(REVISION_PATTERN)
+            if (expires) expect(Date.parse(m.expiresAt ?? "")).toBeGreaterThan(now)
           }
           assertNoLeaks("list result", show(list))
         }),
@@ -346,7 +325,9 @@ export const providerContract = (target: ContractTarget): void => {
       return withProvider(seed, (provider) =>
         Effect.gen(function* () {
           const missing = yield* Effect.flip(resolveOne(provider, ref("MISSING"), NO_LINK))
-          expect(missing._tag).toBe("SecretNotFound")
+          // A store that finds an entry by its revision (1Password) cannot
+          // tell a name that was never listed from one that was replaced.
+          expect(missing._tag).toMatch(/^Secret(NotFound|Changed)$/)
           const noField = yield* Effect.flip(resolveOne(provider, ref("db-login.token"), NO_LINK))
           expect(noField._tag).toBe("FieldNotFound")
           const bare = yield* Effect.flip(resolveOne(provider, ref("db-login"), NO_LINK))
@@ -785,7 +766,7 @@ export const providerContract = (target: ContractTarget): void => {
     )
 
     linkTest(
-      "C4: resolve fails with SecretChanged and reads nothing when the link differs from what the prompt showed",
+      "C4: resolve fails with SecretChanged and returns no value when the link differs from what the prompt showed",
       () => {
         const { user, options } = linkFixture()
         return withProvider(
@@ -797,17 +778,20 @@ export const providerContract = (target: ContractTarget): void => {
                 links: [linkTo("token", "npm")],
               })
               const cases = [
-                // link -> shown as not a link
-                resolveOne(provider, ref("LINKED.token"), NO_LINK),
+                // link -> shown as not a link: only the item itself can say so
+                { attempt: resolveOne(provider, ref("LINKED.token"), NO_LINK), read: 1 },
                 // not a link -> shown as a link
-                resolveOne(provider, ref("LINKED.user"), expectLink("npm")),
+                { attempt: resolveOne(provider, ref("LINKED.user"), expectLink("npm")), read: 0 },
                 // a different target
-                resolveOne(provider, ref("LINKED.token"), expectLink("plain")),
+                {
+                  attempt: resolveOne(provider, ref("LINKED.token"), expectLink("plain")),
+                  read: 0,
+                },
               ]
-              for (const c of cases) {
-                const { result: error, count } = yield* valueCalls(probe, Effect.flip(c))
+              for (const { attempt, read } of cases) {
+                const { result: error, count } = yield* valueCalls(probe, Effect.flip(attempt))
                 expect(error._tag).toBe("SecretChanged")
-                expect(count).toBe(0)
+                expect(count).toBeLessThanOrEqual(read)
                 noReference(error)
               }
             }),
@@ -934,8 +918,7 @@ export const providerContract = (target: ContractTarget): void => {
           const other = "0123456789abcdef0123456789abcdef"
           const listed = mine(yield* provider.list).find((m) => m.name === n("GITHUB_TOKEN"))
           const current = listed?.revision ?? null
-          if (provider.info.expiry === undefined) expect(current).toBe(null)
-          else expect(current).toMatch(REVISION_PATTERN)
+          expect(current).toMatch(REVISION_PATTERN)
           const ok = yield* resolveOne(provider, ref("GITHUB_TOKEN"), {
             link: null,
             revision: current,
@@ -945,10 +928,8 @@ export const providerContract = (target: ContractTarget): void => {
             resolveOne(provider, ref("GITHUB_TOKEN"), { link: null, revision: other }),
           )
           expect(changed._tag).toBe("SecretChanged")
-          if (provider.info.expiry !== undefined) {
-            const missing = yield* Effect.flip(resolveOne(raw, ref("GITHUB_TOKEN"), NO_LINK))
-            expect(missing._tag).toBe("SecretChanged")
-          }
+          const missing = yield* Effect.flip(resolveOne(raw, ref("GITHUB_TOKEN"), NO_LINK))
+          expect(missing._tag).toBe("SecretChanged")
           for (const bad of ["", "ABCDEF0123456789ABCDEF0123456789", "0".repeat(31), 7]) {
             yield* rejectedBeforeBackend(
               probe,

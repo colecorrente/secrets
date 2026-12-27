@@ -63,7 +63,8 @@ const reference = (vault: FakeVault, item: FakeItem, field: FakeField) =>
 
 const fieldJson = (vault: FakeVault, item: FakeItem, field: FakeField) => ({
   id: field.id,
-  ...(field.section === undefined ? {} : { section: field.section }),
+  // The ID only: the label is in the item's `sections`.
+  ...(field.section === undefined ? {} : { section: { id: field.section.id } }),
   type: field.type,
   ...(field.purpose === undefined ? {} : { purpose: field.purpose }),
   label: field.label,
@@ -151,10 +152,15 @@ const itemGet = (ctx: Context, args: ReadonlyArray<string>): number => {
   const [v, item] = matches[0] as readonly [FakeVault, FakeItem]
   const fieldsFlag = flagValue(p, "fields")
   if (fieldsFlag !== undefined) {
-    const labels = fieldsFlag.split(",").map((s) => s.trim().replace(/^label=/, ""))
-    const selected = item.fields.filter((f) => labels.includes(f.label))
-    if (selected.length === 0)
-      throw new OpError(`"${fieldsFlag}" isn't a field in the "${item.title}" item`)
+    // Per label the first field only, ignoring case; none may be missing.
+    const selected = fieldsFlag.split(",").map((s) => {
+      const label = s.trim().replace(/^label=/, "")
+      const found = item.fields.find((f) => f.label.toLowerCase() === label.toLowerCase())
+      if (found === undefined) {
+        throw new OpError(`"${label}" isn't a field in the "${item.title}" item`)
+      }
+      return found
+    })
     if (isJson(p)) {
       const out = selected.map((f) => fieldJson(v, item, f))
       ctx.out(json(out.length === 1 ? out[0] : out))

@@ -478,6 +478,8 @@ leak.
 - What a link points to is read from item metadata (1Password: tags), and
   storing a link checks its target with metadata-only calls. No
   value-returning call is made when a link is created.
+- After approval, `op item get` is made once per item that holds a bound
+  field, or that a bound link points to, and for no other item.
 - In the local store, `list` and `exists` read only an entry's fixed prefix
   and its header (at most 16 KiB), never a byte of its values section. The
   header holds no value and no value's length.
@@ -542,12 +544,13 @@ an explicit `approve: true` (the form's default is false).
 
 No provider call that returns a secret value happens before approval, for any
 secret (see S8). After approval, only the secrets named in that request are
-resolved. For a linked secret, exactly one field of the one item it links to
-is read.
+resolved, and only the bound fields leave the store. For a linked secret, that
+is one field of the one item it links to.
 
-- In the local store, `resolve` reads one entry file, only after approval,
-  and only for a secret named in the approved request. Fields not bound are
-  dropped before `resolve` returns.
+- A store can only be read a secret at a time: the local store's entry file,
+  or an item of 1Password, which `op` always fetches whole. Only those of
+  secrets named in the approved request are read, and only after approval.
+  Fields not bound are dropped before `resolve` returns.
 - This is about what the server reads. An approved command can read the
   local store's files itself (C3, and
   [What this does not protect](#what-this-does-not-protect)).
@@ -716,18 +719,27 @@ The request is frozen before the prompt and the same object is executed.
 - Whether each bound field is a link, and its reference, are frozen with the
   request. If either differs when it is resolved, the run fails and nothing
   runs.
-- The store of each bound secret, and the revision of a local entry, are
-  frozen with the request. `resolve` reads only from that store and never
-  consults the other one, so a secret of the same name saved in the other
-  store after the prompt cannot take its place. A different revision (the
-  entry was overwritten while the prompt was open) fails with
-  `SecretChanged`, an entry that expired before it is resolved with
-  `SecretExpired`, and nothing runs. A secret already expired when the
-  request is frozen refuses the run before anyone is asked.
+- The store of each bound secret, and its revision there, are frozen with the
+  request. `resolve` reads only from that store and never consults the other
+  one, so a secret of the same name saved in the other store after the prompt
+  cannot take its place. A different revision (the secret was changed or
+  replaced while the prompt was open) fails with `SecretChanged`, an entry
+  that expired before it is resolved with `SecretExpired`, and nothing runs. A
+  secret already expired when the request is frozen refuses the run before
+  anyone is asked.
+- In 1Password the revision is the item's ID and its `version`, which every
+  change raises (the ID alone, should `op` give no version). The item is read
+  by that ID, and what `op` then returns must be that item at that version,
+  with the name, vault and link state of the listing. An item deleted since is
+  not found, whatever now has its name.
+- A bound link is checked against a listing before anything is read. The
+  prompt shows its reference, not the version of the item it points to: a
+  target changed before the listing after approval is read as it then is.
 
 **Proof:** unit (`src/approval/request.test.ts`, `src/mcp/run.test.ts`, with
 `TestClock` for expiry, `src/provider/Registry.test.ts`,
-`src/provider/local/LocalStore.test.ts`, `src/guard/Exclusive.test.ts`,
+`src/provider/local/LocalStore.test.ts`,
+`src/provider/onepassword/OnePassword.test.ts`, `src/guard/Exclusive.test.ts`,
 the provider contract `test/support/provider-contract.ts`); integration on
 Bun (`src/provider/local/LocalStore.bun.test.ts`); e2e, with the
 link changed in the fake `op` while the prompt is open
@@ -1118,9 +1130,10 @@ provider contract `test/support/provider-contract.ts`; on the command line,
 
 Agent strings and user-typed references are never parsed as provider CLI
 flags: they are validated, and passed after `--` or as flag values.
-References are parsed against a strict grammar (L3), and only their vault and
-field parts reach argv, as flag values. Positionals remain IDs from the
-provider's own output.
+References are parsed against a strict grammar (L3), and only their vault part
+reaches argv, as a flag value. A field is looked up in what `op` returned, so
+its name reaches argv only in the tags a store writes. Positionals remain IDs
+from the provider's own output.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts` and the
 provider contract); redteam-core with a hostile `op`
@@ -1145,9 +1158,12 @@ redteam-process (`test/redteam/process/startup.redteam.test.ts`,
 
 #### P5 — Duplicates fail closed, across stores too
 
-Two stored items with the same name fail closed: resolving or storing reports
-the ambiguity and never picks one.
+Two stored items with the same name fail closed: a run or a store reports the
+ambiguity and never picks one.
 
+- In 1Password this is decided when the vault is listed: every run binding the
+  name is refused before the prompt. An item that gets the name after the
+  listing changes nothing, since the approval is bound to an item (C4).
 - Two non-empty fields with the same label in one item fail the same way when
   that field is resolved.
 - Two items matching a link's target, or two fields matching its field, fail
@@ -1808,7 +1824,9 @@ A link points to one field of one item in a vault listed in
 `SECRETS_LINK_VAULTS` (default: none, which turns linking off), never into the
 configured vault, under any of its names.
 
-- Resolving reads that field only.
+- Resolving reads that item only, and nothing but that field leaves
+  `resolve` (C2). A target that changed between its check and its reading is
+  not used.
 - These fail closed with fixed text naming the secret and field: a target
   vault that is unreachable; an item missing or ambiguous (P5); a field
   missing or ambiguous; a field of type OTP; a target that itself carries a
@@ -1828,8 +1846,9 @@ configured vault, under any of its names.
 - Storing a link checks only that the target item exists, is unique and is
   not itself a link; the field is checked when the link is resolved.
 - A reference that names a section matches only a field whose section the
-  provider reports in a shape it can read (1Password: a string `id` or
-  `label`); otherwise the field is not found. Section information it cannot
+  provider reports in a shape it can read (1Password: the field's section has
+  a string `id`, and the item's `sections` a string `label` for it); otherwise
+  the field is not found. Section information it cannot
   read never breaks the reading of plain (non-link) fields.
 
 **Proof:** unit (`src/provider/onepassword/reference.test.ts`,

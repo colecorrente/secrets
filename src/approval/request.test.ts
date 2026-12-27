@@ -31,7 +31,7 @@ const stateOf = (link: LinkReference | null): BindingState => ({
   provider: "onepassword",
   storeLabel: "1Password",
   location: "Agents",
-  revision: null,
+  revision: "0123456789abcdef0123456789abcdef",
   expiresAt: null,
 })
 

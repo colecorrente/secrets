@@ -15,7 +15,7 @@
  * 3. `listBindings`: every referenced secret exists, and whether each bound
  *    field is a link and what it reads, which store holds it, its revision
  *    and its expiry, by one metadata-only listing of the registry (S8, C2).
- *    Refused here, before anyone is asked: a name two stores hold (P5), an
+ *    Refused here, before anyone is asked: a name held twice (P5), an
  *    unusable local entry (T2, T7), an invalid link (L3), a secret already
  *    expired (T4).
  * 4. `freeze`: freeze the request with those states and render the
@@ -57,7 +57,7 @@ import {
   MAX_ARGS,
   MAX_ENV,
 } from "../approval/request.ts"
-import { LinkFailed, SecretExpired, SecretUnusable } from "../domain/errors.ts"
+import { LinkFailed, SecretAmbiguous, SecretExpired, SecretUnusable } from "../domain/errors.ts"
 import {
   MIN_SENSITIVE_LENGTH,
   RUN_OUTPUT_MAX_BYTES,
@@ -288,16 +288,14 @@ export const makeRunHandler = (config: RunToolConfig) =>
      * Refused before anyone is asked, each with fixed text naming the secret
      * only:
      *
-     * - P5: a name that two stores hold, ignoring ASCII case (`ambiguous`).
+     * - P5: a name that two stores hold, ignoring ASCII case (`ambiguous`),
+     *   or one store holds twice (`duplicate`).
      * - T2, T7: a local entry that failed its checks (`unusable`).
      * - L3: a bound field listed as an invalid link (names the field too).
-     * - C4: a store the registry does not know, or an expiry or revision
-     *   that disagrees with whether the store expires entries.
+     * - C4: a store the registry does not know, an entry without a revision,
+     *   or an expiry that disagrees with whether the store expires entries.
      * - T4: an entry that expired by `now` (the listing hides expired
      *   entries, so this is the moment between listing and now).
-     *
-     * With two items of one name in one store (P5) the first listing
-     * decides what is shown, and `resolve` then fails on the ambiguity.
      */
     const listBindings = (bindings: ReadonlyArray<CheckedBinding>) =>
       Effect.gen(function* () {
@@ -317,6 +315,9 @@ export const makeRunHandler = (config: RunToolConfig) =>
             )
             const stores = secrets.providers.map((p) => p.id).filter((id) => holders.has(id))
             return yield* toolError(ambiguousText(name, stores))
+          }
+          if (matches.some((s) => s.duplicate === true)) {
+            return yield* toToolError(new SecretAmbiguous({ secret: name }), NOTHING_RUN)
           }
           if (matches.some((s) => s.unusable === true)) {
             return yield* toToolError(new SecretUnusable({ secret: name }), NOTHING_RUN)
@@ -343,17 +344,17 @@ export const makeRunHandler = (config: RunToolConfig) =>
     /**
      * C3, C4: the store part of a listed secret's state, or `undefined` when
      * it cannot be trusted: a store that is not enabled, an expiry that does
-     * not parse, an expiring store's entry without an expiry or a revision,
-     * or an expiry on a store that does not expire entries.
+     * not parse or is not there exactly when the store's entries expire, or
+     * an entry without a revision.
      */
     const storeState = (secret: ListedSecret): Omit<BindingState, "link"> | undefined => {
       const info = secrets.providers.find((p) => p.id === secret.provider)
       if (info === undefined) return undefined
       const expiresAt = secret.expiresAt === undefined ? null : Date.parse(secret.expiresAt)
-      const revision = secret.revision ?? null
+      const revision = secret.revision
       const expires = info.expiry !== undefined
       if (Number.isNaN(expiresAt) || expires !== (expiresAt !== null)) return undefined
-      if (expires && revision === null) return undefined
+      if (revision === undefined) return undefined
       return {
         provider: secret.provider,
         storeLabel: info.label,

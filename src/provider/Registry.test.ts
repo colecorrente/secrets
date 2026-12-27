@@ -92,7 +92,11 @@ describe("SecretRegistry over one provider", () => {
         const noRemove = yield* Effect.flip(registry.remove("onepassword", secretName("TOKEN")))
         expect(noRemove._tag === "InvalidInput" && noRemove.kind).toBe("storage")
         expect(calls).toEqual([])
-        const ok = yield* resolveOne(registry, tokenRef, { link: null, provider: "onepassword" })
+        const ok = yield* resolveOne(registry, tokenRef, {
+          link: null,
+          provider: "onepassword",
+          revision: (yield* registry.list)[0]?.revision,
+        })
         expect(Redacted.isRedacted(ok.value)).toBe(true)
         expect(calls).toEqual(["resolve"])
       }),
@@ -390,7 +394,8 @@ describe("SecretRegistry over two providers", () => {
     () =>
       Effect.gen(function* () {
         const { registry, log } = yield* twoStores(["TOKEN"], ["TOKEN"])
-        const listed = (yield* registry.list).find((m) => m.provider === "local")
+        const all = yield* registry.list
+        const listed = all.find((m) => m.provider === "local")
         log.length = 0
         const fromLocal = yield* resolveOne(registry, tokenRef, {
           link: null,
@@ -400,7 +405,11 @@ describe("SecretRegistry over two providers", () => {
         expect(Redacted.isRedacted(fromLocal.value)).toBe(true)
         expect(log).toEqual(["local.resolve"])
         log.length = 0
-        yield* resolveOne(registry, tokenRef, { link: null, provider: "onepassword" })
+        yield* resolveOne(registry, tokenRef, {
+          link: null,
+          revision: all.find((m) => m.provider === "onepassword")?.revision,
+          provider: "onepassword",
+        })
         expect(log).toEqual(["onepassword.resolve"])
         // A failure of the frozen store is final: the other is not tried.
         log.length = 0

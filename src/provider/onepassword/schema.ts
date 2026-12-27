@@ -1,69 +1,100 @@
 /**
  * The parts of `op` JSON output this provider reads.
  *
- * Listing schemas decode metadata only: `op item list` carries no fields at
- * all (S8). The one value-carrying schema, `OpFieldValue`, is used only by
- * `resolve`, and its `value` is wrapped in `Redacted` right after decoding.
- * Decoding errors must not be surfaced as-is: a SchemaError message can quote
- * the input, which may contain values (S6).
+ * The listing schema decodes metadata only: `op item list` carries no fields
+ * at all (S8). `OpItem`, a whole item, is used only by `resolve`: decoding
+ * wraps every value in it in `Redacted`. Decoding errors must not be surfaced
+ * as-is: a SchemaError message can quote the input, which may contain values
+ * (S6).
  */
-import { Schema } from "effect"
+import { Redacted, Schema } from "effect"
 
-/** `op item list --format json` entry (op-js `Item`, minus fields: list never has them). */
-export const OpItemSummary = Schema.Struct({
+const metadata = {
   id: Schema.String,
   title: Schema.String,
+  /** Counts the item's changes: with the ID, what an approval is bound to (C4). */
+  version: Schema.optional(Schema.Number.check(Schema.isUint32())),
   category: Schema.optional(Schema.String),
   tags: Schema.optional(Schema.Array(Schema.String)),
   updated_at: Schema.optional(Schema.String),
   vault: Schema.Struct({ id: Schema.String, name: Schema.String }),
-})
+}
+
+/** `op item list --format json` entry (op-js `Item`, minus fields: list never has them). */
+export const OpItemSummary = Schema.Struct(metadata)
 export type OpItemSummary = typeof OpItemSummary.Type
 
 export const OpItemList = Schema.Array(OpItemSummary)
 
 /**
- * One field from `op item get --fields label=X --format json` (op-js
- * `ValueField`). A single match is an object, several are an array.
+ * `op item get --format json --reveal`: the whole item. Its sections and
+ * fields are decoded loosely on purpose: a shape we do not expect must not
+ * break the reading of another field. `fieldsLabelled` and `sectionNames`
+ * read what they can; anything else is no such field or section.
  */
-export const OpFieldValue = Schema.Struct({
-  id: Schema.String,
-  type: Schema.String,
-  label: Schema.optional(Schema.String),
-  value: Schema.optional(Schema.String),
-  /**
-   * The field's section, when it has one: matched by a link with a section
-   * (L4). Decoded loosely on purpose: this schema serves every field read,
-   * and a section shape we do not expect must not break plain resolves.
-   * `fieldSection` reads what it can; anything else is "no usable section".
-   */
-  section: Schema.optional(Schema.Unknown),
+export const OpItem = Schema.Struct({
+  ...metadata,
+  sections: Schema.optional(Schema.Unknown),
+  fields: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        label: Schema.optional(Schema.Unknown),
+        type: Schema.optional(Schema.Unknown),
+        value: Schema.optional(Schema.RedactedFromValue(Schema.Unknown)),
+        section: Schema.optional(Schema.Unknown),
+      }),
+    ),
+  ),
 })
-export type OpFieldValue = typeof OpFieldValue.Type
+export type OpItem = typeof OpItem.Type
 
-/** A field's section as far as it can be used: its string `id` and `label`, if any. */
-export interface OpSection {
-  readonly id: string | undefined
-  readonly label: string | undefined
+/** A field that holds a value. */
+export interface FoundField {
+  readonly type: string
+  readonly value: Redacted.Redacted<string>
+  readonly section: unknown
+}
+
+/** Every field of `item` labelled exactly `label` whose value is a non-empty string. */
+export const fieldsLabelled = (item: OpItem, label: string): ReadonlyArray<FoundField> =>
+  (item.fields ?? []).flatMap((f) => {
+    const value: unknown = f.value === undefined ? undefined : Redacted.value(f.value)
+    return f.label === label && typeof value === "string" && value !== ""
+      ? [{ type: String(f.type), value: Redacted.make(value), section: f.section }]
+      : []
+  })
+
+/** A non-empty string property of anything, or `undefined`. */
+const textOf = (u: unknown, key: "id" | "label"): string | undefined => {
+  const text: unknown =
+    typeof u === "object" && u !== null ? (u as Record<string, unknown>)[key] : undefined
+  return typeof text === "string" && text !== "" ? text : undefined
 }
 
 /**
- * The usable part of a field's `section`, or `undefined` when there is none
- * or it is not an object with a string `id` or `label` (fail closed: a link
- * that names a section then matches nothing, L4).
+ * What a link may call the section `field` is in: its ID or its label, which
+ * `op` gives in the item's `sections`. Empty when there is none it can be
+ * called by, so that a link that names a section then matches nothing (L4).
  */
-export const fieldSection = (field: OpFieldValue): OpSection | undefined => {
-  const s: unknown = field.section
-  if (typeof s !== "object" || s === null || Array.isArray(s)) return undefined
-  const { id, label } = s as { readonly id?: unknown; readonly label?: unknown }
-  const out: OpSection = {
-    id: typeof id === "string" && id !== "" ? id : undefined,
-    label: typeof label === "string" && label !== "" ? label : undefined,
-  }
-  return out.id === undefined && out.label === undefined ? undefined : out
+export const sectionNames = (item: OpItem, field: FoundField): ReadonlyArray<string> => {
+  const id = textOf(field.section, "id")
+  const sections: ReadonlyArray<unknown> = Array.isArray(item.sections) ? item.sections : []
+  return [
+    id,
+    textOf(field.section, "label"),
+    ...sections
+      .filter((s) => id !== undefined && textOf(s, "id") === id)
+      .map((s) => textOf(s, "label")),
+  ].filter((name) => name !== undefined)
 }
-
-export const OpFieldsOutput = Schema.Union([OpFieldValue, Schema.Array(OpFieldValue)])
 
 /** 1Password item IDs: 26 lowercase alphanumerics. Checked before an ID goes into argv (P3). */
 export const OP_ITEM_ID_PATTERN = /^[a-z0-9]{26}$/
+
+/** C4: what an approval is bound to: the item, and its version if `op` gives one. */
+export const revisionOf = (item: OpItemSummary): string =>
+  item.version === undefined ? item.id : `${item.id}.${item.version}`
+
+/** The item a `revisionOf` names, or `undefined` for a revision of another store. */
+export const itemIdOf = (revision: string): string | undefined =>
+  /^([a-z0-9]{26})(?:\.|$)/.exec(revision)?.[1]

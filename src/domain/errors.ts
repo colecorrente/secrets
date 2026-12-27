@@ -134,8 +134,8 @@ export class LinkFailed extends Schema.TaggedError<LinkFailed>()("LinkFailed", {
 }
 
 /**
- * C4: whether a field is a link, or what it links to, differs from what the
- * approval prompt showed. Nothing was read.
+ * C4: the secret, or what one of its fields links to, is not what the
+ * approval prompt was built from. No value was used.
  */
 export class SecretChanged extends Schema.TaggedError<SecretChanged>()("SecretChanged", {
   secret: Schema.String,

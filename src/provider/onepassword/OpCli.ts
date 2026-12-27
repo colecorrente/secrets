@@ -28,6 +28,7 @@ export type OpFailureKind =
   | "field-not-found"
   | "timed-out"
   | "output-too-large"
+  | "unexpected-output"
   | "failed"
 
 /** An `op` invocation failed. Carries no stdout/stderr text (S6). */

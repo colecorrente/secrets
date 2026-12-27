@@ -402,8 +402,9 @@ has `remove`; P4) and, for a provider whose entries expire, an expiry section
 under `TestClock` (T4, C4, T8): the chosen lifetime, a new lifetime and
 revision on overwrite, expiry (`SecretExpired`, then gone), `sweep` and
 `remove`. For such a provider every `put` the rest of the suite makes gets
-the policy's default lifetime, and listings must carry `expiresAt` and
-`revision`.
+the policy's default lifetime, and listings must carry `expiresAt`. Every
+provider lists a `revision`; the suite resolves with the one listed, as `run`
+does (`resolveListed`, `test/support/resolve.ts`).
 
 A new provider gets a test file that calls `providerContract` with a fake of
 its backend that records calls.

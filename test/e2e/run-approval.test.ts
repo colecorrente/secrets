@@ -40,6 +40,7 @@ import {
   type SeedItem,
   type SeedState,
   vaultOf,
+  writeState,
 } from "../support/fake-op/index.ts"
 import { assertNoLeaks } from "../support/leak-scanner.ts"
 
@@ -64,6 +65,19 @@ const itemId = (server: E2EServer, title: string): string => {
     for (const item of vault.items) if (item.title === title) return item.id
   }
   throw new Error(`no item ${title}`)
+}
+
+/** Edit `title` as a user of the 1Password app would: the same item, at a new version, as in `next`. */
+const editItem = (server: E2EServer, title: string, next: SeedState): void => {
+  const id = itemId(server, title)
+  const state = server.fakeOp.seed(next)
+  writeState(server.fakeOp.statePath, {
+    ...state,
+    vaults: state.vaults.map((v) => ({
+      ...v,
+      items: v.items.map((i) => (i.title === title ? { ...i, id, version: i.version + 1 } : i)),
+    })),
+  })
 }
 
 describe(`run approval (${serverMode()})`, () => {
@@ -377,22 +391,28 @@ describe(`run approval (${serverMode()})`, () => {
     const out = output(
       await server.callTool("run", {
         command: js("process.stdout.write('ok')"),
-        env: { A: "ALPHA", B: "BRAVO.password", A2: "ALPHA.value" },
+        env: { A: "ALPHA", B: "BRAVO.password", A2: "ALPHA.value", U: "BRAVO.username" },
       }),
     )
     expect(out.stdout).toBe("ok")
     expect(snapshot).toBeDefined()
-    expect((snapshot ?? []).length).toBeGreaterThan(0)
+    const itemCalls = (argvs: ReadonlyArray<ReadonlyArray<string>>) =>
+      argvs.filter((argv) => argv[0] === "item")
+    expect(itemCalls(snapshot ?? []).map((argv) => argv[1])).toEqual(["list"])
     for (const argv of snapshot ?? []) expect(isMetadataOnlyOpCall(argv), argv.join(" ")).toBe(true)
-    // ALPHA once (bound twice), BRAVO once (password only), CHARLIE never.
-    const ids = resolvedItemIds(server)
-    expect([...ids].sort()).toEqual([itemId(server, "ALPHA"), itemId(server, "BRAVO")].sort())
-    const bravoGet = server.opLog().find((r) => r.argv.includes(itemId(server, "BRAVO")))
-    expect(bravoGet?.argv).toContain("label=password")
+    // ALPHA once (bound twice), BRAVO once (two of its fields), CHARLIE never,
+    // and nothing else was asked.
+    expect(itemCalls(server.opLog().map((r) => r.argv)).map((argv) => argv[1])).toEqual([
+      "list",
+      "get",
+      "get",
+    ])
+    expect(resolvedItemIds(server)).toEqual([itemId(server, "ALPHA"), itemId(server, "BRAVO")])
     expect(out.secrets).toEqual([
       { env: "A", secret: "ALPHA", masked: true },
       { env: "B", secret: "BRAVO.password", masked: true },
       { env: "A2", secret: "ALPHA", masked: true },
+      { env: "U", secret: "BRAVO.username", masked: true },
     ])
   })
 
@@ -516,7 +536,7 @@ describe(`run approval (${serverMode()})`, () => {
     vaults: { Agents: [npm], Personal: targets, Private: [canaryItem("bank", ["password"]).item] },
   })
 
-  it("C2 P1 S8: at the prompt no link vault was touched; after approval only the configured vault and the link's vault are, and one field is read", async () => {
+  it("C2 P1 S8: at the prompt no link vault was touched; after approval only the configured vault and the link's vault are, and one item is read", async () => {
     const target = makeCanary("npm")
     let atPrompt: ReadonlyArray<ReadonlyArray<string>> | undefined
     const server = await startServer({
@@ -552,7 +572,6 @@ describe(`run approval (${serverMode()})`, () => {
     const gets = itemCalls.filter((r) => r.argv[1] === "get")
     expect(gets).toHaveLength(1)
     expect(vaultOf(gets[0]?.argv ?? [])).toBe("Personal")
-    expect(gets[0]?.argv).toContain("label=token")
     expect(itemCalls.some((r) => vaultOf(r.argv) === "Personal" && r.argv[1] === "list")).toBe(true)
   })
 
@@ -561,6 +580,11 @@ describe(`run approval (${serverMode()})`, () => {
     readonly before: SeedItem
     readonly after: SeedItem
   }> = [
+    {
+      title: "a value replaced",
+      before: { title: "NPM", fields: { value: makeCanary("plain") } },
+      after: { title: "NPM", fields: { value: makeCanary("replacement") } },
+    },
     {
       title: "a link added",
       before: { title: "NPM", fields: { value: makeCanary("plain") } },
@@ -579,7 +603,7 @@ describe(`run approval (${serverMode()})`, () => {
   ]
 
   for (const { title, before, after } of changes) {
-    it(`C4: ${title} while the prompt is open runs nothing and reads no value`, async () => {
+    it(`C4: ${title} while the prompt is open runs nothing`, async () => {
       const targets: ReadonlyArray<SeedItem> = [
         { title: "npm", fields: { token: makeCanary("t1") } },
         { title: "npm2", fields: { token: makeCanary("t2") } },
@@ -591,7 +615,7 @@ describe(`run approval (${serverMode()})`, () => {
         elicitation: {
           answers: [
             () => {
-              server?.fakeOp.seed(linkState(after, targets))
+              if (server !== undefined) editItem(server, "NPM", linkState(after, targets))
               return { action: "accept", content: { approve: true } }
             },
           ],
@@ -601,7 +625,10 @@ describe(`run approval (${serverMode()})`, () => {
       const result = await server.callTool("run", { command: touch(sentinel), env: { T: "NPM" } })
       expect(resultText(result)).toBe("Secret NPM changed after you approved. Nothing was run.")
       expect(existsSync(sentinel)).toBe(false)
-      expectNoValueRead(server)
+      // A plain field's item says itself that it changed; a link is checked
+      // before anything is read.
+      if (before.tags === undefined) expect(resolvedItemIds(server)).toHaveLength(1)
+      else expectNoValueRead(server)
       expect(server.transcript.stderr()).not.toContain("op://")
     })
   }

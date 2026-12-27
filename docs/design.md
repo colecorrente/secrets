@@ -754,11 +754,11 @@ sequenceDiagram
    registry, over every enabled store (S8, C2); every referenced secret name
    must be listed (an expired local entry is not), and for each bound field
    it records a `BindingState`: the store that holds it, whether it is a link
-   and the reference it reads, and for a local entry its revision and
+   and the reference it reads, its revision, and for a local entry its
    expiry. Refused here, before anyone is asked: a missing secret; a name two
-   stores hold, ignoring ASCII case (P5); an unusable local entry (T2, T7); a
+   stores hold, ignoring ASCII case, or one store holds twice (P5); an unusable local entry (T2, T7); a
    bound field listed as an invalid link (L3, L4); a listing whose store,
-   expiry or revision does not fit the store (a local entry without a
+   expiry or revision does not fit the store (an entry without a
    revision, say); an entry that expired between the listing and now (T4).
    Skipped when the request binds no secret.
 4. **Freeze** (`freezeRunRequest`). Adds each bound field's state, renders
@@ -826,10 +826,10 @@ flowchart TD
 | valid? | `checkRunRequest` refuses a field. |
 | cwd ok? | The working directory does not exist or is not a directory. |
 | gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 60 seconds (C6). |
-| secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
+| secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores or two items hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
 | prompt fits? | `freezeRunRequest` refuses: the prompt's message, links included, would exceed 3900 characters, or a bound secret has expired by the time it is frozen. |
 | approved? | Something an earlier command left behind cannot be killed, so nobody is asked (C6); the client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
-| values ok? | Resolving fails (not found, field not found, ambiguous, unusable, unavailable), a link or a local revision differs from what the prompt showed (`SecretChanged`), the entry expired while the prompt was open (`SecretExpired`), a link cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
+| values ok? | Resolving fails (not found, field not found, ambiguous, unusable, unavailable), a link or a revision differs from what the prompt showed (`SecretChanged`), the entry expired while the prompt was open (`SecretExpired`), a link cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
 | lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
 | maskable? | A sensitive value is under 8 code points, a value is too large, or it collides with the mask token. |
 | spawned? | Command not found, permission denied, the cwd vanished, or another spawn failure. |
@@ -2215,9 +2215,9 @@ flowchart TD
 | Member | Contract |
 |---|---|
 | `info` | Constant, no backend call: `id` (`local` or `onepassword`), the fixed `label`, `location` (1Password's vault; `undefined` for the local store), `expiry` (the `ExpiryPolicy` of a store whose entries expire, else `undefined`) and `removable`. |
-| `list` | Metadata only, sorted by name: names, fields with a sensitivity hint (may be empty), last change; with `info.expiry`, also `expiresAt` and `revision` per entry, an entry that failed its checks as `unusable` with no fields, and no expired entry. Makes no call that returns a value (S8). |
+| `list` | Metadata only, sorted by name: names, fields with a sensitivity hint (may be empty), last change and `revision` (C4; for `resolve` only, never shown); with `info.expiry`, also `expiresAt` per entry, and no expired entry. An entry no run can use has no revision: `unusable` (it failed its checks) or `duplicate` (the store holds the name twice, P5). Makes no call that returns a value (S8). |
 | `exists(name)` | Metadata only (S8). An expired entry does not exist. |
-| `resolve([{ ref, link, revision }])` | Everything one approved request reads from this store, at once: per field its value, `Redacted`, and whether it is sensitive, in the order asked, or one error. The only value-returning operation; called only after approval (C2). `link` and `revision` are what the prompt showed (a reference or `null`; the entry's revision, or `null` for a store without revisions); a difference fails with `SecretChanged` (C4). A linked field reads exactly one field of the item it links to and is always sensitive (L4, S5). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`, and for an expiring store `SecretExpired` and `SecretUnusable`. |
+| `resolve([{ ref, link, revision }])` | Everything one approved request reads from this store, at once: per field its value, `Redacted`, and whether it is sensitive, in the order asked, or one error. The only value-returning operation; called only after approval (C2). `link` and `revision` are what the prompt was built from (a reference or `null`; the entry's revision as listed); a difference fails with `SecretChanged` (C4). A linked field reads exactly one field of the item it links to and is always sensitive (L4, S5). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`, and for an expiring store `SecretExpired` and `SecretUnusable`. |
 | `put(name, fields, { overwrite, links?, ttlSeconds? })` | Store; values reach the backend over stdin or into an owner-only file, never argv (S6). Without `overwrite`, an existing name fails with `SecretAlreadyExists` (I6). `links` stores fields as links (L1); each target is checked with metadata-only calls first (S8), failing with `LinkFailed`. `ttlSeconds` is required, within `info.expiry`, exactly when the store expires entries, and refused otherwise (`InvalidInput`). An overwrite sets a new lifetime and revision. |
 | `remove` | Delete a secret, or `undefined` (1Password: deleting stays in 1Password). Present exactly when `info.removable`. |
 | `sweep` | Delete expired entries and a crash's temporary files, or `undefined` when nothing expires. Never reads a value. |
@@ -2280,8 +2280,13 @@ hostile input is rejected before any call (P2, P3).
 
 - **A secret is an item** titled `NAME` in the one configured vault. Items
   whose title is not a valid secret name are invisible. Two items with the same
-  title make the name unusable: `resolve` and `put` fail with
-  `SecretAmbiguous` (P5); `list` shows the first and logs a warning.
+  title make the name unusable: `list` shows the first, marked `duplicate`
+  and without a revision, and logs a warning; `run` refuses it before the
+  prompt and `put` fails with `SecretAmbiguous` (P5).
+- **A revision** (C4) is the item's ID and `version`, `<id>.<version>`
+  (`revisionOf`, `src/provider/onepassword/schema.ts`). `resolve` reads the
+  item by that ID, and `checkShown` holds what `op` returns against the
+  revision, the name, the vault and the link state the prompt was built from.
 - **A field is a field label.** `NAME.field` looks up the field labelled
   exactly `field` (case-sensitive). Empty fields do not count; no match is
   `FieldNotFound`, two non-empty matches are `SecretAmbiguous`. `NAME` means
@@ -2345,14 +2350,20 @@ hostile input is rejected before any call (P2, P3).
   item as above. Failures are `LinkFailed` with a fixed reason naming the
   secret and field, never the reference; a `vault-not-found` from a link
   vault is `unreachable`, never the `SECRETS_VAULT` text.
+- **Resolving** reads whole items: `op item get --vault V --format json
+  --reveal -- <id>`, once per item however many of its fields a request
+  binds. Not `--fields`: `op` fetches the whole item for it all the same,
+  and returns only the first of several fields with one label, ignoring
+  case, so an ambiguity would go unseen (P5). Decoding (`OpItem`) wraps every
+  value in `Redacted`, and `resolve` returns only the fields asked for.
 - **Resolving a link** never uses `op read`: the configured vault's listing
-  (to find the link), the target vault's listing (to find the one item by ID
-  or exact title), then `op item get --vault <link vault> --format json
-  --reveal --fields label=<field> -- <target id>`, filtered by exact label
-  and, when the reference has one, by section label or ID. A field's
-  `section` is decoded loosely (any JSON); only an object with a string `id`
-  or `label` can match, so section information in an unexpected shape makes
-  a sectioned link `field-not-found` and never breaks plain reads. Missing,
+  (to check that the item still has the link, C4), the target vault's listing
+  (to find the one item by ID or exact title), then the target as above, its
+  fields filtered by exact label and, when the reference has one, by section
+  label or ID. A field names its section by ID only, and the label is in the
+  item's `sections` (`sectionNames`). Both are decoded loosely (any JSON), so
+  section information in an unexpected shape makes a sectioned link
+  `field-not-found` and never breaks plain reads. Missing,
   ambiguous (P5), unreachable, a target that is itself a link (`chain`) and
   an `OTP` field (`unsupported-field`) fail with `LinkFailed`. The value is
   always sensitive.
@@ -2369,22 +2380,26 @@ Which `op` calls are made:
 | Operation | `op` invocations | Returns values? |
 |---|---|---|
 | `list`, `exists` | `op item list --vault V --format json` | no |
-| `resolve` | the listing, then `op item get --vault V --format json --reveal --fields label=F -- ID` (once per label tried) | yes |
+| `resolve` | `op item get --vault V --format json --reveal -- ID`, once per item | yes, only after run approval |
 | `put` (new) | the listing, then `op item create --vault V --tags=... -- -` | stdout may echo values: drained unread |
 | `put` (overwrite) | the listing, then `op item edit --vault V --tags=... -- ID` | stdout drained unread |
 | `put` with links | additionally, before writing: `op item list --vault L --format json` per link vault `L` | no |
-| `resolve` of a link | the listing, then `op item list --vault L --format json`, then `op item get --vault L --format json --reveal --fields label=F -- TARGET_ID` | yes, only after run approval |
+| `resolve` with links | the listing, then `op item list --vault L --format json` per link vault, then `op item get --vault L --format json --reveal -- TARGET_ID` per target | yes, only after run approval |
+
+So a `run` with any number of fields of one item makes two calls: a listing
+before the prompt and one `op item get` after it. Each call may be one the
+1Password app asks the user to approve.
 
 How argv is built so that values and agent strings cannot misbehave in it:
 there is exactly one place that builds `op item` argv (`itemCommand`). It
 always appends `--vault` with the configured vault or a `LinkVault` from the
-reference parser (P1, L4). A link's item segment never reaches argv (it is
-matched against the listing), its section never does either, and its field
-goes in only as one `label=<field>` element (P3). Positional arguments are only
+reference parser (P1, L4). Of a link nothing else reaches argv: its item is
+matched against the listing, its section and field against the item (P3).
+Positional arguments are only
 item IDs taken from `op`'s own output and checked against `OP_ITEM_ID_PATTERN`
 (26 lowercase alphanumerics), or `-`, and always follow `--` (P3).
-Agent-derived strings appear only as flag values, and only after validation
-(field names in `label=F`). Values go only to stdin, inside a `Redacted`
+Agent-derived strings appear only as a flag value, and only after validation
+(field names in the `--tags` of a store). Values go only to stdin, inside a `Redacted`
 template (S6).
 
 `src/provider/onepassword/OpCli.ts` runs `op`:

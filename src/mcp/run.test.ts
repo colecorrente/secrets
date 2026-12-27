@@ -41,6 +41,8 @@ import {
 } from "../runner/Runner.ts"
 import { makeRunHandler, Run } from "./run.ts"
 
+const REVISION = "0123456789abcdef0123456789abcdef"
+
 /** What one `resolve` asks for: everything a run reads from one store. */
 const refs = (requests: ReadonlyArray<ResolveRequest>) =>
   requests.map(({ ref }) => `${ref.name}.${ref.field}`).join(" ")
@@ -364,12 +366,12 @@ describe("run handler", () => {
   const linkedSeed =
     (reference: string) =>
     (value: string): ReadonlyArray<InMemory.SeedSecret> => [
-      { name: "ALPHA" as SecretName, fields: { value } },
-      { name: NPM, fields: {}, links: { value: reference } },
+      { name: "ALPHA" as SecretName, fields: { value }, revision: REVISION },
+      { name: NPM, fields: {}, links: { value: reference }, revision: REVISION },
     ]
   const plainNpm = (value: string): ReadonlyArray<InMemory.SeedSecret> => [
-    { name: "ALPHA" as SecretName, fields: { value } },
-    { name: NPM, fields: { value } },
+    { name: "ALPHA" as SecretName, fields: { value }, revision: REVISION },
+    { name: NPM, fields: { value }, revision: REVISION },
   ]
 
   it.effect(
@@ -393,8 +395,8 @@ describe("run handler", () => {
           localStoreNotice: false,
         })
         expect(rec.expectations).toEqual([
-          { link: "mem://npm", revision: null },
-          { link: null, revision: null },
+          { link: "mem://npm", revision: REVISION },
+          { link: null, revision: REVISION },
         ])
         // S5: a linked field is always sensitive.
         const injected = rec.injections?.find((i) => i.env === "NPM_TOKEN")
@@ -488,14 +490,14 @@ describe("run handler", () => {
    * Both stores enabled (local first, the default), each an in-memory
    * provider (the local one expiring like the local store), every call
    * recorded with the store's id. `during` runs while the prompt is open.
-   * `listLocal` rewrites the local listing (a store reporting a state).
+   * `listed` rewrites every listing (a store reporting a state).
    */
   const setupStores = (options: {
     readonly local?: (value: string) => ReadonlyArray<InMemory.SeedSecret>
     readonly onepassword?: (value: string) => ReadonlyArray<InMemory.SeedSecret>
     readonly during?: (stores: Stores) => Effect.Effect<void, unknown>
-    readonly listLocal?: (
-      listed: Effect.Success<SecretProviderService["list"]>,
+    readonly listed?: (
+      all: Effect.Success<SecretProviderService["list"]>,
     ) => Effect.Success<SecretProviderService["list"]>
   }) => {
     const rec: Recorded = { events: [], expectations: [] }
@@ -504,9 +506,7 @@ describe("run handler", () => {
       ...p,
       list: Effect.suspend(() => {
         rec.events.push(`list ${p.info.id}`)
-        return p.info.id === "local" && options.listLocal !== undefined
-          ? Effect.map(p.list, options.listLocal)
-          : p.list
+        return options.listed === undefined ? p.list : Effect.map(p.list, options.listed)
       }),
       resolve: (requests) =>
         Effect.suspend(() => {
@@ -621,15 +621,15 @@ describe("run handler", () => {
     "C4: resolve is told exactly the store, link and revision the prompt was built from",
     () =>
       Effect.gen(function* () {
-        const revision = "0123456789abcdef0123456789abcdef"
+        const itemAndVersion = "abcdefghijklmnopqrstuvwxyz.12"
         const { rec, run } = setupStores({
-          local: (value) => [{ name: ALPHA, fields: { value }, revision }],
-          onepassword: (value) => [{ name: BETA, fields: { value } }],
+          local: (value) => [{ name: ALPHA, fields: { value }, revision: REVISION }],
+          onepassword: (value) => [{ name: BETA, fields: { value }, revision: itemAndVersion }],
         })
         yield* run({ command: ["true"], env: { A: "ALPHA", B: "BETA" } })
         expect(rec.expectations).toEqual([
-          { link: null, revision },
-          { link: null, revision: null },
+          { link: null, revision: REVISION },
+          { link: null, revision: itemAndVersion },
         ])
         expect(rec.request?.command).toEqual(["true"])
       }),
@@ -746,7 +746,7 @@ describe("run handler", () => {
     Effect.gen(function* () {
       const { rec, run } = setupStores({
         local: (value) => [{ name: ALPHA, fields: { value } }],
-        listLocal: (listed) =>
+        listed: (listed) =>
           listed.map((m) => ({ ...m, fields: [], unusable: true as const })) as typeof listed,
       })
       const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
@@ -763,7 +763,7 @@ describe("run handler", () => {
       Effect.gen(function* () {
         const { rec, run } = setupStores({
           local: (value) => [{ name: ALPHA, fields: { value } }],
-          listLocal: (listed) =>
+          listed: (listed) =>
             listed.map((m) => ({ ...m, expiresAt: new Date(0).toISOString() })) as typeof listed,
         })
         const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
@@ -774,21 +774,39 @@ describe("run handler", () => {
       }),
   )
 
+  it.effect("P5: a name one store holds twice is refused before any prompt", () =>
+    Effect.gen(function* () {
+      const { rec, run } = setupStores({
+        onepassword: (value) => [{ name: ALPHA, fields: { value } }],
+        listed: (all) => all.map((m) => ({ ...m, duplicate: true })),
+      })
+      const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
+      expect(error.message).toBe(
+        "Secret ALPHA is ambiguous: more than one item (or field) matches it. Nothing was run.",
+      )
+      expect(rec.events).toEqual(["list local", "list onepassword"])
+    }),
+  )
+
   it.effect(
-    "C4: a local entry listed without a revision or an expiry is refused before any prompt",
+    "C4: an entry listed without a revision, or a local one without an expiry, is refused before any prompt",
     () =>
       Effect.gen(function* () {
-        for (const strip of ["revision", "expiresAt"] as const) {
+        for (const [store, strip] of [
+          ["local", "revision"],
+          ["local", "expiresAt"],
+          ["onepassword", "revision"],
+        ] as const) {
           const { rec, run } = setupStores({
-            local: (value) => [{ name: ALPHA, fields: { value } }],
-            listLocal: (listed) =>
-              listed.map((m) => {
+            [store]: (value: string) => [{ name: ALPHA, fields: { value } }],
+            listed: (all) =>
+              all.map((m) => {
                 const { [strip]: _dropped, ...rest } = m
                 return rest
-              }) as typeof listed,
+              }) as typeof all,
           })
           const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
-          expect(error.message, strip).toBe(
+          expect(error.message, `${store} ${strip}`).toBe(
             "Secret ALPHA cannot be used: which store holds it, or when it expires, could not be determined. Nothing was run.",
           )
           expect(rec.events).toEqual(["list local", "list onepassword"])

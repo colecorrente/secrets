@@ -271,10 +271,12 @@ describe("provider/run guard (X6, X5)", () => {
 
   it("C4 L4: the guarded provider passes resolve's expectation and the reference syntax through unchanged", async () => {
     const value = makeCanary("guarded")
+    const revision = "0123456789abcdef0123456789abcdef"
+    const link = "mem://npm" as LinkReference
     let sweeps = 0
     const runner = Layer.succeed(Runner, Runner.of({ run: () => Effect.die("not used") }))
     const provider = InMemory.layer(
-      [{ name: "LINKED" as SecretName, fields: {}, links: { value: "mem://npm" } }],
+      [{ name: "LINKED" as SecretName, fields: {}, links: { value: "mem://npm" }, revision }],
       { linkTargets: { npm: value } },
     )
     const guarded = guardLayer({
@@ -289,15 +291,15 @@ describe("provider/run guard (X6, X5)", () => {
     const program = Effect.gen(function* () {
       const p = yield* SecretProvider
       expect(p.references).toBe(InMemory.memReferenceSyntax)
-      const linked = yield* resolveOne(p, ref, { link: "mem://npm" as LinkReference })
+      const linked = yield* resolveOne(p, ref, { link, revision })
       expect([Redacted.value(linked.value), linked.sensitive]).toEqual([value, true])
-      const changed = yield* Effect.flip(resolveOne(p, ref, { link: null }))
+      const changed = yield* Effect.flip(resolveOne(p, ref, { link: null, revision }))
       expect(changed._tag).toBe("SecretChanged")
       // Each resolve went through the guard (a sweep before and after).
       expect(sweeps).toBe(4)
       // X6: however many fields a request reads, the guard is taken once.
       sweeps = 0
-      yield* p.resolve([ref, ref, ref].map((r) => ({ ref: r, link: "mem://npm" as LinkReference })))
+      yield* p.resolve(Array.from({ length: 3 }, () => ({ ref, link, revision })))
       expect(sweeps).toBe(2)
     }).pipe(Effect.provide(guarded))
     await Effect.runPromise(program)

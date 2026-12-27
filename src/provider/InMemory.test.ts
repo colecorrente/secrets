@@ -3,7 +3,7 @@ import { Effect, Redacted, Result } from "effect"
 import { TestClock } from "effect/testing"
 import { makeCanary } from "../../test/support/canary.ts"
 import { providerContract, secretName } from "../../test/support/provider-contract.ts"
-import { resolveOne } from "../../test/support/resolve.ts"
+import { resolveOne, resolveShown } from "../../test/support/resolve.ts"
 import type { LinkReference } from "../domain/reference.ts"
 import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
 import * as InMemory from "./InMemory.ts"
@@ -60,7 +60,7 @@ describe("InMemory links", () => {
         ])
         const resolveBad = (field: string) =>
           Effect.flip(
-            resolveOne(provider, { name: secretName("SEEDED"), field } as never, {
+            resolveShown(provider, { name: secretName("SEEDED"), field } as never, {
               link: "mem://whatever" as LinkReference,
             }),
           )
