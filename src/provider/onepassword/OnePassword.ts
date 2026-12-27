@@ -96,7 +96,7 @@ export interface OnePasswordConfig {
   readonly vault: string
   /** The `op` executable, resolved through PATH. */
   readonly command?: string
-  /** Per-call timeout in milliseconds (default `OP_CALL_TIMEOUT_MS`). */
+  /** What one operation may take, in milliseconds (default `OP_DEADLINE_MS`). */
   readonly timeout?: number
   /**
    * `SECRETS_LINK_VAULTS`: the vaults links may point into (L4). Default
@@ -105,8 +105,12 @@ export interface OnePasswordConfig {
   readonly linkVaults?: ReadonlyArray<string>
 }
 
-/** How long one `op` call may run before it is killed and fails with `timed-out`. */
-export const OP_CALL_TIMEOUT_MS = 30_000
+/**
+ * How long one operation may take, all its `op` calls together, before `op` is
+ * killed: time enough to unlock 1Password or to reach a fingerprint reader,
+ * and less than the 60 seconds that some MCP clients give a request.
+ */
+export const OP_DEADLINE_MS = 45_000
 
 /** Where an `op item` call goes (P1): the configured vault, or an allowed link vault. */
 export type ItemVault = { readonly kind: "configured" } | LinkVault
@@ -256,9 +260,17 @@ export const make = (config: OnePasswordConfig) =>
     const parseLink = (text: string) => parseOpReference(text, policy)
     const references = opReferenceSyntax(policy)
 
-    const op = yield* makeOpCli({
-      command: config.command ?? "op",
-      timeout: config.timeout ?? OP_CALL_TIMEOUT_MS,
+    const op = yield* makeOpCli(config.command ?? "op")
+    const withinDeadline = Effect.timeoutOrElse({
+      duration: config.timeout ?? OP_DEADLINE_MS,
+      orElse: () =>
+        Effect.fail(
+          new ProviderUnavailable({
+            reason: "timed-out",
+            detail:
+              "1Password did not answer in time; it may be locked or waiting for you to approve the request in its app; unlock it, or approve there, and try again",
+          }),
+        ),
     })
 
     /** I6, L1: `op --version`, asked until it has once been new enough. */
@@ -267,9 +279,7 @@ export const make = (config: OnePasswordConfig) =>
       supported
         ? Effect.void
         : op.run(["--version"]).pipe(
-            Effect.mapError((e) =>
-              e.kind === "not-installed" || e.kind === "timed-out" ? e : new OpFailure("too-old"),
-            ),
+            Effect.mapError((e) => (e.kind === "not-installed" ? e : new OpFailure("too-old"))),
             Effect.filterOrFail(isSupportedVersion, () => new OpFailure("too-old")),
             Effect.andThen(
               Effect.sync(() => {
@@ -588,10 +598,10 @@ export const make = (config: OnePasswordConfig) =>
 
     return SecretProvider.of({
       info,
-      list,
-      exists,
-      resolve,
-      put,
+      list: withinDeadline(list),
+      exists: (name) => withinDeadline(exists(name)),
+      resolve: (requests) => withinDeadline(resolve(requests)),
+      put: (name, fields, options) => withinDeadline(put(name, fields, options)),
       remove: undefined,
       sweep: undefined,
       references,

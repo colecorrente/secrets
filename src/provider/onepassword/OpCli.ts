@@ -27,7 +27,6 @@ export type OpFailureKind =
   | "vault-not-found"
   | "item-not-found"
   | "field-not-found"
-  | "timed-out"
   | "output-too-large"
   | "unexpected-output"
   | "other-vault"
@@ -52,12 +51,6 @@ export interface OpRunOptions {
    * we just wrote (`item create`/`item edit`): nothing is parsed or buffered.
    */
   readonly discardStdout?: boolean
-}
-
-export interface OpCliConfig {
-  /** Executable to run; resolved through PATH. */
-  readonly command: string
-  readonly timeout: number
 }
 
 /**
@@ -146,7 +139,8 @@ export const isSupportedVersion = (printed: string): boolean => {
     : (parts[differs] as number) > (least[differs] as number)
 }
 
-export const makeOpCli = (config: OpCliConfig) =>
+/** Runs `command`, resolved through PATH, for as long as the caller waits. */
+export const makeOpCli = (command: string) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
 
@@ -159,7 +153,7 @@ export const makeOpCli = (config: OpCliConfig) =>
           stdout: "pipe",
           stderr: "pipe",
           // A process group of its own, which `PIPED` and the release kill. On
-          // scope release (cap exceeded, timeout, interruption) it gets
+          // scope release (cap exceeded, interruption) it gets
           // SIGTERM, then SIGKILL: release never waits on a stuck child.
           detached: true,
           killSignal: "SIGTERM",
@@ -171,8 +165,8 @@ export const makeOpCli = (config: OpCliConfig) =>
             // is `op`'s direct parent: the 1Password app ties an approval to
             // the process that called `op`.
             input === undefined
-              ? ChildProcess.make(config.command, args, { ...spawnOptions, stdin: "ignore" })
-              : ChildProcess.make("/bin/sh", ["-c", PIPED, config.command, ...args], {
+              ? ChildProcess.make(command, args, { ...spawnOptions, stdin: "ignore" })
+              : ChildProcess.make("/bin/sh", ["-c", PIPED, command, ...args], {
                   ...spawnOptions,
                   stdin: Stream.make(new TextEncoder().encode(Redacted.value(input))),
                 }),
@@ -207,13 +201,7 @@ export const makeOpCli = (config: OpCliConfig) =>
           )
         }
         return stdout.toString("utf8")
-      }).pipe(
-        Effect.scoped,
-        Effect.timeoutOrElse({
-          duration: config.timeout,
-          orElse: () => Effect.fail(new OpFailure("timed-out")),
-        }),
-      )
+      }).pipe(Effect.scoped)
 
     return { run }
   })

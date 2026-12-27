@@ -268,6 +268,11 @@ check with `op --version`. If your terminal shows a newer one, the server's
 `OP_SERVICE_ACCOUNT_TOKEN` for the server. Check with `op whoami` in the same
 environment.
 
+**`1Password did not answer in time; it may be locked or waiting for you to
+approve the request in its app; unlock it, or approve there, and try again`.**
+`secrets` waits 45 seconds. The 1Password app may show its request behind other
+windows.
+
 **`the configured vault (SECRETS_VAULT) does not exist or is not
 accessible`.** Create the `Agents` vault, set `SECRETS_VAULT`, or give the
 service account access to the vault.

@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NodeServices } from "@effect/platform-node"
@@ -1497,6 +1497,37 @@ esac
       })
       return yield* f(p)
     }).pipe(Effect.provide(NodeServices.layer))
+
+  it.live("all calls of one operation share one deadline, and op is killed when it is over", () =>
+    Effect.gen(function* () {
+      const reference = "op://Linked/one/token"
+      const fields = [{ type: "CONCEALED", label: "token", value: makeCanary() }]
+      const target = { id: ID2, title: "one", version: 1, vault: linkedVault, fields }
+      const quick = scriptedOp(linkedItem(reference), target, {})
+      const pids = join(dir, "slow.pids")
+      const slow = join(dir, "slow-op")
+      writeFileSync(slow, `#!/bin/sh\necho $$ >> ${pids}\nsleep 0.6\nexec ${quick} "$@"\n`)
+      chmodSync(slow, 0o755)
+      // The version, two listings and the item: 2.4 s, 0.6 s each.
+      const read = (timeout: number) =>
+        OnePassword.make({ vault: "Agents", command: slow, timeout, linkVaults: ["Linked"] }).pipe(
+          Effect.flatMap((p) =>
+            resolveOne(p, ref("LINKED.token"), { link: reference as LinkReference, revision: ID }),
+          ),
+          Effect.result,
+          Effect.provide(NodeServices.layer),
+        )
+      const late = yield* read(2000)
+      expect(Result.isFailure(late) && late.failure).toMatchObject({
+        _tag: "ProviderUnavailable",
+        reason: "timed-out",
+      })
+      for (const pid of readFileSync(pids, "utf8").trim().split("\n").map(Number)) {
+        expect(() => process.kill(pid, 0), `op ${pid} is still there`).toThrow()
+      }
+      expect(Result.isSuccess(yield* read(20_000))).toBe(true)
+    }),
+  )
 
   it.live("L4: a plain (non-link) field resolves whatever its section information looks like", () =>
     Effect.gen(function* () {

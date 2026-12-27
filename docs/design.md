@@ -2438,9 +2438,12 @@ template (S6).
 - stderr is only classified into a fixed category (`classifyStderr`:
   not signed in, vault not found, item not found, field not found, failed)
   and then dropped, because it can contain values.
-- Each call has a 30-second timeout (`OP_CALL_TIMEOUT_MS`). `op` runs in a
-  process group of its own; on timeout or interruption the group gets `SIGTERM`, then
-  `SIGKILL` after 1 second.
+- `list`, `exists`, `resolve` and `put` each have 45 seconds for all their `op`
+  calls together (`OP_DEADLINE_MS`): time enough to reach a fingerprint
+  reader, and less than the 60 seconds some MCP clients give a request.
+  Waiting for the guard's lock is not part of it. `op` runs in a process group
+  of its own; when the time is up, or on interruption, the group gets
+  `SIGTERM`, then `SIGKILL` after 1 second.
 - JSON output is decoded with Schemas whose errors are never surfaced
   (`decodeJson` maps any failure to "unexpected output from the 1Password
   CLI"), because a `SchemaError` can quote its input.
@@ -2725,7 +2728,7 @@ From `src/domain/limits.ts` unless another file is named:
 | Approval prompt, short form: message / note (`approval/layout.ts`) | 4 lines of 74 columns / 500 characters | C3 |
 | Kill grace / drain grace (`runner/Runner.ts`) | 2 s / 500 ms | X5 |
 | Descendant sweep timeout (`process/reaper.ts`) | 3 s | X5, X6 |
-| `op` call timeout / stdout / stderr (`provider/onepassword`) | 30 s / 32 MiB / 64 KiB | S6 |
+| One operation's `op` calls together / stdout / stderr of each (`provider/onepassword`) | 45 s / 32 MiB / 64 KiB | S6 |
 | Intake token / page key / CSP nonce (`intake/token.ts`) | 256 / 256 / 128 bits | I1, I10, I4 |
 | App submit timeout (`ui/mcp/main.ts`) | 5 minutes | none |
 

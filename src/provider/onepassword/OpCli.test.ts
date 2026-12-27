@@ -1,6 +1,6 @@
 /**
  * How `op` is run: its input through a real pipe, its output capped while it
- * streams, and `op` killed when it goes over a cap or the time is up (S6, X5).
+ * streams, and `op` killed when it goes over a cap or nobody waits (S6, X5).
  */
 import {
   chmodSync,
@@ -16,7 +16,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NodeServices } from "@effect/platform-node"
 import { afterAll, describe, expect, it } from "@effect/vitest"
-import { Effect, Redacted, Result } from "effect"
+import { Effect, Option, Redacted, Result } from "effect"
 import { makeCanary } from "../../../test/support/canary.ts"
 import { makeOpCli } from "./OpCli.ts"
 
@@ -48,17 +48,15 @@ const isAlive = (pid: number) => {
 const runOp = (
   command: string,
   {
-    timeout = 20_000,
     args = ["item", "list"],
     stdin,
   }: {
-    readonly timeout?: number
     readonly args?: ReadonlyArray<string>
     readonly stdin?: string | undefined
   } = {},
 ) =>
   Effect.gen(function* () {
-    const op = yield* makeOpCli({ command, timeout })
+    const op = yield* makeOpCli(command)
     return yield* Effect.result(
       op.run(args, stdin === undefined ? {} : { stdin: Redacted.make(stdin) }),
     )
@@ -133,12 +131,12 @@ describe("OpCli input", () => {
       }),
     )
 
-    it.live(`X5: an op that hangs is killed when the time is up, ${how}`, () =>
+    it.live(`X5: an op that hangs is killed when nobody waits for it any more, ${how}`, () =>
       Effect.gen(function* () {
         const pidFile = join(tmp, `hang-${n}.pid`)
         const op = script(`echo $$ > ${pidFile}\nexec sleep 1000`)
-        const r = yield* runOp(op, { stdin, timeout: 500 })
-        expect(Result.isFailure(r) && r.failure).toMatchObject({ kind: "timed-out" })
+        const r = yield* Effect.timeoutOption(runOp(op, { stdin }), 500)
+        expect(Option.isNone(r)).toBe(true)
         expect(yield* died(Number(readFileSync(pidFile, "utf8")))).toBe(true)
       }),
     )
@@ -167,7 +165,7 @@ describe("OpCli output caps", () => {
             _tag: "OpFailure",
             kind: "output-too-large",
           })
-          // Well before the 20 s timeout: the cap, not the timeout, ended it.
+          // The cap ended it, while `yes` would go on for ever.
           expect(Date.now() - started).toBeLessThan(10_000)
           expect(yield* died(Number(readFileSync(pidFile, "utf8")))).toBe(true)
         }),

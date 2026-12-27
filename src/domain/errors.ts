@@ -75,6 +75,7 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
     reason: Schema.Literals([
       "not-installed",
       "too-old",
+      "timed-out",
       "not-signed-in",
       "vault-not-found",
       "failed",
