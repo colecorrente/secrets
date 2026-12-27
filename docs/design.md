@@ -2439,8 +2439,9 @@ template (S6).
   with `op` and its arguments as positional parameters, because `op` reads a
   template from a FIFO only. What Node and Bun give a child for stdin is a
   socket: with one, `op` finds no data, and `op item edit` is reported to
-  change nothing and exit 0. If `cat` fails, the script kills its process
-  group while the pipe is still open (S6).
+  change nothing and exit 0. If `cat` cannot start or stops early, the script
+  kills its process group while the pipe is still open (S6). If it fails
+  because `op` ended without reading everything, `op`'s exit status counts.
 - It inherits the server's environment (it needs its own credentials) with
   `OP_ENV` on top, whatever the user set: `OP_CACHE=false`; `OP_DEBUG=false`
   (debug output could go over the stderr cap); `OP_INCLUDE_ARCHIVE=false`.

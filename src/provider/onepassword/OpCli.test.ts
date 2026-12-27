@@ -5,7 +5,6 @@
 import {
   chmodSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -88,31 +87,39 @@ describe("OpCli input", () => {
     }),
   )
 
-  it.live("S6: op never takes input that was cut short for all of it", () =>
-    Effect.gen(function* () {
-      const bin = join(tmp, "bin")
-      mkdirSync(bin)
-      writeFileSync(join(bin, "cat"), "#!/bin/sh\nhead -c 10\nexit 1\n", { mode: 0o755 })
-      const accepted = join(tmp, "accepted")
-      const op = script(`/bin/cat > /dev/null\n: > ${accepted}`)
-      const path = process.env.PATH
-      yield* Effect.acquireUseRelease(
-        Effect.sync(() => {
-          process.env.PATH = `${bin}:${path}`
-        }),
-        () =>
-          Effect.gen(function* () {
-            const r = yield* runOp(op, { stdin: makeCanary() })
+  // In a race: the input ends before or after the shell has started `op`.
+  for (const [how, cat] of [
+    ["is not there", undefined],
+    ["fails at once", "exit 1"],
+    ["stops half way", "/usr/bin/head -c 10\nexit 1"],
+  ] as const) {
+    it.live(
+      `S6 I6: op never takes input that was cut short for all of it: cat ${how}`,
+      () =>
+        Effect.gen(function* () {
+          const bin = mkdtempSync(join(tmp, "bin"))
+          if (cat !== undefined) {
+            writeFileSync(join(bin, "cat"), `#!/bin/sh\n${cat}\n`, { mode: 0o755 })
+          }
+          const accepted = join(bin, "accepted")
+          // As `op item edit` does: exits 0 on an empty input too.
+          const op = script(`/bin/cat > /dev/null\n: > ${accepted}`)
+          const path = process.env.PATH
+          for (let i = 0; i < 40; i++) {
+            process.env.PATH = bin
+            const r = yield* Effect.ensuring(
+              runOp(op, { stdin: makeCanary() }),
+              Effect.sync(() => {
+                process.env.PATH = path
+              }),
+            )
             expect(Result.isFailure(r) && r.failure).toMatchObject({ kind: "failed" })
-          }),
-        () =>
-          Effect.sync(() => {
-            process.env.PATH = path
-          }),
-      )
-      expect(existsSync(accepted)).toBe(false)
-    }),
-  )
+          }
+          expect(existsSync(accepted)).toBe(false)
+        }),
+      30_000,
+    )
+  }
 
   it.live("an op that ends without reading its input is still classified", () =>
     Effect.gen(function* () {

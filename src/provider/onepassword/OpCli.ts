@@ -87,13 +87,14 @@ const opEnv = (): Readonly<Record<string, string | undefined>> => ({
  * `op item edit` is reported to change nothing then and to exit 0.
  *
  * The script is constant: `op` and its arguments are positional parameters,
- * and the input goes through `cat` alone, so neither is ever shell text. Were
- * `cat` to fail, `op` would take the end of the pipe for the end of the input,
- * so the process group (`op`'s own) is killed first, while the pipe is still
- * open. The trap keeps the shell for `op`'s exit status, since `cat` also
- * fails when `op` ends without reading.
+ * and the input goes through `cat` alone, so neither is ever shell text. `op`
+ * would take the end of a pipe that `cat` left too early for the end of the
+ * input. So where `cat` fails, the `echo` finds out why, with the pipe still
+ * open: it fails too when `op` has ended without reading everything, and then
+ * `op`'s own exit status stands; otherwise the process group (`op`'s own, also
+ * an `op` that is still to be started) is killed at once.
  */
-const PIPED = 'trap : TERM; { cat || kill 0; } | "$0" "$@"'
+const PIPED = '{ cat || { echo && kill -9 0; }; } | "$0" "$@"'
 
 /** What a shell exits with when there is no such command. */
 const SHELL_NOT_FOUND = 127
