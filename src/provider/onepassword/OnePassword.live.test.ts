@@ -68,7 +68,8 @@ const deletePrefixed = (op: string, vault: string, prefix: string): number => {
     stdio: ["ignore", "pipe", "ignore"],
   })
   if (listed.status !== 0) throw new Error(`live cleanup: op item list failed (${listed.status})`)
-  const items = JSON.parse(listed.stdout) as ReadonlyArray<ListedItem>
+  // An empty vault may be `null` or nothing, as for the provider.
+  const items = (JSON.parse(listed.stdout.trim() || "null") ?? []) as ReadonlyArray<ListedItem>
   let deleted = 0
   for (const item of items) {
     if (!item.title.startsWith(prefix) || !/^[a-z0-9]{26}$/.test(item.id)) continue
