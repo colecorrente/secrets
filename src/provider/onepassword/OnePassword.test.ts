@@ -1728,6 +1728,50 @@ esac
         expect(yield* outcome(plain, { version: undefined })).toBe("SecretChanged")
         expect(yield* outcome(plain, { id: ID2 })).toBe("SecretChanged")
         expect(yield* outcome(plain, { vault: linkedVault })).toBe("SecretChanged")
+        // Without the vault's name, the ID the listing gave says which one it is.
+        for (const name of ["", undefined]) {
+          expect(yield* outcome(plain, { vault: { id: "v1", name } })).toBe("read")
+          expect(yield* outcome(plain, { vault: { id: "v2", name } })).toBe("SecretChanged")
+        }
+        expect(yield* outcome(plain, { vault: { id: "v1", name: "Other" } })).toBe("SecretChanged")
+      }),
+  )
+
+  it.live(
+    "P1: a listing that is `null` or nothing is an empty vault, into which a secret can be stored; anything else that is no list is refused",
+    () =>
+      Effect.gen(function* () {
+        const listing = (list: string) => {
+          const path = join(dir, `op${n++}`)
+          writeFileSync(
+            path,
+            `#!/bin/sh
+case "$1 $2" in
+  "item list") ${list} ;;
+  "item create") cat > /dev/null ;;
+  --version*) echo 2.44.0 ;;
+  *) exit 1 ;;
+esac
+`,
+          )
+          chmodSync(path, 0o755)
+          return path
+        }
+        for (const empty of ["echo null", ":", "echo", "echo '[]'"]) {
+          yield* run(listing(empty), (p) =>
+            Effect.gen(function* () {
+              expect(yield* p.list, empty).toEqual([])
+              expect(yield* p.exists(secretName("NEW")), empty).toBe(false)
+              yield* p.put(secretName("NEW"), [pf("value", true, makeCanary())], {
+                overwrite: false,
+              })
+            }),
+          )
+        }
+        for (const other of ["echo '{}'", "echo '[null]'", "echo none", "echo null; exit 1"]) {
+          const error = yield* run(listing(other), (p) => Effect.flip(p.list))
+          expect(error._tag, other).toBe("ProviderUnavailable")
+        }
       }),
   )
 

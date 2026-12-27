@@ -2639,7 +2639,9 @@ Connect server, which can give single items.
 - `op item get --vault V --format json --reveal -- <id>` prints the whole item
   in the shape `OpItem` reads: `version`, `tags`, every field with its value
   and line breaks, both fields of one label, a field's section by ID only and
-  its label in `sections` (T). Through a Connect server `vault.name` is empty.
+  its label in `sections` (T). Through a Connect server `vault.name` is empty;
+  so an item that is read without one counts as in the configured vault if the
+  vault's ID is the one the last listing gave. Another name is refused.
 - `--fields label=X` returns the first field of that label, ignoring case,
   fails if any of several labels is missing, and fetches the whole item all
   the same. We do not use it.
@@ -2668,6 +2670,9 @@ item that does not exist.
   has custom fields without an `id`, or has no fields. Whether `op` then adds
   the omitted built-ins (the fake assumes it does, empty). That `op` keeps the
   line breaks of a concealed field.
+- What `op item list` prints for an empty vault: `[]`, `null` and nothing at
+  all are taken for an empty listing. That it gives each item's vault by name:
+  one without is refused as another vault, unless `SECRETS_VAULT` is an ID.
 - That `op item list` gives each item's `version`, the same one as `op item
   get`, and that every edit changes it (C4). Without a version in the listing
   an approval is bound to the item's ID alone; with another one than `get`

@@ -17,14 +17,16 @@ const metadata = {
   category: Schema.optional(Schema.String),
   tags: Schema.optional(Schema.Array(Schema.String)),
   updated_at: Schema.optional(Schema.String),
-  vault: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  /** `op item get` may leave the name empty (seen through a Connect server). */
+  vault: Schema.Struct({ id: Schema.String, name: Schema.optional(Schema.String) }),
 }
 
 /** `op item list --format json` entry (op-js `Item`, minus fields: list never has them). */
 export const OpItemSummary = Schema.Struct(metadata)
 export type OpItemSummary = typeof OpItemSummary.Type
 
-export const OpItemList = Schema.Array(OpItemSummary)
+/** `null` is how a Go program such as `op` may print an empty list. */
+export const OpItemList = Schema.NullOr(Schema.Array(OpItemSummary))
 
 /**
  * `op item get --format json --reveal`: the whole item. Its sections and

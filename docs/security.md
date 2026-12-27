@@ -1105,10 +1105,12 @@ The agent cannot choose where a provider call goes.
   touched only to check a link the user has just approved (metadata only)
   and to resolve an approved run (C2). The agent cannot name a vault, and no
   link reaches a vault missing from `SECRETS_LINK_VAULTS`.
-- An item is in that vault if the vault `op` reports for it has the
-  configured ID or, ignoring case, name. A listing with an item of any other
-  vault is refused whole: it is never taken for an empty vault, in which a
-  store would put a second item of the same name (P5).
+- An item is in that vault if the vault `op` reports for it has the configured
+  ID or, ignoring case, name. An item that is read, and whose vault `op`
+  reports without a name, is in it if the vault has the ID the listing gave. A
+  listing with an item of any other vault is refused whole: it is never taken
+  for an empty vault, in which a store would put a second item of the same
+  name (P5).
 - Local store: every file operation is inside the one store directory the
   server chose (T1). The only agent-derived part of a path is a validated
   secret name (P2), hex-encoded (T5).

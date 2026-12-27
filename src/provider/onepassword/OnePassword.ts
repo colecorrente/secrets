@@ -145,7 +145,7 @@ const decodeJson = <S extends Schema.ConstraintDecoder<unknown>>(schema: S, text
 
 /** Whether `vault`, as `op` reports it, is the one a setting names by its ID or, ignoring case, its name. */
 const isVault = (vault: OpItemSummary["vault"], setting: string): boolean =>
-  [vault.id, vault.name].some((v) => v.toLowerCase() === setting.toLowerCase())
+  [vault.id, vault.name].some((v) => v?.toLowerCase() === setting.toLowerCase())
 
 /**
  * P1: a listing, refused when any of its items is in another vault than the
@@ -279,16 +279,29 @@ export const make = (config: OnePasswordConfig) =>
       return policy.linkVaults.includes(vault.name) ? vault.name : undefined
     }
 
-    /** S8: metadata only: every item of one vault. */
+    /** S8: metadata only: every item of one vault. Nothing or `null` is an empty one. */
     const listVault = (vault: ItemVault) =>
       Effect.flatMap(itemCommand(vault, "list", [], ["--format", "json"]), (out) =>
-        decodeJson(OpItemList, out),
+        out.trim() === ""
+          ? Effect.succeed([])
+          : Effect.map(decodeJson(OpItemList, out), (items) => items ?? []),
       )
 
+    /** The configured vault's ID, once a listing gave it. */
+    let configuredId: string | undefined
     const listConfigured = listVault(CONFIGURED).pipe(
       Effect.flatMap((items) => confined(items, config.vault)),
+      Effect.tap((items) =>
+        Effect.sync(() => {
+          configuredId = items[0]?.vault.id ?? configuredId
+        }),
+      ),
       Effect.mapError(unavailable),
     )
+
+    /** P1: whether an item is in the configured vault; without the vault's name, by its ID. */
+    const isConfigured = (vault: OpItemSummary["vault"]): boolean =>
+      isVault(vault, config.vault) || (!vault.name && vault.id === configuredId)
 
     /** The configured vault's items by name; those whose title is not a name are invisible. */
     const index = Effect.gen(function* () {
@@ -338,7 +351,6 @@ export const make = (config: OnePasswordConfig) =>
       listed: ReturnType<typeof remembering<ReadonlyArray<OpItemSummary>>>,
       { name: secret, field }: SecretRef,
       link: ParsedOpReference,
-      configuredVaultId: string | undefined,
     ) =>
       Effect.gen(function* () {
         const fail = (reason: LinkFailureReason) => new LinkFailed({ secret, field, reason })
@@ -348,7 +360,7 @@ export const make = (config: OnePasswordConfig) =>
         // L4, P1: the configured vault under another of its names. Judged by
         // each item's own vault, so it holds even when the configured vault
         // lists nothing and its ID is not known yet.
-        if (items.some((i) => i.vault.id === configuredVaultId || isVault(i.vault, config.vault))) {
+        if (items.some((i) => i.vault.id === configuredId || isVault(i.vault, config.vault))) {
           return yield* fail("not-allowed")
         }
         const inVault = yield* Effect.mapError(confined(items, link.vault.name), unavailable)
@@ -372,11 +384,7 @@ export const make = (config: OnePasswordConfig) =>
       Effect.gen(function* () {
         const { ref, revision } = request
         const { name: secret, field } = ref
-        if (
-          !isRevision(item, revision) ||
-          item.title !== secret ||
-          !isVault(item.vault, config.vault)
-        ) {
+        if (!isRevision(item, revision) || item.title !== secret || !isConfigured(item.vault)) {
           return yield* new SecretChanged({ secret })
         }
         const link = linksFromTags(item.tags, parseLink).get(field)
@@ -480,7 +488,7 @@ export const make = (config: OnePasswordConfig) =>
           if (item === undefined) return yield* new SecretNotFound({ secret: ref.name })
           const link = yield* checkShown(request, item)
           if (link === undefined) return yield* new SecretChanged({ secret: ref.name })
-          targets.set(request, { link, item: yield* findTarget(listed, ref, link, item.vault.id) })
+          targets.set(request, { link, item: yield* findTarget(listed, ref, link) })
         }
       }
 
@@ -516,14 +524,13 @@ export const make = (config: OnePasswordConfig) =>
       }
       // S8/L4: each link target is checked with metadata-only calls before anything is written.
       const listed = remembering<ReadonlyArray<OpItemSummary>>()
-      const configuredVaultId = [...byTitle.values()][0]?.[0]?.vault.id
       for (const l of links) {
         const parsed = parseLink(l.reference)
         if (Result.isFailure(parsed)) {
           return yield* new LinkFailed({ secret: name, field: l.name, reason: "not-allowed" })
         }
         const ref = new SecretRef({ name, field: l.name })
-        yield* findTarget(listed, ref, parsed.success, configuredVaultId)
+        yield* findTarget(listed, ref, parsed.success)
       }
       writing()
       if (current === undefined) {
