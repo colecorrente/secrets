@@ -28,7 +28,8 @@
  * The lock is held only for the provider call or `Runner.run` itself, never
  * across an approval prompt or while the user types (intake takes it only
  * for the store). Waiting for it can be interrupted and is bounded
- * (`USER_LOCK_WAIT_SECONDS`, whatever happens to the system's clock); then
+ * (`USER_LOCK_WAIT_SECONDS`, whatever happens to the system's clock, and the
+ * budget of the tool call it is for, `domain/callBudget.ts`); then
  * the call fails with fixed text that says who is busy: this server (the
  * semaphore was not free) or another process of the user (the `flock` was
  * not). That no approval prompt is open while a command runs is not this
@@ -42,6 +43,7 @@
  * provider and the runner, so all of them share the one lock.
  */
 import { Clock, Context, Duration, Effect, Layer, Option, Semaphore } from "effect"
+import { withinBudget } from "../domain/callBudget.ts"
 import { ProviderUnavailable } from "../domain/errors.ts"
 import { USER_LOCK_WAIT_SECONDS } from "../domain/limits.ts"
 import { SecretProvider, type SecretProviderService } from "../provider/SecretProvider.ts"
@@ -53,14 +55,14 @@ const POLL_MS = 50
 
 /** The holder is this server: another of its calls runs a command or uses a store. */
 export const BUSY_HERE_TEXT =
-  "This secrets server is still running a command or using a store. This request waited " +
-  `${USER_LOCK_WAIT_SECONDS} seconds for it and was not started. Try again when that has finished`
+  "This secrets server is still running a command or using a store. This request waited for it " +
+  `(${USER_LOCK_WAIT_SECONDS} seconds at most) and was not started. Try again when that has finished`
 
 /** The holder is another process: another server, or `secrets add`, `list` or `remove`. */
 export const BUSY_ELSEWHERE_TEXT =
   "Another secrets process of this user (another chat or agent session, or a secrets command " +
-  "in a terminal) is still running a command or using a store. This request waited up to " +
-  `${USER_LOCK_WAIT_SECONDS} seconds for it and was not started. Try again when it has ` +
+  "in a terminal) is still running a command or using a store. This request waited for it " +
+  `(${USER_LOCK_WAIT_SECONDS} seconds at most) and was not started. Try again when it has ` +
   "finished; if it seems stuck, restart that session's secrets server"
 
 export const STUCK_TEXT =
@@ -172,9 +174,10 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
   ): Effect.Effect<A, E | E2, R> =>
     Effect.scoped(
       Effect.gen(function* () {
-        const deadline = (yield* nowMs) + lockWaitMs
+        const patienceMs = yield* withinBudget(lockWaitMs)
+        const deadline = (yield* nowMs) + patienceMs
         const permit = yield* Semaphore.takeScoped(sem, 1).pipe(
-          Effect.timeoutOption(Duration.millis(lockWaitMs)),
+          Effect.timeoutOption(Duration.millis(patienceMs)),
         )
         if (Option.isNone(permit)) return yield* Effect.fail(refuse("busy-here"))
         // Not `acquireRelease`: the wait must stay interruptible. The release

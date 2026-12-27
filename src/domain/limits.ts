@@ -70,6 +70,17 @@ export const INTAKE_WAIT_MIN_SECONDS = 0
 /** (No invariant ID) longest configurable intake wait, in seconds: ends before common 60 s tool-call timeouts. */
 export const INTAKE_WAIT_MAX_SECONDS = 50
 
+// --- How long one tool call may take before the user is asked (C6, X6) ---------
+
+/**
+ * C6, X6: the time a tool call has until it asks the user or is refused, all
+ * its waits together (`callBudget.ts`), in seconds; after an answer, until the
+ * command starts. The official MCP clients give up on a call after 60 seconds
+ * by default. The rest is for stopping what the call was waiting for: ending
+ * `op` takes up to 1 second and the sweep after it up to 3.
+ */
+export const CALL_BUDGET_SECONDS = 45
+
 // --- Approval (C1) ------------------------------------------------------------
 
 /** C1: how long an approval prompt waits for the user when none is configured, in seconds (10 minutes). */
@@ -100,15 +111,19 @@ export const MAX_PASS_ENV = 32
 
 // --- The provider/run lock (X6) -----------------------------------------------
 
-/** X6: how long a provider call or run waits for the per-user lock before it is refused, in seconds. */
-export const USER_LOCK_WAIT_SECONDS = 60
+/**
+ * X6: how long a provider call or run waits for the per-user lock before it is
+ * refused, in seconds. In a tool call, less when its budget is used up first.
+ */
+export const USER_LOCK_WAIT_SECONDS = CALL_BUDGET_SECONDS
 
 /**
  * C6: how long a request waits for its turn to ask the user, while another
  * approval is open or a command runs in this server, before it is refused, in
- * seconds. The same bound as the lock's: both mean "wait for a command".
+ * seconds. Shorter than the call's budget, so that a request whose turn comes
+ * late still has time to read what its prompt shows.
  */
-export const APPROVAL_GATE_WAIT_SECONDS = USER_LOCK_WAIT_SECONDS
+export const APPROVAL_GATE_WAIT_SECONDS = 35
 
 /**
  * C6: in MCP 2026-07-28, how long a prompt is kept for the user before a

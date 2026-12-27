@@ -1,5 +1,6 @@
 /**
- * Questions in MCP 2026-07-28 (C7), and the `UserChannel` of every tool call.
+ * Questions in MCP 2026-07-28 (C7), and the `UserChannel` and the time budget
+ * of every tool call.
  *
  * That revision has no session and no requests from the server. A call that
  * needs an answer ends with the question (`InputRequired`) and an opaque
@@ -58,6 +59,7 @@ import {
   UserChannel,
   type UserChannelService,
 } from "../approval/UserChannel.ts"
+import { CallBudget, makeCallBudget } from "../domain/callBudget.ts"
 import { isPlainObject } from "../domain/guards.ts"
 import { MAX_OPEN_QUESTIONS } from "../domain/limits.ts"
 import { digestsEqual, digestToken, makeToken } from "../intake/token.ts"
@@ -143,6 +145,24 @@ const ownAnswer = (responses: RequestContext["inputResponses"]): Answer =>
   responses !== undefined && Object.hasOwn(responses, QUESTION_KEY)
     ? { _tag: "Replied", reply: responses[QUESTION_KEY] }
     : { _tag: "Missing" }
+
+/**
+ * One tool call as its handler sees it: its way to the user, and its time
+ * until the user is asked (`domain/callBudget.ts`), which starts anew with
+ * each answer.
+ */
+const serve = <A, E, R>(handled: Effect.Effect<A, E, R>, channel: UserChannelService) =>
+  Effect.gen(function* () {
+    const budget = yield* makeCallBudget
+    return yield* handled.pipe(
+      Effect.provideService(CallBudget, budget),
+      Effect.provideService(UserChannel, {
+        ...channel,
+        elicit: (request, timeout) =>
+          Effect.ensuring(channel.elicit(request, timeout), budget.restart),
+      }),
+    )
+  })
 
 export const makeBridge: Effect.Effect<Bridge, never, Scope.Scope> = Effect.gen(function* () {
   const scope = yield* Effect.scope
@@ -236,8 +256,7 @@ export const makeBridge: Effect.Effect<Bridge, never, Scope.Scope> = Effect.gen(
         question: undefined,
         fiber: undefined,
       }
-      const fiber = yield* handle(input).pipe(
-        Effect.provideService(UserChannel, channelOf(work)),
+      const fiber = yield* serve(handle(input), channelOf(work)).pipe(
         Effect.scoped,
         Effect.forkIn(scope),
       )
@@ -295,7 +314,7 @@ export const makeBridge: Effect.Effect<Bridge, never, Scope.Scope> = Effect.gen(
                 server.notifyElicitationComplete({ clientId: client.clientId, elicitationId }),
               ),
           })
-          return yield* Effect.provideService(options.handle(input), UserChannel, channel)
+          return yield* serve(options.handle(input), channel)
         })
       return server.addTool({ ...options, handle })
     },

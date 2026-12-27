@@ -263,7 +263,7 @@ describe("run handler", () => {
         })
         const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
         expect(error.message).toBe(
-          "Another approval is waiting for the user's answer, or a command is still running in this server. This request waited 60 seconds for it, and the user was not asked. Try again when it has finished. Nothing was run.",
+          "Another approval is waiting for the user's answer, or a command is still running in this server. This request waited for it (40 seconds at most), and the user was not asked. Try again when it has finished. Nothing was run.",
         )
         expect(rec.events).toEqual([])
       }),

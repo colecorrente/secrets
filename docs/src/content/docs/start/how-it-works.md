@@ -134,10 +134,11 @@ What to know:
   through, a symbolic link, the command runs where the link points.
 - **Limits.** Output is capped at 16 KiB per stream. The command and the
   processes it started are killed after its timeout (120 seconds by default,
-  at most 30 minutes).
+  at most 30 minutes), or when your client stops waiting for it
+  ([clients with a time limit](../reference/troubleshooting.md#running-commands)).
 - **One at a time.** A server shows one approval prompt at a time, and none
   while a command you approved is still running. One command runs at a time
-  across all your `secrets` servers. Another request waits up to 60 seconds,
+  across all your `secrets` servers. Another request waits up to 45 seconds,
   then is refused. If your client uses MCP 2026-07-28, the request that has
   waited takes the place of a prompt you have not answered instead, once that
   has been open for 30 seconds. An answer to the old prompt then does nothing.

@@ -2,6 +2,7 @@ import { Cause, Effect, Exit, Layer, Redacted } from "effect"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { resolveOne } from "../../test/support/resolve.ts"
+import { CallBudget } from "../domain/callBudget.ts"
 import type { SecretName } from "../domain/names.ts"
 import { SecretRef } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
@@ -395,6 +396,28 @@ describe("provider/run guard (X6, X5)", () => {
     })
     expect(BUSY_ELSEWHERE_TEXT).toMatch(/^Another secrets process of this user/)
     await first
+  })
+
+  it("X6: a tool call waits for the lock no longer than it has time left; a free lock it still gets", async () => {
+    const lock = fakeLock()
+    const clear = async () => ({ ok: true, killed: 0 })
+    const theirs = await Effect.runPromise(makeGuard({ lock: lock.handle(), clear }))
+    const ours = await Effect.runPromise(makeGuard({ lock: lock.handle(), clear }))
+    const withLeft = (ms: number) =>
+      Effect.provideService(CallBudget, { left: Effect.succeed(ms), restart: Effect.void })
+    const refused = (kind: Refusal) => new Refused(kind)
+    const first = run(theirs(Effect.sleep("600 millis"), refused))
+    await new Promise((r) => setTimeout(r, 50))
+    const began = performance.now()
+    const elsewhere = run(withLeft(100)(ours(Effect.void, refused)))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(await run(withLeft(20)(ours(Effect.void, refused)))).toEqual(
+      Exit.fail(new Refused("busy-here")),
+    )
+    expect(await elsewhere).toEqual(Exit.fail(new Refused("busy-elsewhere")))
+    expect(performance.now() - began).toBeLessThan(500)
+    await first
+    expect(Exit.isSuccess(await run(withLeft(0)(ours(Effect.void, refused))))).toBe(true)
   })
 
   it("C6: `cleared` is true at once after a clean sweep, and after a failed one only once a new sweep succeeds", async () => {

@@ -22,6 +22,7 @@ Bun is spawned as a separate Bun process from the tests
 - [The provider contract](#the-provider-contract)
 - [The local store's tests](#the-local-stores-tests)
 - [The command-line tests](#the-command-line-tests)
+- [Time limits against the official clients](#time-limits-against-the-official-clients)
 - [A real `op` without an account](#a-real-op-without-an-account)
 - [The live run against a real `op`](#the-live-run-against-a-real-op)
 - [The intake black-box harness](#the-intake-black-box-harness)
@@ -492,6 +493,14 @@ The pseudo-terminal tests need Linux and `python3` (`ptyOk`), so on macOS
 `test/redteam/process/localstore.redteam.test.ts` uses the same helpers
 (`makeCliHome`, `runCli`, `runPty`) for its attacks on the commands.
 
+## Time limits against the official clients
+
+`src/mcp/waits.test.ts` holds the server's waits against the official clients'
+own time limit: the whole server in the test's process (the real gate, guard,
+bridge and 1Password provider; an `op` that never answers), and a client of each
+generation with default options. Both sides sleep on Vitest's fake timers, so a
+minute takes milliseconds. A new wait on the way to the user belongs in it.
+
 ## A real `op` without an account
 
 `src/provider/onepassword/OpCli.real.test.ts` runs a real `op` through
@@ -754,9 +763,10 @@ A check that cannot fail proves nothing. These show the checks bite:
   server's end, that leaves the work running; a cancelled call or a refused
   answer that does not wait for the work to end; arguments that cannot be
   compared taken as the same; a prompt taken back before 30 s, before the
-  waiting request's 60 s, or never. For each a unit test fails, and for those a
-  client can see, one in `requeststate.redteam.test.ts` or
-  `elicitation.redteam.test.ts`. A handle that is logged, shown or the same
+  waiting request's 35 s, or never; a wait that ignores the call's budget, or a
+  budget that does not start again with the answer. For each a unit test fails,
+  and for most of those a client can see, one in
+  `requeststate.redteam.test.ts` or `elicitation.redteam.test.ts`. A handle that is logged, shown or the same
   twice, or a second question in one result, fails every e2e test that asks,
   and a form that asks for more than the yes fails them and the red team's
   hand-written calls (I8). A form that outlives its stopped call, or whose

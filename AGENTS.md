@@ -116,8 +116,9 @@ src/
   domain/     pure kernel: names, X4 denylist, env lists, limits, errors,
               store ids and expiry policy (storage.ts), SECRETS_PROVIDERS
               parsing (providerSettings.ts), the canonical form of a
-              value of several lines (lines.ts), how the in-chat form's
-              submit is encrypted (sealedSubmit.ts on hpke.ts, used by the
+              value of several lines (lines.ts), the time a tool call has
+              until the user is asked (callBudget.ts; C6), how the in-chat
+              form's submit is encrypted (sealedSubmit.ts on hpke.ts, used by the
               App and the server; I12)
   provider/   SecretProvider port, Registry (every enabled store; P5, C4),
               local/ (the local store and its file format), onepassword/

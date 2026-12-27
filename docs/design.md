@@ -672,13 +672,13 @@ What keeps values out of everything but the store:
   stderr (`runCommand`); a defect prints `internal error; nothing was
   changed` and exits 70, never its message.
 - **Ctrl-C while waiting for the lock** takes effect once the wait ends
-  (the lock acquired, or the 60 s bound reached): taking the lock is the
+  (the lock acquired, or the 45 s bound reached): taking the lock is the
   acquire of an `acquireRelease` in `guard/Exclusive.ts`, which is
   uninterruptible.
 
 Exit codes: 0; 1 a store error (including a store directory that is not
 private, and a change made but not confirmed on disk), the lock busy after
-60 s, a declined confirmation, a name another store holds; 64 bad arguments
+45 s, a declined confirmation, a name another store holds; 64 bad arguments
 or no terminal; 78 settings, local store not enabled, no lock; 130 cancelled
 at a prompt; 70 a defect.
 
@@ -830,12 +830,12 @@ flowchart TD
 |---|---|
 | valid? | `checkRunRequest` refuses a field. |
 | cwd ok? | The working directory does not exist or is not a directory. |
-| gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 60 seconds (C6). |
-| secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores or two items hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
+| gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 35 seconds (C6, [the call's budget](#43-the-approval-gate)). |
+| secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores or two items hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable or too slow for what is left of the call's budget, lock busy, sweep stuck). |
 | prompt fits? | `freezeRunRequest` refuses: the prompt's message, links included, would exceed 3900 characters, or a bound secret has expired by the time it is frozen. |
 | approved? | Something an earlier command left behind cannot be killed, so nobody is asked (C6); the client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
 | values ok? | Resolving fails (not found, field not found, ambiguous, unusable, unavailable), a link or a revision differs from what the prompt showed (`SecretChanged`), the entry expired while the prompt was open (`SecretExpired`), a link cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
-| lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
+| lock and sweep? | The per-user lock is not free within 45 seconds of the answer, or leftover processes cannot be killed. |
 | maskable? | A sensitive value is under 8 code points, a value is too large, or it collides with the mask token. |
 | spawned? | Command not found, permission denied, the cwd vanished, or another spawn failure. |
 
@@ -1067,15 +1067,29 @@ semaphore of one permit, per server (C6):
 The permit belongs to a scope from the step that takes it, so success,
 failure and interruption release it, after the finalizers of `body` (which
 kill a running command). Waiting is first come, first served, interruptible
-and bounded by `APPROVAL_GATE_WAIT_SECONDS`, the same 60 seconds as the
-per-user lock; then the call ends with `NOT_ASKED_TEXT.busy` and nobody was
-asked.
+and bounded by `APPROVAL_GATE_WAIT_SECONDS` (35); then the call ends with
+`NOT_ASKED_TEXT.busy` and nobody was asked.
+
+**One budget for the call.** The official MCP clients drop a request after 60
+seconds by default, and whatever the server says later is lost: a refusal with
+its reason, and in MCP 2026-07-28 even the prompt. On the way to the user a
+call can wait for the gate, for the lock and for `op`, one after the other. So
+these waits do not each have a time that must add up. `makeBridge` gives every
+tool call a budget of `CALL_BUDGET_SECONDS` (45), and each wait ends when that
+is used up, if not at its own limit (`withinBudget`,
+`src/domain/callBudget.ts`). Ending `op` (1 second) and the sweep after it (3)
+come on top. The gate's own limit is shorter, so that a call whose turn comes
+late can still read what its prompt shows. The budget starts again with each
+answer: the user's time is not the server's to count, although with a session
+the client's clock runs on while the user reads. It never cuts off a store or a
+command that has begun. The localhost form's requests, the store commands and
+the timed sweep belong to no call and have none.
 
 **Taking a prompt back.** In MCP 2026-07-28 no call is in flight while a prompt
 is open ([4.6](#46-how-a-question-travels)). A client that gave up (its own
 time limit, an interrupted turn, a dialog that crashed) tells the server
 nothing, and its prompt would hold the gate for ten minutes. So a caller that
-has waited the whole 60 seconds may take it back
+has waited its whole 35 seconds may take it back
 (`UserChannel.withdraw`), if the user has had it for at least 30 seconds
 (`APPROVAL_KEPT_SECONDS`): otherwise the user would lose a prompt that
 has only just appeared, whenever two calls wait for the same one. The question
@@ -1126,8 +1140,9 @@ does not lock.
 1. Take an in-process semaphore (orders fibers of this server), then poll the
    per-user `flock` every 50 ms (orders all `secrets mcp` servers of the user,
    across chats and agents). Both waits can be interrupted and are together
-   bounded by `USER_LOCK_WAIT_SECONDS` (60), measured on a monotonic clock;
-   then the call fails with `BUSY_HERE_TEXT` (the semaphore: this server is
+   bounded by `USER_LOCK_WAIT_SECONDS` (45), measured on a monotonic clock, or
+   by what is left of the tool call's budget
+   ([4.3](#43-the-approval-gate)); then the call fails with `BUSY_HERE_TEXT` (the semaphore: this server is
    busy) or `BUSY_ELSEWHERE_TEXT` (the `flock`: another process of the user
    is).
 2. **Sweep before** (`clearDescendants`, `src/process/reaper.ts`, Linux): kill
@@ -2480,7 +2495,9 @@ template (S6).
 - `list`, `exists`, `resolve` and `put` each have 45 seconds for all their `op`
   calls together (`OP_DEADLINE_MS`): time enough to reach a fingerprint
   reader, and less than the 60 seconds some MCP clients give a request.
-  Waiting for the guard's lock is not part of it. `op` runs in a process group
+  Waiting for the guard's lock is not part of it. The three that only read
+  also end with the tool call's budget ([4.3](#43-the-approval-gate)); `put`
+  does not, since a store that is stopped may be there or not. `op` runs in a process group
   of its own; when the time is up, or on interruption, the group gets
   `SIGTERM`, then `SIGKILL` after 1 second.
 - Once `op` was given something to store, only its own exit status says that
@@ -2779,8 +2796,9 @@ From `src/domain/limits.ts` unless another file is named:
 | `run` timeout | 120 s (1..1800) | X5 |
 | `run` output per stream, after masking | 16 KiB | X5, S4 |
 | `SECRETS_PASS_ENV` names | 32 | X7 |
-| Wait for the per-user lock | 60 s | X6 |
-| Wait for the approval gate | 60 s | C6 |
+| One tool call until the user is asked or it is refused, and from the answer until the command starts | 45 s | C6, X6 |
+| Wait for the per-user lock | 45 s | X6 |
+| Wait for the approval gate | 35 s | C6 |
 | Shortest time a prompt is kept before a waiting call takes it back / wait for the gate after that | 30 s / 5 s | C6 |
 | Open questions (MCP 2026-07-28) | 16 | C7 |
 | Local store lifetime: default / bounds / form presets | 24 h / 60 s..7 days / 1 h, 24 h, 7 days | T4, I11 |
@@ -2984,10 +3002,11 @@ packages through `bun.lock` and the minimum release age.
 |---|---|---|
 | No reveal tool; `run` is the only way to use a value. | A tool that returns a value "for the agent to use". | The model is assumed prompt-injected; anything it can read it can leak. Using without reading is the whole point (S7). |
 | Every `run` prompts; no approval caching (C5). | "Always allow this command" or a time-boxed grant. | A cached grant approves future requests the user has not seen. Cost: one prompt per run. |
-| One approval prompt at a time, and none while an approved command runs (C6). | Letting every pending call ask at once. | An approved command can answer a prompt that is open while it runs. Commands already take turns (X6), so parallel calls lose little: a second one waits up to 60 seconds, then is refused. |
+| One approval prompt at a time, and none while an approved command runs (C6). | Letting every pending call ask at once. | An approved command can answer a prompt that is open while it runs. Commands already take turns (X6), so parallel calls lose little: a second one waits up to 35 seconds, then is refused. |
 | What waits for an answer stays in the server; `requestState` is a random handle (C7). | The frozen request in `requestState`, signed or encrypted. | A signed state can be sent twice, or to a second server, and would need a list of used ones, which is state again. The gate (C6) must be held while the user reads, and that takes a living handler. Cost: an answer that comes after a restart finds no question, and the agent has to call again. |
 | One path to an approval, with a port for how the question travels. | Handlers that start again for each answer, as the revision has it. | Every rule about consent exists once and is tested once, and nothing between the question and the answer is computed a second time. |
-| A waiting call takes back a prompt that is at least 30 seconds old, after its own 60 (C6). | Never; or at once. | Without it, one client that gave up blocks every approval for ten minutes. At once would take a prompt away from a user who is reading it. |
+| All waits of a call share one budget of 45 seconds (C6). | A limit for each wait; or progress notifications. | Limits that must add up break when one is changed or a wait is added. The official clients do not wait longer for progress unless they are told to. Cost: a call can be refused although its turn would have come a little later. |
+| A waiting call takes back a prompt that is at least 30 seconds old, after its own 35 (C6). | Never; or at once. | Without it, one client that gave up blocks every approval for ten minutes. At once would take a prompt away from a user who is reading it. |
 | The request comes before the explanations in a prompt (C3). | Explaining first. | Some clients cut a long form off without a sign. What is cut must not be the command. |
 | A request that fits in 4 short lines is the whole message (C3). | One layout for every request. | Claude Code shows 4 lines of a message and cuts longer ones to 3. Under a title and headings, no command would be visible there. |
 | Parts share lines when 4 are not enough for one each (C3). | The long form at once. | In fullscreen mode a long request cannot be read, and a user with a passed-through variable has one more part in every request. |
@@ -3010,7 +3029,7 @@ packages through `bun.lock` and the minimum release age.
 | `run` refuses an argument it does not know (C3). | Ignoring it; naming it in the error. | A client's transcript shows it, so it could pose as the command or as the prompt's own text there. |
 | A layering test (`src/layering.test.ts`). | A lint rule or path aliases. | It also checks three security closures (nothing but builtins before hardening; no server policy in the browser bundles; none of the form's libraries in the server), which a generic import rule cannot express. |
 | Refuse to start when hardening, the lock or `SECRETS_PASS_ENV` is not right. | Warn and continue. | Without hardening or the lock, approved commands could read the provider token; a silently dropped `SECRETS_PASS_ENV` name would change what commands get without the user noticing. Only protections whose absence exposes nothing (macOS `PT_DENY_ATTACH`) are warnings. |
-| One per-user lock across all servers (X6). | Per-server locking. | Children are not covered by the non-dumpable flag, so a command approved in one chat could otherwise read the `op` token of another chat's server. Cost: commands from different sessions take turns (60-second bound). |
+| One per-user lock across all servers (X6). | Per-server locking. | Children are not covered by the non-dumpable flag, so a command approved in one chat could otherwise read the `op` token of another chat's server. Cost: commands from different sessions take turns (45-second bound). |
 | An approved command can stop its server (SIGSTOP) and outlive its timeout. | A watchdog process that enforces the timeout. | Nothing of the same user can enforce it: a command that can stop the server can stop or kill any watchdog too (`kill(-1, SIGSTOP)` stops every process of the user but the caller), and can SIGKILL the server outright. What holds: the stopped server keeps the per-user lock, so no `op` of any server overlaps the command; when the server runs again it kills the command at once and sweeps before releasing the lock. |
 | Localhost listener kept until the latest URL expiry (I7). | Stopping when the last session ends. | A page left open would talk to whatever bound the freed port next. The HMAC proof (I10) is the second line. |
 | The user, not the agent, decides sensitivity (S5). | A `sensitive` argument on `secret_request`. | A non-sensitive value may be shorter than 8 characters, and a value that short is never masked; letting the agent choose would let it downgrade a password. The form starts every field as secret. |

@@ -778,13 +778,21 @@ where the client writes. Whatever it writes must find no prompt to answer.
 - One gate per server. Whoever asks holds it from before the prompt is
   rendered until the answer; `run` holds it until the command is gone. What
   the prompt shows is read while holding it, so it is current when shown.
-- Waiting for the gate is first come, first served and bounded (60 s). Then
+- Waiting for the gate is first come, first served and bounded (35 s). Then
   the request ends with fixed text and nobody was asked. A cancelled call
   leaves the queue. Success, failure and cancellation all release the gate.
+- A tool call has 45 s (`CALL_BUDGET_SECONDS`) until it asks the user or is
+  refused, all its waits together: for the gate, for the lock (X6) and for a
+  store to answer (S6). Common clients drop a call after 60 s without a word
+  to the user or the agent, and in MCP 2026-07-28 a prompt that comes later
+  belongs to nobody. The time the user takes is not counted; the 45 s start
+  again with the answer, for what is left to do before the command starts.
+  What has begun to change something, a store or an approved command, is not
+  cut short by this: each has its own limit.
 - One exception, in MCP 2026-07-28. While a prompt is open there no call is in
   flight, so the server cannot tell a user who is still reading from a client
   that gave the call up, and the prompt would keep everyone waiting for its
-  whole time limit. A request that has waited its whole 60 s then takes the
+  whole time limit. A request that has waited its whole 35 s then takes the
   prompt back, if the user has had it for at least 30 s, and is asked about
   next. The prompt taken back ends as not approved, before the next one opens,
   and an answer to it finds nothing (C7). A younger prompt stays, and so does
@@ -813,7 +821,9 @@ client's end of the pipe, and the second command does not run (Linux only, it
 needs `/proc`); neither an overwrite nor a link prompt opens while a command
 runs; guessed ids approve nothing); unit, with `TestClock`
 (`src/approval/Approval.test.ts`: order, bound, taking a prompt back,
-cancellation, release on every way out; `src/mcp/bridge.test.ts`;
+cancellation, release on every way out; `src/domain/callBudget.test.ts`, and
+`src/mcp/waits.test.ts`, the whole server's waits with the official clients
+and their own time limit; `src/mcp/bridge.test.ts`;
 `src/guard/Exclusive.test.ts`; `src/cli/layers.test.ts`, that the
 server's approval asks its guard for leftovers; `src/mcp/requestIds.test.ts`,
 `src/mcp/run.test.ts`, `src/mcp/intake/link.test.ts`,
@@ -1013,8 +1023,9 @@ attach a debugger.
   this server or in any other `secrets` server of the same user: one per-user
   lock (`flock` on a private per-user directory, the runtime directory where
   there is one), released by the kernel when the holder dies.
-- Waiting for the lock is bounded (60 s, also when the system's clock is set
-  back) and ends when the request is cancelled; when the time is up the
+- Waiting for the lock is bounded (45 s, also when the system's clock is set
+  back; in a tool call, by what is left of its 45 s if that is less, C6) and
+  ends when the request is cancelled; when the time is up the
   request fails with fixed text that says whether this server or another
   process of the user holds it.
 - The lock also orders every local-store write, delete and sweep, and the
@@ -2362,7 +2373,7 @@ never the user's NAME").
   terminal's environment). This is not fixed.
 - Ctrl-C while a store command waits for the per-user lock takes effect
   only when the wait ends: once the lock is acquired, or when the command
-  gives up after 60 seconds. Taking the lock is the acquire step of an
+  gives up after 45 seconds. Taking the lock is the acquire step of an
   `acquireRelease` in `src/guard/Exclusive.ts`, which Effect runs
   uninterruptibly. In the tested case (`secrets add` waiting before its
   first prompt, `test/e2e/cli.test.ts`) the command then ends without
