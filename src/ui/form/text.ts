@@ -205,7 +205,7 @@ export const STORE_TEXT = {
   storedEnd: ". The agent can use it without ever being given it.",
   /** Notices and outcomes for the local store, where "password manager" would be wrong. */
   localUnavailable:
-    "The local store couldn't take the secret right now. Nothing was stored. Try again.",
+    "The local store couldn't take the secret right now. Nothing was stored. Try again; if you also use 1Password, unlock it first: secrets looks there for the same name.",
   localUnconfirmed:
     "Your values were sent, but secrets didn't confirm whether they were stored. Trying again is safe: if it was stored, this page will say the request is no longer valid.",
   localUncertainStart: "An earlier attempt from this page may have reached secrets, so ",

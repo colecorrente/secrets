@@ -1165,7 +1165,7 @@ the ambiguity and never picks one.
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts`,
 `src/provider/Registry.test.ts`, `src/mcp/run.test.ts`,
 `src/provider/local/LocalStore.test.ts`, `src/cli/commands/add.test.ts`,
-`src/cli/layers.test.ts`);
+`src/cli/layers.test.ts`, `src/ui/IntakeForm.test.ts`);
 integration on Bun (`src/provider/local/LocalStore.bun.test.ts`); e2e
 (`test/e2e/run-prompt.test.ts`, `test/e2e/cli.test.ts`,
 `test/e2e/local-store.test.ts`); redteam-core with a hostile `op`

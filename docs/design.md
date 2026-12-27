@@ -1843,9 +1843,10 @@ Who moves a session:
   the per-user lock only once the user has submitted (or approved the link),
   never while they type or decide. The registry refuses a name the other
   store holds, ignoring ASCII case (P5), and fails closed if the other store
-  cannot be listed. The sink exposes the enabled stores (`providers`,
-  `defaultProvider`), each store's reference syntax (`referencesFor`) and
-  passes links to `put`. `SecretAlreadyExists` becomes `exists`;
+  cannot be listed; to the form that is `unavailable`, whose text for the
+  local store says that a locked 1Password can be why. The sink exposes the
+  enabled stores (`providers`, `defaultProvider`), each store's reference
+  syntax (`referencesFor`) and passes links to `put`. `SecretAlreadyExists` becomes `exists`;
   `LinkFailed` becomes `LinkTargetFailed`; every other failure becomes
   `unavailable` (before the token is spent) or `failed` (after it). Causes
   are never logged. The localhost `stored` reply stays exactly `{status,
