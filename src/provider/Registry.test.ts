@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { describe, expect, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
 import { makeCanary } from "../../test/support/canary.ts"
@@ -401,14 +402,21 @@ describe("SecretRegistry over two providers", () => {
   )
 
   const OP_UNREAD =
-    "1Password could not be read, so secrets cannot tell whether it has a secret of the same " +
-    "name, and a name in two stores is never used. 1Password unavailable (not-signed-in): " +
-    "fixed. Fix that, or leave onepassword out of " +
-    "SECRETS_PROVIDERS"
+    "1Password could not be read: fixed. Until it can be, no secret is used or stored, since " +
+    "1Password may hold one of the same name. Fix that, or leave onepassword out of " +
+    "SECRETS_PROVIDERS and restart the server"
   const LOCAL_UNREAD =
-    "The local store could not be read, so secrets cannot tell whether it has a secret of the " +
-    "same name, and a name in two stores is never used. 1Password unavailable " +
-    "(not-signed-in): fixed. Fix that, or leave local out of SECRETS_PROVIDERS"
+    "The local store could not be read: fixed. Until it can be, no secret is used or stored, " +
+    "since the local store may hold one of the same name. Fix that, or leave local out of " +
+    "SECRETS_PROVIDERS and restart the server"
+
+  it("both texts are in the troubleshooting page, word for word", () => {
+    const url = new URL("../../docs/src/content/docs/reference/troubleshooting.md", import.meta.url)
+    const page = readFileSync(url, "utf8").replace(/\s+/g, " ")
+    for (const text of [OP_UNREAD, LOCAL_UNREAD]) {
+      expect(page).toContain(text.replace(": fixed. ", ": ... "))
+    }
+  })
 
   it.effect(
     "P5: when a store cannot be read, list, find and a put into the other store fail closed with text that names it, why and what to do; nothing is written",

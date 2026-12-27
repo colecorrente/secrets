@@ -105,18 +105,21 @@ export class ProviderUnavailable extends Schema.TaggedError<ProviderUnavailable>
 
 /**
  * P5: one of several enabled stores could not be listed, so a call that needs
- * to know that a name is in one store only is refused. `detail` is the store's
- * own message (fixed text, S6). No period at the end: callers append.
+ * to know that a name is in one store only is refused. `detail` is why (the
+ * store's own fixed text, S6). No period at the end: callers append.
  */
 export class StoreUnread extends Schema.TaggedError<StoreUnread>()("StoreUnread", {
   store: Schema.Literals(PROVIDER_IDS),
   detail: Schema.String,
 }) {
   override get message(): string {
+    const label = PROVIDER_LABELS[this.store]
+    const [start, inside] =
+      this.store === "local" ? [`The ${label}`, `the ${label}`] : [label, label]
     return (
-      `${this.store === "local" ? "The " : ""}${PROVIDER_LABELS[this.store]} could not be read, ` +
-      "so secrets cannot tell whether it has a secret of the same name, and a name in two " +
-      `stores is never used. ${this.detail}. Fix that, or leave ${this.store} out of SECRETS_PROVIDERS`
+      `${start} could not be read: ${this.detail}. Until it can be, no secret is used or stored, ` +
+      `since ${inside} may hold one of the same name. Fix that, or leave ${this.store} out of ` +
+      "SECRETS_PROVIDERS and restart the server"
     )
   }
 }

@@ -212,7 +212,10 @@ const build = (
     Effect.mapError(listOf(p), (error): RegistryError =>
       providers.length === 1 || stopsEveryCall(error)
         ? error
-        : new StoreUnread({ store: p.info.id, detail: error.message }),
+        : new StoreUnread({
+            store: p.info.id,
+            detail: error._tag === "ProviderUnavailable" ? error.detail : error.message,
+          }),
     )
 
   /** One listing of `entries`: P5 ambiguity marked, sorted. */

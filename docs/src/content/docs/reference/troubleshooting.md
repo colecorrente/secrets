@@ -93,12 +93,12 @@ that name (letter case ignored), so neither is used`**. In `secrets list` the
 name is marked `[more than one secret has this name: ...]`. Remove one copy:
 the local one with `secrets remove NAME`, the 1Password one in 1Password.
 
-**`The local store could not be read, so secrets cannot tell whether it has a
-secret of the same name, and a name in two stores is never used. ... Fix that,
-or leave local out of SECRETS_PROVIDERS`**. You have both stores enabled, and
-the local one failed while the server was running. The middle part says why;
-the messages below explain it. Your 1Password secrets are listed but cannot be
-used until it is fixed.
+**`The local store could not be read: ... Until it can be, no secret is used or
+stored, since the local store may hold one of the same name. Fix that, or leave
+local out of SECRETS_PROVIDERS and restart the server`**. You have both stores
+enabled, and the local one failed while the server was running. The middle part
+says why; the messages below explain it. Your 1Password secrets are listed but
+cannot be used until it is fixed.
 
 **`Local store unavailable (store-unavailable): the local store's directory
 is missing or not private to you`**. `secrets mcp` then does not start
@@ -261,16 +261,18 @@ longer value.
 
 ## 1Password
 
-**`1Password could not be read, so secrets cannot tell whether it has a secret
-of the same name, and a name in two stores is never used. ... Fix that, or
-leave onepassword out of SECRETS_PROVIDERS`**. You have both stores enabled,
-and 1Password did not answer. The middle part is one of the messages below.
-Nothing was run or stored, also when the secret is in the local store: see
+**`1Password could not be read: ... Until it can be, no secret is used or
+stored, since 1Password may hold one of the same name. Fix that, or leave
+onepassword out of SECRETS_PROVIDERS and restart the server`**. You have both
+stores enabled, and 1Password did not answer. The middle part is one of the
+messages below. Nothing was run or stored, also when the secret is in the local
+store: see
 [When 1Password is locked](../guides/1password.md#when-1password-is-locked).
 
-The other messages follow `1Password unavailable (...):`. Try
-`op item list --vault Agents` (which prints names only) with the server's
-environment to see what `op` says.
+With 1Password as the only store, and in the lists, the messages follow
+`1Password unavailable (...):`. To see what `op` says, run `op vault list`
+(which prints names only) in a terminal that has the `OP_*` variables of the
+server.
 
 **`the 1Password CLI (op) was not found on PATH; install it, or add its
 directory to PATH`.** Set `PATH` in the client's configuration for the server:
@@ -310,10 +312,10 @@ may be there or not. The form says that secrets "didn't confirm" it. Look for
 the item in 1Password. If it is not there, try again; if this happens every
 time, check that `cat` is in the server's `PATH`.
 
-**`SECRETS_VAULT does not name exactly one vault that the 1Password CLI (op) can
-reach; create the vault, give the service account access to it, or set
-SECRETS_VAULT to the vault's ID`.** Without `SECRETS_VAULT` the vault is
-`Agents`. The ID, in `op vault list`, helps when two vaults have one name.
+**`the 1Password CLI (op) cannot reach exactly one vault with the name or ID in
+SECRETS_VAULT (Agents if it is not set); create it, give the service account
+access to it, or set SECRETS_VAULT to the vault's ID`.** The ID, in
+`op vault list`, helps when two vaults have one name.
 
 **`the 1Password CLI (op) listed another vault than the one it was asked for; in
 SECRETS_VAULT and SECRETS_LINK_VAULTS, write each vault's name as 1Password
@@ -323,8 +325,9 @@ shows it`.** Nothing was used from that vault.
 and try again`** or **`the 1Password CLI (op) printed more than secrets
 reads`.** If it stays, please report it with the output of `op --version`.
 
-**``the 1Password CLI (op) failed with exit code 1; run `op item list` in a
-terminal to see why``** (the number varies) or **`the 1Password CLI (op) could
+**``the 1Password CLI (op) failed with exit code 1; to see why, run
+`op vault list` in a terminal that has the server's OP_ variables``** (the
+number varies) or **`the 1Password CLI (op) could
 not be run`.** Anything else, such as no connection to 1Password or a service
 account that was deleted. `secrets` never shows what `op` printed, since it can
 hold values.

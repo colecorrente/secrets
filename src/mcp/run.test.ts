@@ -752,19 +752,9 @@ describe("run handler", () => {
     "P5: while one store cannot be read, a run binding a secret of the other is refused before any prompt, naming the store and what to do; one that binds none still runs",
     () =>
       Effect.gen(function* () {
-        for (const [unread, bound, why, remedy] of [
-          [
-            "onepassword",
-            "ALPHA",
-            "1Password could not be read",
-            "Fix that, or leave onepassword out of SECRETS_PROVIDERS",
-          ],
-          [
-            "local",
-            "BETA",
-            "The local store could not be read",
-            "Fix that, or leave local out of SECRETS_PROVIDERS",
-          ],
+        for (const [unread, bound, store] of [
+          ["onepassword", "ALPHA", "1Password"],
+          ["local", "BETA", "The local store"],
         ] as const) {
           const { rec, run, value } = setupStores({
             local: (v) => [{ name: ALPHA, fields: { value: v } }],
@@ -773,7 +763,7 @@ describe("run handler", () => {
           })
           const error = yield* Effect.flip(run({ command: ["true"], env: { T: bound } }))
           expect(error.message).toBe(
-            `${why}, so secrets cannot tell whether it has a secret of the same name, and a name in two stores is never used. 1Password unavailable (failed): fixed. ${remedy}. Nothing was run.`,
+            `${store} could not be read: fixed. Until it can be, no secret is used or stored, since ${store.replace("The", "the")} may hold one of the same name. Fix that, or leave ${unread} out of SECRETS_PROVIDERS and restart the server. Nothing was run.`,
           )
           expect(error.message).not.toContain(value)
           expect(rec.events.filter((e) => !e.startsWith("list"))).toEqual([])

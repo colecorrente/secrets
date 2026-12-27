@@ -783,10 +783,9 @@ describe("secrets add and remove: the flow", () => {
     () =>
       Effect.gen(function* () {
         const text =
-          "1Password could not be read, so secrets cannot tell whether it has a secret of the " +
-          "same name, and a name in two stores is never used. 1Password unavailable " +
-          "(not-signed-in): fixed. Fix that, or leave " +
-          "onepassword out of SECRETS_PROVIDERS. Nothing was stored"
+          "1Password could not be read: fixed. Until it can be, no secret is used or stored, " +
+          "since 1Password may hold one of the same name. Fix that, or leave onepassword out of " +
+          "SECRETS_PROVIDERS and restart the server. Nothing was stored"
         for (const readable of [0, 1]) {
           const local = yield* InMemory.make([], { expiry: LOCAL_EXPIRY_POLICY })
           const op = yield* InMemory.make()

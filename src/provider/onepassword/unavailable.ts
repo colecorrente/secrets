@@ -23,7 +23,7 @@ export const UNAVAILABLE_TEXT = {
   unconfirmed:
     "1Password did not confirm in time that the secret was stored; look in 1Password before you try again",
   "vault-not-found":
-    "SECRETS_VAULT does not name exactly one vault that the 1Password CLI (op) can reach; create the vault, give the service account access to it, or set SECRETS_VAULT to the vault's ID",
+    "the 1Password CLI (op) cannot reach exactly one vault with the name or ID in SECRETS_VAULT (Agents if it is not set); create it, give the service account access to it, or set SECRETS_VAULT to the vault's ID",
   "other-vault":
     "the 1Password CLI (op) listed another vault than the one it was asked for; in SECRETS_VAULT and SECRETS_LINK_VAULTS, write each vault's name as 1Password shows it",
   "unexpected-output":
@@ -34,7 +34,7 @@ export const UNAVAILABLE_TEXT = {
 export const failedText = (exitCode: number | undefined) =>
   exitCode === undefined
     ? "the 1Password CLI (op) could not be run"
-    : `the 1Password CLI (op) failed with exit code ${exitCode}; run \`op item list\` in a terminal to see why`
+    : `the 1Password CLI (op) failed with exit code ${exitCode}; to see why, run \`op vault list\` in a terminal that has the server's OP_ variables`
 
 export const unavailable = ({ kind, exitCode }: OpFailure): ProviderUnavailable =>
   kind === "failed" || kind === "item-not-found"

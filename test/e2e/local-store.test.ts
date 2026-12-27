@@ -920,8 +920,9 @@ describe(`both stores enabled, one of them unreadable (${serverMode()})`, () => 
     expect(listed.unavailable).toEqual([
       { provider: "onepassword", message: expect.stringContaining("not signed in") },
     ])
-    const why = "1Password could not be read, so secrets cannot tell whether it has a secret of"
-    const remedy = "leave onepassword out of SECRETS_PROVIDERS"
+    const why =
+      "1Password could not be read: the 1Password CLI (op) has no account or is not signed in;"
+    const remedy = "leave onepassword out of SECRETS_PROVIDERS and restart the server"
     const sentinel = join(server.dir, "sentinel")
     const refused = await server.callTool("run", {
       command: touch(sentinel),
@@ -988,8 +989,10 @@ describe(`both stores enabled, one of them unreadable (${serverMode()})`, () => 
     })
     const refused = await server.callTool("run", { command: ["true"], env: { K: "THERE" } })
     expect(refused.isError).toBe(true)
-    expect(resultText(refused)).toContain("The local store could not be read, so secrets cannot")
-    expect(resultText(refused)).toContain("leave local out of SECRETS_PROVIDERS. Nothing was run.")
+    expect(resultText(refused)).toContain(`The local store could not be read: ${localText}. Until`)
+    expect(resultText(refused)).toContain(
+      "leave local out of SECRETS_PROVIDERS and restart the server. Nothing was run.",
+    )
     expect(server.elicitations).toEqual([])
     expect(server.opLog().filter((r) => r.argv[1] === "get")).toEqual([])
 
