@@ -190,10 +190,14 @@ State each of these plainly in user documentation.
   compressed or otherwise transformed values; hex with separators (`de:ad`,
   `\x41`); base64 wrapped at widths other than 64 and 76 columns or with the
   value mid-data; base64 characters that mix the value's bits with a
-  neighbouring byte; encodings stacked on one another; copies shorter than 16
-  bytes, including a value cut off mid-print; and, for a value containing more
-  than four literal `%XX` sequences, a percent-encoded print that leaves some
-  but not all of them literal.
+  neighbouring byte; percent-encoding of another character set than UTF-8
+  (JavaScript's old `escape`: `%E9`, `%u5BC6`); encodings stacked on one
+  another, but for JSON text that was then percent-encoded; copies shorter
+  than 16 bytes, including a value cut off mid-print; for a value containing
+  more than four literal `%XX` sequences, a percent-encoded print that leaves
+  some but not all of them literal; and a percent-encoded or JSON-escaped copy
+  right after a stray `%` or `\` that reads as an escape together with the
+  copy's first characters (`100%` before a value that starts with `ab`).
 - **The env-name denylist (X4) cannot be complete.** A program may treat a
   name we do not know as a path, an endpoint or code. The approval prompt,
   which shows every variable name, is the control.
@@ -336,9 +340,12 @@ Command output is masked before it leaves the process: each match becomes
     data; base64 of a value at the start of the data, line-wrapped at 76 and
     at 64 columns;
   - lowercase and uppercase hex, and hex wrapped at 60 columns;
-  - percent-encoding with any subset of bytes escaped, and form-urlencoding;
-    for a value that contains up to four literal `%XX` sequences, also every
-    print that decodes some of them.
+  - percent-encoding of the UTF-8 bytes, whichever of them the encoder
+    leaves alone, in upper or lower case hex, with a space as `%20` or, as
+    form-urlencoding writes it, `+`; the same of the value JSON-escaped in any
+    style first (JSON text in a URL or a form body); for a value that contains
+    up to four literal `%XX` sequences, also every print that decodes some of
+    them.
 - Lines of 16+ bytes of a multi-line value, and every 16-byte window at any
   byte offset of a value of 24+ bytes, are masked too. A value of several
   lines is therefore masked when printed raw, by `echo`, by an unquoted

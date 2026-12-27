@@ -123,6 +123,31 @@ describe("Masker: S2 forms", () => {
     }
   })
 
+  it("S2: percent- and form-urlencoding as real encoders write it, of the value and of JSON text with it", () => {
+    // Printed by the tools themselves for this value: they differ in the
+    // characters they leave alone, the case of the hex and the space.
+    const value = registerCanary('cnry+a b*c~d/"\u00e9')
+    const mm = build(["K", value])
+    for (const [encoder, printed] of [
+      ["Python quote", "cnry%2Ba%20b%2Ac~d/%22%C3%A9"],
+      ["Python quote_plus and urlencode", "cnry%2Ba+b%2Ac~d%2F%22%C3%A9"],
+      ["Python quote_plus of json.dumps", "cnry%2Ba+b%2Ac~d%2F%5C%22%5Cu00e9"],
+      ["curl --data-urlencode", "cnry%2ba+b%2ac~d%2f%22%c3%a9"],
+      ["jq @uri", "cnry%2Ba%20b%2Ac~d%2F%22%C3%A9"],
+      ["jq tojson | @uri", "cnry%2Ba%20b%2Ac~d%2F%5C%22%C3%A9"],
+      ["encodeURIComponent", encodeURIComponent(value)],
+      ["encodeURI", encodeURI(value)],
+      ["URLSearchParams", new URLSearchParams({ "": value }).toString().slice(1)],
+      [
+        "URLSearchParams of JSON.stringify",
+        new URLSearchParams({ "": JSON.stringify(value).slice(1, -1) }).toString().slice(1),
+      ],
+    ] as const) {
+      expect(scanForLeaks(printed, [value]), encoder).not.toEqual([])
+      expect(maskText(mm, `p=${printed}&x=1`), encoder).toBe("p=[secret:K]&x=1")
+    }
+  })
+
   it("S2: JSON-escaped value", () => {
     const tricky = `a"b\\c\td${makeCanary()}`
     registerCanary(tricky)
@@ -197,6 +222,17 @@ describe("Masker: S2 JSON-unescaped view", () => {
     }
   })
 
+  it("S3: the longest print of a value (every byte escaped as JSON, then percent-encoded) is held back whole", () => {
+    const value = makeCanary()
+    const m = build(["K", value])
+    const input = bytes(
+      `<${[...uEscape(value, () => true)].map((c) => `%${c.charCodeAt(0).toString(16)}`).join("")}>`,
+    )
+    expect(input.length).toBe(2 + 18 * value.length)
+    expect(maskText(m, input)).toBe("<[secret:K]>")
+    expect(dec.decode(chunked(m, input, 1))).toBe("<[secret:K]>")
+  })
+
   it("S2: malformed and lone-surrogate escapes pass through unchanged", () => {
     const m = build(["K", makeCanary()])
     const text = [String.raw`\uD800 \uDC00x \uD83D\uZZZZ \u00 \q \ end`, "\\"].join("")
@@ -216,6 +252,18 @@ describe("Masker: S2 percent-encoding of a value containing %XX", () => {
       value,
     ]) {
       expect(maskText(m, `x=${printed};`), printed).toBe("x=[secret:K];")
+    }
+  })
+
+  it("S2: a stray % that reads as an escape with the value's first characters does not hide its usual encodings", () => {
+    const value = registerCanary("ab12 cnry*x~y")
+    const m = build(["K", value])
+    for (const printed of [
+      encodeURIComponent(value),
+      encodeURIComponent(value).toLowerCase(),
+      new URLSearchParams({ "": value }).toString().slice(1),
+    ]) {
+      expect(maskText(m, `100%${printed}`), printed).toBe("100%[secret:K]")
     }
   })
 

@@ -152,17 +152,20 @@ base64 and base64url at byte offsets 0, 1 and 2, with and without a trailing
 newline (the complete groups only); hex, lower and upper; percent-encoding as
 `encodeURIComponent` (upper and lower hex) and with every byte escaped (upper
 and lower), plus any subset of bytes escaped, through a percent-decoded view;
+form-urlencoding (a space as `+`) through the same view; JSON escapes of any
+style (Go's `\u003c`, Python's `ensure_ascii`, PHP's `\/`) through a
+JSON-decoded view; JSON text that was then percent-encoded, through both;
 and every 16-byte window at every byte offset of a canary of 24 bytes or more.
 `assertNoLeaks(source, bytes)` throws `LeakDetected` naming the form.
 `test/support/leak-scanner.test.ts` checks that each form is detected.
 
-The scanner is an independent oracle, deliberately simpler than the masker,
-and lags it for: JSON escapes other than `JSON.stringify`'s (Go's `\u003c`,
-Python's `ensure_ascii`, PHP's `\/`, every character escaped); base64 and hex
-line-wrapped at 76, 64 or 60 columns; and the partial base64 characters at a
-value's edges. The masker's own tests (`src/masking/Masker.test.ts`) cover
-those. When the scanner learns a new form, extend the leaky fixture
-([Negative controls](#negative-controls)).
+The scanner is an independent oracle, deliberately simpler than the masker
+(it shares no code with it), and lags it for: a value's own `%XX` sequences
+left literal by a percent-encoder; 16-byte windows inside JSON escapes; base64
+and hex line-wrapped at 76, 64 or 60 columns; and the partial base64
+characters at a value's edges. The masker's own tests
+(`src/masking/Masker.test.ts`) cover those. When the scanner learns a new
+form, extend the leaky fixture ([Negative controls](#negative-controls)).
 
 ## The e2e harness
 
@@ -712,10 +715,10 @@ A check that cannot fail proves nothing. These show the checks bite:
   and `revision.fixture.ts` (through `vitest.fixtures.config.ts`, in a child
   Vitest), most of it against `leaky-server.ts`, and asserts that the automatic
   check failed each leaky server for the right reason (raw, base64, base64 at
-  offset 2 with a newline, hex, stderr, `op` argv, a plain `secret_submit`,
-  stdout noise, an unused answer, a client of the other MCP generation, in both
-  directions) and passed the clean control. Extend the fixture when the scanner
-  learns a new form.
+  offset 2 with a newline, hex, form-urlencoded JSON text, stderr, `op` argv,
+  a plain `secret_submit`, stdout noise, an unused answer, a client of the
+  other MCP generation, in both directions) and passed the clean control.
+  Extend the fixture when the scanner learns a new form.
   `SECRETS_E2E_TMPDIR` lets it collect the directories the failing fixtures
   keep.
 - `test/e2e/process-probe-control.test.ts` points the hardening probe

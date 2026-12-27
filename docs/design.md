@@ -1312,8 +1312,9 @@ still at least 8 code points):
 
 | Form | Searched in |
 |---|---|
-| raw UTF-8 | output as is, percent-decoded view, JSON-unescaped view |
-| `v` with every non-empty subset of its own literal `%XX` sequences decoded (at most 4 such sequences) | percent-decoded view |
+| raw UTF-8 | output as is, percent-decoded view, JSON-unescaped view, percent-decoded then JSON-unescaped view |
+| `v` with `+` for every space, as form-urlencoding writes it | percent-decoded view, percent-decoded then JSON-unescaped view |
+| both of these with every non-empty subset of `v`'s own literal `%XX` sequences decoded (at most 4 such sequences) | percent-decoded view |
 | JSON string escaping as `JSON.stringify` writes it | output as is |
 | base64 and base64url at byte offsets 0, 1 and 2, with and without a trailing newline: the full groups, the characters whose bits come only from the value, and the final group with padding | output as is |
 | base64 of the value at the start of the data, wrapped at 76 and 64 columns | output as is |
@@ -1325,8 +1326,15 @@ still at least 8 code points):
 The JSON-unescaped view decodes any mix of `\uXXXX` and short escapes, so it
 catches JSON printed by Go, Python or PHP, not only JavaScript. The
 percent-decoded view decodes `%XX` in either case, so it catches a print that
-escapes any subset of bytes. Patterns shorter than 8 bytes are never used
-(`MIN_PATTERN_BYTES`).
+escapes any subset of bytes. That is what makes one pattern enough for every
+encoder: they differ in the characters they leave alone (`~`, `*`, `/`, `!`,
+...), in the case of the hex (`curl --data-urlencode` writes lower case) and
+in the space (`%20`, or `+` in a form), and only the space is left after
+decoding. JSON text in a URL or a form body (`payload=%7B%22text%22...`) is
+decoded twice, first `%XX`, then the JSON escapes. The percent-encoded forms
+that are also searched in the output as is cover the one thing a decoded view
+cannot: a stray `%` right before the value. Patterns shorter than 8 bytes are
+never used (`MIN_PATTERN_BYTES`).
 
 ### 5.2 How one chunk passes through
 
@@ -1337,9 +1345,11 @@ flowchart TD
   ring --> widen["extend a region<br/>that cut a character"]
   widen --> main["main<br/>automaton"]
   widen --> pv["percent view<br/>automaton"]
+  pv --> pj["its JSON view<br/>automaton"]
   widen --> jv["JSON view<br/>automaton"]
   main --> match{"match<br/>ends here?"}
   pv --> match
+  pj --> match
   jv --> match
   match -- "yes" --> region["add region: widen to<br/>characters, merge"]
   match -- "no" --> fin
@@ -1353,24 +1363,26 @@ flowchart TD
 
 The pieces, in `src/masking/Masker.ts` and its helpers:
 
-- **Automata.** `build` splits every pattern of every secret into three
+- **Automata.** `build` splits every pattern of every secret into four
   byte-level Aho-Corasick automata (`src/masking/automaton.ts`): one for the
   output as is, one for the percent-decoded view, one for the JSON-unescaped
-  view. Matching is linear in the input whatever the patterns are, and each
-  state reports the longest pattern ending there and its labels (several
-  secrets may share a value).
+  view and one for the percent-decoded view JSON-unescaped. Matching is
+  linear in the input whatever the patterns are, and each state reports the
+  longest pattern ending there and its labels (several secrets may share a
+  value).
 - **Decoded views** (`src/masking/views.ts`). Each view decodes the byte
   stream and remembers, for every decoded byte, the span of input bytes it
   came from, so a match in a view becomes a region over the escapes that
   produced it.
 - **Hold-back.** A byte is final once no later match can start at or before
   it. `reach` is 3 (UTF-8 widening) plus the largest of: the longest main
-  pattern, `3 × longest percent pattern + 3`, and `6 × longest JSON pattern +
-  36`. The stream keeps the last `reach` bytes in a ring and releases
-  position `q` when position `q + reach` has arrived (`finalizeUpTo`). The
-  decision for each byte depends only on the bytes seen, never on chunk
-  boundaries, so any chunking gives the same output as masking the whole
-  stream at once (S3).
+  pattern, `3 × longest percent pattern + 3`, `6 × longest JSON pattern + 36`,
+  and, for the view decoded twice, `3 × (6 × longest pattern + 36) + 3` (about
+  300 KB for the largest value accepted). The stream keeps the last `reach`
+  bytes in a ring and releases position `q` when position `q + reach` has
+  arrived (`finalizeUpTo`). The decision for each byte depends only on the
+  bytes seen, never on chunk boundaries, so any chunking gives the same output
+  as masking the whole stream at once (S3).
 - **Regions and tokens.** Overlapping or adjacent matches of any form or
   secret merge into one region; the region becomes one token per distinct
   label in it, left to right, so no byte of any match survives.
@@ -1403,8 +1415,8 @@ synchronously, on the server's only thread (comment on `SecretTooLargeToMask`).
 The runner maps each refusal to `UnmaskableSecret`, which names the secret.
 
 What masking cannot catch is listed in security.md; in short, any
-transformation not in the table above (base32, reversal, compression, stacked
-encodings, hex with separators), and any copy shorter than 16 bytes.
+transformation not in the table above (base32, reversal, compression, other
+stacked encodings, hex with separators), and any copy shorter than 16 bytes.
 Non-sensitive values shorter than 8 characters, and `SECRETS_PASS_ENV`
 values, are not masked at all.
 

@@ -1,11 +1,13 @@
 /**
  * Decoded views of the output (S2): the percent-decoded and the
- * JSON-unescaped byte streams, each searched by its own automaton. A decoded
- * byte carries the span of input bytes it came from, so a match in a view
- * becomes a region over the escapes that produced it.
+ * JSON-unescaped byte streams, and the JSON-unescaped form of the
+ * percent-decoded one (JSON text put into a URL or a form body), each
+ * searched by its own automaton. A decoded byte carries the span of input
+ * bytes it came from, so a match in a view becomes a region over the escapes
+ * that produced it.
  *
  * A view sees only bytes and reports only input positions; the masker keeps
- * the input and decides what to emit. Both views report a decoded byte at
+ * the input and decides what to emit. Every view reports a decoded byte at
  * most a bounded number of input bytes late, which the `*ViewReach`
  * functions state so the masker holds back enough output (S3).
  */
@@ -15,24 +17,26 @@ import { hexValue, isHexDigit, PERCENT } from "./bytes.ts"
 /** Called with the input span `[start, end)` of a match in a view, and its labels. */
 export type OnMatch = (start: number, end: number, labels: ReadonlyArray<number>) => void
 
+/** Takes the next byte of a stream, with the input span `[start, end)` it came from. */
+type Sink = (byte: number, start: number, end: number) => void
+
 export interface DecodedView {
-  /** Feed the input byte at position `p` (positions increase by one per call). */
-  readonly feed: (b: number, p: number) => void
+  /** Feed the next byte, which came from the input span `[start, end)`. */
+  readonly feed: Sink
   /** End of input: decode whatever is pending as literal bytes. */
   readonly end: () => void
 }
 
 /**
- * Feeds decoded bytes, each with the input span it came from, to `automaton`
- * and reports each match as the span from its first byte's start to its last
- * byte's end.
+ * Feeds decoded bytes to `automaton` and reports each match as the span from
+ * its first byte's start to its last byte's end.
  */
-const makeMatcher = (automaton: Automaton, onMatch: OnMatch) => {
+const makeMatcher = (automaton: Automaton, onMatch: OnMatch): Sink => {
   const max = Math.max(1, automaton.maxLength)
   const starts = new Float64Array(max)
   let count = 0
   let state = 0
-  return (byte: number, srcStart: number, srcEnd: number) => {
+  return (byte, srcStart, srcEnd) => {
     state = automaton.step(state, byte)
     starts[count % max] = srcStart
     count++
@@ -53,14 +57,13 @@ export const percentViewReach = (maxPatternLength: number): number =>
   maxPatternLength > 0 ? 3 * maxPatternLength + 3 : 0
 
 /** Decodes `%XX` (either hex case); every other byte, and a malformed `%`, is itself. */
-export const makePercentView = (automaton: Automaton, onMatch: OnMatch): DecodedView => {
-  const decoded = makeMatcher(automaton, onMatch)
+const makePercentDecoder = (decoded: Sink): DecodedView => {
   // 0 = plain, 1 = after `%`, 2 = after `%` and one hex digit.
   let mode = 0
   let start = 0
   let firstHex = 0
 
-  const feed = (b: number, p: number) => {
+  const feed: Sink = (b, s, e) => {
     if (mode === 1) {
       if (isHexDigit(b)) {
         mode = 2
@@ -72,7 +75,7 @@ export const makePercentView = (automaton: Automaton, onMatch: OnMatch): Decoded
     } else if (mode === 2) {
       mode = 0
       if (isHexDigit(b)) {
-        decoded((hexValue(firstHex) << 4) | hexValue(b), start, p + 1)
+        decoded((hexValue(firstHex) << 4) | hexValue(b), start, e)
         return
       }
       decoded(PERCENT, start, start + 1)
@@ -80,10 +83,10 @@ export const makePercentView = (automaton: Automaton, onMatch: OnMatch): Decoded
     }
     if (b === PERCENT) {
       mode = 1
-      start = p
+      start = s
       return
     }
-    decoded(b, p, p + 1)
+    decoded(b, s, e)
   }
 
   const end = () => {
@@ -96,6 +99,31 @@ export const makePercentView = (automaton: Automaton, onMatch: OnMatch): Decoded
   }
 
   return { feed, end }
+}
+
+/**
+ * The percent-decoded view (fed the input itself, one position per byte),
+ * searched by `automaton`; its bytes, JSON-unescaped, are searched by
+ * `thenJson`.
+ */
+export const makePercentView = (
+  automaton: Automaton,
+  thenJson: Automaton,
+  onMatch: OnMatch,
+): DecodedView => {
+  const matcher = makeMatcher(automaton, onMatch)
+  const json = makeJsonView(thenJson, onMatch)
+  const decoder = makePercentDecoder((b, start, end) => {
+    matcher(b, start, end)
+    json.feed(b, start, end)
+  })
+  return {
+    feed: decoder.feed,
+    end: () => {
+      decoder.end()
+      json.end()
+    },
+  }
 }
 
 // --- JSON-unescaped view --------------------------------------------------------
@@ -119,11 +147,13 @@ const JSON_SIMPLE_ESCAPES: ReadonlyMap<number, number> = new Map([
 ])
 
 /**
- * How far back (in input bytes) a JSON-view match can start: at most 6 input
- * bytes per decoded byte (`A`), plus up to 12 for an escape cut at
+ * How far back (in bytes the view is fed) a JSON-view match can start: at most
+ * 6 bytes per decoded byte (`\u0041`), plus up to 12 for an escape cut at
  * either end of the match (a surrogate pair gives 4 bytes from 12), and a
  * decoded byte is reported up to 12 bytes late (a high surrogate waiting for
- * its low half). 0 when the view has no patterns.
+ * its low half). 0 when the view has no patterns. In the JSON-unescaped form of
+ * the percent-decoded view each of those bytes is itself a decoded byte, so
+ * `percentViewReach` of this gives the input bytes.
  */
 export const jsonViewReach = (maxPatternLength: number): number =>
   maxPatternLength > 0 ? 6 * maxPatternLength + 24 + 12 : 0
@@ -135,9 +165,21 @@ export const jsonViewReach = (maxPatternLength: number): number =>
  */
 export const makeJsonView = (automaton: Automaton, onMatch: OnMatch): DecodedView => {
   const decoded = makeMatcher(automaton, onMatch)
-  /** Raw bytes of an escape in progress, starting at input position `pendStart`. */
+  /** Bytes of an escape in progress, and the input span of each. */
   const pending: Array<number> = []
-  let pendStart = 0
+  const starts: Array<number> = []
+  const ends: Array<number> = []
+
+  const hold = (b: number, s: number, e: number) => {
+    pending.push(b)
+    starts.push(s)
+    ends.push(e)
+  }
+  const clear = () => {
+    pending.length = 0
+    starts.length = 0
+    ends.length = 0
+  }
 
   const hex4 = (at: number) => {
     let v = 0
@@ -170,46 +212,48 @@ export const makeJsonView = (automaton: Automaton, onMatch: OnMatch): DecodedVie
    */
   const unwind = () => {
     const bytes = pending.splice(0)
-    const s = pendStart
+    const from = starts.splice(0)
+    const to = ends.splice(0)
     let used: number
     if (bytes.length >= UNICODE_ESCAPE_BYTES) {
-      codePoint(0xfffd, s, s + UNICODE_ESCAPE_BYTES)
       used = UNICODE_ESCAPE_BYTES
+      codePoint(0xfffd, from[0] as number, to[used - 1] as number)
     } else {
-      decoded(bytes[0] as number, s, s + 1)
       used = 1
+      decoded(bytes[0] as number, from[0] as number, to[0] as number)
     }
-    for (let k = used; k < bytes.length; k++) feed(bytes[k] as number, s + k)
+    for (let k = used; k < bytes.length; k++) {
+      feed(bytes[k] as number, from[k] as number, to[k] as number)
+    }
   }
 
-  const feed = (b: number, p: number): void => {
+  const feed: Sink = (b, s, e) => {
     const n = pending.length
     if (n === 0) {
-      if (b === BACKSLASH) {
-        pending.push(b)
-        pendStart = p
-      } else decoded(b, p, p + 1)
+      if (b === BACKSLASH) hold(b, s, e)
+      else decoded(b, s, e)
       return
     }
+    const first = starts[0] as number
     if (n === 1) {
       const simple = JSON_SIMPLE_ESCAPES.get(b)
       if (simple !== undefined) {
-        pending.length = 0
-        decoded(simple, pendStart, p + 1)
+        clear()
+        decoded(simple, first, e)
         return
       }
       if (b === LOWER_U) {
-        pending.push(b)
+        hold(b, s, e)
         return
       }
     } else if (n < UNICODE_ESCAPE_BYTES) {
       if (isHexDigit(b)) {
-        pending.push(b)
+        hold(b, s, e)
         if (pending.length === UNICODE_ESCAPE_BYTES) {
           const cu = hex4(2)
           if (cu >= 0xd800 && cu <= 0xdbff) return // wait for the low half
-          pending.length = 0
-          codePoint(cu >= 0xdc00 && cu <= 0xdfff ? 0xfffd : cu, pendStart, p + 1)
+          clear()
+          codePoint(cu >= 0xdc00 && cu <= 0xdfff ? 0xfffd : cu, first, e)
         }
         return
       }
@@ -218,13 +262,13 @@ export const makeJsonView = (automaton: Automaton, onMatch: OnMatch): DecodedVie
       const k = n - UNICODE_ESCAPE_BYTES
       const fits = k === 0 ? b === BACKSLASH : k === 1 ? b === LOWER_U : isHexDigit(b)
       if (fits) {
-        pending.push(b)
+        hold(b, s, e)
         if (pending.length < SURROGATE_PAIR_ESCAPE_BYTES) return
         const lo = hex4(UNICODE_ESCAPE_BYTES + 2)
         if (lo >= 0xdc00 && lo <= 0xdfff) {
           const hi = hex4(2)
-          pending.length = 0
-          codePoint(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00), pendStart, p + 1)
+          clear()
+          codePoint(0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00), first, e)
           return
         }
         unwind()
@@ -232,7 +276,7 @@ export const makeJsonView = (automaton: Automaton, onMatch: OnMatch): DecodedVie
       }
     }
     unwind()
-    feed(b, p)
+    feed(b, s, e)
   }
 
   const end = () => {
