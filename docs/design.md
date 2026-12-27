@@ -1720,6 +1720,14 @@ sequenceDiagram
   offered stores allow (`withoutLink` in `src/mcp/intake/messages.ts`:
   `secrets add NAME`, or the 1Password item). When the form then ends unused,
   the agent is told to look with `secrets_list` before it asks again.
+- That message has four lines of at most 74 columns (`urlElicitationMessage`):
+  what the link is for, where it opens, what to do otherwise, and to open such
+  links only from this prompt. Claude Code's dialog shows four lines, each cut
+  at the right edge, and only the first line's worth of a message without line
+  breaks ([4.2](#42-the-approval-prompt)). Where a long name or a list of
+  fields leaves no room, a shorter text of the same meaning takes the place; a
+  command is whole or not there. The agent gets the whole way after a
+  no, for the user who asks.
 - After an accept, the call waits for the outcome for at most
   `SECRETS_INTAKE_WAIT_SECONDS` (default 45, at most 50, below common 60-second
   tool-call timeouts), then returns `pending`. The session lives on either

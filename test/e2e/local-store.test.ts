@@ -335,8 +335,8 @@ describe(`the command line and the server share the store (${serverMode()})`, ()
       expect(r.structuredContent).toMatchObject({ status: "declined" })
       const command = "secrets add REMOTE --field user --field password"
       expect(message).toContain(
-        "The link opens only in a browser on the computer where `secrets` runs; otherwise, " +
-          `run \`${command}\` in a terminal there.`,
+        "The link opens only on the computer where `secrets` runs; otherwise,\n" +
+          `run \`${command}\` there.\n`,
       )
       expect(resultText(r)).toContain(`(with \`${command}\` in a terminal): look with secrets_list`)
 

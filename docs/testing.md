@@ -307,6 +307,7 @@ for; `columnsOf(line)` counts a sign as two; `unquote`; `SHORT_END`;
 `test/support/claude-dialog.ts`: `claudeDialog(prompt, { columns, rows, mode })`
 gives the rows Claude Code's approval dialog shows of a prompt, by rules
 measured with one version (design.md 4.2; `claude-dialog.test.ts` pins them).
+`claudeLinkDialog(message, columns)` does the same for the dialog with a link.
 When the dialog changes, measure again and change the rules there first.
 `test/support/e2e/app-form.ts`:
 `submitForm(server, { token, fields, storage })` sends `secret_submit` as the

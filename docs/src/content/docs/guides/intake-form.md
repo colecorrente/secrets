@@ -15,9 +15,10 @@ The link opens only in a browser on the computer where `secrets` runs. If
 your client runs somewhere else (over SSH, in a container and, in some
 setups, in WSL), run `secrets add NAME` in a terminal there instead, with
 `--field` for each field name if it is not `value`. The prompt with the link
-shows the exact command. That stores the secret in the
+shows the exact command if there is room; the agent can tell you, too, once you
+declined the link. That stores the secret in the
 [local store](./local-store.md#managing-the-local-store-from-a-terminal); if
-only 1Password is enabled, the prompt says which item to create there. Then
+only 1Password is enabled, the prompt says to create the item there. Then
 decline the link and tell the agent: it finds the secret with `secrets_list`.
 
 The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.

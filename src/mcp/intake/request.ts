@@ -373,8 +373,8 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         switch (reply._tag) {
           case "Replied":
             return action === "decline"
-              ? statusResult(args, "declined", messages.declined(args, stores))
-              : statusResult(args, "cancelled", messages.dismissed(args, stores))
+              ? statusResult(args, "declined", messages.declined(args, session))
+              : statusResult(args, "cancelled", messages.dismissed(args, session))
           case "TimedOut":
             return statusResult(args, "expired", messages.expired(args, stores))
           case "TooMany":
