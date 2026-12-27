@@ -15,6 +15,7 @@ import {
 import { Prompt } from "effect/cli"
 import { makeCanary } from "../../../test/support/canary.ts"
 import { secretName } from "../../../test/support/provider-contract.ts"
+import { resolveOne } from "../../../test/support/resolve.ts"
 import { LOCAL_EXPIRY_POLICY } from "../../domain/storage.ts"
 import * as InMemory from "../../provider/InMemory.ts"
 import * as Registry from "../../provider/Registry.ts"
@@ -718,7 +719,7 @@ describe("secrets add and remove: the flow", () => {
           ["password", true],
           ["user", false],
         ])
-        const resolved = yield* registry.resolve({ name: NAME, field: "password" } as never, {
+        const resolved = yield* resolveOne(registry, { name: NAME, field: "password" } as never, {
           link: null,
           provider: "local",
           revision: listed[0]?.revision ?? null,
@@ -797,7 +798,7 @@ describe("secrets add and remove: the flow", () => {
       )
       const after = (yield* registry.list)[0]
       expect(after?.revision).not.toBe(before)
-      const resolved = yield* registry.resolve({ name: NAME, field: "value" } as never, {
+      const resolved = yield* resolveOne(registry, { name: NAME, field: "value" } as never, {
         link: null,
         provider: "local",
         revision: after?.revision ?? null,
@@ -840,7 +841,7 @@ describe("secrets add and remove: the flow", () => {
         expect((failureOf(replaced) as CommandFailed).text).toBe(MORE_THAN_ONE_LINE_TEXT)
         const after = (yield* existing.list)[0]
         expect(after?.revision).toBe(before)
-        const resolved = yield* existing.resolve({ name: NAME, field: "value" } as never, {
+        const resolved = yield* resolveOne(existing, { name: NAME, field: "value" } as never, {
           link: null,
           provider: "local",
           revision: after?.revision ?? null,
@@ -872,7 +873,7 @@ describe("secrets add and remove: the flow", () => {
         expect(term.left()).toBe(0)
         const listed = (yield* registry.list)[0]
         const read = (field: string) =>
-          registry.resolve({ name: NAME, field } as never, {
+          resolveOne(registry, { name: NAME, field } as never, {
             link: null,
             provider: "local",
             revision: listed?.revision ?? null,

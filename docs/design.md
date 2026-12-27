@@ -711,12 +711,10 @@ sequenceDiagram
   H->>U: approval form
   Note over U: C1: approve true
   U-->>H: accept
-  loop each reference
-    H->>G: resolve(ref, frozen store, link, revision)
-    G->>P: that store only: op item get or entry file
-    P-->>G: value
-    G-->>H: Redacted value
-  end
+  H->>G: resolve(refs, each with its frozen store, link, revision)
+  G->>P: each frozen store: op item get or entry file
+  P-->>G: values
+  G-->>H: Redacted values
   H->>G: run(request, values)
   Note over G: lock, sweep
   G->>R: run
@@ -772,8 +770,9 @@ sequenceDiagram
    one `Object.freeze`d object holding the values and the prompt's two texts
    (C4).
 5. **Approval** (the `Ask` the gate hands out, C1, C5). See [4.2](#42-the-approval-prompt).
-6. **Resolve.** Each distinct reference is resolved once, through the guard,
-   only now (C2), from the store frozen with the request only (the registry
+6. **Resolve.** The distinct references are resolved together, through the
+   guard, one call per store, only now (C2), each from the store frozen with
+   the request only (the registry
    never consults the other store, so a same-named secret saved there after
    the prompt cannot take its place), passing the link state and revision
    the prompt showed: a different one ends the call (`SecretChanged`, C4), an
@@ -786,8 +785,8 @@ sequenceDiagram
    masked `stdout`/`stderr`, the bindings with whether each was masked, and
    `notes` (`runNotes`) in a fixed order.
 
-The lock is taken separately for the listing, for each resolve, and for the
-run; it is never held while the prompt is open. (The approval gate is another
+The lock is taken separately for the listing, for each store resolved from,
+and for the run; it is never held while the prompt is open. (The approval gate is another
 lock, of this server only.) Between resolving and running,
 the values exist only in the hardened server process. Cancelling the MCP call
 (`notifications/cancelled`) interrupts the handler: before step 7 nothing has
@@ -2218,7 +2217,7 @@ flowchart TD
 | `info` | Constant, no backend call: `id` (`local` or `onepassword`), the fixed `label`, `location` (1Password's vault; `undefined` for the local store), `expiry` (the `ExpiryPolicy` of a store whose entries expire, else `undefined`) and `removable`. |
 | `list` | Metadata only, sorted by name: names, fields with a sensitivity hint (may be empty), last change; with `info.expiry`, also `expiresAt` and `revision` per entry, an entry that failed its checks as `unusable` with no fields, and no expired entry. Makes no call that returns a value (S8). |
 | `exists(name)` | Metadata only (S8). An expired entry does not exist. |
-| `resolve(ref, { link, revision })` | The value of one field, `Redacted`, and whether it is sensitive. The only value-returning operation; called only after approval (C2). `link` and `revision` are what the prompt showed (a reference or `null`; the entry's revision, or `null` for a store without revisions); a difference fails with `SecretChanged` (C4). A linked field reads exactly one field of the item it links to and is always sensitive (L4, S5). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`, and for an expiring store `SecretExpired` and `SecretUnusable`. |
+| `resolve([{ ref, link, revision }])` | Everything one approved request reads from this store, at once: per field its value, `Redacted`, and whether it is sensitive, in the order asked, or one error. The only value-returning operation; called only after approval (C2). `link` and `revision` are what the prompt showed (a reference or `null`; the entry's revision, or `null` for a store without revisions); a difference fails with `SecretChanged` (C4). A linked field reads exactly one field of the item it links to and is always sensitive (L4, S5). Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`, `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`, and for an expiring store `SecretExpired` and `SecretUnusable`. |
 | `put(name, fields, { overwrite, links?, ttlSeconds? })` | Store; values reach the backend over stdin or into an owner-only file, never argv (S6). Without `overwrite`, an existing name fails with `SecretAlreadyExists` (I6). `links` stores fields as links (L1); each target is checked with metadata-only calls first (S8), failing with `LinkFailed`. `ttlSeconds` is required, within `info.expiry`, exactly when the store expires entries, and refused otherwise (`InvalidInput`). An overwrite sets a new lifetime and revision. |
 | `remove` | Delete a secret, or `undefined` (1Password: deleting stays in 1Password). Present exactly when `info.removable`. |
 | `sweep` | Delete expired entries and a crash's temporary files, or `undefined` when nothing expires. Never reads a value. |
@@ -2249,7 +2248,8 @@ that span stores live there and nowhere else:
 - `resolve`, `put` and `remove` take a provider id and go to that provider
   only; one that is not enabled is `InvalidInput` (`storage`). So `run`
   reads from the store frozen with its request and never consults the other
-  one (C4).
+  one (C4). `resolve` takes an id with each request and calls each provider
+  once.
 - `put` lists every other provider first and refuses a name one of them
   holds, ignoring case, whatever `overwrite` says: a secret is never moved
   or shadowed. If another provider cannot be listed, nothing is written. Two

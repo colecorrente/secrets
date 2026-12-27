@@ -18,7 +18,7 @@ import { Context, Effect, Layer } from "effect"
 import type { EnvNamePattern } from "../domain/env.ts"
 import { InvalidInput, type ProviderError, SecretAlreadyExists } from "../domain/errors.ts"
 import { byName, type SecretMetadata } from "../domain/metadata.ts"
-import type { SecretName, SecretRef } from "../domain/names.ts"
+import type { SecretName } from "../domain/names.ts"
 import type { ReferenceSyntax } from "../domain/reference.ts"
 import { isProviderId, type ProviderId } from "../domain/storage.ts"
 import {
@@ -27,7 +27,7 @@ import {
   type PutField,
   type PutOptions,
   type ResolvedField,
-  type ResolveExpectation,
+  type ResolveRequest,
   SecretProvider,
   type SecretProviderService,
 } from "./SecretProvider.ts"
@@ -37,6 +37,11 @@ export interface ListedSecret extends SecretMetadata {
   readonly provider: ProviderId
   /** P5: another provider holds the same name, ignoring ASCII case. Every run binding it is refused. */
   readonly ambiguous: boolean
+}
+
+/** One field an approved request reads, from the store its prompt named (C4). */
+export interface StoreRequest extends ResolveRequest {
+  readonly provider: ProviderId
 }
 
 /** What `find` learned about a name across every provider (metadata only, S8). */
@@ -56,11 +61,13 @@ export interface SecretRegistryService {
   readonly list: Effect.Effect<ReadonlyArray<ListedSecret>, ProviderError>
   /** S8: metadata only, every provider. */
   readonly find: (name: SecretName) => Effect.Effect<Found, ProviderError>
-  /** C2, C4: reads from `expect.provider` only, and only after approval. */
+  /**
+   * C2, C4: reads each request from its own `provider` only, and only after
+   * approval. In the order of `requests`; one call per provider.
+   */
   readonly resolve: (
-    ref: SecretRef,
-    expect: ResolveExpectation & { readonly provider: ProviderId },
-  ) => Effect.Effect<ResolvedField, ProviderError>
+    requests: ReadonlyArray<StoreRequest>,
+  ) => Effect.Effect<ReadonlyArray<ResolvedField>, ProviderError>
   /** I6, P5: `SecretAlreadyExists` if another provider has the name (any case). */
   readonly put: (
     provider: ProviderId,
@@ -191,10 +198,21 @@ const build = (
         const secret = matches.find((m) => m.name === name)
         return secret === undefined ? { _tag: "none" as const } : { _tag: "one" as const, secret }
       }),
-    resolve: (ref, expect) =>
-      route(expect.provider, (p) =>
-        p.resolve(ref, { link: expect.link, revision: expect.revision }),
-      ),
+    resolve: (requests) =>
+      Effect.gen(function* () {
+        const ids = [...new Set(requests.map((r) => r.provider))]
+        // Before anything is read from the others.
+        if (!ids.every((id) => byId.has(id))) return yield* notEnabled()
+        const resolved = new Map<StoreRequest, ResolvedField>()
+        for (const id of ids) {
+          const own = requests.filter((r) => r.provider === id)
+          const fields = yield* route(id, (p) =>
+            p.resolve(own.map(({ ref, link, revision }) => ({ ref, link, revision }))),
+          )
+          own.forEach((r, i) => resolved.set(r, fields[i] as ResolvedField))
+        }
+        return requests.map((r) => resolved.get(r) as ResolvedField)
+      }),
     put: (id, input, fields, putOptions) =>
       route(id, (p) =>
         Effect.gen(function* () {

@@ -97,7 +97,12 @@ export interface ResolveExpectation {
   readonly revision?: string | null | undefined
 }
 
-/** What `resolve` returns. */
+/** One field an approved request reads, and what its prompt showed for it (C4). */
+export interface ResolveRequest extends ResolveExpectation {
+  readonly ref: SecretRef
+}
+
+/** What `resolve` returns for each request. */
 export interface ResolvedField {
   readonly value: Redacted.Redacted<string>
   /** S5: from the provider's field type (1Password: CONCEALED vs anything else). */
@@ -120,23 +125,23 @@ export interface SecretProviderService {
   readonly exists: (name: SecretName) => Effect.Effect<boolean, ProviderError>
 
   /**
-   * The value of one field, and whether it is sensitive. Internal: call only
-   * after the user approved the request that needs it (C2). The only
-   * operation that reads a value (S8). The value stays `Redacted` until the
-   * point of use (S6).
+   * The value of each requested field, and whether it is sensitive, in the
+   * order of `requests`: everything one approved request reads from this
+   * provider, at once, so that a backend with calls of its own needs as few
+   * as possible. All of them or an error. Internal: call only after the user
+   * approved the request that needs them (C2). The only operation that reads
+   * a value (S8). Values stay `Redacted` until the point of use (S6).
    *
    * A linked field reads exactly one field of the one item it links to, is
-   * never followed further, and is always sensitive (L4, S5). `expect` is
-   * what the prompt showed (C4).
+   * never followed further, and is always sensitive (L4, S5).
    *
    * Errors: `InvalidInput`, `SecretNotFound`, `FieldNotFound`,
    * `SecretAmbiguous`, `ProviderUnavailable`, `LinkFailed`, `SecretChanged`,
    * and for a provider with expiry `SecretExpired` and `SecretUnusable`.
    */
   readonly resolve: (
-    ref: SecretRef,
-    expect: ResolveExpectation,
-  ) => Effect.Effect<ResolvedField, ProviderError>
+    requests: ReadonlyArray<ResolveRequest>,
+  ) => Effect.Effect<ReadonlyArray<ResolvedField>, ProviderError>
 
   /**
    * Store a secret. Values reach the provider over stdin, never argv (S6).

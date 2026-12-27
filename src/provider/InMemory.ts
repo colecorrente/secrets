@@ -29,7 +29,7 @@ import {
 } from "../domain/errors.ts"
 import { MAX_REFERENCE_LENGTH } from "../domain/limits.ts"
 import { byName, FieldMetadata, SecretMetadata } from "../domain/metadata.ts"
-import type { FieldName, SecretName, SecretRef } from "../domain/names.ts"
+import type { FieldName, SecretName } from "../domain/names.ts"
 import {
   type LinkReference,
   type ReferenceSyntax,
@@ -45,7 +45,7 @@ import {
   type ProviderInfo,
   type PutField,
   type PutOptions,
-  type ResolveExpectation,
+  type ResolveRequest,
   revisionMatches,
   SecretProvider,
 } from "./SecretProvider.ts"
@@ -236,12 +236,9 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
       return target === undefined ? Effect.fail(fail("item-not-found")) : Effect.succeed(target)
     }
 
-    const resolve = Effect.fn("InMemory.resolve")(function* (
-      input: SecretRef,
-      inputExpect: ResolveExpectation,
-    ) {
-      const ref = yield* checkRef(input)
-      const expect = yield* checkExpectation(inputExpect)
+    const resolveOne = Effect.fnUntraced(function* (request: ResolveRequest) {
+      const ref = yield* checkRef(request.ref)
+      const expect = yield* checkExpectation(request)
       const secret = (yield* Ref.get(store)).get(ref.name)
       if (secret === undefined) return yield* new SecretNotFound({ secret: ref.name })
       // T4: an expired entry is deleted and reported as expired; nothing is read.
@@ -337,7 +334,7 @@ export const make = (seed: ReadonlyArray<SeedSecret> = [], config: InMemoryOptio
       info,
       list,
       exists,
-      resolve,
+      resolve: (requests) => Effect.forEach(requests, resolveOne),
       put,
       remove,
       sweep,

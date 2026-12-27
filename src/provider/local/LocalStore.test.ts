@@ -28,6 +28,7 @@ import { TestClock } from "effect/testing"
 import { makeCanary } from "../../../test/support/canary.ts"
 import { assertNoLeaks } from "../../../test/support/leak-scanner.ts"
 import { fieldName, secretName } from "../../../test/support/provider-contract.ts"
+import { resolveOne } from "../../../test/support/resolve.ts"
 import { LOCAL_MAX_ENTRY_BYTES, MAX_VALUE_LENGTH } from "../../domain/limits.ts"
 import { SecretRef } from "../../domain/names.ts"
 import { LOCAL_EXPIRY_POLICY } from "../../domain/storage.ts"
@@ -249,7 +250,7 @@ describe.runIf(isUnix)("local store: the directory (T1)", () => {
         for (const e of [
           p.list,
           p.exists(secretName("NPM")),
-          p.resolve(ref("NPM"), { link: null, revision: null }),
+          resolveOne(p, ref("NPM"), { link: null, revision: null }),
           putNew(p, "OTHER", makeCanary()),
           p.put(secretName("NPM"), [field("value", makeCanary())], {
             overwrite: true,
@@ -394,7 +395,7 @@ describe.runIf(isUnix)("local store: the directory (T1)", () => {
           for (const e of [
             p.list,
             p.exists(secretName("NPM")),
-            p.resolve(ref("NPM"), { link: null, revision }),
+            resolveOne(p, ref("NPM"), { link: null, revision }),
             p.remove?.(secretName("NPM")) ?? Effect.void,
           ]) {
             expect(yield* messageOf(e)).toBe(UNREACHABLE)
@@ -416,7 +417,7 @@ describe.runIf(isUnix)("local store: the directory (T1)", () => {
       yield* p.list
       yield* p.exists(secretName("NPM"))
       yield* putNew(p, "NPM", makeCanary())
-      yield* p.resolve(ref("NPM"), { link: null, revision: yield* revisionOf(p, "NPM") })
+      yield* resolveOne(p, ref("NPM"), { link: null, revision: yield* revisionOf(p, "NPM") })
       yield* p.sweep ?? Effect.void
       yield* p.remove?.(secretName("NPM")) ?? Effect.void
       // list, exists, put, list (revisionOf), resolve, sweep, remove
@@ -452,7 +453,7 @@ describe.runIf(isUnix)("local store: entry files (T2, T5, T6, T7)", () => {
       const s = setup()
       const p = yield* s.make()
       yield* putNew(p, "NPM", makeCanary())
-      yield* p.resolve(ref("NPM"), { link: null, revision: yield* revisionOf(p, "NPM") })
+      yield* resolveOne(p, ref("NPM"), { link: null, revision: yield* revisionOf(p, "NPM") })
       const entryOpens = s.rec.opens.filter((o) => o.path.endsWith(".secret"))
       expect(entryOpens.length).toBeGreaterThan(2)
       for (const o of entryOpens) {
@@ -488,7 +489,7 @@ describe.runIf(isUnix)("local store: entry files (T2, T5, T6, T7)", () => {
         const listed = (yield* p.list)[0]
         expect(Object.keys(listed ?? {}).sort()).toEqual(["fields", "name", "unusable"])
         expect(yield* p.exists(secretName("NPM"))).toBe(true)
-        expect(yield* tagOf(p.resolve(ref("NPM"), { link: null, revision: randomRev() }))).toBe(
+        expect(yield* tagOf(resolveOne(p, ref("NPM"), { link: null, revision: randomRev() }))).toBe(
           "SecretUnusable",
         )
         expect(s.rec.bytesRead(path)).toBe(0)
@@ -507,7 +508,7 @@ describe.runIf(isUnix)("local store: entry files (T2, T5, T6, T7)", () => {
           return
         }
         yield* overwrite
-        const r = yield* p.resolve(ref("NPM"), {
+        const r = yield* resolveOne(p, ref("NPM"), {
           link: null,
           revision: yield* revisionOf(p, "NPM"),
         })
@@ -632,7 +633,7 @@ describe.runIf(isUnix)("local store: entry files (T2, T5, T6, T7)", () => {
         )
         // The header still lists; the values section does not match it.
         expect(yield* listedState(p)).toEqual([["NPM", "live"]])
-        const error = yield* Effect.flip(p.resolve(ref("NPM"), { link: null, revision: rev }))
+        const error = yield* Effect.flip(resolveOne(p, ref("NPM"), { link: null, revision: rev }))
         expect(error._tag).toBe("SecretUnusable")
         assertNoLeaks("unusable error", `${JSON.stringify(error)}\n${error.message}`)
       }),
@@ -677,7 +678,7 @@ describe.runIf(isUnix)("local store: bounds (T6) and names (P5)", () => {
         expect(yield* p.list).toEqual([])
         expect(yield* p.exists(secretName("NPM"))).toBe(false)
         expect(
-          yield* tagOf(p.resolve(ref("NPM"), { revision: planted.header.rev, link: null })),
+          yield* tagOf(resolveOne(p, ref("NPM"), { revision: planted.header.rev, link: null })),
         ).toBe("SecretNotFound")
         expect(yield* tagOf(p.remove!(secretName("NPM")))).toBe("SecretNotFound")
         expect(existsSync(upper)).toBe(true)
@@ -771,7 +772,7 @@ describe.runIf(isUnix)("local store: bounds (T6) and names (P5)", () => {
           ["NPM", "unusable"],
           ["Npm", "unusable"],
         ])
-        expect(yield* tagOf(p.resolve(ref("NPM"), { link: null, revision: randomRev() }))).toBe(
+        expect(yield* tagOf(resolveOne(p, ref("NPM"), { link: null, revision: randomRev() }))).toBe(
           "SecretUnusable",
         )
       }),
@@ -805,7 +806,7 @@ describe.runIf(isUnix)("local store: writes (T3) and deletion (T8)", () => {
         // The old entry is untouched and no temporary file is left.
         expect(readdirSync(s.dir)).toEqual(files)
         expect(yield* revisionOf(p, "NPM")).toBe(revision)
-        const r = yield* p.resolve(ref("NPM"), { link: null, revision })
+        const r = yield* resolveOne(p, ref("NPM"), { link: null, revision })
         expect(Redacted.value(r.value)).toBe(original)
         // A new name that fails leaves nothing either.
         state.armed = true
@@ -869,7 +870,7 @@ describe.runIf(isUnix)("local store: writes (T3) and deletion (T8)", () => {
         assertNoLeaks("write error", `${JSON.stringify(error)}\n${error.message}`)
         // The new entry is in place and no temporary file is left.
         expect(readdirSync(s.dir)).toEqual(files)
-        const r = yield* p.resolve(ref("NPM"), {
+        const r = yield* resolveOne(p, ref("NPM"), {
           link: null,
           revision: yield* revisionOf(p, "NPM"),
         })
@@ -935,7 +936,7 @@ describe.runIf(isUnix)("local store: writes (T3) and deletion (T8)", () => {
       yield* putNew(p, "NPM", makeCanary())
       expect(s.rec.writes.length).toBeGreaterThan(0)
       for (const w of s.rec.writes) expect(w.every((b) => b === 0)).toBe(true)
-      yield* p.resolve(ref("NPM"), { link: null, revision: yield* revisionOf(p, "NPM") })
+      yield* resolveOne(p, ref("NPM"), { link: null, revision: yield* revisionOf(p, "NPM") })
       const whole = s.rec.reads.filter(
         (r) => r.buffer.length > PREFIX_BYTES + headerBytes(join(s.dir, "4e504d.secret")),
       )
@@ -1019,7 +1020,7 @@ describe.runIf(isUnix)("local store: lifetimes (T4) and revisions (C4)", () => {
           { link: "op://x/y/z" as never, revision: yield* revisionOf(p, "NPM") },
         ]) {
           const before = s.rec.bytesRead(path)
-          expect(yield* tagOf(p.resolve(ref("NPM"), expect_))).toBe("SecretChanged")
+          expect(yield* tagOf(resolveOne(p, ref("NPM"), expect_))).toBe("SecretChanged")
           expect(s.rec.bytesRead(path) - before).toBe(headerOnly)
         }
       }),
@@ -1038,9 +1039,9 @@ describe.runIf(isUnix)("local store: lifetimes (T4) and revisions (C4)", () => {
           ["FUTURE", "unusable"],
           ["SOON", "live"],
         ])
-        expect(yield* tagOf(p.resolve(ref("FUTURE"), { link: null, revision: randomRev() }))).toBe(
-          "SecretUnusable",
-        )
+        expect(
+          yield* tagOf(resolveOne(p, ref("FUTURE"), { link: null, revision: randomRev() })),
+        ).toBe("SecretUnusable")
       }),
   )
 
@@ -1074,9 +1075,9 @@ describe.runIf(isUnix)("local store: lifetimes (T4) and revisions (C4)", () => {
       const old = plant(s.dir, "OLD", { createdAt: 0, expiresAt: MIN })
       const p = yield* s.make()
       yield* TestClock.adjust("1 minute")
-      expect(yield* tagOf(p.resolve(ref("OLD"), { link: null, revision: old.header.rev }))).toBe(
-        "SecretExpired",
-      )
+      expect(
+        yield* tagOf(resolveOne(p, ref("OLD"), { link: null, revision: old.header.rev })),
+      ).toBe("SecretExpired")
       expect(existsSync(old.path)).toBe(false)
     }),
   )
@@ -1096,7 +1097,9 @@ describe.runIf(isUnix)("local store: metadata only (S8, C2) and values (S6)", ()
       expect(yield* listedState(p)).toEqual([["NPM", "live"]])
       expect(yield* p.exists(secretName("NPM"))).toBe(true)
       expect(
-        yield* tagOf(p.resolve(ref("NPM"), { link: null, revision: yield* revisionOf(p, "NPM") })),
+        yield* tagOf(
+          resolveOne(p, ref("NPM"), { link: null, revision: yield* revisionOf(p, "NPM") }),
+        ),
       ).toBe("SecretUnusable")
     }),
   )
@@ -1129,7 +1132,7 @@ describe.runIf(isUnix)("local store: metadata only (S8, C2) and values (S6)", ()
         yield* p.remove?.(secretName("THIRD")) ?? Effect.void
         expect(s.rec.bytesRead(third) - beforeRemove).toBe(thirdHeader)
         const rev = yield* revisionOf(p, "NPM")
-        expect(yield* reads(p.resolve(ref("NPM"), { link: null, revision: rev }))).toBe(
+        expect(yield* reads(resolveOne(p, ref("NPM"), { link: null, revision: rev }))).toBe(
           headerOnly + size,
         )
       }),
@@ -1145,7 +1148,7 @@ describe.runIf(isUnix)("local store: metadata only (S8, C2) and values (S6)", ()
         overwrite: false,
         ttlSeconds: 3600,
       })
-      const r = yield* p.resolve(ref("db", "password"), {
+      const r = yield* resolveOne(p, ref("db", "password"), {
         link: null,
         revision: yield* revisionOf(p, "db"),
       })
@@ -1192,7 +1195,7 @@ describe.runIf(isUnix)("local store: values of several lines", () => {
           yield* putNew(p, name, value)
           const listed = (yield* p.list).find((m) => m.name === name)
           expect(listed?.fields.map((f) => [f.name, f.sensitive])).toEqual([["value", true]])
-          const r = yield* p.resolve(ref(name), {
+          const r = yield* resolveOne(p, ref(name), {
             link: null,
             revision: yield* revisionOf(p, name),
           })

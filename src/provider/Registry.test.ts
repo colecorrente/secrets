@@ -2,8 +2,9 @@ import { describe, expect, it } from "@effect/vitest"
 import { Effect, Layer, Redacted } from "effect"
 import { makeCanary } from "../../test/support/canary.ts"
 import { secretName } from "../../test/support/provider-contract.ts"
+import { resolveOne } from "../../test/support/resolve.ts"
 import { ProviderUnavailable } from "../domain/errors.ts"
-import type { SecretRef } from "../domain/names.ts"
+import { SecretRef } from "../domain/names.ts"
 import { LOCAL_EXPIRY_POLICY } from "../domain/storage.ts"
 import * as InMemory from "./InMemory.ts"
 import { OP_RESERVED_ENV } from "./onepassword/env.ts"
@@ -22,8 +23,7 @@ const recorded = (options: InMemory.InMemoryOptions = {}) =>
     )
     const provider: SecretProviderService = {
       ...inner,
-      resolve: (ref, shown) =>
-        Effect.suspend(() => (calls.push("resolve"), inner.resolve(ref, shown))),
+      resolve: (requests) => Effect.suspend(() => (calls.push("resolve"), inner.resolve(requests))),
       put: (name, fields, opts) =>
         Effect.suspend(() => (calls.push("put"), inner.put(name, fields, opts))),
     }
@@ -77,7 +77,7 @@ describe("SecretRegistry over one provider", () => {
           reservedEnv: [],
         })
         const wrong = yield* Effect.flip(
-          registry.resolve(tokenRef, { link: null, provider: "local" }),
+          resolveOne(registry, tokenRef, { link: null, provider: "local" }),
         )
         expect(wrong._tag === "InvalidInput" && wrong.kind).toBe("storage")
         const wrongPut = yield* Effect.flip(
@@ -92,7 +92,7 @@ describe("SecretRegistry over one provider", () => {
         const noRemove = yield* Effect.flip(registry.remove("onepassword", secretName("TOKEN")))
         expect(noRemove._tag === "InvalidInput" && noRemove.kind).toBe("storage")
         expect(calls).toEqual([])
-        const ok = yield* registry.resolve(tokenRef, { link: null, provider: "onepassword" })
+        const ok = yield* resolveOne(registry, tokenRef, { link: null, provider: "onepassword" })
         expect(Redacted.isRedacted(ok.value)).toBe(true)
         expect(calls).toEqual(["resolve"])
       }),
@@ -107,14 +107,14 @@ describe("SecretRegistry over one provider", () => {
       })
       const [listed] = yield* registry.list
       expect(listed?.provider).toBe("local")
-      const ok = yield* registry.resolve(tokenRef, {
+      const ok = yield* resolveOne(registry, tokenRef, {
         link: null,
         revision: listed?.revision ?? null,
         provider: "local",
       })
       expect(Redacted.isRedacted(ok.value)).toBe(true)
       const stale = yield* Effect.flip(
-        registry.resolve(tokenRef, {
+        resolveOne(registry, tokenRef, {
           link: null,
           revision: "0123456789abcdef0123456789abcdef",
           provider: "local",
@@ -211,7 +211,7 @@ const logged = (
       ...base,
       list: note("list")(base.list),
       exists: (name) => note("exists")(base.exists(name)),
-      resolve: (ref, shown) => note("resolve")(base.resolve(ref, shown)),
+      resolve: (requests) => note("resolve")(base.resolve(requests)),
       put: (name, fields, opts) => note("put")(base.put(name, fields, opts)),
       remove: remove === undefined ? undefined : (name) => note("remove")(remove(name)),
       sweep: sweep === undefined ? undefined : note("sweep")(sweep),
@@ -392,7 +392,7 @@ describe("SecretRegistry over two providers", () => {
         const { registry, log } = yield* twoStores(["TOKEN"], ["TOKEN"])
         const listed = (yield* registry.list).find((m) => m.provider === "local")
         log.length = 0
-        const fromLocal = yield* registry.resolve(tokenRef, {
+        const fromLocal = yield* resolveOne(registry, tokenRef, {
           link: null,
           revision: listed?.revision ?? null,
           provider: "local",
@@ -400,12 +400,12 @@ describe("SecretRegistry over two providers", () => {
         expect(Redacted.isRedacted(fromLocal.value)).toBe(true)
         expect(log).toEqual(["local.resolve"])
         log.length = 0
-        yield* registry.resolve(tokenRef, { link: null, provider: "onepassword" })
+        yield* resolveOne(registry, tokenRef, { link: null, provider: "onepassword" })
         expect(log).toEqual(["onepassword.resolve"])
         // A failure of the frozen store is final: the other is not tried.
         log.length = 0
         const stale = yield* Effect.flip(
-          registry.resolve(tokenRef, {
+          resolveOne(registry, tokenRef, {
             link: null,
             revision: "0123456789abcdef0123456789abcdef",
             provider: "local",
@@ -416,16 +416,48 @@ describe("SecretRegistry over two providers", () => {
       }),
   )
 
+  it.effect("C2 C4: one resolve reads each request from its own store, one call per store", () =>
+    Effect.gen(function* () {
+      const { registry, log } = yield* twoStores(["ONE", "TWO"], ["THREE"])
+      const listed = yield* registry.list
+      const requests = ["TWO", "THREE", "ONE"].map((name) => {
+        const m = listed.find((l) => l.name === name)
+        return {
+          ref: new SecretRef({ name: secretName(name), field: tokenRef.field }),
+          link: null,
+          revision: m?.revision ?? null,
+          provider: m?.provider ?? "local",
+        }
+      })
+      log.length = 0
+      const fields = yield* registry.resolve(requests)
+      expect(log).toEqual(["local.resolve", "onepassword.resolve"])
+      const alone = yield* Effect.forEach(requests, ({ ref, ...shown }) =>
+        resolveOne(registry, ref, shown),
+      )
+      const values = (all: typeof fields) => all.map((f) => Redacted.value(f.value))
+      expect(values(fields)).toEqual(values(alone))
+      expect(new Set(values(fields)).size).toBe(3)
+      // One store that is not enabled: nothing is read from the others.
+      log.length = 0
+      const refused = yield* Effect.flip(
+        registry.resolve([...requests, { ...requests[0], provider: "memory" } as never]),
+      )
+      expect(refused._tag).toBe("InvalidInput")
+      expect(log).toEqual([])
+    }),
+  )
+
   it.effect("C4: a store that is not enabled is invalid input, and no store is called", () =>
     Effect.gen(function* () {
       const log: Array<string> = []
       const local = yield* logged(log, seedOf("TOKEN"), { expiry: LOCAL_EXPIRY_POLICY })
       const registry = yield* Registry.make([local], { defaultProvider: "local", reservedEnv: [] })
       for (const attempt of [
-        registry.resolve(tokenRef, { link: null, provider: "onepassword" }),
+        resolveOne(registry, tokenRef, { link: null, provider: "onepassword" }),
         registry.put("onepassword", secretName("NEW"), valueField(), { overwrite: false }),
         registry.remove("onepassword", secretName("TOKEN")),
-        registry.resolve(tokenRef, { link: null, provider: "memory" as never }),
+        resolveOne(registry, tokenRef, { link: null, provider: "memory" as never }),
       ]) {
         const error = yield* Effect.flip(attempt)
         expect(error._tag === "InvalidInput" && error.kind).toBe("storage")

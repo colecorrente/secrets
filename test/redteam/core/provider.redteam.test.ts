@@ -33,6 +33,7 @@ import * as OnePassword from "../../../src/provider/onepassword/OnePassword.ts"
 import type { SecretProvider } from "../../../src/provider/SecretProvider.ts"
 import { makeCanary } from "../../support/canary.ts"
 import { scanForLeaks } from "../../support/leak-scanner.ts"
+import { resolveOne } from "../../support/resolve.ts"
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "secrets-redteam-op-")))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
@@ -152,7 +153,7 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
           ]),
         })
         const r = yield* Effect.result(
-          withProvider(op.path, (p) => p.resolve(ref("GITHUB"), NO_LINK)),
+          withProvider(op.path, (p) => resolveOne(p, ref("GITHUB"), NO_LINK)),
         )
         expect(Result.isFailure(r) && r.failure._tag).toBe("SecretNotFound")
         for (const argv of op.calls()) {
@@ -168,7 +169,9 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
     () =>
       Effect.gen(function* () {
         const op = hostileOp({ list: json([summary("DUP"), summary("DUP", ID2)]) })
-        const r = yield* Effect.result(withProvider(op.path, (p) => p.resolve(ref("DUP"), NO_LINK)))
+        const r = yield* Effect.result(
+          withProvider(op.path, (p) => resolveOne(p, ref("DUP"), NO_LINK)),
+        )
         expect(Result.isFailure(r) && r.failure._tag).toBe("SecretAmbiguous")
         const w = yield* Effect.result(
           withProvider(op.path, (p) =>
@@ -199,7 +202,7 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
         ]) {
           const op = hostileOp({ list: json([summary("TOKEN")]), get })
           const r = yield* Effect.result(
-            withProvider(op.path, (p) => p.resolve(ref("TOKEN"), NO_LINK)),
+            withProvider(op.path, (p) => resolveOne(p, ref("TOKEN"), NO_LINK)),
           )
           expect(Result.isFailure(r)).toBe(true)
           if (Result.isFailure(r)) {
@@ -221,7 +224,7 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
             list: json([summary("TOKEN")]),
             get: json({ id: "x", type, label: "value", value: v }),
           })
-          const r = yield* withProvider(op.path, (p) => p.resolve(ref("TOKEN"), NO_LINK))
+          const r = yield* withProvider(op.path, (p) => resolveOne(p, ref("TOKEN"), NO_LINK))
           expect(r.sensitive, type).toBe(true)
           expect(Redacted.value(r.value)).toBe(v)
         }
@@ -240,7 +243,7 @@ describe("P1 P3 P5 S5 S6 S8: hostile `op` output", () => {
             { id: "b", type: "CONCEALED", label: "password", value: v },
           ]),
         })
-        const r = yield* withProvider(op.path, (p) => p.resolve(ref("TOKEN.password"), NO_LINK))
+        const r = yield* withProvider(op.path, (p) => resolveOne(p, ref("TOKEN.password"), NO_LINK))
         expect(Redacted.value(r.value)).toBe(v)
       }),
   )
@@ -337,7 +340,7 @@ describe("L3 L4 P3 P5 S5 S6: links against a hostile `op`", () => {
         for (const f of fields) expect([f.name, f.link]).toEqual([f.name, { invalid: true }])
         for (const f of fields) {
           const r = yield* Effect.result(
-            withLinks(op.path, (p) => p.resolve(ref(`TOKEN.${f.name}`), expectGood)),
+            withLinks(op.path, (p) => resolveOne(p, ref(`TOKEN.${f.name}`), expectGood)),
           )
           expect(["invalid", "not-allowed"]).toContain(failure(r))
         }
@@ -370,7 +373,7 @@ describe("L3 L4 P3 P5 S5 S6: links against a hostile `op`", () => {
             get: json({ id: "x", type: "CONCEALED", label: "token", value: makeCanary() }),
           })
           const r = yield* Effect.result(
-            withLinks(op.path, (p) => p.resolve(ref("TOKEN"), expectGood)),
+            withLinks(op.path, (p) => resolveOne(p, ref("TOKEN"), expectGood)),
           )
           expect(failure(r)).toBe(expected)
           for (const argv of op.calls()) {
@@ -405,7 +408,7 @@ describe("L3 L4 P3 P5 S5 S6: links against a hostile `op`", () => {
         ] as const) {
           const op = hostileOp({ list: byVault(agents, [linkedSummary("one")]), get })
           const r = yield* Effect.result(
-            withLinks(op.path, (p) => p.resolve(ref("TOKEN"), expectGood)),
+            withLinks(op.path, (p) => resolveOne(p, ref("TOKEN"), expectGood)),
           )
           expect(failure(r), get).toBe(expected)
           if (Result.isSuccess(r)) {
@@ -427,7 +430,9 @@ describe("L3 L4 P3 P5 S5 S6: links against a hostile `op`", () => {
       const op = hostileOp({
         list: `if [ "$4" = Agents ]; then ${json([summary("TOKEN", ID, "Agents", { tags: [linkTag("value", GOOD)] })])}; else printf '%s' '${v}' >&2; exit 1; fi`,
       })
-      const r = yield* Effect.result(withLinks(op.path, (p) => p.resolve(ref("TOKEN"), expectGood)))
+      const r = yield* Effect.result(
+        withLinks(op.path, (p) => resolveOne(p, ref("TOKEN"), expectGood)),
+      )
       expect(failure(r)).toBe("unreachable")
       if (Result.isFailure(r)) {
         expect(scanForLeaks(`${r.failure.message} ${JSON.stringify(r.failure)}`, [v])).toEqual([])

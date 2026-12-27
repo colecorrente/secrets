@@ -53,7 +53,7 @@ import {
   type ProviderInfo,
   type PutField,
   type PutOptions,
-  type ResolveExpectation,
+  type ResolveRequest,
   type ResolvedField,
   revisionMatches,
   SecretProvider,
@@ -401,12 +401,9 @@ export const make = (config: OnePasswordConfig) =>
         return resolved
       })
 
-    const resolve = Effect.fn("OnePassword.resolve")(function* (
-      input: SecretRef,
-      inputExpect: ResolveExpectation,
-    ) {
-      const ref = yield* checkRef(input)
-      const expect = yield* checkExpectation(inputExpect)
+    const resolveOne = Effect.fnUntraced(function* (request: ResolveRequest) {
+      const ref = yield* checkRef(request.ref)
+      const expect = yield* checkExpectation(request)
       const item = yield* findOne(ref.name)
       const link = linksFromTags(item.tags, parseLink).get(ref.field)
       if (link?._tag === "invalid") {
@@ -487,7 +484,7 @@ export const make = (config: OnePasswordConfig) =>
       info,
       list,
       exists,
-      resolve,
+      resolve: (requests) => Effect.forEach(requests, resolveOne),
       put,
       remove: undefined,
       sweep: undefined,

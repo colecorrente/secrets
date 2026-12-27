@@ -28,6 +28,7 @@ import { OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
 import * as Registry from "../provider/Registry.ts"
 import {
   type ResolveExpectation,
+  type ResolveRequest,
   SecretProvider,
   type SecretProviderService,
 } from "../provider/SecretProvider.ts"
@@ -39,6 +40,10 @@ import {
   type RunResult,
 } from "../runner/Runner.ts"
 import { makeRunHandler, Run } from "./run.ts"
+
+/** What one `resolve` asks for: everything a run reads from one store. */
+const refs = (requests: ReadonlyArray<ResolveRequest>) =>
+  requests.map(({ ref }) => `${ref.name}.${ref.field}`).join(" ")
 
 interface Recorded {
   readonly events: Array<string>
@@ -104,11 +109,11 @@ const setup = (
           rec.events.push("list")
           return inner.list
         }),
-        resolve: (ref, expectation) =>
+        resolve: (requests) =>
           Effect.suspend(() => {
-            rec.events.push(`resolve ${ref.name}.${ref.field}`)
-            rec.expectations.push(expectation)
-            return atResolve.resolve(ref, expectation)
+            rec.events.push(`resolve ${refs(requests)}`)
+            rec.expectations.push(...requests.map(({ link, revision }) => ({ link, revision })))
+            return atResolve.resolve(requests)
           }),
       })
     }),
@@ -377,13 +382,7 @@ describe("run handler", () => {
           linkTargets: { npm: target },
         })
         yield* run({ command: ["true"], env: { NPM_TOKEN: "NPM", A: "ALPHA" } })
-        expect(rec.events).toEqual([
-          "list",
-          "ask",
-          "resolve NPM.value",
-          "resolve ALPHA.value",
-          "run",
-        ])
+        expect(rec.events).toEqual(["list", "ask", "resolve NPM.value ALPHA.value", "run"])
         // Only 1Password is enabled: no local-store sentence. The parser
         // expects the one on linked secrets.
         expect(shown(rec)).toMatchObject({
@@ -509,11 +508,11 @@ describe("run handler", () => {
           ? Effect.map(p.list, options.listLocal)
           : p.list
       }),
-      resolve: (ref, expectation) =>
+      resolve: (requests) =>
         Effect.suspend(() => {
-          rec.events.push(`resolve ${p.info.id} ${ref.name}.${ref.field}`)
-          rec.expectations.push(expectation)
-          return p.resolve(ref, expectation)
+          rec.events.push(`resolve ${p.info.id} ${refs(requests)}`)
+          rec.expectations.push(...requests.map(({ link, revision }) => ({ link, revision })))
+          return p.resolve(requests)
         }),
     })
     const run = (input: Parameters<Effect.Success<ReturnType<typeof makeRunHandler>>>[0]) =>

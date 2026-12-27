@@ -35,6 +35,7 @@ import { parseLinkVaults } from "../../../src/provider/onepassword/linkVaults.ts
 import * as OnePassword from "../../../src/provider/onepassword/OnePassword.ts"
 import type { SecretProvider } from "../../../src/provider/SecretProvider.ts"
 import { makeCanary } from "../../support/canary.ts"
+import { resolveOne } from "../../support/resolve.ts"
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "secrets-redteam-links-")))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
@@ -169,7 +170,7 @@ describe("L4 P1: no link into the configured vault, whatever name reaches it", (
         expect(failure(stored)).toBe("not-allowed")
         const read = yield* Effect.result(
           provider(config, op.path, (p) =>
-            p.resolve(ref("SELF.token"), { link: SELF_REF as LinkReference }),
+            resolveOne(p, ref("SELF.token"), { link: SELF_REF as LinkReference }),
           ),
         )
         expect(failure(read)).toBe("not-allowed")
@@ -216,7 +217,7 @@ describe("L4 P1: no link into the configured vault, whatever name reaches it", (
         })
         const r = yield* Effect.result(
           provider(config, op.path, (p) =>
-            p.resolve(ref("SELF.token"), { link: SELF_REF as LinkReference }),
+            resolveOne(p, ref("SELF.token"), { link: SELF_REF as LinkReference }),
           ),
         )
         expect(failure(r)).toBe("not-allowed")
@@ -256,7 +257,7 @@ describe("L4 P5 P3: a reference reads exactly the item, section and field it nam
           })
           const r = yield* Effect.result(
             provider(config, op.path, (p) =>
-              p.resolve(ref("TOKEN"), { link: reference as LinkReference }),
+              resolveOne(p, ref("TOKEN"), { link: reference as LinkReference }),
             ),
           )
           expect(failure(r), JSON.stringify(section)).toBe("field-not-found")
@@ -293,7 +294,7 @@ describe("L4 P5 P3: a reference reads exactly the item, section and field it nam
         })
         const r = yield* Effect.result(
           provider(config, op.path, (p) =>
-            p.resolve(ref("TOKEN"), { link: reference as LinkReference }),
+            resolveOne(p, ref("TOKEN"), { link: reference as LinkReference }),
           ),
         )
         expect(failure(r)).toBe("field-ambiguous")
@@ -315,7 +316,7 @@ describe("L4 P5 P3: a reference reads exactly the item, section and field it nam
         })
         const r = yield* Effect.result(
           provider(config, op.path, (p) =>
-            p.resolve(ref("TOKEN"), { link: reference as LinkReference }),
+            resolveOne(p, ref("TOKEN"), { link: reference as LinkReference }),
           ),
         )
         expect(failure(r)).toBe("succeeded")

@@ -25,6 +25,7 @@ import { Effect, Redacted } from "effect"
 import * as LocalStore from "${REPO}/src/provider/local/LocalStore.ts"
 import { encodeEntry, fileNameFor } from "${REPO}/src/provider/local/format.ts"
 import { LOCAL_EXPIRY_POLICY } from "${REPO}/src/domain/storage.ts"
+import { resolveOne } from "../../../test/support/resolve.ts"
 
 const { root, canary } = JSON.parse(await Bun.stdin.text())
 const uid = process.getuid()
@@ -53,10 +54,10 @@ out.put = tag(await run(p.put("NPM", field(canary), { overwrite: false, ttlSecon
 const listed = await run(p.list)
 out.list = states(listed)
 const rev = listed.success[0].revision
-const resolved = await run(p.resolve({ name: "NPM", field: "value" }, { link: null, revision: rev }))
+const resolved = await run(resolveOne(p, { name: "NPM", field: "value" }, { link: null, revision: rev }))
 out.roundTrip = resolved._tag === "Success" && Redacted.value(resolved.success.value) === canary
 out.label = resolved._tag === "Success" ? String(resolved.success.value) : tag(resolved)
-out.stale = tag(await run(p.resolve({ name: "NPM", field: "value" }, { link: null, revision: null })))
+out.stale = tag(await run(resolveOne(p, { name: "NPM", field: "value" }, { link: null, revision: null })))
 const st = statSync(join(dir, fileNameFor("NPM")))
 out.entryFile = { mode: (st.mode & 0o7777).toString(8), nlink: st.nlink, files: readdirSync(dir) }
 out.dirMode = (statSync(dir).mode & 0o7777).toString(8)
@@ -72,7 +73,7 @@ plant(dir, "EXPIRED", Date.now() - 2 * 3600_000)
 plant(dir, "FUTURE", Date.now() + 10 * 60_000)
 out.planted = states(await run(p.list))
 out.expiredGone = !existsSync(join(dir, fileNameFor("EXPIRED")))
-out.fifoResolve = tag(await run(p.resolve({ name: "FIFO", field: "value" }, { link: null, revision: rev })))
+out.fifoResolve = tag(await run(resolveOne(p, { name: "FIFO", field: "value" }, { link: null, revision: rev })))
 out.removeLoose = tag(await run(p.remove("LOOSE")))
 
 // A hostile directory: a symbolic link, then loose permissions.

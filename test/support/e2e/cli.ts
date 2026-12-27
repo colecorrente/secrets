@@ -22,6 +22,7 @@ import type { FieldName, SecretName, SecretRef } from "../../../src/domain/names
 import { LOCAL_EXPIRY_POLICY } from "../../../src/domain/storage.ts"
 import * as LocalStore from "../../../src/provider/local/LocalStore.ts"
 import { scanForLeaks } from "../leak-scanner.ts"
+import { resolveOne } from "../resolve.ts"
 import { noTranspilerCacheEnv, REPO_ROOT, secretsCommand } from "./harness.ts"
 
 /** argv of `secrets` (no subcommand) in the current mode. */
@@ -223,7 +224,8 @@ export const readStored = (dir: string, name: string, field = "value") =>
     Effect.gen(function* () {
       const s = yield* store(dir)
       const entry = (yield* s.list).find((m) => m.name === name)
-      const resolved = yield* s.resolve(
+      const resolved = yield* resolveOne(
+        s,
         { name: name as SecretName, field: field as FieldName } as SecretRef,
         { link: null, revision: entry?.revision ?? null },
       )

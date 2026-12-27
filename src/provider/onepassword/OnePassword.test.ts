@@ -22,6 +22,7 @@ import {
   providerContract,
   secretName,
 } from "../../../test/support/provider-contract.ts"
+import { resolveOne } from "../../../test/support/resolve.ts"
 import { matchesEnvNamePattern } from "../../domain/env.ts"
 import type { LinkFailed } from "../../domain/errors.ts"
 import { parseSecretRef, type SecretRef } from "../../domain/names.ts"
@@ -144,7 +145,7 @@ const exerciseAll = Effect.gen(function* () {
   const provider = yield* SecretProvider
   yield* provider.list
   yield* provider.exists(secretName("A_KEY"))
-  yield* provider.resolve(ref("A_KEY"), NO_LINK)
+  yield* resolveOne(provider, ref("A_KEY"), NO_LINK)
   yield* provider.put(secretName("NEW"), [pf("value", true, makeCanary())], { overwrite: false })
   yield* provider.put(secretName("NEW"), [pf("value", true, makeCanary())], { overwrite: true })
 })
@@ -181,8 +182,8 @@ describe("OnePassword provider: op invocations", () => {
       const provider = yield* SecretProvider
       expect((yield* provider.list).map((m) => m.name)).toEqual(["MINE"])
       expect(yield* provider.exists(secretName("THEIRS"))).toBe(false)
-      expect(Redacted.value((yield* provider.resolve(ref("MINE"), NO_LINK)).value)).toBe(mine)
-      expect((yield* Effect.flip(provider.resolve(ref("THEIRS"), NO_LINK)))._tag).toBe(
+      expect(Redacted.value((yield* resolveOne(provider, ref("MINE"), NO_LINK)).value)).toBe(mine)
+      expect((yield* Effect.flip(resolveOne(provider, ref("THEIRS"), NO_LINK)))._tag).toBe(
         "SecretNotFound",
       )
       yield* provider.put(secretName("THEIRS"), [pf("value", true, makeCanary())], {
@@ -230,7 +231,7 @@ describe("OnePassword provider: op invocations", () => {
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
         yield* provider.list
-        yield* provider.resolve(ref("A_KEY"), NO_LINK)
+        yield* resolveOne(provider, ref("A_KEY"), NO_LINK)
         yield* provider.put(secretName("NEW"), [pf("value", true, v1)], { overwrite: false })
         yield* provider.put(secretName("NEW"), [pf("value", true, v2)], { overwrite: true })
         for (const rec of fake.log()) {
@@ -275,7 +276,7 @@ describe("OnePassword provider: op invocations", () => {
         },
       ])
       return Effect.gen(function* () {
-        yield* (yield* SecretProvider).resolve(ref("db.password"), NO_LINK)
+        yield* resolveOne(yield* SecretProvider, ref("db.password"), NO_LINK)
         const valueCalls = fake.log().filter((r) => !isMetadataOnlyOpCall(r.argv))
         expect(valueCalls).toHaveLength(1)
         expect(valueCalls[0]?.argv).toEqual(
@@ -407,7 +408,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
         const got = (r: string) =>
-          Effect.map(provider.resolve(ref(r), NO_LINK), (x) => [
+          Effect.map(resolveOne(provider, ref(r), NO_LINK), (x) => [
             Redacted.value(x.value),
             x.sensitive,
           ])
@@ -429,13 +430,13 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
     return Effect.gen(function* () {
       const provider = yield* SecretProvider
       const tag = (r: string) =>
-        Effect.map(Effect.flip(provider.resolve(ref(r), NO_LINK)), (e) => e._tag)
+        Effect.map(Effect.flip(resolveOne(provider, ref(r), NO_LINK)), (e) => e._tag)
       expect(yield* tag("API.username")).toBe("FieldNotFound") // empty built-in
       expect(yield* tag("web-login")).toBe("FieldNotFound") // a login has no primary
       expect(yield* tag("NOTE")).toBe("FieldNotFound")
       expect(yield* tag("NOTE.dup")).toBe("SecretAmbiguous")
       expect(yield* tag("TAGGED.account")).toBe("FieldNotFound") // hints are not authoritative
-      const errors = yield* Effect.flip(provider.resolve(ref("NOTE.dup"), NO_LINK))
+      const errors = yield* Effect.flip(resolveOne(provider, ref("NOTE.dup"), NO_LINK))
       assertNoLeaks("errors", `${errors.message}\n${JSON.stringify(errors)}`)
     }).pipe(Effect.provide(providerFor(fake)))
   })
@@ -451,7 +452,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
         const provider = yield* SecretProvider
         expect((yield* provider.list).map((m) => m.name)).toEqual(["TWICE"])
         expect(yield* provider.exists(secretName("TWICE"))).toBe(true)
-        expect((yield* Effect.flip(provider.resolve(ref("TWICE"), NO_LINK)))._tag).toBe(
+        expect((yield* Effect.flip(resolveOne(provider, ref("TWICE"), NO_LINK)))._tag).toBe(
           "SecretAmbiguous",
         )
         const put = provider.put(secretName("TWICE"), [pf("value", true, makeCanary())], {
@@ -487,7 +488,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
         ["notesPlain", "STRING"],
         ["password", "CONCEALED"],
       ])
-      expect(Redacted.value((yield* provider.resolve(ref("KEEP"), NO_LINK)).value)).toBe(next)
+      expect(Redacted.value((yield* resolveOne(provider, ref("KEEP"), NO_LINK)).value)).toBe(next)
     }).pipe(Effect.provide(providerFor(fake)))
   })
 
@@ -545,7 +546,7 @@ describe("OnePassword provider: failures", () => {
         case "exists":
           return yield* provider.exists(secretName("A_KEY"))
         case "resolve":
-          return yield* provider.resolve(ref("A_KEY"), NO_LINK)
+          return yield* resolveOne(provider, ref("A_KEY"), NO_LINK)
         case "put":
           return yield* provider.put(secretName("NEW"), [pf("value", true, makeCanary("leak"))], {
             overwrite: false,
@@ -686,7 +687,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           overwrite: false,
           links: [pl("value", "op://Linked/one/token")],
         })
-        yield* provider.resolve(ref("L"), expectRef("op://Linked/one/token"))
+        yield* resolveOne(provider, ref("L"), expectRef("op://Linked/one/token"))
         yield* provider.put(secretName("L"), [pf("value", true, makeCanary())], {
           overwrite: true,
         })
@@ -729,7 +730,8 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         },
       )
       return Effect.gen(function* () {
-        const r = yield* (yield* SecretProvider).resolve(
+        const r = yield* resolveOne(
+          yield* SecretProvider,
           ref("S"),
           expectRef("op://Linked/My Item.v2/Sec 1/api key.v1"),
         )
@@ -785,7 +787,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           fields: [],
         })
         const before = fake.log().length
-        const r = yield* provider.resolve(ref("L"), expectRef("op://Linked/one/token"))
+        const r = yield* resolveOne(provider, ref("L"), expectRef("op://Linked/one/token"))
         expect(Redacted.value(r.value)).toBe(target)
         expect(
           fake
@@ -847,7 +849,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           ["agents", "op://Agents/one/token"],
         ] as const) {
           const e = yield* Effect.flip(
-            provider.resolve(ref(`PLANTED.${field}`), expectRef(reference)),
+            resolveOne(provider, ref(`PLANTED.${field}`), expectRef(reference)),
           )
           expect(linkFailure(e)).toBe("not-allowed")
           checkError(e)
@@ -855,7 +857,8 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         // A link wins over a stored field of the same name: never read.
         expect(
           Redacted.value(
-            (yield* provider.resolve(ref("PLANTED.ok"), expectRef("op://Linked/one/token"))).value,
+            (yield* resolveOne(provider, ref("PLANTED.ok"), expectRef("op://Linked/one/token")))
+              .value,
           ),
         ).toBe(target)
         expect(fake.log().some((r) => vaultOf(r.argv) === "Private")).toBe(false)
@@ -882,7 +885,9 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         const provider = yield* SecretProvider
         expect(provider.references).toBeUndefined()
         expect((yield* provider.list)[0]?.fields.map((f) => f.link)).toEqual([{ invalid: true }])
-        const e = yield* Effect.flip(provider.resolve(ref("P"), expectRef("op://Linked/one/token")))
+        const e = yield* Effect.flip(
+          resolveOne(provider, ref("P"), expectRef("op://Linked/one/token")),
+        )
         expect(linkFailure(e)).toBe("not-allowed")
         expect(fake.log().some((r) => vaultOf(r.argv) === "Linked")).toBe(false)
       }).pipe(Effect.provide(linkedProvider(fake, [])))
@@ -916,7 +921,9 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
       )
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
-        const e = yield* Effect.flip(provider.resolve(ref("P"), expectRef("op://Linked/one/token")))
+        const e = yield* Effect.flip(
+          resolveOne(provider, ref("P"), expectRef("op://Linked/one/token")),
+        )
         expect(linkFailure(e)).toBe("unreachable")
         checkError(e)
         const w = yield* Effect.flip(
@@ -974,7 +981,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         const provider = yield* SecretProvider
         for (const [field, [reference, reason]] of Object.entries(cases)) {
           const e = yield* Effect.flip(
-            provider.resolve(ref(`CASES.${field}`), expectRef(reference)),
+            resolveOne(provider, ref(`CASES.${field}`), expectRef(reference)),
           )
           expect(linkFailure(e), field).toBe(reason)
           expect(e.message).toContain(`CASES field ${field}`)
@@ -996,7 +1003,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           overwrite: false,
           links: [pl("value", `op://Linked/${manyId}/token`)],
         })
-        const r = yield* provider.resolve(ref("BYID"), expectRef(`op://Linked/${manyId}/token`))
+        const r = yield* resolveOne(provider, ref("BYID"), expectRef(`op://Linked/${manyId}/token`))
         expect(r.sensitive).toBe(true)
       }).pipe(Effect.provide(linkedProvider(fake)))
     },
@@ -1018,7 +1025,9 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
     )
     return Effect.gen(function* () {
       const provider = yield* SecretProvider
-      const e = yield* Effect.flip(provider.resolve(ref("P"), expectRef("op://Linked/hop/token")))
+      const e = yield* Effect.flip(
+        resolveOne(provider, ref("P"), expectRef("op://Linked/hop/token")),
+      )
       expect(linkFailure(e)).toBe("chain")
       checkError(e)
       const w = yield* Effect.flip(
@@ -1097,7 +1106,9 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           expect([f.name, f.sensitive, f.link]).toEqual([f.name, true, { invalid: true }])
         }
         for (const field of Object.keys(hostile)) {
-          const e = yield* Effect.flip(provider.resolve(ref(`HOSTILE.${field}`), expectRef(good)))
+          const e = yield* Effect.flip(
+            resolveOne(provider, ref(`HOSTILE.${field}`), expectRef(good)),
+          )
           expect(linkFailure(e), field).toBe("invalid")
           checkError(e)
         }
@@ -1131,7 +1142,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
       yield* provider.put(secretName("KEEP"), [pf("value", true, typed)], { overwrite: true })
       const tags = () => fake.state().vaults.find((v) => v.name === "Agents")?.items[0]?.tags
       expect(tags()).toEqual(["work", "secrets/field/value/concealed"])
-      expect(Redacted.value((yield* provider.resolve(ref("KEEP"), NO_LINK)).value)).toBe(typed)
+      expect(Redacted.value((yield* resolveOne(provider, ref("KEEP"), NO_LINK)).value)).toBe(typed)
       yield* provider.put(secretName("KEEP"), [pf("user", false, makeCanary())], {
         overwrite: true,
         links: [pl("value", "op://Linked/one/token")],
@@ -1164,7 +1175,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         expect(tag).toBe(linkTagOf("value", reference))
         expect((yield* provider.list)[0]?.fields[0]?.link).toEqual({ reference })
         expect(
-          Redacted.value((yield* provider.resolve(ref("LONG"), expectRef(reference))).value),
+          Redacted.value((yield* resolveOne(provider, ref("LONG"), expectRef(reference))).value),
         ).toBe(v)
       }).pipe(Effect.provide(linkedProvider(fake)))
     },
@@ -1250,7 +1261,7 @@ esac
           [],
           { id: "f", type: "CONCEALED", label: "token", value: v, section },
         )
-        const r = yield* run(op, (p) => p.resolve(ref("PLAIN.token"), NO_LINK))
+        const r = yield* run(op, (p) => resolveOne(p, ref("PLAIN.token"), NO_LINK))
         expect(Redacted.value(r.value), JSON.stringify(section)).toBe(v)
       }
     }),
@@ -1278,7 +1289,9 @@ esac
               { id: "f", type: "CONCEALED", label: "token", value: v, section },
             )
             const r = yield* Effect.result(
-              run(op, (p) => p.resolve(ref("LINKED.token"), { link: reference as LinkReference })),
+              run(op, (p) =>
+                resolveOne(p, ref("LINKED.token"), { link: reference as LinkReference }),
+              ),
             )
             const what = `${reference} ${JSON.stringify(section)}`
             if (reference.includes("/Prod/")) {
@@ -1347,7 +1360,7 @@ describe("OnePassword provider: storage", () => {
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
         const error = yield* Effect.flip(
-          provider.resolve(ref("A_KEY"), {
+          resolveOne(provider, ref("A_KEY"), {
             link: null,
             revision: "0123456789abcdef0123456789abcdef",
           }),
@@ -1383,7 +1396,7 @@ describe("OnePassword provider: values of several lines", { timeout: 30_000 }, (
         }
         expect(template.fields.filter((f) => f.value === value)).toHaveLength(1)
         scanLog(fake)
-        const r = yield* provider.resolve(ref("PEM"), NO_LINK)
+        const r = yield* resolveOne(provider, ref("PEM"), NO_LINK)
         expect(Buffer.from(Redacted.value(r.value)).equals(Buffer.from(value))).toBe(true)
       }).pipe(Effect.provide(providerFor(fake)))
     },
@@ -1408,9 +1421,9 @@ describe("OnePassword provider: values of several lines", { timeout: 30_000 }, (
       )
       return Effect.gen(function* () {
         const provider = yield* SecretProvider
-        const hand = yield* provider.resolve(ref("HAND"), NO_LINK)
+        const hand = yield* resolveOne(provider, ref("HAND"), NO_LINK)
         expect(Redacted.value(hand.value)).toBe(crlf)
-        const linked = yield* provider.resolve(ref("LINKED"), {
+        const linked = yield* resolveOne(provider, ref("LINKED"), {
           link: "op://Linked/one/token" as LinkReference,
         })
         expect(Redacted.value(linked.value)).toBe(bare)
