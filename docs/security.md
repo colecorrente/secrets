@@ -979,8 +979,19 @@ The denylist is compared on the upper-cased name. Its authoritative home is
    `CARGO_REGISTRY_TOKEN` work, while `DOCKER_HOST` and `PIP_INDEX_URL` do
    not.
 
+Rules 2 to 4 refuse whole families, harmless names included, so the refusal
+says which prefix or suffix it is (an entry of the table, never the name) and
+how to choose another name. Seven exact names are allowed although a family
+would catch them. For `GIT_TOKEN`, `GIT_USERNAME`, `GIT_PASSWORD`,
+`RUBYGEMS_API_KEY` and `MAVEN_GPG_PASSPHRASE` the sources of the family's
+programs show that none of them reads the name as anything but that
+credential; `SLACK_WEBHOOK` and `DISCORD_WEBHOOK` hold a URL. A name joins the
+list only with such evidence.
+
 Names whose value is a URL or host stay allowed (`DATABASE_URL`, `DB_HOST`),
-because people store exactly those.
+because people store exactly those. Only names of environment variables are
+refused: a secret may be called `SLACK_HOOK` or `PATH`, and the variable it
+is bound to is named separately.
 
 #### X5 — Timeouts, output caps, and nothing left behind
 

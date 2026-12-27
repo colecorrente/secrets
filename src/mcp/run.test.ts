@@ -273,7 +273,11 @@ describe("run handler", () => {
     Effect.gen(function* () {
       const { rec, run } = setup(() => ({ approved: true }))
       const error = yield* Effect.flip(run({ command: ["true"], env: { PATH: "ALPHA" } }))
-      expect(error.message).toMatch(/^Invalid run request: .*denylist.*Nothing was run\.$/)
+      expect(error.message).toBe(
+        "Invalid run request: an environment variable name is refused because programs read it " +
+          "as a path, an address, an option or code (like PATH or HTTP_PROXY); use another " +
+          "name. Nothing was run.",
+      )
       expect(rec.events).toEqual([])
     }),
   )

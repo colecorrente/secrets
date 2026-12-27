@@ -203,7 +203,7 @@ structure:
 
 | Module | Owns | Public entry points |
 |---|---|---|
-| `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, the store ids, labels and expiry policy, `SECRETS_PROVIDERS` parsing, numeric limits, tagged errors, secret metadata, Unicode checks, the encryption of the in-chat form's submit (I12). Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`isDeniedEnvVarName`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `storage.ts` (`PROVIDER_IDS`, `PROVIDER_LABELS`, `ExpiryPolicy`), `providerSettings.ts` (`parseProviderSettings`, `MIGRATION_TEXT`), `limits.ts`, `errors.ts`, `unicode.ts`, `sealedSubmit.ts` (`sealSubmit`, `openSubmit`) over `hpke.ts` |
+| `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, the store ids, labels and expiry policy, `SECRETS_PROVIDERS` parsing, numeric limits, tagged errors, secret metadata, Unicode checks, the encryption of the in-chat form's submit (I12). Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`envVarNameRefusal`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `storage.ts` (`PROVIDER_IDS`, `PROVIDER_LABELS`, `ExpiryPolicy`), `providerSettings.ts` (`parseProviderSettings`, `MIGRATION_TEXT`), `limits.ts`, `errors.ts`, `unicode.ts`, `sealedSubmit.ts` (`sealSubmit`, `openSubmit`) over `hpke.ts` |
 | `provider` | The store port, its implementations, and the registry over the enabled ones. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutContent`, `checkExpectation`), `Registry.ts` (`SecretRegistry`, `make`), `local/LocalStore.ts` (`make`, `makeWithIo`), `local/format.ts`, `onepassword/OnePassword.ts` (`make`), `InMemory.ts` (tests only, P4) |
 | `masking` | Streaming redaction of values in command output, and the output cap. | `Masker.ts` (`make`, `Masker`, `MaskStream`), `cap.ts` (`OutputCap`) |
 | `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
@@ -744,7 +744,8 @@ sequenceDiagram
    (whole seconds 1..1800, default 120). It then computes which
    `SECRETS_PASS_ENV` names are set and not shadowed by a binding, and copies
    everything. Errors are `InvalidRunInput` with a fixed reason; the input is
-   never quoted.
+   never quoted. For a name on the denylist the reason says which rule refused
+   it and how to choose another (`envVarNameRefusal`).
 2. **Working directory.** `fs.stat` before the prompt, so the user is never
    asked to approve a run that cannot start. The runner checks again at spawn
    time (`checkCwdAtSpawn`), because the directory can disappear while the

@@ -242,6 +242,13 @@ most 16), so the user was not asked`.** Your client opened forms or prompts
 and did not come back for the results. They end by themselves within 10
 minutes, or when you restart the server.
 
+**`an environment variable name starts with ..., and all such names are
+refused, harmless ones too`**, or the same with **`ends with`.** Programs read
+many names such as `GIT_SSH_COMMAND` or `LD_PRELOAD` as a path, an option or
+code, and a secret must not end up there. `secrets` refuses whole families of
+them, so some harmless names too. The agent can try another name, as the
+message says. Only the variable is meant; the secret keeps its name.
+
 **`the request is too large to show the user in full`.** The approval prompt
 always holds the whole request, and is at most 3,900 characters long: the
 command as shown, with its escapes, the secrets, the working directory and the

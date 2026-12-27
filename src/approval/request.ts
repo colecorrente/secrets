@@ -70,8 +70,8 @@ const REASONS = {
   "too-many-env": `env may bind at most ${MAX_ENV} variables`,
   "invalid-env-name":
     "an environment variable name is invalid (it must match ^[A-Za-z_][A-Za-z0-9_]*$, at most 128 characters)",
-  "denied-env-name":
-    "an environment variable name is on the denylist (it changes how programs load code or route traffic)",
+  // The message says which rule it is: `detail`.
+  "denied-env-name": "an environment variable name is refused",
   "provider-env-name": "an environment variable name is reserved for the password manager",
   "duplicate-env-name": "two environment variable names differ only by letter case",
   "invalid-secret-ref":
@@ -86,14 +86,18 @@ const REASONS = {
 
 export type InvalidRunInputReason = keyof typeof REASONS
 
-/** The request was refused before anyone was asked. Fixed text only. */
+/**
+ * The request was refused before anyone was asked. Fixed text only: `detail`
+ * is what `parseEnvVarName` says of a refused name, which never quotes it.
+ */
 export class InvalidRunInput extends Schema.TaggedError<InvalidRunInput>()("InvalidRunInput", {
   reason: Schema.Literals(
     Object.keys(REASONS) as [InvalidRunInputReason, ...Array<InvalidRunInputReason>],
   ),
+  detail: Schema.optionalKey(Schema.String),
 }) {
   override get message(): string {
-    return `Invalid run request: ${REASONS[this.reason]}. Nothing was run.`
+    return `Invalid run request: ${this.detail ?? REASONS[this.reason]}. Nothing was run.`
   }
 }
 
@@ -223,7 +227,10 @@ const checkEnvName = (
 ): Check<EnvVarName> => {
   if (!isEnvVarNameSyntax(raw)) return fail("invalid-env-name")
   const name = parseEnvVarName(raw)
-  if (Result.isFailure(name)) return fail("denied-env-name")
+  if (Result.isFailure(name)) {
+    const detail = name.failure.reason
+    return Result.fail(new InvalidRunInput({ reason: "denied-env-name", detail }))
+  }
   if (matchesEnvNamePattern(providerEnvDenylist, name.success)) return fail("provider-env-name")
   return Result.succeed(name.success)
 }

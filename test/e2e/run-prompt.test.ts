@@ -366,12 +366,12 @@ describe(`run approval prompt (${serverMode()})`, () => {
     {
       title: "X4: a denylisted env var name (PATH)",
       args: { command: ["true"], env: { PATH: "API_KEY" } },
-      message: /denylist/,
+      message: /name is refused because programs read it as a path, .* use another name\./,
     },
     {
       title: "X4: a denylisted env var prefix, any case (ld_preload)",
       args: { command: ["true"], env: { ld_preload: "API_KEY" } },
-      message: /denylist/,
+      message: /name starts with LD_, and all such names are refused, harmless ones too: /,
     },
     {
       title: "X3: a provider credential variable as target",
