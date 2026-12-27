@@ -18,7 +18,10 @@ import {
   layer as guardLayer,
   makeGuard,
   makeGuards,
+  NO_LOCK_TEXT,
   type Refusal,
+  RUN_LOST_TEXT,
+  STORE_LOST_TEXT,
 } from "./Exclusive.ts"
 
 class Refused {
@@ -249,6 +252,88 @@ describe("provider/run guard (X6, X5)", () => {
     ).toBe(true)
     expect(ops).toEqual(["run1", "run3"])
     expect(lock.held()).toBe(false)
+  })
+
+  it("X6: an operation is stopped, and swept, when the lock it runs under no longer counts; the refusals say so", async () => {
+    const calls: Array<string> = []
+    let ours = true
+    const lock = {
+      tryLock: (): TryLock => (ours ? "acquired" : "busy"),
+      unlock: () => void calls.push("unlock"),
+    }
+    const clear = async () => {
+      calls.push("sweep")
+      return { ok: true, killed: 0 }
+    }
+    const guards = await Effect.runPromise(makeGuards({ lock, clear, lockWaitMs: 100 }))
+    const endless = Effect.sync(() => {
+      calls.push("started")
+      setTimeout(() => (ours = false), 120)
+    }).pipe(
+      Effect.andThen(Effect.never),
+      Effect.onInterrupt(() => Effect.sync(() => void calls.push("stopped"))),
+    )
+    const order = ["sweep", "started", "stopped", "sweep", "unlock"]
+    const ran = await run(guards.runner({ run: () => endless }).run({} as never, [], {} as never))
+    expect(calls).toEqual(order)
+    expect(Exit.isFailure(ran) && Cause.squash(ran.cause)).toMatchObject({
+      _tag: "SpawnFailed",
+      message: RUN_LOST_TEXT,
+    })
+    expect(RUN_LOST_TEXT).not.toContain("Nothing was run")
+    // The next one is refused: another process has the lock.
+    const next = await run(guards.runner({ run: () => endless }).run({} as never, [], {} as never))
+    expect(Exit.isFailure(next) && Cause.squash(next.cause)).toMatchObject({
+      message: `${BUSY_ELSEWHERE_TEXT}. Nothing was run.`,
+    })
+    // What was being stored may be stored: `unconfirmed`, never "not stored".
+    ours = true
+    calls.length = 0
+    const base = await Effect.runPromise(InMemory.make([]))
+    const put = guards.provider({ ...base, put: () => endless }).put
+    const stored = await run(put("NPM" as SecretName, [], { overwrite: false }))
+    expect(calls).toEqual(order)
+    expect(Exit.isFailure(stored) && Cause.squash(stored.cause)).toMatchObject({
+      _tag: "ProviderUnavailable",
+      reason: "unconfirmed",
+      message: STORE_LOST_TEXT,
+    })
+  })
+
+  it("X6: with no directory to lock an operation is refused at once, and the refusal does not blame another process", async () => {
+    const guards = await Effect.runPromise(
+      makeGuards({
+        lock: { tryLock: () => "error", unlock: () => {} },
+        clear: async () => ({ ok: true, killed: 0 }),
+      }),
+    )
+    let ran = false
+    const refused = await run(
+      guards
+        .runner({ run: () => Effect.sync(() => (ran = true)) as never })
+        .run({} as never, [], {} as never),
+    )
+    expect(ran).toBe(false)
+    expect(Exit.isFailure(refused) && Cause.squash(refused.cause)).toMatchObject({
+      _tag: "SpawnFailed",
+      message: `${NO_LOCK_TEXT}. Nothing was run.`,
+    })
+  })
+
+  it("X6: a lock kept because of leftovers is asked again before the next operation", async () => {
+    const results = [true, false]
+    let ours = true
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: { tryLock: () => (ours ? "acquired" : "busy"), unlock: () => {} },
+        clear: async () => ({ ok: results.shift() ?? true, killed: 0 }),
+        lockWaitMs: 100,
+      }),
+    )
+    const operation = guard(Effect.void, (k) => new Refused(k))
+    expect(Exit.isSuccess(await run(operation))).toBe(true)
+    ours = false
+    expect(await run(operation)).toEqual(Exit.fail(new Refused("busy-elsewhere")))
   })
 
   it("X5: the post-run sweep also runs when the operation fails or is interrupted", async () => {

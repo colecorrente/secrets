@@ -19,7 +19,11 @@
  * 2. Before the operation: every descendant of this server is killed and
  *    reaped (`process/reaper.ts`, Linux). If one cannot be cleared, nothing
  *    is started.
- * 3. After the operation (also when it failed or was interrupted): the same
+ * 3. While the operation runs, the lock is asked every `POLL_MS` whether it
+ *    still is the one that counts: the directory it is on can be replaced
+ *    (`process/userLock.ts`). If another process has the new one, the
+ *    operation is stopped and the request fails.
+ * 4. After the operation (also when it failed or was interrupted): the same
  *    sweep, so nothing a run or `op` left behind is alive when the lock is
  *    released. If it fails, the per-user lock is kept (other servers report
  *    "busy" rather than run `op` next to a leftover) and this server refuses
@@ -48,7 +52,7 @@ import { SecretProvider, type SecretProviderService } from "../provider/SecretPr
 import { SpawnFailed } from "../runner/errors.ts"
 import { Runner } from "../runner/Runner.ts"
 
-/** How often the cross-process lock is retried while another server holds it. */
+/** How often the cross-process lock is retried, and looked at while it is held. */
 const POLL_MS = 50
 
 /** The holder is this server: another of its calls runs a command or uses a store. */
@@ -67,6 +71,20 @@ export const STUCK_TEXT =
   "Processes left behind by an earlier command could not be stopped, so this request was " +
   "not started. Restart the secrets server"
 
+/** The lock cannot be taken at all; not that somebody has it. */
+export const NO_LOCK_TEXT =
+  "The private directory in which the secrets processes of this user take turns is gone or cannot " +
+  "be used (the system removes it when the user logs out), so this request was not started. Log " +
+  "in again, or restart the secrets server"
+
+const LOST_REASON =
+  "the directory in which the secrets processes of this user take turns was replaced meanwhile " +
+  "(the system does that when the user logs out and in again), and another one has started work"
+
+/** The operation was stopped: another process has the lock that counts now. */
+export const RUN_LOST_TEXT = `The command was stopped before its end: ${LOST_REASON}. What it did until then stays done. Ask the user before you run it again.`
+export const STORE_LOST_TEXT = `The call to the store was stopped before its end: ${LOST_REASON}`
+
 // The two refusals subclass errors the decorated services already declare, so
 // the decorated `SecretProvider` and `Runner` keep their exact error unions
 // and tags (`ProviderUnavailable`, `SpawnFailed`): every caller already maps
@@ -80,28 +98,37 @@ export class ProviderGuardRefused extends ProviderUnavailable {
   }
 }
 
-/** A run refused by the lock or the sweep (fixed text). */
+/** A run refused, or stopped (`lost`), by the lock or the sweep (fixed text). */
 export class RunGuardRefused extends SpawnFailed {
   readonly text: string
-  constructor(text: string) {
+  constructor(kind: Refusal) {
     super({})
-    this.text = text
+    this.text = kind === "lost" ? RUN_LOST_TEXT : `${TEXTS[kind]}. Nothing was run.`
   }
   override get message(): string {
-    return `${this.text}. Nothing was run.`
+    return this.text
   }
 }
 
 /**
  * Why nothing was started: `busy-here`, the in-process semaphore was not free
- * in time; `busy-elsewhere`, the per-user lock was not; `stuck`, leftover
- * processes could not be cleared.
+ * in time; `busy-elsewhere`, the per-user lock was not; `no-lock`, there is
+ * nothing to lock; `stuck`, leftover processes could not be cleared. Or why
+ * what had been started was stopped: `lost`, the per-user lock is another
+ * process's now.
  */
-export type Refusal = "busy-here" | "busy-elsewhere" | "stuck"
+export type Refusal = "busy-here" | "busy-elsewhere" | "no-lock" | "stuck" | "lost"
+
+const TEXTS: Readonly<Record<Exclude<Refusal, "lost">, string>> = {
+  "busy-here": BUSY_HERE_TEXT,
+  "busy-elsewhere": BUSY_ELSEWHERE_TEXT,
+  "no-lock": NO_LOCK_TEXT,
+  stuck: STUCK_TEXT,
+}
 
 /** The per-user lock, as the guard uses it (`process/userLock.ts` provides it). */
 export interface CrossProcessLock {
-  /** One non-blocking attempt. */
+  /** One non-blocking attempt; with the lock held, whether it still counts. */
   readonly tryLock: () => "acquired" | "busy" | "error"
   readonly unlock: () => void
 }
@@ -142,22 +169,30 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
   // Not the calendar's time, which can be set back while something waits.
   const nowMs = Effect.map(Clock.monotonicTimeNanos, (ns) => Number(ns / 1_000_000n))
 
-  /** Poll the cross-process lock until `deadline` (`nowMs`); true once held. */
-  const takeFlock = (deadline: number): Effect.Effect<boolean> =>
+  /** Poll the cross-process lock until `deadline` (`nowMs`); why not, unless it is held then. */
+  const takeFlock = (
+    lock: CrossProcessLock,
+    deadline: number,
+  ): Effect.Effect<"busy-elsewhere" | "no-lock" | undefined> =>
     Effect.flatMap(nowMs, (now) => {
-      const lock = options.lock
-      if (lock === undefined || flockHeld) {
-        flockHeld = lock !== undefined
-        return Effect.succeed(true)
-      }
+      // Asked also when it is held already (`tainted`): it must still count.
       const r = lock.tryLock()
       if (r === "acquired") {
         flockHeld = true
-        return Effect.succeed(true)
+        return Effect.undefined
       }
-      if (r === "error" || now >= deadline) return Effect.succeed(false)
-      return Effect.sleep(Duration.millis(POLL_MS)).pipe(Effect.andThen(takeFlock(deadline)))
+      if (r === "error") return Effect.succeed("no-lock")
+      if (now >= deadline) return Effect.succeed("busy-elsewhere")
+      return Effect.sleep(Duration.millis(POLL_MS)).pipe(Effect.andThen(takeFlock(lock, deadline)))
     })
+
+  /** Ends once the lock held is no longer the one that counts. */
+  const lost = (lock: CrossProcessLock): Effect.Effect<void> =>
+    Effect.sleep(Duration.millis(POLL_MS)).pipe(
+      Effect.andThen(
+        Effect.suspend(() => (lock.tryLock() === "acquired" ? lost(lock) : Effect.void)),
+      ),
+    )
 
   const releaseFlock = Effect.sync(() => {
     // Kept while tainted: leftovers may still be alive.
@@ -180,9 +215,18 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
         // Not `acquireRelease`: the wait must stay interruptible. The release
         // does nothing when the lock was not taken.
         yield* Effect.addFinalizer(() => releaseFlock)
-        if (!(yield* takeFlock(deadline))) return yield* Effect.fail(refuse("busy-elsewhere"))
+        const lock = options.lock
+        const refused = lock === undefined ? undefined : yield* takeFlock(lock, deadline)
+        if (refused !== undefined) return yield* Effect.fail(refuse(refused))
         if (!(yield* sweep)) return yield* Effect.fail(refuse("stuck"))
-        return yield* effect.pipe(Effect.ensuring(sweep))
+        const watched =
+          lock === undefined
+            ? effect
+            : Effect.raceFirst(
+                effect,
+                Effect.flatMap(lost(lock), () => Effect.fail(refuse("lost"))),
+              )
+        return yield* watched.pipe(Effect.ensuring(sweep))
       }),
     )
 
@@ -200,14 +244,6 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
   return Object.assign(guard, { cleared })
 })
 
-const TEXTS: Readonly<Record<Refusal, string>> = {
-  "busy-here": BUSY_HERE_TEXT,
-  "busy-elsewhere": BUSY_ELSEWHERE_TEXT,
-  stuck: STUCK_TEXT,
-}
-
-const textFor = (kind: Refusal) => TEXTS[kind]
-
 /** One guard instance (`makeGuard`): one semaphore, one hold on the per-user lock. */
 export type Guard = Effect.Success<ReturnType<typeof makeGuard>>
 
@@ -224,7 +260,12 @@ export const guardProvider = (
   provider: SecretProviderService,
 ): SecretProviderService => {
   const g = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    guard(effect, (kind) => new ProviderGuardRefused({ reason: "failed", detail: textFor(kind) }))
+    guard(effect, (kind) =>
+      kind === "lost"
+        ? // What was being stored may be stored.
+          new ProviderGuardRefused({ reason: "unconfirmed", detail: STORE_LOST_TEXT })
+        : new ProviderGuardRefused({ reason: "failed", detail: TEXTS[kind] }),
+    )
   const remove = provider.remove
   const sweep = provider.sweep
   return {
@@ -242,10 +283,7 @@ export const guardProvider = (
 export const guardRunner = (guard: Guard, runner: Runner["Service"]): Runner["Service"] =>
   Runner.of({
     run: (request, injections, runOptions) =>
-      guard(
-        runner.run(request, injections, runOptions),
-        (kind) => new RunGuardRefused(textFor(kind)),
-      ),
+      guard(runner.run(request, injections, runOptions), (kind) => new RunGuardRefused(kind)),
   })
 
 /** What `makeGuards` returns: decorators that all share one guard instance. */

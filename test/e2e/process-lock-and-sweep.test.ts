@@ -12,7 +12,17 @@
  * fails a test whose attack worked.
  */
 import { spawn } from "node:child_process"
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -32,6 +42,7 @@ import {
   js,
   output,
   sleep,
+  writeLocal,
 } from "../support/e2e/run-helpers.ts"
 
 const isUnix = process.platform === "linux" || process.platform === "darwin"
@@ -192,6 +203,47 @@ describe(`provider/run lock (${serverMode()})`, () => {
       const r = await call
       expect(r.isError ?? false, resultText(r)).toBe(false)
     },
+  )
+
+  it.runIf(isUnix)(
+    "X6: after the runtime directory was replaced, as by a logout and a login, a server that ran before and one started since do not overlap, and the old one finds no secret",
+    async () => {
+      // `now` leads to one of two directories. Moving it is one step: at no
+      // moment is there none, which would lead the servers to the real one.
+      const parent = privateRuntimeDir()
+      for (const name of ["before", "after"]) {
+        mkdirSync(join(parent, name, "run"), { recursive: true, mode: 0o700 })
+        chmodSync(join(parent, name, "run"), 0o700)
+      }
+      const point = (name: string) => {
+        symlinkSync(name, join(parent, "next"))
+        renameSync(join(parent, "next"), join(parent, "now"))
+      }
+      point("before")
+      const env = { XDG_RUNTIME_DIR: join(parent, "now", "run") }
+      const start = () =>
+        startServer({ env, providers: ["local"], elicitation: { answers: [APPROVE] } })
+      const old = await start()
+      await writeLocal(old, "KEPT")
+      expect(resultText(await old.callTool("secrets_list"))).toContain("KEPT")
+      point("after")
+      const late = await start()
+      const log = join(parent, "log")
+      const turn = (who: string) => ({
+        command: ["/bin/sh", "-c", `echo ${who} >> ${log}; sleep 1.5; echo ${who} >> ${log}`],
+      })
+      const first = late.callTool("run", turn("late"))
+      expect(await waitFor(() => existsSync(log), 10_000)).toBe(true)
+      const second = old.callTool("run", turn("old"))
+      expect(output(await first).exitCode).toBe(0)
+      expect(output(await second).exitCode).toBe(0)
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual(["late", "late", "old", "old"])
+      expect(resultText(await old.callTool("secrets_list"))).not.toContain("KEPT")
+      const gone = await old.callTool("run", { command: ["true"], env: { KEY: "KEPT" } })
+      expect(gone.isError).toBe(true)
+      expect(resultText(gone)).toContain("Secret KEPT was not found")
+    },
+    60_000,
   )
 })
 

@@ -99,7 +99,7 @@ The e2e files by area:
 | `local-store.test.ts` | The local store against the real server: the default configuration, both stores, the commands and a running server sharing one store, entries planted, expired or damaged on disk, the canary scan; every refusal to start as one line of fixed text (S1, S6, P5, P6, I11, T1-T9). |
 | `cli.test.ts` | `secrets add`, `list` and `remove` as a user runs them, on pipes and on a pseudo-terminal: the hidden prompt, type-ahead, pasted values of more than one line, `--multiline`, input left on the terminal at exit, `list` with 1Password alone, the sweep, the lock (T9, T3, T4, X6, X8, P4). |
 | `process-hardening.test.ts`, `process-probe-control.test.ts` | Hardening against a probe of every route, and the probe's negative control (X6, X3, X8). |
-| `process-lock-and-sweep.test.ts` | The per-user lock across servers and the descendant sweep (X6, X5). |
+| `process-lock-and-sweep.test.ts` | The per-user lock across servers, also after its directory was replaced, and the descendant sweep (X6, X5). |
 | `process-shutdown.test.ts` | Stdin close and every terminating signal, alone and one after another, while a command runs; how soon the command is gone (X5). |
 | `process-stdout-and-flags.test.ts` | Stdout ownership, refused flags, log levels (S1, X2). |
 | `startup-fatal-errors.test.ts` | Uncaught errors under Bun (S1). |

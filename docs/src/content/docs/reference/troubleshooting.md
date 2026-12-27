@@ -114,6 +114,9 @@ with `ls -ld`: every secret in it would be gone.
   them.
 - If it is a symbolic link or belongs to someone else, move it out of the
   way. `secrets` then makes a new, empty store.
+- If a server that was running already says this after you logged out (Linux),
+  the system has removed the directory and the secrets in it. Log in again and
+  store them again.
 
 **`... (store-unavailable): the local store could not open or create its
 directory or a file in it; the secrets in it are left as they are`**. Nothing
@@ -182,12 +185,29 @@ server configuration: `"env": { "NODE_PATH": "" }`.
 0700, or must be able to create `~/.local/state/secrets` (macOS:
 `~/Library/Application Support/secrets`). The local store lives there too.
 
+**`refusing to start: too many open files to open the provider lock`.** Close
+some programs, or raise the limit (`ulimit -n`), and start it again.
+
 **`Another secrets process of this user ... is still running a command or using
 a store`.** All your `secrets` servers, and the `secrets add`, `list` and
 `remove` commands, take turns. Wait for the other command, or restart that
 session's server if it is stuck. `This secrets server is still running a command
 or using a store` means the same for this chat's own server: wait for its
 command to finish.
+
+**`The private directory in which the secrets processes of this user take turns
+is gone or cannot be used`**. On Linux the system removes your runtime directory
+(`/run/user/<uid>`) when you log out, and this server is still running, in tmux
+for example. Nothing was started. Log in again and try again, or restart the
+server.
+
+**`The command was stopped before its end: the directory in which the secrets
+processes of this user take turns was replaced meanwhile`**. You logged out and in
+again while the command ran, and another `secrets` server has started work
+since. Two of them must not work at the same time, so the older one stopped.
+Check what the command had done before you let it run again. `The call to the
+store was stopped before its end` means the same for reading or saving a secret:
+look with `secrets list` whether it is there.
 
 **``--wizard and --completions cannot be used with `secrets mcp` ``** (exit
 code 64). Those options use stdin and stdout, which carry the MCP connection.

@@ -423,7 +423,9 @@ Step by step (`src/cli/startup.ts`):
    `$HOME`, so servers started with different environments agree):
    `~/.local/state/secrets` (Linux) or `~/Library/Application Support/secrets`
    (macOS). It is opened `O_DIRECTORY | O_NOFOLLOW`, close-on-exec, and
-   re-checked with `fstat`. No suitable directory: exit 78.
+   re-checked with `fstat`. No suitable directory, or no free descriptor to open
+   one: exit 78. The choice is made again whenever the lock is taken
+   ([4.4](#44-the-exclusive-guard)).
 
 Then `src/cli/main.ts` runs: it parses the command line (`effect/cli`), reads
 the configuration (`readConfig` in `cli/config.ts`), builds the layer graph
@@ -1147,6 +1149,19 @@ does not lock.
    then the call fails with `BUSY_HERE_TEXT` (the semaphore: this server is
    busy) or `BUSY_ELSEWHERE_TEXT` (the `flock`: another process of the user
    is).
+
+   Every attempt chooses the directory anew, by the rules of
+   [3.1](#31-startup): systemd removes `/run/user/<uid>` when the user's last
+   session ends and makes a new one at the next login, and a server in tmux or
+   in an editor's daemon lives on. A lock on the removed directory would exclude
+   nobody who came later. The places used before stay open and are locked as
+   well (`process/userLock.ts`), for the servers that have not noticed yet, and
+   because a command can make the runtime directory look unsuitable by changing
+   its mode. With all of them locked the choice is made once more, and the
+   attempt starts over if it is another one: the directory may have changed
+   between opening and locking. Places are compared by device and inode; an open
+   descriptor keeps an inode from being used again. No directory at all, or no
+   free descriptor, is `NO_LOCK_TEXT` at once.
 2. **Sweep before** (`clearDescendants`, `src/process/reaper.ts`, Linux): kill
    and reap every descendant of the server. Because the server is a child
    subreaper, anything that escaped an earlier run with `setsid` or a double
@@ -1163,7 +1178,12 @@ does not lock.
    up after 3 seconds. If it fails, the call fails with `STUCK_TEXT` and the
    guard is *tainted*. Neither sweep is ever interrupted: one that ran on
    after the lock is released would kill what the next holder starts.
-3. Run the operation.
+3. Run the operation. Every 50 ms meanwhile, `tryLock` says whether the lock
+   still counts, and takes it at a new directory too. If another process has
+   that one, the operation is interrupted, swept like any other, and fails: a
+   run with `RUN_LOST_TEXT` (it was stopped half-way, not "nothing was run"), a
+   store call with `STORE_LOST_TEXT` as `unconfirmed`, since what it was storing
+   may be stored.
 4. **Sweep after**, also when the operation failed or was interrupted. If it
    fails, the guard stays tainted: the per-user lock is kept (other servers
    report "busy" rather than run `op` next to a leftover), and this server
@@ -2529,8 +2549,12 @@ directory, on any platform; else on Linux `/run/user/<uid>`, normally
 memory-backed and usually cleared at logout and reboot), otherwise
 `~/.local/state/secrets/store` (Linux) or
 `~/Library/Application Support/secrets/store` (macOS), under the home
-directory from the user database. So the store and the lock always agree,
-and servers that share a store share the lock (X6). It is not configurable,
+directory from the user database. So the store and the lock agree, and servers
+that share a store share the lock (X6). The path is fixed when the process
+starts. When the system removes a runtime directory and makes a new one, the
+store at that path is first unavailable and then empty, while the lock is taken
+at each place that counts ([4.4](#44-the-exclusive-guard)): two servers
+that use one store then still hold one lock. The location is not configurable,
 but it follows `XDG_RUNTIME_DIR`: a terminal and an MCP client with
 different values use different stores and locks (security.md, Known gaps).
 A missing directory (and its missing parent) is created 0700, but only
@@ -3036,7 +3060,7 @@ packages through `bun.lock` and the minimum release age.
 | A local store, and it is the default. | 1Password only. | Most users have no 1Password; their realistic alternative is a token pasted into chat or a permanent `.env` file. A private, expiring store with per-use approval and masking beats both. The cost is stated on every prompt: an approved command can read every local secret. |
 | Local store protected by file permissions only. | Encryption with a key beside the data; the macOS Keychain through `bun:ffi`; the Linux Secret Service. | A key beside the data is obfuscation. Any same-user process can query an unlocked Secret Service collection, so it adds nothing against the threat that matters. The Keychain needs about 200 lines of unsafe pointer code, testable only in CI, and ad hoc signing would prompt on every upgrade. On Linux the store sits in a memory-backed runtime directory instead, which keeps it out of backups. |
 | Every local entry expires (at most 7 days); expired entries are hidden. | Entries that live until deleted; a 30-day maximum; listing expired entries. | Expiry limits how long a value sits in a file any program of the user can read. Longer-lived credentials belong in 1Password. |
-| The store lives inside the per-user lock directory. | A directory under the home directory, or a configurable path. | Store and lock always agree, so servers that share a store share the lock; on Linux it is memory-backed. A configurable path could point into a synced or shared folder. |
+| The store lives inside the per-user lock directory. | A directory under the home directory, or a configurable path. | Servers that share a store then share the lock; on Linux it is memory-backed. A configurable path could point into a synced or shared folder. |
 | One file per secret with a length-prefixed header. | A separate metadata file per secret. | Two files cannot be replaced atomically. The header gives the same metadata-only listing (S8) from one file. |
 | Refuse a loose directory or entry; never repair it. | `chmod` it back, as the lock directory's fallback does. | A loose file or directory may already have been read; repairing it would hide that. |
 | The store of each binding is frozen with the request; the registry routes by it. | A combined provider that looks a name up in each store. | With two stores holding one name, a lookup by name would pick one silently, and a secret saved in the other store after the prompt could take its place. Names held by both are refused instead (P5). |
