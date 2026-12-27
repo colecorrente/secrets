@@ -349,7 +349,8 @@ calls that cannot return a value (`--version`, `whoami`, `item list`,
 
 Fail modes (`FailMode` in `index.ts`): `no-account`, `not-signed-in`,
 `app-unreachable`, `not-approved`, `bad-token` (texts and exit codes of the
-real CLI); `stderr-leak` (every stored value on stderr, exit 1);
+real CLI; those of `not-signed-in` and `not-approved` were not seen from it);
+`stderr-leak` (every stored value on stderr, exit 1);
 `malformed-json` (exit 0, truncated JSON containing values); `wrong-shape`
 (exit 0, valid JSON of the wrong shape containing values, which a
 `SchemaError` would quote); `crash` (exit 2, no output); `killed` (does what
@@ -368,8 +369,11 @@ change. Created and edited items get missing category built-ins added, empty
 (`SeedItem`) get none, and a `SeedField` with an `id` is a built-in. Global
 flags are accepted; unknown flags fail as cobra would. With both variables of a
 Connect server set, even empty, every `item` command but `get` refuses. Errors
-go to stderr as `[ERROR] <date> <message>` with exit 1, in the real CLI's
-wording.
+go to stderr as `[ERROR] <date> <message>` with exit 1 (9 for a bad token), in
+the real CLI's wording. Not seen from a real `op`, but taken from the sources
+[design.md, 7.4](design.md#74-unverified-against-a-real-op) names: the texts for
+a session that ended, for a request dismissed in the app, and for a vault or an
+item that does not exist.
 
 To add a command: write a handler in `commands/`, register it in `COMMANDS`
 (`main.ts`), read values only through `ctx.readStdin()` (so the log records
