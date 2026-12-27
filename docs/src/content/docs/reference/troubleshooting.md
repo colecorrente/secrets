@@ -273,6 +273,12 @@ to the dialog. It shows the command only, and when the agent made several calls
 at once, all of them
 ([details](../start/how-it-works.md#approving-a-command)).
 
+**`cannot create /dev/stderr: No such device or address`** (or `/dev/stdout`,
+`/dev/fd/1`, from any program). On Linux an approved command can write to its
+output but not open it by that name. Use `>&2` instead of `> /dev/stderr`, and
+leave out `> /dev/stdout`. Where a program wants a file name, use `-` if it
+accepts that (`curl -o -`), or let it print to its output without one.
+
 **My command cannot find a program, profile or socket it finds in my
 terminal.** Approved commands get a minimal environment. Fix `PATH` in the
 client's configuration for the server; add other names to `SECRETS_PASS_ENV`

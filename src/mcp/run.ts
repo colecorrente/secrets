@@ -135,9 +135,11 @@ export const Run = Tool.dynamic("run", {
     "command, working directory, variables and timeout and must approve every call; nothing " +
     "runs otherwise. You never see the secret values: in stdout/stderr every occurrence of an " +
     "injected value (raw, base64, hex, URL- or JSON-encoded) is replaced by [secret:NAME]. " +
-    `Output is capped at ${RUN_OUTPUT_MAX_BYTES} bytes per stream (\`truncated\`). The command runs ` +
+    `Output is capped at ${RUN_OUTPUT_MAX_BYTES} bytes per stream (\`truncated\`). On Linux the ` +
+    "command cannot open /dev/stdout or /dev/stderr: use >&2, - or no redirect instead. It runs " +
     "without a shell, with stdin closed, in its own process group, which is killed on timeout " +
-    "or cancellation; what it leaves running in the background is stopped when it ends. It gets a minimal environment: the injected secrets, PATH, HOME, USER, " +
+    "or cancellation; what it leaves running in the background is stopped when it ends. It gets " +
+    "a minimal environment: the injected secrets, PATH, HOME, USER, " +
     "LOGNAME, SHELL, TMPDIR, TERM, TZ and locale variables, plus any variables the user chose to " +
     "pass through; nothing else of the server's environment. If a command needs another " +
     "variable, tell the user: only they can allow it. Check names with secrets_list first. " +

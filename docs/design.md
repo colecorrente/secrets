@@ -1222,7 +1222,13 @@ because the branded types are only a compile-time promise:
    the platform spawner unwraps them.
 6. Spawn (`childCommand`): `shell: false` (X1), `extendEnv: false`,
    `detached: true` (the child leads its own process group), stdin ignored
-   (`/dev/null`), stdout and stderr piped (X2).
+   (`/dev/null`), stdout and stderr piped (X2). What Bun calls a pipe is a
+   socket, which Linux does not open again through `/dev/stdout`,
+   `/dev/stderr` or `/dev/fd/N` (`ENXIO`); the tool's description says what to
+   write instead. A real pipe takes `pipe2` through `bun:ffi` and a reader of
+   our own: Bun's streams read one with a blocking call that holds a thread of
+   its pool, so a few pipes that a process keeps open stop every other file
+   access of the server.
 7. Two fibers pump stdout and stderr into one `OutputCollector` each (mask,
    then cap; see [5](#5-output-masking)).
 8. Wait for the exit, then at most `drainGrace` (500 ms) for the pipes to

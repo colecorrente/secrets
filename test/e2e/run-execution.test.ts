@@ -29,7 +29,16 @@ import {
   parsePrompt,
   shownPrompt,
 } from "../support/e2e/prompt.ts"
-import { APPROVE, js, linkedItem, NODE, output, seedOf, touch } from "../support/e2e/run-helpers.ts"
+import {
+  APPROVE,
+  isLinux,
+  js,
+  linkedItem,
+  NODE,
+  output,
+  seedOf,
+  touch,
+} from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall } from "../support/fake-op/index.ts"
 import { withoutOsInjected } from "../support/os-env.ts"
 
@@ -469,6 +478,18 @@ describe(`run execution (${serverMode()})`, () => {
     expect(cancels).toHaveLength(1)
     await server.client.ping()
   })
+
+  // The tool's description and the troubleshooting page say so.
+  it.runIf(isLinux)(
+    "a command cannot open /dev/stdout or /dev/stderr, and can write to both",
+    async () => {
+      const server = await startServer({ elicitation: { answers: [APPROVE] } })
+      const script = `for f in /dev/stdout /dev/stderr /dev/fd/1; do (echo opened > $f) || echo "not $f"; done; echo err >&2`
+      const out = output(await server.callTool("run", { command: ["/bin/sh", "-c", script] }))
+      expect(out.stdout).toBe("not /dev/stdout\nnot /dev/stderr\nnot /dev/fd/1\n")
+      expect(out.stderr).toMatch(/\nerr\n$/)
+    },
+  )
 
   it("X5: the child's stdin is closed", async () => {
     const server = await startServer({ elicitation: { answers: [APPROVE] } })
