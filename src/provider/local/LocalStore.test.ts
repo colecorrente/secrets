@@ -321,6 +321,42 @@ describe.runIf(isUnix)("local store: the directory (T1)", () => {
       }),
   )
 
+  it.effect(
+    "T1: a store directory exchanged for another private one while a call reads it is unavailable: what was read counts for nothing",
+    () =>
+      Effect.gen(function* () {
+        for (const call of ["list", "exists", "resolve"] as const) {
+          let exchange = false
+          const s = setup({
+            faults: {
+              // At the first entry's open: the directory itself has passed its checks.
+              open: (path) => {
+                if (exchange && path !== s.dir) {
+                  exchange = false
+                  renameSync(s.dir, `${s.dir}.was`)
+                  renameSync(`${s.dir}.other`, s.dir)
+                }
+                return undefined
+              },
+            },
+          })
+          const p: SecretProviderService = yield* s.make()
+          const { header } = plant(s.dir, "NPM")
+          mkdirSync(`${s.dir}.other`, { mode: 0o700 })
+          // The same revision, so only the directory tells the two apart.
+          plant(`${s.dir}.other`, "NPM", header)
+          exchange = true
+          const result: Effect.Effect<unknown, unknown> = {
+            list: p.list,
+            exists: p.exists(secretName("NPM")),
+            resolve: resolveOne(p, ref("NPM"), { link: null, revision: header.rev }),
+          }[call]
+          expect(yield* reasonOf(result), call).toBe("ProviderUnavailable:store-unavailable")
+          expect(exchange, call).toBe(false)
+        }
+      }),
+  )
+
   const NOT_PRIVATE =
     "Local store unavailable (store-unavailable): the local store's directory is missing or not private to you"
   const UNREACHABLE =
@@ -1022,6 +1058,36 @@ describe.runIf(isUnix)("local store: lifetimes (T4) and revisions (C4)", () => {
           const before = s.rec.bytesRead(path)
           expect(yield* tagOf(resolveOne(p, ref("NPM"), expect_))).toBe("SecretChanged")
           expect(s.rec.bytesRead(path) - before).toBe(headerOnly)
+        }
+      }),
+  )
+
+  it.effect(
+    "C4 C2: an entry replaced between the check of its header and the read of its values is SecretChanged",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("1 minute")
+        const rev = randomRev()
+        for (const [what, over] of [
+          ["another revision", {}],
+          ["the same revision, expired", { rev, expiresAt: MIN }],
+        ] as const) {
+          let opens = 0
+          const s = setup({
+            faults: {
+              open: (path) => {
+                if (path !== s.dir && ++opens === 2) renameSync(other.path, path)
+                return undefined
+              },
+            },
+          })
+          const p: SecretProviderService = yield* s.make()
+          const elsewhere = freshParent()
+          const other = plant(elsewhere, "NPM", over)
+          plant(s.dir, "NPM", { rev })
+          const read = resolveOne(p, ref("NPM"), { link: null, revision: rev })
+          expect(yield* tagOf(read), what).toBe("SecretChanged")
+          expect([opens, readdirSync(elsewhere)], what).toEqual([2, []])
         }
       }),
   )

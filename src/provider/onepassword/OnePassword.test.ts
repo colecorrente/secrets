@@ -1621,6 +1621,32 @@ esac
       }),
   )
 
+  it.live("S6 I6: what op prints after a store is thrown away unread, however much it is", () =>
+    Effect.gen(function* () {
+      const path = join(dir, "echoing-op")
+      const stored = join(dir, "stored")
+      const item = { id: ID, title: "OLD", version: 1, vault: agentsVault }
+      // More than any answer may be: read, it would end the call as unconfirmed.
+      writeFileSync(
+        path,
+        `#!/bin/sh
+case "$1 $2" in
+  --version*) echo 2.44.0 ;;
+  "item list") ${sh([item])} ;;
+  *) cat > /dev/null; head -c 33554433 /dev/zero && echo "$2" >> ${stored} ;;
+esac
+`,
+      )
+      chmodSync(path, 0o755)
+      for (const name of ["NEW", "OLD"]) {
+        yield* run(path, (p) =>
+          p.put(secretName(name), [pf("value", true, makeCanary())], { overwrite: true }),
+        )
+      }
+      expect(readFileSync(stored, "utf8")).toBe("create\nedit\n")
+    }),
+  )
+
   it.live("L4: a plain (non-link) field resolves whatever its section information looks like", () =>
     Effect.gen(function* () {
       for (const [section, sections] of unusable) {

@@ -769,7 +769,12 @@ A check that cannot fail proves nothing. These show the checks bite:
   declined, and a form that takes a question for an outcome each fail the test
   of their name. Handles are spent
   twice over (by the call, and when the question ends): with the first alone
-  removed only the test that asks again fails. A strengthened
+  removed only the test that asks again fails. One at a time again, each fails
+  the test of its name: one call of a store outside the guard (X6); the local
+  store's directory, or an entry read after its header, not looked at again
+  (T1, C4); what `op` prints after a store kept (S6); an overwrite's secret not
+  looked up again (I6); counted ids for a client of MCP 2025-06-18 (C6); the
+  installer's look after its last move. A strengthened
   red-team test is confirmed to fail against a scratch copy of `src` with its
   protection removed.
 

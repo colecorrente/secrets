@@ -818,7 +818,9 @@ where the client writes. Whatever it writes must find no prompt to answer.
 process it leaves behind, write accepts for a second pending `run` through the
 client's end of the pipe, and the second command does not run (Linux only, it
 needs `/proc`); neither an overwrite nor a link prompt opens while a command
-runs; guessed ids approve nothing); unit, with `TestClock`
+runs, and the overwrite prompt then says what the item holds by then; guessed
+ids approve nothing, nor can a client of MCP 2025-06-18 guess them); unit,
+with `TestClock`
 (`src/approval/Approval.test.ts`: order, bound, taking a prompt back,
 cancellation, release on every way out; `src/mcp/bridge.test.ts`;
 `src/guard/Exclusive.test.ts`; `src/cli/layers.test.ts`, that the
@@ -1045,8 +1047,8 @@ attach a debugger.
 (`test/e2e/intake.test.ts`), the commands waiting for the lock
 (`test/e2e/cli.test.ts`), and `secrets add` and a running server sharing
 one store (`test/e2e/local-store.test.ts`); unit (`src/process/harden.test.ts`;
-`src/guard/Exclusive.test.ts`, which also covers the local store's
-`remove`, `sweep` and writes and two stores sharing one lock;
+`src/guard/Exclusive.test.ts`, which also covers every call a store takes,
+two stores sharing one lock and a lock that cannot be used;
 `src/cli/layers.test.ts`, the store inside the lock directory;
 `src/layering.test.ts`); integration on Bun (the scrub,
 `src/process/harden.bun.test.ts`; `src/process/userLock.bun.test.ts`,
@@ -1487,7 +1489,8 @@ that says so.
 `src/provider/onepassword/OnePassword.test.ts`; `secrets add`'s own
 confirmation, `src/cli/commands/add.test.ts`); e2e
 (`test/e2e/intake.test.ts`, `test/e2e/local-store.test.ts`,
-`test/e2e/cli.test.ts`); redteam-mcp
+`test/e2e/cli.test.ts`; an item changed while its overwrite waits,
+`test/e2e/approval-gate.test.ts`); redteam-mcp
 (`test/redteam/mcp/intake.redteam.test.ts`,
 `test/redteam/mcp/storage.redteam.test.ts`).
 
