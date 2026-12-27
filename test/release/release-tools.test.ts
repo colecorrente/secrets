@@ -226,6 +226,15 @@ describe("workflows and the secret scan", () => {
     }
   })
 
+  it("release: a pull request from a branch of this repository runs nothing its push did not, and one from a fork runs", () => {
+    const ci = read(".github/workflows/ci.yml")
+    expect(ci).toMatch(/push:\n\s+branches: \["\*\*"\]\n\s+pull_request:/)
+    const jobs = ci.match(
+      /^ {4}if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name != github\.repository$/gm,
+    )
+    expect(jobs).toHaveLength(2)
+  })
+
   it("release: CI, and through it every release, scans the full history with the pinned gitleaks, without a third-party action", () => {
     const ci = read(".github/workflows/ci.yml")
     const job = ci.slice(ci.indexOf("\n  gitleaks:\n"))
