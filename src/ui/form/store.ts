@@ -32,6 +32,8 @@ import { type ViewState, viewState } from "./viewState.ts"
 
 /** What a host does for the form. */
 export interface IntakeHost {
+  /** Whether the form is part of the chat, not a page of its own next to the client. */
+  readonly inChat: boolean
   /**
    * Sends the values to wherever this host stores them and reports the
    * outcome. `storage` (I11) is present exactly when the session offers it.
@@ -53,6 +55,7 @@ export interface FormState {
 
 export interface IntakeStore {
   readonly session: IntakeFormProps
+  readonly inChat: boolean
   readonly getState: () => FormState
   /** Calls `listener` after every change; returns the function that stops it. */
   readonly subscribe: (listener: () => void) => () => void
@@ -148,6 +151,7 @@ export const makeIntakeStore = (options: {
   watchExpiry()
   return {
     session,
+    inChat: host.inChat,
     getState: () => state,
     subscribe: (listener) => {
       listeners.add(listener)

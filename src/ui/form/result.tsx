@@ -18,7 +18,14 @@ import {
   StoreLocation,
 } from "./parts.tsx"
 import { selectedLifetime, selectedStore } from "./storage.ts"
-import { displayName, formatDateTime, formatLifetime, LINK_TEXT, STORE_TEXT } from "./text.ts"
+import {
+  displayName,
+  formatDateTime,
+  formatLifetime,
+  LINK_TEXT,
+  PAGE_TEXT,
+  STORE_TEXT,
+} from "./text.ts"
 
 type ResultProps = Pick<PartProps, "session" | "view"> & { readonly name: string }
 
@@ -192,6 +199,17 @@ const ResultBody = ({
   }
 }
 
+/** The local page's last lines: what is left to do is in the client, not here. */
+const AfterThePage = ({ phase }: { readonly phase: FinalPhase }) => (
+  <>
+    {/* Without a server there is nothing in the client that waits for this page. */}
+    {phase !== "notRunning" && (
+      <p>{phase === "confirming" ? PAGE_TEXT.backForLink : PAGE_TEXT.back}</p>
+    )}
+    <p className="text-muted-foreground">{PAGE_TEXT.close}</p>
+  </>
+)
+
 /** Red for what went wrong, green for stored, neither for what the user (or time) decided. */
 const TONE: Readonly<Record<FinalPhase, "success" | "neutral" | "error">> = {
   stored: "success",
@@ -211,7 +229,8 @@ export const Result = ({
   view,
   name,
   phase,
-}: ResultProps & { readonly phase: FinalPhase }) => {
+  inChat,
+}: ResultProps & { readonly phase: FinalPhase; readonly inChat: boolean }) => {
   const tone = TONE[phase]
   const Icon = ICON[tone]
   return (
@@ -224,7 +243,7 @@ export const Result = ({
         {TITLE[phase]}
       </h2>
       <ResultBody session={session} view={view} name={name} phase={phase} />
-      <p className="text-muted-foreground">You can close this page.</p>
+      {!inChat && <AfterThePage phase={phase} />}
     </section>
   )
 }

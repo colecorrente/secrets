@@ -38,8 +38,8 @@ import {
   token,
   untick,
 } from "../../test/support/ui/form.ts"
-import { IntakeFormMessage } from "./form/model.ts"
-import { displayText, formatDateTime, MULTILINE_TEXT } from "./form/text.ts"
+import { type FinalPhase, IntakeFormMessage } from "./form/model.ts"
+import { displayText, formatDateTime, MULTILINE_TEXT, PAGE_TEXT } from "./form/text.ts"
 import { type IntakeFormProps, SubmitOutcome } from "./session.ts"
 
 const { cases } = SubmitOutcome
@@ -73,6 +73,17 @@ const callout = (view: Rendered) => textOf(view.one((el) => el.attrs.id === "int
 const outcome = (view: Rendered) => textOf(view.one(".outcome"))
 const byText = (view: Rendered, text: string) => view.all((el) => textOf(el) === text).at(-1) as El
 const LONG_ENOUGH = "long enough value"
+const FINAL_PHASES = [
+  "stored",
+  "gone",
+  "exists",
+  "expired",
+  "cancelled",
+  "confirming",
+  "declined",
+  "failed",
+  "notRunning",
+] as const satisfies ReadonlyArray<FinalPhase>
 
 describe("the form", () => {
   it("S5: fields are password inputs with a show/hide toggle until the user unticks Secret", () => {
@@ -141,16 +152,30 @@ describe("the form", () => {
     expect(none).toContain("1Password keeps the previous version")
   })
 
-  it("I2: a stored result says the page can be closed", () => {
+  it("I2: after a stored result the local page says to go on in the client, and that the page can be closed", () => {
     const view = show(token).send(
       changed("value", LONG_ENOUGH),
       SUBMIT,
       came(cases.Stored.make({})),
     )
     expect(headings(view)).toEqual(["Stored"])
+    expect(byText(view, PAGE_TEXT.back).tag).toBe("p")
     expect(byText(view, "You can close this page.").tag).toBe("p")
     expect(view.all("input")).toEqual([])
   })
+
+  for (const phase of FINAL_PHASES) {
+    it(`"${phase}": the local page says where to go on, and the form in the chat says nothing of a page`, () => {
+      const { model } = drive(token)
+      const onPage = outcome(render(token, { ...model, phase }))
+      expect(onPage).toContain("You can close this page.")
+      expect(onPage.includes("Go back to your MCP client now")).toBe(phase !== "notRunning")
+      // L1: a client that waits for the user asks about the link only afterwards.
+      expect(onPage.includes("it asks about the link only after that")).toBe(phase === "confirming")
+      const inChat = outcome(render(token, { ...model, phase }, true))
+      expect(inChat).not.toMatch(/close this page|Go back/)
+    })
+  }
 
   for (const [tag, made, heading] of [
     ["Gone", cases.Gone.make({}), "This request is no longer valid"],

@@ -30,7 +30,12 @@ const start = (host: Partial<IntakeHost> = {}, session = token) => {
   const events: Array<IntakeFormEvent["_tag"]> = []
   const store = makeIntakeStore({
     session,
-    host: { submit: () => Effect.succeed(STORED), cancel: () => Effect.void, ...host },
+    host: {
+      inChat: false,
+      submit: () => Effect.succeed(STORED),
+      cancel: () => Effect.void,
+      ...host,
+    },
     onEmit: (event) => events.push(event._tag),
   })
   const held = () => session.fields.map((field) => Redacted.value(store.readValue(field)))

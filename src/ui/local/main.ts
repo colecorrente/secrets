@@ -88,6 +88,7 @@ const main = async () => {
     return
   }
   const host: IntakeHost = {
+    inChat: false,
     // The values are unwrapped only once the server has proved itself.
     submit: (fields, storage) =>
       Effect.promise(() =>

@@ -1733,6 +1733,14 @@ sequenceDiagram
   tool-call timeouts), then returns `pending`. The session lives on either
   way, and a background fiber sends `notifications/elicitation/complete` when
   it ends (MCP 2026-07-28 has no such notification).
+- Some clients accept when they open the link, some only when the user says
+  that they are done, and Claude Code does so in MCP 2026-07-28 ("I'm done,
+  continue"); after `pending` the agent has stopped. The page cannot see
+  which, so every end state of the local page says all of it (`PAGE_TEXT` in
+  `src/ui/form/text.ts`): go back to the client, confirm there if it waits,
+  tell the agent to go on if it has stopped. The form in the chat says none
+  of this (`IntakeHost.inChat`): there is no page to leave, and the App
+  tells the conversation what happened.
 
 **A submit with a link** (L1). The page's POST cannot wait for the approval
 (the listener's idle timeout is 30 seconds; the approval may take 10
@@ -1741,7 +1749,8 @@ minutes), and the server must not elicit without a tool call in flight. So:
 1. The POST validates the submit, moves the session to `confirming` (the
    token is spent, I1, I5) and answers HTTP 202
    `{"status":"confirming","proof"}`, proven like any outcome (I10). The page
-   clears its inputs and says to approve the link in the MCP client.
+   clears its inputs and says to approve the link in the MCP client, and to
+   confirm there first if the client is waiting for the user.
 2. The approval is asked inside a `secret_request` call:
    - the call still waiting on this session (`IntakeSession.next` reports
      `confirming`), which claims it, asks it and returns the final outcome;
