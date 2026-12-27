@@ -39,6 +39,7 @@ import { makeCanary } from "../support/canary.ts"
 import { submitForm } from "../support/e2e/app-form.ts"
 import { leaksIn, runCli, runPty } from "../support/e2e/cli.ts"
 import {
+  type E2EServer,
   type ElicitationAnswer,
   noTranspilerCacheEnv,
   privateRuntimeDir,
@@ -828,6 +829,128 @@ describe(`both stores enabled (${serverMode()})`, () => {
     expect(
       output(await server.callTool("run", { command: digests("K"), env: { K: "CLEAN" } })).stdout,
     ).toBe(`K ${sha256(clean.values.value as string)}\n`)
+  })
+})
+
+describe(`both stores enabled, one of them unreadable (${serverMode()})`, () => {
+  const BOTH = ["local", "onepassword"] as const
+
+  /** `secrets_list`, which must succeed: its secrets by name, and the stores it could not read. */
+  const partly = async (server: E2EServer) => {
+    const r = ok(await server.callTool("secrets_list"))
+    const body = r.structuredContent as {
+      secrets: ReadonlyArray<{ name: string }>
+      unavailable?: ReadonlyArray<{ provider: string; message: string }>
+    }
+    return { names: body.secrets.map((s) => s.name), unavailable: body.unavailable }
+  }
+
+  it("P5 S7 S6 C1: with 1Password locked, secrets_list and secrets list still show the local secrets and name 1Password, secrets remove works, and every run binding a secret and every save is refused, saying why; all of it works again once it is unlocked", async () => {
+    const server = await startServer({
+      apps: true,
+      providers: [...BOTH],
+      seed: { vaults: { Agents: [{ title: "THERE", fields: { value: makeCanary() } }] } },
+      elicitation: { answers: [approver().answer] },
+    })
+    const here = await writeLocal(server, "HERE")
+    await writeLocal(server, "OLD")
+    expect(await partly(server)).toEqual({
+      names: ["HERE", "OLD", "THERE"],
+      unavailable: undefined,
+    })
+    // A form that is open when 1Password locks.
+    const form = ok(await server.callTool("secret_request", { name: "NEW", reason: "t" }))
+    const submit = () =>
+      submitForm(server, {
+        token: appToken(form),
+        fields: { value: { value: makeCanary(), sensitive: true } },
+        storage: { provider: "local", ttlSeconds: HOUR },
+      })
+
+    server.fakeOp.setFailMode("not-signed-in")
+    const listed = await partly(server)
+    expect(listed.names).toEqual(["HERE", "OLD"])
+    expect(listed.unavailable).toEqual([
+      { provider: "onepassword", message: expect.stringContaining("not signed in") },
+    ])
+    const why = "1Password could not be read, so secrets cannot tell whether it has a secret of"
+    const remedy = "leave onepassword out of SECRETS_PROVIDERS"
+    const sentinel = join(server.dir, "sentinel")
+    const refused = await server.callTool("run", {
+      command: touch(sentinel),
+      env: { K: "HERE" },
+    })
+    expect(refused.isError).toBe(true)
+    expect(resultText(refused)).toContain(why)
+    expect(resultText(refused)).toContain(`${remedy}. Nothing was run.`)
+    const asked = await server.callTool("secret_request", { name: "OTHER", reason: "t" })
+    expect(asked.isError).toBe(true)
+    expect(asked._meta?.[META_KEY]).toBeUndefined()
+    expect(resultText(asked)).toContain(why)
+    expect(resultText(asked)).toContain(`${remedy}. Nothing was stored.`)
+    expect(ok(await submit()).structuredContent).toEqual({ error: "unavailable" })
+    expect(existsSync(entryPath(server.storeDir, "NEW"))).toBe(false)
+    expect(server.elicitations).toEqual([])
+
+    // The user's terminal, with the same settings.
+    const env = cliEnvFor(
+      server,
+      { ...server.fakeOp.env, SECRETS_PROVIDERS: "local,onepassword" },
+      server.fakeOp.binDir,
+    )
+    const cli = runCli(["list"], env)
+    expect(cli.status).toBe(1)
+    expect(cli.stdout.split("\n")[0]).toBe("Stores: local store")
+    expect(cli.stdout).toMatch(/\nHERE\s.*\nOLD\s/)
+    expect(cli.stderr).toBe(`secrets: ${listed.unavailable?.[0]?.message}\n`)
+    if (ptyOk) {
+      const added = runPty(["add", "OTHER"], env, [])
+      expect(added.status).toBe(1)
+      expect(added.stderr.toString()).toContain(`secrets: ${why}`)
+      expect(added.stderr.toString()).toContain(`${remedy}. Nothing was stored\n`)
+      expect(added.text).not.toContain("typing is not shown")
+      const removed = runPty(["remove", "OLD"], env, [
+        { expect: "Remove OLD" },
+        { send: "y" },
+        { expect: "Removed OLD" },
+      ])
+      expect(removed.status, removed.stderr.toString()).toBe(0)
+      expect((await partly(server)).names).toEqual(["HERE"])
+    }
+
+    server.fakeOp.setFailMode(undefined)
+    expect((await partly(server)).unavailable).toBeUndefined()
+    expect(ok(await submit()).structuredContent).toMatchObject({ status: "stored" })
+    await settle()
+    expect(ranCount(sentinel)).toBe(0)
+    const ran = await server.callTool("run", { command: digests("K"), env: { K: "HERE" } })
+    expect(output(ran).stdout).toBe(`K ${sha256(here.values.value as string)}\n`)
+  })
+
+  it("P5 T1: with the local store unreadable, secrets_list still shows the 1Password secrets, and a run binding one is refused; an error only when neither store answers", async () => {
+    const server = await startServer({
+      providers: [...BOTH],
+      seed: { vaults: { Agents: [{ title: "THERE", fields: { value: makeCanary() } }] } },
+    })
+    await writeLocal(server, "HERE")
+    chmodSync(server.storeDir, 0o755)
+    const localText = "the local store's directory is missing or not private to you"
+    expect(await partly(server)).toEqual({
+      names: ["THERE"],
+      unavailable: [{ provider: "local", message: expect.stringContaining(localText) }],
+    })
+    const refused = await server.callTool("run", { command: ["true"], env: { K: "THERE" } })
+    expect(refused.isError).toBe(true)
+    expect(resultText(refused)).toContain("The local store could not be read, so secrets cannot")
+    expect(resultText(refused)).toContain("leave local out of SECRETS_PROVIDERS. Nothing was run.")
+    expect(server.elicitations).toEqual([])
+    expect(server.opLog().filter((r) => r.argv[1] === "get")).toEqual([])
+
+    server.fakeOp.setFailMode("stderr-leak")
+    const none = await server.callTool("secrets_list")
+    expect(none.isError).toBe(true)
+    expect(resultText(none)).toContain(localText)
+    expect(resultText(none)).toContain("Password manager unavailable")
   })
 })
 

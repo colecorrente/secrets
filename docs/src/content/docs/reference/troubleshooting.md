@@ -90,8 +90,8 @@ local one with `secrets remove NAME`, the 1Password one in 1Password.
 secret of the same name, and a name in two stores is never used. ... Fix that,
 or leave local out of SECRETS_PROVIDERS`**. You have both stores enabled, and
 the local one failed while the server was running. The middle part says why;
-the messages below explain it. Your 1Password secrets cannot be used until it
-is fixed.
+the messages below explain it. Your 1Password secrets are listed but cannot be
+used until it is fixed.
 
 **`Local store unavailable (store-unavailable): the local store's directory
 is missing or not private to you`**. `secrets mcp` then does not start

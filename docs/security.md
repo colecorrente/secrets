@@ -445,7 +445,9 @@ unit for the local store (`src/provider/local/LocalStore.test.ts`,
 No tool returns a secret value. There is no reveal tool. Listing returns names,
 field names, per-field sensitivity hints, whether a field is a link,
 timestamps, the store each secret is in and, for a store that expires, when
-it expires, and nothing else. It never returns what a link points to.
+it expires, and nothing else. It never returns what a link points to. For a
+store that could not be listed (P5) it returns the store's id and its fixed
+error text (S6).
 
 - `secrets_list` marks a linked field `linked: true`, and a link whose stored
   reference cannot be read back or is not allowed (L3, L4) also
@@ -1159,12 +1161,19 @@ the ambiguity and never picks one.
   The refusal is fixed text that names the store, says why this stops the
   call and what the user can do. `secret_submit` alone does not name it: it
   answers `unavailable`, as for every store failure.
+- `secrets_list` and `secrets list` show what the stores that answered hold
+  and name each store that did not; when none answered they show the errors
+  only. Nothing is decided on such a partial listing: the registry gives it a
+  type of its own (`Listing`), and a run or a save asks for the complete one,
+  which fails instead. A local store that is not private at start still
+  refuses the start as a whole (T1).
 - Within the local store, names are unique ignoring ASCII case.
 - Within 1Password, names are matched exactly, as before.
 
 **Proof:** unit (`src/provider/onepassword/OnePassword.test.ts`,
 `src/provider/Registry.test.ts`, `src/mcp/run.test.ts`,
-`src/provider/local/LocalStore.test.ts`, `src/cli/commands/add.test.ts`,
+`src/mcp/tools.test.ts`, `src/provider/local/LocalStore.test.ts`,
+`src/cli/commands/add.test.ts`, `src/cli/commands/list.test.ts`,
 `src/cli/layers.test.ts`, `src/ui/IntakeForm.test.ts`);
 integration on Bun (`src/provider/local/LocalStore.bun.test.ts`); e2e
 (`test/e2e/run-prompt.test.ts`, `test/e2e/cli.test.ts`,
@@ -2042,7 +2051,9 @@ argument or the environment, and none prints one.
 
 - `secrets list` prints names, stores, fields (secret or not) and expiries,
   for whichever stores are enabled (1Password alone too), as printable ASCII
-  only. `secrets add` and `secrets remove` need the local store enabled.
+  only. Its first line names the stores it read; each store it could not read
+  is one line of fixed text on stderr, and the exit code is then 1 (P5).
+  `secrets add` and `secrets remove` need the local store enabled.
 - Overwriting with `secrets add` needs a confirmation whose default is No,
   and is refused when another store has the name (P5).
 - `secrets add` ends by saying until when the entry is kept. When the store
@@ -2105,7 +2116,8 @@ argument or the environment, and none prints one.
   it is not a barrier against a program that fakes a terminal.
 
 **Proof:** unit (`src/cli/commands/add.test.ts`,
-`src/cli/commands/text.test.ts`); e2e, on pipes and on a pseudo-terminal
+`src/cli/commands/list.test.ts`, `src/cli/commands/text.test.ts`); e2e, on
+pipes and on a pseudo-terminal
 (`test/e2e/cli.test.ts`, and the commands against a running server,
 `test/e2e/local-store.test.ts`); redteam-process, on a pseudo-terminal: the
 echo of refused arguments, type-ahead, control characters, signals in the

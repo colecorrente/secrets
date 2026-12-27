@@ -57,7 +57,7 @@ Terms used throughout:
 
 | Tool | Visible to | What it does |
 |---|---|---|
-| `secrets_list` | model | Names, the store of each, field names, a sensitivity hint per field, last-change times and, for a local secret, when it expires. Never values. |
+| `secrets_list` | model | Names, the store of each, field names, a sensitivity hint per field, last-change times and, for a local secret, when it expires; each store that could not be read, and why (`unavailable`). Never values. |
 | `run` | model | Runs one exact argv with chosen secrets as environment variables, after the user approves that exact request. Output comes back masked. |
 | `secret_request` | model | Asks the user to type a new secret into a form (in the chat, or on a `127.0.0.1` page). The user chooses the store and, for the local store, the lifetime; the value goes from the form to that store. |
 | `secret_submit` | MCP App only | How the in-chat form sends the values and the store choice, encrypted for the server (I12). Requires the session's one-time token. |
@@ -582,7 +582,7 @@ has a sweep (1Password has none, so no `op` runs for it).
 | Command | What it does |
 |---|---|
 | `secrets add NAME [--field F]... [--ttl Nm\|Nh\|Nd]` | Checks the name across every enabled store (P5: one another store holds, ignoring ASCII case, is refused; a local one is replaced only after a confirmation whose default is No). Then, per field, asks whether it is secret (default yes, S5) and reads the value at `hiddenPrompt.ts`'s prompt; stores into the local store with the lifetime (`--ttl`, `^[1-9][0-9]{0,4}[mhd]$` within 60 s..7 days, default `SECRETS_LOCAL_TTL_SECONDS`); prints the name, the fields and until when (and, when the store is in a runtime directory, "The system may delete it earlier, when you log out or restart."). |
-| `secrets list` | Every secret of every enabled store (1Password too, with the same `op item list`): name, store, expiry, fields (secret or not, or a link); unusable local entries and names two stores hold are marked. No terminal needed. |
+| `secrets list` | Every secret of every enabled store (1Password too, with the same `op item list`): name, store, expiry, fields (secret or not, or a link); unusable local entries and names two stores hold are marked. A store that cannot be read is one line on stderr after the others' secrets, and the exit code is 1 (P5). No terminal needed. |
 | `secrets remove NAME` | Over a registry of the local store alone (it never calls `op`): deletes a live or unusable entry after a confirmation whose default is No. |
 
 What keeps values out of everything but the store:
@@ -2246,7 +2246,7 @@ that span stores live there and nowhere else:
   Each listed secret carries its `provider`. A name two providers hold,
   compared ignoring ASCII case, is returned from both, each marked
   `ambiguous` (P5): never hidden, never merged.
-- `listAvailable` is for showing only. It
+- `listAvailable` is for showing only (`secrets_list`, `secrets list`). It
   asks every provider and returns a `Listing`: `complete` with `secrets`, or
   `partial` with the providers that `answered`, the secrets `found` there and
   the `unlisted` providers, each with its own error. The two have no secrets
@@ -2925,6 +2925,7 @@ packages through `bun.lock` and the minimum release age.
 | One file per secret with a length-prefixed header. | A separate metadata file per secret. | Two files cannot be replaced atomically. The header gives the same metadata-only listing (S8) from one file. |
 | Refuse a loose directory or entry; never repair it. | `chmod` it back, as the lock directory's fallback does. | A loose file or directory may already have been read; repairing it would hide that. |
 | The store of each binding is frozen with the request; the registry routes by it. | A combined provider that looks a name up in each store. | With two stores holding one name, a lookup by name would pick one silently, and a secret saved in the other store after the prompt could take its place. Names held by both are refused instead (P5). |
+| While one enabled store cannot be read, show what the other holds, but refuse every run that binds a secret and every save (P5). | Fail the listing too; or run with the secrets of the store that answered. | Showing the local secrets decides nothing. Running with one could use a name that the other store holds too, and nobody would be told. A user who does not want to depend on 1Password leaves it out of `SECRETS_PROVIDERS`. |
 | Refuse to start when 1Password variables are set and `SECRETS_PROVIDERS` is not. | Use the local store silently, or enable both. | The user most likely meant 1Password: the local store would hide their 1Password secrets and put new ones in the weaker store unasked. |
 | `secrets add` reads values only at a hidden prompt on a terminal. | A value argument, a variable, or stdin from a pipe. | Arguments and variables end up in shell history and process listings, and a pipe is what an agent's shell would use. The terminal check is not a barrier, and is documented as such. |
 | No links in the local store. | Local entries that point to 1Password items. | A link would expire with its entry and need a second entry kind; the gain (teammates cannot forge links) matters little for one user. |

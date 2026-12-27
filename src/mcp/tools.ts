@@ -10,8 +10,12 @@ import { Effect, Schema } from "effect"
 import { Tool, Toolkit } from "effect/ai"
 import type { FieldMetadata } from "../domain/metadata.ts"
 import { PROVIDER_IDS } from "../domain/storage.ts"
-import { type ListedSecret, SecretRegistry } from "../provider/Registry.ts"
-import { SecretsToolError, toToolError } from "./errors.ts"
+import {
+  type ListedSecret,
+  SecretRegistry,
+  type SecretRegistryService,
+} from "../provider/Registry.ts"
+import { SecretsToolError, toolError, toToolError } from "./errors.ts"
 import { makeRunHandler, Run, type RunToolConfig } from "./run.ts"
 
 /**
@@ -69,6 +73,15 @@ export const secretSummary = (s: ListedSecret): SecretSummary => ({
   ...(s.unusable === true ? { unusable: true as const } : {}),
 })
 
+/**
+ * P5: a store `secrets_list` could not read. `message` is the store's own
+ * fixed text (S6).
+ */
+export const UnavailableStore = Schema.Struct({
+  provider: Schema.Literals(PROVIDER_IDS),
+  message: Schema.String,
+})
+
 export const SecretsList = Tool.make("secrets_list", {
   description:
     "List the secrets available to `run`: names, the store that holds each (`provider`: " +
@@ -81,8 +94,14 @@ export const SecretsList = Tool.make("secrets_list", {
     "approving a run. A field with `invalidLink: true` cannot be used: ask the user to fix it. " +
     "A secret with `ambiguous: true` is held by two stores under the same name (letter case " +
     "ignored) and one with `unusable: true` failed the store's checks; neither can be used until " +
-    "the user removes a copy.",
-  success: Schema.Struct({ secrets: Schema.Array(SecretSummary) }),
+    "the user removes a copy. `unavailable` is there only when a store could not be read: it " +
+    "names the store and says why, and `secrets` then holds only what the other store has. Tell " +
+    "the user. Until that store can be read, a secret you miss may be in it, `run` refuses every " +
+    "command that uses a secret, and no new secret can be stored.",
+  success: Schema.Struct({
+    secrets: Schema.Array(SecretSummary),
+    unavailable: Schema.optional(Schema.Array(UnavailableStore)),
+  }),
   failure: SecretsToolError,
 })
   .annotate(Tool.Readonly, true)
@@ -92,6 +111,24 @@ export const SecretsList = Tool.make("secrets_list", {
 
 export const SecretsToolkit = Toolkit.make(SecretsList, Run)
 
+/**
+ * `secrets_list` (P5): what the stores that answered hold, and each other
+ * store with its error; an error only when none answered.
+ */
+export const listSecrets = (registry: Pick<SecretRegistryService, "listAvailable">) =>
+  Effect.gen(function* () {
+    const listing = yield* Effect.mapError(registry.listAvailable, (e) => toToolError(e))
+    if (listing._tag === "complete") return { secrets: listing.secrets.map(secretSummary) }
+    const unavailable = listing.unlisted.map(({ provider, error }) => ({
+      provider,
+      message: error.message,
+    }))
+    if (listing.answered.length === 0) {
+      return yield* toolError(unavailable.map((u) => u.message).join(". "))
+    }
+    return { secrets: listing.found.map(secretSummary), unavailable }
+  })
+
 /** Handlers; require `SecretRegistry`, `Approval`, `Runner` and `FileSystem`. */
 export const makeHandlers = (config: RunToolConfig) =>
   SecretsToolkit.toLayer(
@@ -99,13 +136,7 @@ export const makeHandlers = (config: RunToolConfig) =>
       const registry = yield* SecretRegistry
       const run = yield* makeRunHandler(config)
       return SecretsToolkit.of({
-        secrets_list: () =>
-          registry.list.pipe(
-            Effect.map((secrets) => ({
-              secrets: secrets.map(secretSummary),
-            })),
-            Effect.mapError((e) => toToolError(e)),
-          ),
+        secrets_list: () => listSecrets(registry),
         run: (params) => run(params),
       })
     }),

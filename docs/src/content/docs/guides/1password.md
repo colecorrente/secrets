@@ -96,9 +96,12 @@ only: your 1Password secrets are then missing from `secrets_list`. Set
 
 With both stores enabled, a name can be in only one of them, and a name in
 both is never used. While `secrets` cannot read 1Password (it is locked, `op`
-is not signed in, there is no network), it cannot check that. So every command
-that uses a secret is refused before you are asked, also with a local secret,
-and so is storing a new secret in either store.
+is not signed in, there is no network), it cannot check that. So:
+
+- `secrets_list`, `secrets list` and `secrets remove` still work for the local
+  store. The lists also say that 1Password could not be read, and why.
+- Every command that uses a secret is refused before you are asked, also with
+  a local secret, and so is storing a new secret in either store.
 
 Unlock 1Password or sign in, and have the agent try again. If you do not need
 1Password, leave `onepassword` out of `SECRETS_PROVIDERS` and restart the

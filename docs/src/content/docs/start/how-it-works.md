@@ -12,7 +12,7 @@ only into that command's environment. The agent never sees a value.
 
 | Tool | What it does |
 |---|---|
-| `secrets_list` | Names of your secrets, the store each is in, their field names, whether each field is sensitive, and when a local one expires. Never values. |
+| `secrets_list` | Names of your secrets, the store each is in, their field names, whether each field is sensitive, and when a local one expires. If a store can't be read, which one and why. Never values. |
 | `run` | Runs one command with the secrets you approve as environment variables. You see the exact command first and must approve it. Output comes back with each injected value, and its common encodings, replaced by `[secret:NAME]`. |
 | `secret_request` | Asks you to type a new secret into a form. The value goes straight to the store you choose there; the agent learns only whether it was stored. |
 
@@ -37,6 +37,11 @@ is on.
   is, in [The local store](../guides/local-store.md).
 - **1Password**, opt-in. One item per secret, in one vault you choose. Items
   do not expire. See [1Password](../guides/1password.md).
+
+With both enabled, a name can be in only one of them. So while 1Password is
+locked, the agent can still list your local secrets, but no command can use a
+secret and no new one can be stored
+([what to do](../guides/1password.md#when-1password-is-locked)).
 
 **You choose, not the agent.** The agent cannot pick the store or the
 lifetime: the form shows the stores you enabled, with your default selected,
