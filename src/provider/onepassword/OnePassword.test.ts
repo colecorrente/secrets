@@ -45,6 +45,9 @@ afterAll(() => {
   for (const f of fakes) f.cleanup()
 })
 
+/** Every `op` call but the version check. */
+const itemLog = (fake: FakeOp) => fake.log().filter((r) => r.argv[0] === "item")
+
 const fakeOp = (
   items: ReadonlyArray<SeedItem>,
   extra: Record<string, ReadonlyArray<SeedItem>> = {},
@@ -173,7 +176,7 @@ describe("OnePassword provider: op invocations", () => {
     const fake = fakeOp([{ title: "A_KEY", fields: { value: makeCanary() } }])
     return Effect.gen(function* () {
       yield* exerciseAll
-      const itemCalls = fake.log().filter((r) => r.argv[0] === "item")
+      const itemCalls = itemLog(fake)
       expect(new Set(itemCalls.map((r) => r.argv[1]))).toEqual(
         new Set(["list", "get", "create", "edit"]),
       )
@@ -223,7 +226,7 @@ describe("OnePassword provider: op invocations", () => {
       const fake = fakeOp([{ title: "A_KEY", fields: { value: makeCanary() } }])
       return Effect.gen(function* () {
         yield* exerciseAll
-        for (const rec of fake.log().filter((r) => r.argv[0] === "item")) {
+        for (const rec of itemLog(fake)) {
           const dashdash = rec.argv.indexOf("--")
           const before = dashdash === -1 ? rec.argv : rec.argv.slice(0, dashdash)
           const after = dashdash === -1 ? [] : rec.argv.slice(dashdash + 1)
@@ -277,7 +280,7 @@ describe("OnePassword provider: op invocations", () => {
       const provider = yield* SecretProvider
       yield* provider.list
       yield* provider.exists(secretName("A_KEY"))
-      expect(fake.log().map((r) => r.argv.slice(0, 2))).toEqual([
+      expect(itemLog(fake).map((r) => r.argv.slice(0, 2))).toEqual([
         ["item", "list"],
         ["item", "list"],
       ])
@@ -306,7 +309,7 @@ describe("OnePassword provider: op invocations", () => {
           itemIn(fake, "API").fields[0]?.value,
           username,
         ])
-        expect(fake.log().map((r) => r.argv)).toEqual(
+        expect(itemLog(fake).map((r) => r.argv)).toEqual(
           [itemIn(fake, "db"), itemIn(fake, "API")].map(({ id }) => [
             "item",
             "get",
@@ -433,7 +436,7 @@ describe("OnePassword provider: mapping (hand-made items)", () => {
         ["web-login", ["password:true", "username:false"]],
       ])
       expect(list[0]?.updatedAt).toBe("2026-01-02T03:04:05Z")
-      expect(fake.log()).toHaveLength(1)
+      expect(itemLog(fake)).toHaveLength(1)
       assertNoLeaks("list", JSON.stringify(list))
     }).pipe(Effect.provide(providerFor(fake)))
   })
@@ -674,6 +677,44 @@ describe("OnePassword provider: failures", () => {
     }).pipe(Effect.provide(providerFor(fake, "Nope")))
   })
 
+  it.effect.each([
+    "2.32.0",
+    "1.99.9",
+    "2.33.0-beta.02",
+    "",
+    "op 2.44.0",
+    "2.44",
+    "2.44.0; 1.0.0",
+    "99999.0.0",
+  ])(
+    "I6 L1: an op that says %j for its version is not used: nothing is listed, read or stored",
+    (version) => {
+      const fake = setupFakeOp({
+        version,
+        vaults: { Agents: [{ title: "A_KEY", fields: { value: makeCanary() } }] },
+      })
+      fakes.push(fake)
+      return Effect.gen(function* () {
+        for (const op of ["list", "exists", "resolve", "put", "overwrite"] as const) {
+          const error = yield* Effect.flip(run(op, fake))
+          expect(error._tag === "ProviderUnavailable" && error.reason).toBe("too-old")
+          expect(error.message).toContain("2.33.0 or newer")
+        }
+        expect(itemLog(fake)).toEqual([])
+      }).pipe(Effect.provide(providerFor(fake)))
+    },
+  )
+
+  it.effect("I6 L1: op is asked for its version once, before its first call", () => {
+    const fake = fakeOp([{ title: "A_KEY", fields: { value: makeCanary() } }])
+    return Effect.gen(function* () {
+      yield* exerciseAll
+      const asked = fake.log().map((r) => r.argv.join(" ") === "--version")
+      expect(asked.indexOf(true)).toBe(0)
+      expect(asked.lastIndexOf(true)).toBe(0)
+    }).pipe(Effect.provide(providerFor(fake)))
+  })
+
   it.effect("fails closed when op is not installed", () =>
     Effect.gen(function* () {
       const error = yield* Effect.flip((yield* SecretProvider).list)
@@ -758,7 +799,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         yield* provider.put(secretName("L"), [pf("value", true, makeCanary())], {
           overwrite: true,
         })
-        const calls = fake.log().filter((r) => r.argv[0] === "item")
+        const calls = itemLog(fake)
         for (const rec of calls) {
           const vault = vaultOf(rec.argv)
           expect(["Agents", "Linked"], rec.argv.join(" ")).toContain(vault)
@@ -829,20 +870,20 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           overwrite: false,
           links: [pl("value", "op://Linked/one/token")],
         })
-        const shape = () => fake.log().map((r) => [r.argv[1], vaultOf(r.argv)])
+        const shape = () => itemLog(fake).map((r) => [r.argv[1], vaultOf(r.argv)])
         expect(shape()).toEqual([
           ["list", "Agents"],
           ["list", "Linked"],
           ["create", "Agents"],
         ])
-        const created = fake.log()[2]
+        const created = itemLog(fake)[2]
         // A link-only secret is a Secure Note with no stored fields.
         expect(JSON.parse(created?.stdin ?? "")).toEqual({
           title: "L",
           category: "SECURE_NOTE",
           fields: [],
         })
-        const before = fake.log().length
+        const before = itemLog(fake).length
         const r = yield* resolveOne(
           provider,
           ref("L"),
@@ -850,8 +891,7 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
         )
         expect(Redacted.value(r.value)).toBe(target)
         expect(
-          fake
-            .log()
+          itemLog(fake)
             .slice(before)
             .map((x) => [x.argv[1], vaultOf(x.argv), isMetadataOnlyOpCall(x.argv)]),
         ).toEqual([
@@ -1176,9 +1216,9 @@ describe("OnePassword provider: links", { timeout: 30_000 }, () => {
           expect(linkFailure(e), field).toBe("invalid")
           checkError(e)
         }
-        expect(fake.log().every((r) => r.argv[1] === "list" && vaultOf(r.argv) === "Agents")).toBe(
-          true,
-        )
+        expect(
+          itemLog(fake).every((r) => r.argv[1] === "list" && vaultOf(r.argv) === "Agents"),
+        ).toBe(true)
       }).pipe(Effect.provide(linkedProvider(fake)))
     },
   )
@@ -1329,7 +1369,7 @@ describe("OnePassword provider: what was approved", { timeout: 30_000 }, () => {
         setItems(fake, ([item]) => [...change(item as FakeItem)])
         const error = yield* Effect.flip(resolveOne(provider, ref("L"), shown))
         expect(error._tag).toBe(tag)
-        expect(fake.log().map((r) => [r.argv[1], vaultOf(r.argv)])).toEqual([["list", "Agents"]])
+        expect(itemLog(fake).map((r) => [r.argv[1], vaultOf(r.argv)])).toEqual([["list", "Agents"]])
       }).pipe(Effect.provide(providerFor(fake, "Agents", ["Linked"])))
     },
   )
@@ -1365,7 +1405,7 @@ describe("OnePassword provider: what was approved", { timeout: 30_000 }, () => {
         ]
         const fields = yield* provider.resolve(requests)
         expect(fields.map((f) => Redacted.value(f.value))).toEqual([user, own, second, pass])
-        const calls = () => fake.log().map((r) => [r.argv[1], vaultOf(r.argv)])
+        const calls = () => itemLog(fake).map((r) => [r.argv[1], vaultOf(r.argv)])
         const checks = [
           ["list", "Agents"],
           ["list", "Linked"],
@@ -1377,7 +1417,7 @@ describe("OnePassword provider: what was approved", { timeout: 30_000 }, () => {
           ["get", "Linked"],
         ])
         // One link that cannot be followed, and nothing is read for the others.
-        const before = fake.log().length
+        const before = itemLog(fake).length
         const error = yield* Effect.flip(
           provider.resolve([...requests, request("gone", "op://Linked/none/token")]),
         )
@@ -1412,6 +1452,7 @@ case "$1 $2 $4" in
   "item list Linked") ${sh([linked])} ;;
   "item get Agents") ${sh({ ...agents, ...get.agents })} ;;
   "item get Linked") ${sh({ ...linked, ...get.linked })} ;;
+  --version*) echo 2.44.0 ;;
   *) exit 1 ;;
 esac
 `,

@@ -1425,7 +1425,10 @@ that says so.
 - Every other answer, and a client that cannot show the approval, leaves the
   secret untouched.
 - In 1Password, an approved overwrite edits the item in place, so the
-  provider's history keeps the old version.
+  provider's history keeps the old version. The tags it writes replace those
+  of the item, so that no link the overwrite replaced stays (L1). An `op`
+  older than 2.33.0 adds them instead: `op --version` is asked before the
+  first call, and an `op` that is older, or does not say, is not used at all.
 - In the local store, an approved overwrite replaces the entry file
   atomically (T3) and keeps no history; the approval says so instead of
   1Password's history sentence. The overwrite sets a new lifetime (T4).

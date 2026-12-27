@@ -25,8 +25,6 @@ import {
 } from "./cli.ts"
 import { ITEM_COMMANDS } from "./commands/item.ts"
 
-export const FAKE_OP_VERSION = "2.32.0"
-
 type Handler = (ctx: Context, args: ReadonlyArray<string>) => number
 
 const whoami: Handler = (ctx, args) => {
@@ -97,7 +95,7 @@ const applyFailMode = (ctx: Context): number | undefined => {
 const run = (ctx: Context): number => {
   const [first, ...rest] = ctx.argv
   if (first === "--version" || first === "-v") {
-    ctx.out(`${FAKE_OP_VERSION}\n`)
+    ctx.out(`${ctx.state().version}\n`)
     return 0
   }
   const failed = applyFailMode(ctx)

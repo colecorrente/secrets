@@ -2383,6 +2383,7 @@ Which `op` calls are made:
 
 | Operation | `op` invocations | Returns values? |
 |---|---|---|
+| the first of any | `op --version`, once per process | no |
 | `list`, `exists` | `op item list --vault V --format json` | no |
 | `resolve` | `op item get --vault V --format json --reveal -- ID`, once per item | yes, only after run approval |
 | `put` (new) | the listing, then `op item create --vault V --tags=... -- -` | stdout may echo values: drained unread |
@@ -2408,6 +2409,11 @@ template (S6).
 
 `src/provider/onepassword/OpCli.ts` runs `op`:
 
+- `op` must be `MIN_OP_VERSION` (2.33.0) or newer: before it, `op item edit
+  --tags` adds to an item's tags instead of replacing them, so an overwrite
+  would leave the old link tags (I6). `itemCommand` asks `op --version` before
+  the first call, and again only while the answer was not good enough. A beta
+  of 2.33.0 comes before it. The command needs no session and no approval.
 - A call without input is spawned directly, so the server is `op`'s parent:
   the 1Password app ties an approval to the process that called `op`. A call
   with input (a store) runs a constant `/bin/sh` script, `cat | "$0" "$@"`

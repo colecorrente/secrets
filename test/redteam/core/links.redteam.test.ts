@@ -54,6 +54,7 @@ const hostileOp = (script: { list: string; get?: string; other?: string }) => {
   writeFileSync(
     path,
     `#!/bin/sh
+[ "$1" = --version ] && { echo 2.44.0; exit 0; }
 node -e 'require("fs").appendFileSync(process.argv[1], JSON.stringify(process.argv.slice(2)) + "\\n")' ${log} "$@"
 case "$1 $2" in
   "item list") ${script.list} ;;

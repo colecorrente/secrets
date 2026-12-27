@@ -66,7 +66,7 @@ import {
   linksFromTags,
   tagsFor,
 } from "./mapping.ts"
-import { makeOpCli, OpFailure } from "./OpCli.ts"
+import { isSupportedVersion, makeOpCli, MIN_OP_VERSION, OpFailure } from "./OpCli.ts"
 import {
   isLinkableVaultName,
   type LinkVault,
@@ -120,6 +120,11 @@ const unavailable = (failure: OpFailure): ProviderUnavailable => {
         reason: "not-installed",
         detail: "the 1Password CLI (op) was not found on PATH",
       })
+    case "too-old":
+      return new ProviderUnavailable({
+        reason: "too-old",
+        detail: `the 1Password CLI (op) on PATH is older than ${MIN_OP_VERSION} or does not say its version; install ${MIN_OP_VERSION} or newer`,
+      })
     case "not-signed-in":
       return new ProviderUnavailable({
         reason: "not-signed-in",
@@ -157,6 +162,7 @@ const linkUnavailable =
   (secret: string, field: string) =>
   (failure: OpFailure): ProviderUnavailable | LinkFailed =>
     failure.kind === "not-installed" ||
+    failure.kind === "too-old" ||
     failure.kind === "not-signed-in" ||
     failure.kind === "unexpected-output" ||
     failure.kind === "other-vault"
@@ -255,6 +261,24 @@ export const make = (config: OnePasswordConfig) =>
       timeout: config.timeout ?? OP_CALL_TIMEOUT_MS,
     })
 
+    /** I6, L1: `op --version`, asked until it has once been new enough. */
+    let supported = false
+    const requireSupported = Effect.suspend(() =>
+      supported
+        ? Effect.void
+        : op.run(["--version"]).pipe(
+            Effect.mapError((e) =>
+              e.kind === "not-installed" || e.kind === "timed-out" ? e : new OpFailure("too-old"),
+            ),
+            Effect.filterOrFail(isSupportedVersion, () => new OpFailure("too-old")),
+            Effect.andThen(
+              Effect.sync(() => {
+                supported = true
+              }),
+            ),
+          ),
+    )
+
     /**
      * P1/P3: the single place `op item` argv is built. `--vault` is the
      * configured vault or a `LinkVault` from the parser (L4); positionals
@@ -282,7 +306,10 @@ export const make = (config: OnePasswordConfig) =>
         return Effect.fail(new OpFailure("failed"))
       }
       const args = ["item", subcommand, "--vault", target, ...flags]
-      return op.run(positionals.length === 0 ? args : [...args, "--", ...positionals], options)
+      return Effect.andThen(
+        requireSupported,
+        op.run(positionals.length === 0 ? args : [...args, "--", ...positionals], options),
+      )
     }
 
     /** The vault name for argv, re-checked against the policy (defence in depth). */

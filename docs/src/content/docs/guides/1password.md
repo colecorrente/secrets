@@ -26,8 +26,8 @@ and put in it only the credentials agents may use. `secrets` never touches any
 other vault. To use a different one, set `SECRETS_VAULT`.
 
 **2. Let `op` reach 1Password.** Install the
-[1Password CLI](https://developer.1password.com/docs/cli/get-started/).
-`secrets` runs `op` from `PATH` with the environment the MCP client gives it.
+[1Password CLI](https://developer.1password.com/docs/cli/get-started/), version
+2.33.0 or newer (`op --version`; an older one is refused). `secrets` runs `op` from `PATH` with the environment the MCP client gives it.
 `op` can authenticate in two ways:
 
 - **A service account** (`OP_SERVICE_ACCOUNT_TOKEN`) with access to the

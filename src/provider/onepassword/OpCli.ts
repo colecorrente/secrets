@@ -22,6 +22,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
 export type OpFailureKind =
   | "not-installed"
+  | "too-old"
   | "not-signed-in"
   | "vault-not-found"
   | "item-not-found"
@@ -116,6 +117,25 @@ export const classifyStderr = (stderr: string): OpFailureKind => {
   if (/isn't an item/i.test(stderr)) return "item-not-found"
   if (/isn't a field/i.test(stderr)) return "field-not-found"
   return "failed"
+}
+
+/**
+ * The oldest `op` that is used (I6, L1). Before it, `op item edit --tags` adds
+ * to the tags of an item instead of replacing them, so that a link the user
+ * replaced would stay. (A template on stdin takes `item edit` 2.23.0.)
+ */
+export const MIN_OP_VERSION = "2.33.0"
+
+/** Whether `op --version` printed `MIN_OP_VERSION` or later. A beta comes before its release. */
+export const isSupportedVersion = (printed: string): boolean => {
+  const found = /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})(-beta\.\d{1,4})?\s*$/.exec(printed)
+  if (found === null) return false
+  const least = MIN_OP_VERSION.split(".").map(Number)
+  const parts = found.slice(1, 4).map(Number)
+  const differs = parts.findIndex((part, i) => part !== least[i])
+  return differs === -1
+    ? found[4] === undefined
+    : (parts[differs] as number) > (least[differs] as number)
 }
 
 export const makeOpCli = (config: OpCliConfig) =>

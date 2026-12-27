@@ -251,6 +251,12 @@ longer value.
 the server's `PATH` in the client's configuration; clients started from a
 desktop launcher often have a shorter `PATH` than your terminal.
 
+**`the 1Password CLI (op) on PATH is older than 2.33.0 or does not say its
+version; install 2.33.0 or newer`.**
+[Update the CLI](https://developer.1password.com/docs/cli/get-started/) and
+check with `op --version`. If your terminal shows a newer one, the server's
+`PATH` finds another `op` first.
+
 **`the 1Password CLI is not signed in`.** Unlock the 1Password app or set
 `OP_SERVICE_ACCOUNT_TOKEN` for the server. Check with `op whoami` in the same
 environment.
