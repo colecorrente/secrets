@@ -253,8 +253,8 @@ describe(`X6 X3: op's daemon (${serverMode()})`, () => {
     async () => {
       const wrapDir = mkdtempSync(join(tmpdir(), "secrets-rt-opdaemon-"))
       const daemonPid = join(wrapDir, "daemon.pid")
-      // Like op 2.44.0, whatever `OP_CACHE` says: every call leaves a daemon in
-      // a session of its own, with the environment `op` was given.
+      // Like the real one, whatever `OP_CACHE` says: a call leaves a daemon in a
+      // session of its own, with the environment `op` was given.
       writeFileSync(
         join(wrapDir, "op"),
         [

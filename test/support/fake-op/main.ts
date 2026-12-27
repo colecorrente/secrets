@@ -12,6 +12,10 @@
  * ./index.ts writes an `op` shim that does so, so the CLI under test finds
  * it on PATH whether it runs from source or as the compiled binary.
  *
+ * Compared with `op` 2.44.0 and 2.32.0 without an account (docs/design.md 7.4
+ * has what was seen and what is only assumed): the version, the pipe on stdin,
+ * the shape of a whole item, `--fields`, Connect and the failure texts.
+ *
  * To add a command: implement it in ./commands/ and register it in COMMANDS.
  */
 import {

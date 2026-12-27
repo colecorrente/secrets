@@ -10,15 +10,15 @@
  *   over either kills `op` and fails with `output-too-large`.
  * - The child inherits this process's environment, since `op` needs its own
  *   session/service-account variables, with `OP_ENV` on top.
- * - `op` may leave a background process in a session of its own (`op daemon`:
- *   2.44.0 does with every call, also with `OP_CACHE=false`; 2.32.0 does not),
- *   which keeps the environment `op` was given. The descendant sweep kills it
- *   (src/process/reaper.ts), on Linux only.
+ * - `op` leaves a background process in a session of its own (`op daemon`),
+ *   also with `OP_CACHE=false`, which keeps the environment `op` was given.
+ *   The descendant sweep kills it (src/process/reaper.ts), on Linux only.
  * - `op` runs in a process group and session of its own: on scope release the
  *   whole group gets SIGTERM, then SIGKILL while any member remains.
  */
 import { Effect, Redacted, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { isOnePasswordVariable } from "./env.ts"
 
 export type OpFailureKind =
   | "not-installed"
@@ -68,9 +68,23 @@ export const OP_ENV: Readonly<Record<string, string>> = {
 }
 
 /**
+ * `OP_ENV`, without the caller's `OP_*` variables that are set to nothing. They
+ * count as not set (P6), but `op` takes an empty `OP_CONNECT_HOST` beside an
+ * empty `OP_CONNECT_TOKEN` for a Connect server.
+ */
+const opEnv = (): Readonly<Record<string, string | undefined>> => ({
+  ...Object.fromEntries(
+    Object.keys(process.env)
+      .filter((name) => process.env[name] === "" && isOnePasswordVariable(name))
+      .map((name) => [name, undefined]),
+  ),
+  ...OP_ENV,
+})
+
+/**
  * Gives `op` its input through a pipe. `op` reads a template from a FIFO only;
- * a child's stdin from Node and Bun is a socket, from which `op item create`
- * says that it found no data and `op item edit` changes nothing and exits 0.
+ * a child's stdin from Node and Bun is a socket, in which it finds no data, and
+ * `op item edit` is reported to change nothing then and to exit 0.
  *
  * The script is constant: `op` and its arguments are positional parameters,
  * and the input goes through `cat` alone, so neither is ever shell text. Were
@@ -157,7 +171,7 @@ export const makeOpCli = (command: string) =>
         const input = options.stdin
         const spawnOptions = {
           extendEnv: true,
-          env: OP_ENV,
+          env: opEnv(),
           stdout: "pipe",
           stderr: "pipe",
           // A process group of its own, which `PIPED` and the release kill. On

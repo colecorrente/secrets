@@ -1019,10 +1019,10 @@ attach a debugger.
   directory (T1), so servers that share a store share the lock. Servers that
   chose different lock directories also use different stores (see
   [Known gaps](#known-gaps-in-the-proof)).
-- `op` may leave a background process (`op daemon`: 2.44.0 does with every
-  call, whatever `OP_CACHE` says) that keeps the environment `op` was given, a
-  service-account token included. On Linux it is killed with everything else
-  that a call leaves (X5), before anything the user approves can run.
+- `op` leaves a background process (`op daemon`), whatever `OP_CACHE` says,
+  that keeps the environment `op` was given, a service-account token included.
+  On Linux it is killed with everything else that a call leaves (X5), before
+  anything the user approves can run.
 - The server refuses to start when 1Password credentials are present and the
   scrub failed, and on Linux when it could not make itself non-dumpable or a
   child subreaper.
@@ -1226,7 +1226,8 @@ The binary takes configuration only from its environment and arguments.
 - `OP_CONNECT_HOST` or `OP_CONNECT_TOKEN` set to a non-empty value while
   1Password is enabled refuses to start: with them `op` talks to a Connect
   server, which can neither list nor store items. With the local store alone
-  they change nothing.
+  they change nothing. An `OP_*` variable set to nothing counts as not set, and
+  `op` does not get it, since it would take two empty ones for a server.
 - When `SECRETS_PROVIDERS` is unset (or empty) and `SECRETS_VAULT`,
   `SECRETS_LINK_VAULTS` or any `OP_*` variable is set to a non-empty value
   (the prefix X3 reserves, not only the credentials: `OP_ACCOUNT` counts),
@@ -2227,7 +2228,8 @@ never the user's NAME").
   Node (tests) and Bun (the binary) run their behavioural suites on both.
 - **Provider contract.** One shared test suite runs against every provider:
   in-memory, the local store, 1Password via a fake `op`, and 1Password via
-  the real `op` (opt-in, needs an account).
+  the real `op` (opt-in, needs an account). What needs none is checked by an
+  opt-in test of its own ([testing.md](testing.md#a-real-op-without-an-account)).
 - **Adversarial tests.** `test/redteam/` holds attacks on each area, organised
   by invariant and titled by what holds when the test passes. Each file's
   header records who wrote it: an independent reviewer attacking the code,
@@ -2248,16 +2250,25 @@ never the user's NAME").
 
 ## Known gaps in the proof
 
-- Nothing has been run against a real `op` or a real 1Password account. The
-  live contract suite (`SECRETS_LIVE_OP=1`) exists for that.
+- Nothing has been run against a 1Password account: no item was ever listed,
+  created or edited there, and no approval in the 1Password app was seen. The
+  live contract suite (`SECRETS_LIVE_OP=1`) exists for that. Without an
+  account, `op` 2.44.0 and 2.32.0 were compared with what the provider and the
+  fake `op` assume ([design.md, 7.4](design.md#74-unverified-against-a-real-op)),
+  and an opt-in test repeats part of it (`SECRETS_REAL_OP`,
+  `src/provider/onepassword/OpCli.real.test.ts`).
+- C4 in 1Password rests on the `version` of an item being the same in
+  `op item list` and `op item get`, and changing with every edit. That is
+  unverified. Were they different, every run would be refused; were a listing
+  without versions, the approval would be bound to the item's ID alone.
 - Values of several lines in 1Password are proven only against the fake
   `op` (`src/provider/onepassword/OnePassword.test.ts`: "S6 I9: a canonical
   value of several lines goes to op only on stdin, in the JSON template
   with its LF bytes, never in argv; resolve returns it byte for byte", "L4
   I9: an item made elsewhere, or the target of a link, whose field has CR LF
   line endings or no final line break is resolved as it is, never
-  rewritten"). That a real `op` keeps the line breaks of a concealed field
-  is unverified. The 1Password app shows a concealed field on one line and
+  rewritten"). A real `op` gives such a value back as it is; that it stores
+  one with its line breaks is unverified. The 1Password app shows a concealed field on one line and
   may flatten its line breaks when the field is edited there.
 - `secrets` has not been used with a real MCP client. How a client cuts off an
   approval form was measured for one: Claude Code 2.1.357, with a stand-in
@@ -2300,10 +2311,9 @@ never the user's NAME").
   (Go, Python and PHP styles, every character escaped) and for line-wrapped
   base64 and hex; the masker's own tests cover those.
 - That `op daemon` is gone after every call was seen once with `op` 2.44.0
-  under the compiled server, on Linux, and that the next call works beside the
-  socket file it leaves; the tests use a stand-in for it. On macOS, where
-  nothing stops it, whether an approved command can read the environment it
-  was started with is unchecked.
+  under the compiled server, on Linux; the tests use a stand-in for it. On
+  macOS, where nothing stops it, whether an approved command can read the
+  environment it was started with is unchecked.
 - The per-user lock is tamper-proof only on a runtime directory in a
   root-owned parent (`/run/user/<uid>`). The fallback directory (macOS, or no
   runtime directory) can be renamed by a same-user process. Any same-user
@@ -2366,17 +2376,12 @@ never the user's NAME").
   drive's cache), are unverified by hand.
 - Bun runtime downloads are pinned by SHA-256 taken from Bun's release
   checksums file; its GPG signature was not checked.
-- Links have not been used against a real `op`: that a link tag of up to
+- Links have not been used with a 1Password account: that a link tag of up to
   450 characters round-trips through `--tags` and `item list` (a tag cut
   short is refused, not misread, L3); the wording of `item list` for a vault
-  a service account cannot reach; `--fields label=X` with spaces and dots,
-  and the `section` it returns; whether `--fields label=X` returns every
-  field with that label (if only the first, two fields with one label are
-  not detected as ambiguous); `item create` with no fields; and whether `op`
-  matches vault names, item titles and field labels by letter case (we match
-  exactly; users should copy a reference with 1Password's "Copy Secret
-  Reference"). See [design.md, 7.4](design.md#74-unverified-against-a-real-op).
-- The `section` of a field in `op item get` output is read loosely: if a
-  real `op` prints it in a shape we do not expect, links that name a section
-  find no field (closed); plain reads are unaffected.
+  a service account cannot reach; `item create` with no fields; and which
+  vault `op` takes for a name in another letter case (an item of any other
+  vault than the one asked for refuses the listing, P1). We match item titles
+  and field labels exactly: users should copy a reference with 1Password's
+  "Copy Secret Reference".
 - How real clients show the link approval is unverified.

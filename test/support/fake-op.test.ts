@@ -46,4 +46,37 @@ describe("fake op", () => {
       { title: "KEPT", version: 2, fields: before?.fields },
     ])
   })
+
+  it("with a Connect server's variables, gives single items and nothing else, as op does", () => {
+    const fields = [
+      { label: "token", value: makeCanary() },
+      { label: "Token", value: makeCanary(), section: "Extra" },
+    ]
+    fake = setupFakeOp({ vaults: { Agents: [{ title: "ONE", fields }] } })
+    const id = String(fake.state().vaults[0]?.items[0]?.id)
+    const op = (args: string) =>
+      spawnSync((fake as FakeOp).opPath, args.split(" "), {
+        encoding: "utf8",
+        env: { ...process.env, OP_CONNECT_HOST: "", OP_CONNECT_TOKEN: "" },
+      })
+    for (const [args, name] of [
+      ["item list --vault Agents", "list"],
+      ["item create --vault Agents -- -", "create"],
+      [`item edit --vault Agents -- ${id}`, "edit"],
+    ] as const) {
+      const refused = op(args)
+      expect(refused.status).toBe(1)
+      expect(refused.stderr).toContain(`"op item ${name}" doesn't work with Connect.`)
+    }
+    const got = JSON.parse(op(`item get --vault Agents --format json -- ${id}`).stdout)
+    expect(got).toMatchObject({ id, title: "ONE", version: 1, vault: { name: "" } })
+    expect(got.sections).toEqual([{ id: "extra_section", label: "Extra" }])
+    expect(got.fields.map((f: { section?: unknown }) => f.section)).toEqual([
+      undefined,
+      { id: "extra_section" },
+    ])
+    // With `--fields`, the first of that label, whatever its letter case.
+    const one = op(`item get --vault Agents --format json --fields label=TOKEN -- ${id}`)
+    expect(JSON.parse(one.stdout)).toMatchObject({ label: "token" })
+  })
 })

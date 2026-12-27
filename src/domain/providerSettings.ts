@@ -92,7 +92,7 @@ export interface ProviderSettingsInput {
   readonly linkVaultsSet: boolean
   /** Whether a 1Password variable is set (any `OP_*`, X3's `OP_RESERVED_ENV`, non-empty). */
   readonly onePasswordVariableSet: boolean
-  /** Whether `op` would use a Connect server (`OP_CONNECT_HOST` or `OP_CONNECT_TOKEN`, non-empty). */
+  /** Whether a variable of a Connect server is set (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, non-empty). */
   readonly connectVariableSet: boolean
 }
 

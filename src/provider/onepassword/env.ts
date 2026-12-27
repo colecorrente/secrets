@@ -35,7 +35,7 @@ export const OP_CREDENTIAL_ENV: ReadonlyArray<EnvNamePattern> = [
   "OP_CONNECT_*",
 ]
 
-/** With either of these, `op` talks to a Connect server, which cannot list or store items (P6). */
+/** With both of these, `op` talks to a Connect server, which cannot list or store items (P6). */
 export const OP_CONNECT_ENV: ReadonlyArray<string> = ["OP_CONNECT_HOST", "OP_CONNECT_TOKEN"]
 
 /** Whether `name` belongs to 1Password (any `OP_*`). */

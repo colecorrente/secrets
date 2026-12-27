@@ -142,6 +142,22 @@ describe("OpCli input", () => {
     )
   }
 
+  it.live("P6: op does not see an OP_ variable that is set to nothing", () =>
+    Effect.gen(function* () {
+      const set = { OP_CONNECT_HOST: "", OP_CONNECT_TOKEN: "", OP_ACCOUNT: "mine" }
+      Object.assign(process.env, set)
+      const r = yield* Effect.ensuring(
+        runOp(script("env | sort | grep ^OP_")),
+        Effect.sync(() => {
+          for (const name of Object.keys(set)) delete process.env[name]
+        }),
+      )
+      expect(Result.isSuccess(r) && r.success).toBe(
+        "OP_ACCOUNT=mine\nOP_CACHE=false\nOP_DEBUG=false\nOP_INCLUDE_ARCHIVE=false\n",
+      )
+    }),
+  )
+
   it.live("without input, this process is op's direct parent", () =>
     Effect.gen(function* () {
       const r = yield* runOp(script("echo $PPID"))

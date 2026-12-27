@@ -2422,17 +2422,21 @@ template (S6).
   with input (a store) runs a constant `/bin/sh` script, `cat | "$0" "$@"`
   with `op` and its arguments as positional parameters, because `op` reads a
   template from a FIFO only. What Node and Bun give a child for stdin is a
-  socket: with one, `op item create -` finds no data, and `op item edit`
-  changes nothing and exits 0. If `cat` fails, the script kills its process
+  socket: with one, `op` finds no data, and `op item edit` is reported to
+  change nothing and exit 0. If `cat` fails, the script kills its process
   group while the pipe is still open (S6).
 - It inherits the server's environment (it needs its own credentials) with
   `OP_ENV` on top, whatever the user set: `OP_CACHE=false`; `OP_DEBUG=false`
-  (debug output would go over the stderr cap); `OP_INCLUDE_ARCHIVE=false`.
-- `op` 2.44.0 starts `op daemon` with every call, also with `OP_CACHE=false`
-  (2.32.0 does not): a process in a session of its own, with `op`'s
-  environment, that ends itself after 24 hours without use. The guard's sweep
-  kills it on Linux; the next call works beside the stale `op-daemon.sock` it
-  leaves in `XDG_RUNTIME_DIR`. macOS has no sweep, so it stays there.
+  (debug output could go over the stderr cap); `OP_INCLUDE_ARCHIVE=false`.
+  `OP_*` variables that are set to nothing are left out: we count them as not
+  set, while `op` takes an empty `OP_CONNECT_HOST` beside an empty
+  `OP_CONNECT_TOKEN` for a Connect server.
+- `op` starts `op daemon` with its first call, also with `OP_CACHE=false`
+  (seen with 2.44.0 and 2.32.0): a process in a session of its own, with
+  `op`'s environment, that ends itself after 24 hours without use. The guard's
+  sweep kills it on Linux; the next call works beside the stale
+  `op-daemon.sock` it leaves in `XDG_RUNTIME_DIR`. macOS has no sweep, so it
+  stays there.
 - stdout is capped at 32 MiB and stderr at 64 KiB while streaming; exceeding
   either kills `op`.
 - stderr is only sorted into fixed kinds (`classifyStderr`) and then dropped,
@@ -2447,13 +2451,15 @@ template (S6).
   of its own; when the time is up, or on interruption, the group gets
   `SIGTERM`, then `SIGKILL` after 1 second.
 - JSON output is decoded with Schemas whose errors are never surfaced
-  (`decodeJson` maps any failure to `unexpected-output`), because a `SchemaError` can quote its input.
+  (`decodeJson` maps any failure to `unexpected-output`), because a
+  `SchemaError` can quote its input.
 
 The flags and JSON shapes were taken from the 1Password CLI reference
 (`op item`) and the types of the official `@1password/op-js` package (`Item`,
 `Field`, `ListAccount`, `OutputCategory`, `ResponseFieldType`); the reference
-pages do not document output shapes. The fake `op` the tests use follows the
-same sources ([testing.md](testing.md#the-fake-op)).
+pages do not document output shapes. What a real `op` was seen to do is in
+[7.4](#74-unverified-against-a-real-op); the fake `op` the tests use does the
+same ([testing.md](testing.md#the-fake-op)).
 
 ### 7.3 The local store
 
@@ -2584,43 +2590,60 @@ interleave inside it.
 
 ### 7.4 Unverified against a real `op`
 
-Nothing here has run against a real `op` yet ([security.md, Known
-gaps](security.md#known-gaps-in-the-proof)). These are the assumptions to
-check first with the live run ([testing.md](testing.md#the-live-run-against-a-real-op)):
+`secrets` has not been used with a 1Password account. What `op` does without
+one was compared with `op` 2.44.0 and 2.32.0 on Linux, with a stand-in for a
+Connect server, which can give single items.
 
-- `--` before positionals, including `op item create ... -- -`. The CLI
-  reference gives `op item create [ - ] [ <assignment>... ]` (the piped
-  template with `-` as the first argument) and
-  `op item edit { <itemName> | <itemID> | <shareLink> } [ <assignment> ... ]`,
-  which takes no `-` and reads piped input directly
-  (`cat x.json | op item edit item`). The provider and the fake match: the
-  fake refuses `item edit <id> -` as an assignment.
-- `op item edit <id>` reading a JSON template from piped stdin, replacing the
-  item's fields with the template's, and keeping the category as given.
-- `op item create` and `op item edit` accepting a template that omits some
-  built-in fields, and custom fields without an `id`; and whether `op` re-adds
-  omitted built-ins (the fake assumes it does, empty).
-- `--fields label=X --format json` including `value` for concealed fields
-  (`--reveal` is passed to be safe), returning an array for several matches,
-  matching labels exactly (case-sensitive), and the missing-field error text
-  (`isn't a field`, from user reports; older versions printed nothing, which
-  is also handled).
-- The stderr wording `classifyStderr` relies on.
-- Links: a link tag of up to 450 characters of `[a-z0-9_/]` round-trips
-  through `--tags` and `op item list` unchanged (a tag cut short is refused
-  by its length, never misread); the error wording of `op item list --vault
-  <unreachable>` for a service account (the fake prints the missing-vault
-  error); `--fields label=X` with spaces and dots in the label, and the
-  `section` object in `op item get` output (read loosely: an unexpected
-  shape makes a sectioned link `field-not-found`); whether `--fields
-  label=X` returns every field with that label, as the fake does (if a real
-  `op` returns only the first, the rule that two fields with one label fail
-  as ambiguous, P5, silently does not hold); `op item create` with an empty
-  `fields` array; whether `op` matches vault names case-sensitively (the
-  allowlist matches exactly, so a vault renamed to an allowed name becomes
-  linkable); and whether `op` matches item titles and field labels ignoring
-  case, versus our exact matching (users should paste what "Copy Secret
-  Reference" gives).
+**Seen with both versions.** Those marked (T) are repeated by the opt-in test
+([testing.md](testing.md#a-real-op-without-an-account)).
+
+- Input reaches `op` through `makeOpCli`'s pipe, whole (T, with `op inject`).
+  From a socket or a file it says "expected data on stdin but none found".
+- `op item get --vault V --format json --reveal -- <id>` prints the whole item
+  in the shape `OpItem` reads: `version`, `tags`, every field with its value
+  and line breaks, both fields of one label, a field's section by ID only and
+  its label in `sections` (T). Through a Connect server `vault.name` is empty.
+- `--fields label=X` returns the first field of that label, ignoring case,
+  fails if any of several labels is missing, and fetches the whole item all
+  the same. We do not use it.
+- The texts for no account and a token that is none, and the refusals through
+  a Connect server (T); the one for a desktop app that is not there.
+- `OP_CONNECT_HOST` and `OP_CONNECT_TOKEN` count for `op` when both are there,
+  even empty.
+- `op daemon` is left by the first call, whatever `OP_CACHE` says, and the next
+  call works beside its stale socket (T). Under the compiled server, with
+  2.44.0, none was left after a call.
+- `op --version` prints the bare version, needs no account and starts nothing.
+
+**From 1Password's documentation, the binary or other users' reports only.**
+That without a pipe `op item create -` fails, while `op item edit` exits 0 and
+changes nothing; that `op item edit --tags` replaces the tags from 2.33.0 on,
+and adds to them before; the texts for a request dismissed or
+not answered in the desktop app, for a session that ended, and for a vault or
+item that does not exist.
+
+**Not verified: check these first with the live run**
+([testing.md](testing.md#the-live-run-against-a-real-op)).
+
+- `op item create ... -- -` and `op item edit ... -- <id>` with a template from
+  the pipe: that both read it, that `edit` replaces the item's fields and keeps
+  the category, and that both accept a template that omits built-in fields,
+  has custom fields without an `id`, or has no fields. Whether `op` then adds
+  the omitted built-ins (the fake assumes it does, empty). That `op` keeps the
+  line breaks of a concealed field.
+- That `op item list` gives each item's `version`, the same one as `op item
+  get`, and that every edit changes it (C4). Without a version in the listing
+  an approval is bound to the item's ID alone; with another one than `get`
+  gives, every run would fail with `SecretChanged`.
+- Approvals in the 1Password app. It ties one to the program that called `op`;
+  how often it asks when that program has no terminal is unknown. For a call
+  without input that is the server, for a store the shell of the pipe.
+- Whether `op` ignores letter case in vault names (the fake assumes it does; the
+  provider works either way), and which vault it takes for a name that is not
+  exactly one's.
+- A link tag of up to 450 characters of `[a-z0-9_/]` going through `--tags` and
+  `op item list` unchanged (a tag cut short is refused by its length, never
+  misread); the text for a link vault that a service account cannot reach.
 
 ### 7.5 Adding another store
 
@@ -2781,7 +2804,8 @@ the projects and files.
 
 **What is not proven yet** (details in
 [Known gaps in the proof](security.md#known-gaps-in-the-proof)): nothing has
-run against a real `op` or 1Password account; no real MCP client, MCP Apps
+run against a 1Password account, and a real `op` only without one
+([7.4](#74-unverified-against-a-real-op)); no real MCP client, MCP Apps
 host or URL-elicitation client has been used, so how hosts render the store
 choice and `_meta` is unverified, and how they render the prompt was measured
 for Claude Code only, with a stand-in server
@@ -2976,7 +3000,8 @@ packages through `bun.lock` and the minimum release age.
   out to have more than one line (by timing, see
   [3.5](#35-the-store-commands)). No file chooser in the form, no delivery
   of a value to a command as a file; a line under 16 bytes printed on its
-  own is not masked; a real `op` keeping the line breaks is unverified.
+  own is not masked; that `op` keeps the line breaks when it stores one is
+  unverified.
 - **Sandboxing the approved command.** The minimal environment is not a
   sandbox (X7): the command runs as the user and can read the user's files,
   start daemons outside the server's tree, or kill the server with `SIGKILL`.
@@ -2984,8 +3009,8 @@ packages through `bun.lock` and the minimum release age.
 - **Approval caching** is deliberately absent in v1 (C5).
 - **macOS** hardening is best effort and tested in CI only; there is no subreaper, so
   only the process group is killed.
-- **Unverified against reality**: no real `op`, no real MCP client, no real
-  MCP Apps host, and the local store has been used only by the test suite
+- **Unverified against reality**: no 1Password account, no real MCP client, no
+  real MCP Apps host, and the local store has been used only by the test suite
   (see [9](#9-testing-and-verification)).
 - **What the design does not protect** at all, by intent: an agent with its own
   unsandboxed shell, what an approved command does with its secrets, transformed

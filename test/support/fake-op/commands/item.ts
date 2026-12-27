@@ -90,6 +90,24 @@ export const requireSignedIn = (state: FakeOpState): void => {
   }
 }
 
+/** `op` uses a Connect server when both its variables are there, even empty. */
+const viaConnect = (): boolean =>
+  process.env.OP_CONNECT_HOST !== undefined && process.env.OP_CONNECT_TOKEN !== undefined
+
+type Command = (ctx: Context, args: ReadonlyArray<string>) => number
+
+/** A command that `op` refuses while it uses a Connect server. */
+const notConnect =
+  (name: string, command: Command): Command =>
+  (ctx, args) => {
+    if (viaConnect()) {
+      throw new OpError(
+        `"op item ${name}" doesn't work with Connect. Please unset 'OP_CONNECT_HOST' and 'OP_CONNECT_TOKEN' to use this command.`,
+      )
+    }
+    return command(ctx, args)
+  }
+
 const itemList = (ctx: Context, args: ReadonlyArray<string>): number => {
   const p = parseArgs(args, {
     values: ["vault", "categories", "tags"],
@@ -129,6 +147,11 @@ const itemGet = (ctx: Context, args: ReadonlyArray<string>): number => {
     throw new OpError("expected [{ <itemName> | <itemID> | <shareLink> | - }]")
   if (extra !== undefined) throw new OpError(`unexpected argument "${extra}"`)
   if (query === "-") throw new OpError("fake op: `item get -` is not implemented")
+  if (viaConnect() && !isJson(p)) {
+    throw new OpError(
+      "Connect can only be used in combination with the JSON output format. Configure '--format=json' or unset 'OP_CONNECT_HOST' and 'OP_CONNECT_TOKEN' environment variables",
+    )
+  }
   const state = ctx.state()
   requireSignedIn(state)
   const vault = flagValue(p, "vault")
@@ -172,7 +195,8 @@ const itemGet = (ctx: Context, args: ReadonlyArray<string>): number => {
     }
     return 0
   }
-  if (isJson(p)) ctx.out(json(itemFull(v, item)))
+  // Through a Connect server, `op` leaves the vault's name empty.
+  if (isJson(p)) ctx.out(json(itemFull(viaConnect() ? { ...v, name: "" } : v, item)))
   else ctx.out(`ID:          ${item.id}\nTitle:       ${item.title}\nVault:       ${v.name}\n`)
   return 0
 }
@@ -410,14 +434,12 @@ const itemDelete = (ctx: Context, args: ReadonlyArray<string>): number => {
   return 0
 }
 
-export const ITEM_COMMANDS: Readonly<
-  Record<string, (ctx: Context, args: ReadonlyArray<string>) => number>
-> = {
-  list: itemList,
-  ls: itemList,
+export const ITEM_COMMANDS: Readonly<Record<string, Command>> = {
+  list: notConnect("list", itemList),
+  ls: notConnect("list", itemList),
   get: itemGet,
-  create: itemCreate,
-  edit: itemEdit,
-  delete: itemDelete,
-  rm: itemDelete,
+  create: notConnect("create", itemCreate),
+  edit: notConnect("edit", itemEdit),
+  delete: notConnect("delete", itemDelete),
+  rm: notConnect("delete", itemDelete),
 }
