@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process"
 import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { bunExecutable } from "../../test/support/bun.ts"
+import { hasPython, ifNoPython } from "../../test/support/python.ts"
 import {
   type ClearOps,
   clearWith,
@@ -11,7 +12,6 @@ import {
 } from "./reaper.ts"
 
 const REPO = join(import.meta.dirname, "..", "..")
-const hasPython = spawnSync("python3", ["-c", "pass"]).status === 0
 
 describe("descendant sweep (X5 X6)", () => {
   it("parses /proc/<pid>/stat with spaces and parentheses in comm", () => {
@@ -270,7 +270,7 @@ describe("descendant sweep (X5 X6)", () => {
         expect(out).toEqual({ status: 3, orphanStays: true, ok: true })
       })
 
-      describe.runIf(hasPython)("that try to slip past it", () => {
+      describe.runIf(hasPython)(`that try to slip past it${ifNoPython}`, () => {
         const never = Array.from({ length: 5 }, () => false)
         // Each process makes the next one and exits, until its file is gone or for 30 s.
         const chain = (next: string) =>

@@ -293,8 +293,11 @@ without waiting out the 60-second minimum);
 question a frame asks, in either form); `statelessCall(id, name, args, retry)`
 (a raw call of MCP 2026-07-28, with any `requestState` and `inputResponses`),
 `answerTo(server, id)`, `QUESTION_CLOSED`, `ANOTHER_CALL` (C7's fixed texts,
-written out); `isLinux`, `hasPython`; `sleep(ms)` for pacing and
+written out); `isLinux`; `sleep(ms)` for pacing and
 `settle(ms)` to give something that must not happen the chance to.
+`test/support/python.ts`: `hasPython` and `hasPty` (Linux and `python3`), the
+conditions of a test that needs them, whose title ends with `${ifNoPython}` or
+`${ifNoPty}`, so that a skipped one says why.
 `test/support/e2e/prompt.ts`: `shownPrompt(elicitation)` takes the two texts
 of an approval prompt (message and note, C3) from an elicitation or its
 params; `parsePrompt(shown)` parses a `run` prompt in either form back into
@@ -488,7 +491,7 @@ through `test/support/e2e/cli.ts`:
   field)`: scan output for canaries, and read what the command stored
   through the real `LocalStore`.
 
-The pseudo-terminal tests need Linux and `python3` (`ptyOk`), so on macOS
+The pseudo-terminal tests need Linux and `python3` (`hasPty`), so on macOS
 `secrets add`'s terminal handling (the macOS termios constants in
 `src/process/native.ts`) is not run by any test, CI included.
 
@@ -826,7 +829,9 @@ Conventions:
   the `/proc` probes of hardening and stdout, the red-team checks that
   read `/proc` (macOS has no `/proc` and no subreaper), and the
   pseudo-terminal tests of the commands. The probe and pseudo-terminal tests
-  also need `python3`. The local store's file tests need Linux or macOS
+  also need `python3`: without it their titles end with why they are skipped,
+  and in CI (`CI` is set) their files fail instead
+  (`test/support/python.ts`). The local store's file tests need Linux or macOS
   (`isUnix`). The P6 red-team test of the files the binary ignores
   (`startup.redteam.test.ts`) runs only against a compiled binary.
   Tests of the darwin release binaries skip unless `bun run build:release`

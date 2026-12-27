@@ -14,7 +14,8 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 import { makeCanary } from "../support/canary.ts"
 import { REPO_ROOT } from "../support/e2e/harness.ts"
-import { hasPython, isLinux, NODE } from "../support/e2e/run-helpers.ts"
+import { NODE } from "../support/e2e/run-helpers.ts"
+import { hasPty, ifNoPty } from "../support/python.ts"
 
 const PROBE = join(REPO_ROOT, "test", "support", "e2e", "parent-probe.py")
 
@@ -25,8 +26,8 @@ interface Route {
 type ProbeReport = Record<string, Route> & { pid: number }
 
 describe("parent probe negative control", () => {
-  it.runIf(isLinux && hasPython)(
-    "X6: negative control - the same probe does read an unhardened process's credentials",
+  it.runIf(hasPty)(
+    `X6: negative control - the same probe does read an unhardened process's credentials${ifNoPty}`,
     () => {
       const token = makeCanary()
       const dir = mkdtempSync(join(tmpdir(), "secrets-e2e-probe-"))

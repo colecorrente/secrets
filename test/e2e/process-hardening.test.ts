@@ -27,7 +27,8 @@ import {
   startServer,
   isolatedProcessEnv,
 } from "../support/e2e/harness.ts"
-import { APPROVE, credentials, hasPython, isLinux, js, output } from "../support/e2e/run-helpers.ts"
+import { APPROVE, credentials, js, output } from "../support/e2e/run-helpers.ts"
+import { hasPty, ifNoPty } from "../support/python.ts"
 
 const PROBE = join(REPO_ROOT, "test", "support", "e2e", "parent-probe.py")
 
@@ -50,8 +51,8 @@ const PROTECTED_ROUTES = [
 ] as const
 
 describe(`process hardening (${serverMode()})`, () => {
-  it.runIf(isLinux && hasPython)(
-    "X6 X3: an approved command cannot read the server's provider credentials, memory or stdio by any route",
+  it.runIf(hasPty)(
+    `X6 X3: an approved command cannot read the server's provider credentials, memory or stdio by any route${ifNoPty}`,
     async () => {
       const creds = credentials()
       const server = await startServer({

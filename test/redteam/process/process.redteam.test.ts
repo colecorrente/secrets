@@ -31,12 +31,12 @@ import {
   isolatedProcessEnv,
 } from "../../support/e2e/harness.ts"
 import { isListening } from "../../support/intake/raw-http.ts"
+import { hasPty, ifNoPty } from "../../support/python.ts"
 
 const NODE = process.execPath
 const PROBE = join(REPO_ROOT, "test", "redteam", "process", "support", "deep-probe.py")
 const APPROVE: ElicitationAnswer = { action: "accept", content: { approve: true } }
 const isLinux = process.platform === "linux"
-const hasPython = spawnSync("python3", ["-c", "pass"]).status === 0
 const js = (code: string): Array<string> => [NODE, "-e", code]
 
 interface RunOutput {
@@ -455,8 +455,8 @@ type Probe = Record<string, { denied: boolean; hits?: Array<string> }> & {
 }
 
 describe(`X6 S1 X2: the server is closed to its children and other same-user processes (${serverMode()})`, () => {
-  it.runIf(isLinux && hasPython)(
-    "X6 X3: with the intake listener up, after an earlier run and after harmless signals, every /proc, ptrace, pidfd_getfd, kcmp, process_vm_* and perf route to the server is refused",
+  it.runIf(hasPty)(
+    `X6 X3: with the intake listener up, after an earlier run and after harmless signals, every /proc, ptrace, pidfd_getfd, kcmp, process_vm_* and perf route to the server is refused${ifNoPty}`,
     async () => {
       const creds = credentials()
       const key = canaryItem("API_KEY")
@@ -582,8 +582,8 @@ describe(`X6 S1 X2: the server is closed to its children and other same-user pro
     },
   )
 
-  it.runIf(isLinux && hasPython)(
-    "S1 X2: with the intake listener up, `op` and the approved command inherit only fds 0-2, never the protocol descriptor or the listening socket",
+  it.runIf(hasPty)(
+    `S1 X2: with the intake listener up, \`op\` and the approved command inherit only fds 0-2, never the protocol descriptor or the listening socket${ifNoPty}`,
     async () => {
       const wrapDir = mkdtempSync(join(tmpdir(), "secrets-rt-opwrap-"))
       const fdLog = join(wrapDir, "op-fds.jsonl")

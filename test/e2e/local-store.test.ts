@@ -63,7 +63,6 @@ import {
 } from "../support/e2e/local-store.ts"
 import { parsePrompt, type ShownPrompt, shortParts, shownPrompt } from "../support/e2e/prompt.ts"
 import {
-  hasPython,
   isLinux,
   itemOf,
   js,
@@ -76,6 +75,7 @@ import {
   writeLocal,
 } from "../support/e2e/run-helpers.ts"
 import { scanForLeaks } from "../support/leak-scanner.ts"
+import { hasPty, ifNoPty } from "../support/python.ts"
 import { chosen, closeBrowser, lifetimeSelect, offered } from "../support/ui/browser.ts"
 
 afterAll(closeBrowser)
@@ -125,8 +125,8 @@ const appToken = (r: CallToolResult): string => {
 const offerOf = (r: CallToolResult): unknown =>
   ((r._meta as Record<string, { storage?: unknown }> | undefined)?.[META_KEY] ?? {}).storage
 
-/** The pseudo-terminal needs Linux and python3 (`test/support/e2e/pty-driver.py`). */
-const ptyOk = isLinux && hasPython
+/** Ends the title of a test that leaves its part with a pseudo-terminal out. */
+const withoutPty = ifNoPty.replace("SKIPPED", "SKIPPED in part")
 
 /** `secrets add NAME` on a pseudo-terminal: "secret? yes", type `value`, Enter. */
 const addOnTerminal = (env: Record<string, string>, name: string, value: string) =>
@@ -308,8 +308,8 @@ describe(`the default configuration (${serverMode()})`, { timeout: 90_000 }, () 
 // ===========================================================================
 
 describe(`the command line and the server share the store (${serverMode()})`, () => {
-  it.runIf(ptyOk)(
-    "T9 I11: a user whose browser cannot open the form's link is told the command that stores the secret, it works as shown, and the agent is told to look with secrets_list",
+  it.runIf(hasPty)(
+    `T9 I11: a user whose browser cannot open the form's link is told the command that stores the secret, it works as shown, and the agent is told to look with secrets_list${ifNoPty}`,
     { timeout: 90_000 },
     async () => {
       let message = ""
@@ -356,8 +356,8 @@ describe(`the command line and the server share the store (${serverMode()})`, ()
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9 X6 S7 C1 S1 S6: secrets add stores where the running server lists and runs it; secrets remove makes the server stop listing it and refuse a run binding it; a secret stored through the form is in secrets list",
+  it.runIf(hasPty)(
+    `T9 X6 S7 C1 S1 S6: secrets add stores where the running server lists and runs it; secrets remove makes the server stop listing it and refuse a run binding it; a secret stored through the form is in secrets list${ifNoPty}`,
     { timeout: 90_000 },
     async () => {
       const server = await startServer({ providers: "unset", apps: true })
@@ -504,8 +504,8 @@ describe(`values of several lines end to end (${serverMode()})`, { timeout: 90_0
     }
   })
 
-  it.runIf(ptyOk)(
-    "T9 X2 S7: secrets add --multiline stores a pasted value of several lines where the running server runs it: the child gets it canonical; secrets list and secrets_list do not say it has several lines",
+  it.runIf(hasPty)(
+    `T9 X2 S7: secrets add --multiline stores a pasted value of several lines where the running server runs it: the child gets it canonical; secrets list and secrets_list do not say it has several lines${ifNoPty}`,
     async () => {
       const server = await startServer({ providers: "unset" })
       const env = cliEnvFor(server)
@@ -628,7 +628,7 @@ describe(`both stores enabled (${serverMode()})`, () => {
   const BOTH = ["local", "onepassword"] as const
 
   it(
-    "I11 I2 C3 P5 I6 L1 S6: the form offers both with the local store preselected and links only for 1Password; each choice lands in that store only; one run binds one secret from each and the prompt names both; a name one store holds cannot be created in the other through the form or secrets add, and its overwrite offers only the holding store",
+    `I11 I2 C3 P5 I6 L1 S6: the form offers both with the local store preselected and links only for 1Password; each choice lands in that store only; one run binds one secret from each and the prompt names both; a name one store holds cannot be created in the other through the form or secrets add, and its overwrite offers only the holding store${withoutPty}`,
     { timeout: 90_000 },
     async () => {
       const user = approver()
@@ -760,7 +760,7 @@ describe(`both stores enabled (${serverMode()})`, () => {
       ])
 
       // P5 through secrets add: a name 1Password holds, in any case, is refused before any value is asked.
-      if (ptyOk) {
+      if (hasPty) {
         const env = cliEnvFor(
           server,
           { ...server.fakeOp.env, SECRETS_PROVIDERS: "local,onepassword" },
@@ -892,7 +892,7 @@ describe(`both stores enabled, one of them unreadable (${serverMode()})`, () => 
     return { names: body.secrets.map((s) => s.name), unavailable: body.unavailable }
   }
 
-  it("P5 S7 S6 C1: with 1Password locked, secrets_list and secrets list still show the local secrets and name 1Password, secrets remove works, and every run binding a secret and every save is refused, saying why; all of it works again once it is unlocked", async () => {
+  it(`P5 S7 S6 C1: with 1Password locked, secrets_list and secrets list still show the local secrets and name 1Password, secrets remove works, and every run binding a secret and every save is refused, saying why; all of it works again once it is unlocked${withoutPty}`, async () => {
     const server = await startServer({
       apps: true,
       providers: [...BOTH],
@@ -951,7 +951,7 @@ describe(`both stores enabled, one of them unreadable (${serverMode()})`, () => 
     expect(cli.stdout.split("\n")[0]).toBe("Stores: local store")
     expect(cli.stdout).toMatch(/\nHERE\s.*\nOLD\s/)
     expect(cli.stderr).toBe(`secrets: ${listed.unavailable?.[0]?.message}\n`)
-    if (ptyOk) {
+    if (hasPty) {
       const added = runPty(["add", "OTHER"], env, [])
       expect(added.status).toBe(1)
       expect(added.stderr.toString()).toContain(`secrets: ${why}`)

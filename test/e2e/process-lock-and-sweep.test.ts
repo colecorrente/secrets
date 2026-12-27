@@ -24,17 +24,8 @@ import {
   startServer,
   waitFor,
 } from "../support/e2e/harness.ts"
-import {
-  APPROVE,
-  credentials,
-  hasPython,
-  isLinux,
-  js,
-  output,
-  sleep,
-} from "../support/e2e/run-helpers.ts"
-
-const isUnix = process.platform === "linux" || process.platform === "darwin"
+import { APPROVE, credentials, isLinux, js, output, sleep } from "../support/e2e/run-helpers.ts"
+import { hasPython, ifNoPython } from "../support/python.ts"
 
 const cleanup: Array<() => void> = []
 afterEach(() => {
@@ -164,8 +155,8 @@ describe(`provider/run lock (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(isUnix && hasPython)(
-    "X6: an operation waits while another process holds the per-user lock, then proceeds",
+  it.runIf(hasPython)(
+    `X6: an operation waits while another process holds the per-user lock, then proceeds${ifNoPython}`,
     async () => {
       const runtime = privateRuntimeDir()
       const holder = spawn(
