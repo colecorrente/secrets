@@ -124,16 +124,23 @@ export const isUriUnreserved = (b: number): boolean =>
 export const isFormUnreserved = (b: number): boolean =>
   isAlnum(b) || "*-._".includes(String.fromCharCode(b))
 
+const SPACE = 0x20
+const PLUS = 0x2b
+
+/** Every space as `+`, as form-urlencoding writes it. */
+export const spaceAsPlus = (data: Uint8Array): Uint8Array =>
+  data.map((b) => (b === SPACE ? PLUS : b))
+
 /** Percent-encode every byte `keep` rejects, in the given hex case; optionally space as `+`. */
 export const percentEncode = (
   data: Uint8Array,
   keep: (b: number) => boolean,
   upper: boolean,
-  spaceAsPlus = false,
+  plusForSpace = false,
 ): string => {
   let s = ""
   for (const b of data) {
-    if (spaceAsPlus && b === 0x20) s += "+"
+    if (plusForSpace && b === SPACE) s += "+"
     else if (keep(b)) s += String.fromCharCode(b)
     else {
       const h = hexByte(b)

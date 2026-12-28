@@ -37,13 +37,13 @@ import {
 import {
   APPROVE,
   credentials,
-  hasPython,
   isLinux,
   js,
   output,
   sleep,
   writeLocal,
 } from "../support/e2e/run-helpers.ts"
+import { hasPython, ifNoPython } from "../support/python.ts"
 
 const isUnix = process.platform === "linux" || process.platform === "darwin"
 
@@ -175,8 +175,8 @@ describe(`provider/run lock (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(isUnix && hasPython)(
-    "X6: an operation waits while another process holds the per-user lock, then proceeds",
+  it.runIf(hasPython)(
+    `X6: an operation waits while another process holds the per-user lock, then proceeds${ifNoPython}`,
     async () => {
       const runtime = privateRuntimeDir()
       const holder = spawn(

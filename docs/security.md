@@ -190,10 +190,14 @@ State each of these plainly in user documentation.
   compressed or otherwise transformed values; hex with separators (`de:ad`,
   `\x41`); base64 wrapped at widths other than 64 and 76 columns or with the
   value mid-data; base64 characters that mix the value's bits with a
-  neighbouring byte; encodings stacked on one another; copies shorter than 16
-  bytes, including a value cut off mid-print; and, for a value containing more
-  than four literal `%XX` sequences, a percent-encoded print that leaves some
-  but not all of them literal.
+  neighbouring byte; percent-encoding of another character set than UTF-8
+  (JavaScript's old `escape`: `%E9`, `%u5BC6`); encodings stacked on one
+  another, but for JSON text that was then percent-encoded; copies shorter
+  than 16 bytes, including a value cut off mid-print; for a value containing
+  more than four literal `%XX` sequences, a percent-encoded print that leaves
+  some but not all of them literal; and a percent-encoded or JSON-escaped copy
+  right after a stray `%` or `\` that reads as an escape together with the
+  copy's first characters (`100%` before a value that starts with `ab`).
 - **The env-name denylist (X4) cannot be complete.** A program may treat a
   name we do not know as a path, an endpoint or code. The approval prompt,
   which shows every variable name, is the control.
@@ -339,9 +343,12 @@ Command output is masked before it leaves the process: each match becomes
     data; base64 of a value at the start of the data, line-wrapped at 76 and
     at 64 columns;
   - lowercase and uppercase hex, and hex wrapped at 60 columns;
-  - percent-encoding with any subset of bytes escaped, and form-urlencoding;
-    for a value that contains up to four literal `%XX` sequences, also every
-    print that decodes some of them.
+  - percent-encoding of the UTF-8 bytes, whichever of them the encoder
+    leaves alone, in upper or lower case hex, with a space as `%20` or, as
+    form-urlencoding writes it, `+`; the same of the value JSON-escaped in any
+    style first (JSON text in a URL or a form body); for a value that contains
+    up to four literal `%XX` sequences, also every print that decodes some of
+    them.
 - Lines of 16+ bytes of a multi-line value, and every 16-byte window at any
   byte offset of a value of 24+ bytes, are masked too. A value of several
   lines is therefore masked when printed raw, by `echo`, by an unquoted
@@ -822,7 +829,9 @@ where the client writes. Whatever it writes must find no prompt to answer.
 process it leaves behind, write accepts for a second pending `run` through the
 client's end of the pipe, and the second command does not run (Linux only, it
 needs `/proc`); neither an overwrite nor a link prompt opens while a command
-runs; guessed ids approve nothing); unit, with `TestClock`
+runs, and the overwrite prompt then says what the item holds by then; guessed
+ids approve nothing, nor can a client of MCP 2025-06-18 guess them); unit,
+with `TestClock`
 (`src/approval/Approval.test.ts`: order, bound, taking a prompt back,
 cancellation, release on every way out; `src/domain/callBudget.test.ts`, and
 `src/mcp/waits.test.ts`, the whole server's waits with the official clients
@@ -948,9 +957,10 @@ Env var names must match `^[A-Za-z_][A-Za-z0-9_]*$`, be at most 128
 characters, be unique ignoring case, and not be refused by the denylist below
 or the provider's own (X3).
 
-**Proof:** unit, with must-allow and must-refuse tables
-(`src/domain/envDenylist.test.ts`, `src/domain/names.test.ts`,
-`src/domain/env.test.ts`, `src/runner/Runner.test.ts`); redteam-core
+**Proof:** unit (what must be refused, written out by what a program does with
+the value, `src/domain/envDenylist.test.ts`; what must be allowed,
+`src/domain/names.test.ts`; `src/domain/env.test.ts`,
+`src/runner/Runner.test.ts`); redteam-core
 (`test/redteam/core/domain.redteam.test.ts`,
 `test/redteam/core/runner.redteam.test.ts`).
 
@@ -1091,8 +1101,8 @@ between their starts), a store while a run executes
 (`test/e2e/intake.test.ts`), the commands waiting for the lock
 (`test/e2e/cli.test.ts`), and `secrets add` and a running server sharing
 one store (`test/e2e/local-store.test.ts`); unit (`src/process/harden.test.ts`;
-`src/guard/Exclusive.test.ts`, which also covers the local store's
-`remove`, `sweep` and writes and two stores sharing one lock;
+`src/guard/Exclusive.test.ts`, which also covers every call a store takes,
+two stores sharing one lock and a lock that cannot be used;
 `src/cli/layers.test.ts`, the store inside the lock directory;
 `src/layering.test.ts`); integration on Bun (the scrub,
 `src/process/harden.bun.test.ts`; `src/process/userLock.bun.test.ts`,
@@ -1347,7 +1357,9 @@ TTL, and is bound to one secret name and list of field names.
 - Once its time is over a session takes nothing more, though its timer is late
   (the machine slept). A submit whose session ends while it is being decrypted
   (I12), by its time or by a shutdown, stores nothing.
-- Submits to one session are serialized, so concurrent submits store once.
+- Submits to one session are serialized, so concurrent submits store once. A
+  cancel, or the expiry, that comes while a store is under way waits for it: a
+  secret that was stored is reported as stored.
 
 **Proof:** unit, with `TestClock` (`src/intake/IntakeSessions.test.ts`,
 `src/intake/sealedSessions.test.ts`), and
@@ -1535,7 +1547,8 @@ that says so.
 `src/provider/onepassword/OnePassword.test.ts`; `secrets add`'s own
 confirmation, `src/cli/commands/add.test.ts`); e2e
 (`test/e2e/intake.test.ts`, `test/e2e/local-store.test.ts`,
-`test/e2e/cli.test.ts`); redteam-mcp
+`test/e2e/cli.test.ts`; an item changed while its overwrite waits,
+`test/e2e/approval-gate.test.ts`); redteam-mcp
 (`test/redteam/mcp/intake.redteam.test.ts`,
 `test/redteam/mcp/storage.redteam.test.ts`).
 

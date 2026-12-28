@@ -5,8 +5,10 @@
  * three byte alignments, with and without a trailing newline in the input;
  * lower/upper hex; percent-encoding) plus a few extra forms that would also
  * reveal a value in a JSON transcript (JSON string escaping) or reveal most of
- * it (any 16-byte window of a canary of 24+ bytes), and percent-encoding with
- * any subset of bytes escaped (by searching a percent-decoded view).
+ * it (any 16-byte window of a canary of 24+ bytes). What different encoders
+ * write differently is searched in decoded copies of the input: percent-encoding
+ * with any subset of bytes escaped, form-urlencoding (a space as `+`), JSON
+ * escaping of any style, and JSON text that was then percent-encoded.
  *
  * Detection only has to be sound for the forms above. A transformation not on
  * the list (rot13, reversal, ...) defeats it; see the non-goals in
@@ -29,6 +31,9 @@ export type LeakForm =
   | "percent-all-upper"
   | "percent-all-lower"
   | "percent-decoded"
+  | "form-decoded"
+  | "json-decoded"
+  | "percent-json-decoded"
 
 export interface LeakPattern {
   readonly form: LeakForm
@@ -107,6 +112,17 @@ export const percentDecodedView = (haystack: Buffer): Buffer => {
   return out.subarray(0, o)
 }
 
+/** The haystack with every JSON string escape, of any style, decoded once. */
+export const jsonDecodedView = (haystack: Buffer): Buffer =>
+  Buffer.from(
+    haystack
+      .toString("latin1")
+      .replace(/(?:\\u[0-9a-fA-F]{4})+|\\["\\/bfnrt]/g, (escapes) =>
+        Buffer.from(JSON.parse(`"${escapes}"`) as string, "utf8").toString("latin1"),
+      ),
+    "latin1",
+  )
+
 const percentAll = (data: Buffer, upper: boolean): string =>
   [...data]
     .map((b) => {
@@ -174,8 +190,32 @@ export const scanForLeaks = (
   const haystack = toBuffer(input)
   const decoded = percentDecodedView(haystack)
   const hasEscapes = decoded.length !== haystack.length
+  const jsonDecoded = jsonDecodedView(haystack)
+  const percentJsonDecoded = jsonDecodedView(decoded)
   const findings: Array<LeakFinding> = []
   for (const canary of canaries) {
+    // Whole values in the decoded views (offsets are in the view). `+` is how a
+    // form body writes a space; a `+` of the value itself is `%2B` there.
+    const raw = Buffer.from(canary, "utf8")
+    const form = Buffer.from(canary.replaceAll(" ", "+"), "utf8")
+    /** Unless a view that decodes less (`before`) already shows it. */
+    const findIn = (
+      view: Buffer,
+      name: LeakForm,
+      needle: Buffer,
+      ...before: ReadonlyArray<Buffer>
+    ) => {
+      const offset = needle.length >= 8 ? view.indexOf(needle) : -1
+      if (offset !== -1 && !before.some((b) => b.includes(needle))) {
+        findings.push({ canary, form: name, offset })
+      }
+    }
+    findIn(jsonDecoded, "json-decoded", raw, haystack)
+    findIn(percentJsonDecoded, "percent-json-decoded", raw, decoded, jsonDecoded)
+    if (!form.equals(raw)) {
+      findIn(decoded, "form-decoded", form)
+      findIn(percentJsonDecoded, "percent-json-decoded", form, decoded)
+    }
     for (const pattern of leakPatterns(canary)) {
       let from = 0
       for (;;) {

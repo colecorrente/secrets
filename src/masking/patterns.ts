@@ -18,6 +18,7 @@ import {
   isUriUnreserved,
   percentEncode,
   percentLiteralVariants,
+  spaceAsPlus,
   trimAscii,
   wrap,
 } from "./encodings.ts"
@@ -77,13 +78,16 @@ export interface Pattern {
   readonly percent: boolean
   /** Searched in the JSON-unescaped view of the output. */
   readonly json: boolean
+  /** Searched in the percent-decoded view, JSON-unescaped. */
+  readonly percentJson: boolean
 }
 
-type Views = Pick<Pattern, "main" | "percent" | "json">
-const MAIN_ONLY: Views = { main: true, percent: false, json: false }
-const TEXT: Views = { main: true, percent: true, json: true }
-const MAIN_AND_JSON: Views = { main: true, percent: false, json: true }
-const PERCENT_ONLY: Views = { main: false, percent: true, json: false }
+type Views = Pick<Pattern, "main" | "percent" | "json" | "percentJson">
+const MAIN_ONLY: Views = { main: true, percent: false, json: false, percentJson: false }
+const TEXT: Views = { main: true, percent: true, json: true, percentJson: true }
+const MAIN_AND_JSON: Views = { main: true, percent: false, json: true, percentJson: false }
+const PERCENT_ONLY: Views = { main: false, percent: true, json: false, percentJson: false }
+const FORM: Views = { main: false, percent: true, json: false, percentJson: true }
 
 /**
  * All S2 forms (and the extras documented above) of one value, before token
@@ -105,8 +109,15 @@ export const rawPatterns = (value: string): ReadonlyArray<Pattern> => {
   for (const { text, cls, tag } of variants) {
     const data = utf8(text)
     add(`${tag}raw`, cls, data, TEXT)
-    for (const v of percentLiteralVariants(data, MAX_PERCENT_LITERALS)) {
-      add(`${tag}percent-literal`, "extra", v, PERCENT_ONLY)
+    // Encoders differ in which characters they leave alone and in the case of
+    // the hex; the percent-decoded view makes them all equal but for a space,
+    // which form-urlencoding writes as `+` (and a `+` of the value as `%2B`).
+    const form = text.includes(" ") ? [spaceAsPlus(data)] : []
+    for (const v of form) add(`${tag}form`, cls, v, FORM)
+    for (const printed of [data, ...form]) {
+      for (const v of percentLiteralVariants(printed, MAX_PERCENT_LITERALS)) {
+        add(`${tag}percent-literal`, "extra", v, PERCENT_ONLY)
+      }
     }
 
     const json = JSON.stringify(text).slice(1, -1)
@@ -139,6 +150,8 @@ export const rawPatterns = (value: string): ReadonlyArray<Pattern> => {
     if (hex.length > HEX_WRAP_WIDTH)
       add(`${tag}hex-wrap`, "extra", ascii(wrap(hex, HEX_WRAP_WIDTH)))
 
+    // The percent-decoded view finds these too, but not behind a stray `%`,
+    // which it reads as an escape with the first two characters (`%ab`).
     add(`${tag}percent`, cls, ascii(percentEncode(data, isUriUnreserved, true)))
     add(`${tag}percent-lower`, cls, ascii(percentEncode(data, isUriUnreserved, false)))
     add(`${tag}percent-all-upper`, cls, ascii(percentEncode(data, () => false, true)))

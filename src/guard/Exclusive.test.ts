@@ -127,6 +127,29 @@ describe("provider/run guard (X6, X5)", () => {
     expect(ran).toBe(true)
   })
 
+  it("X6: a per-user lock that cannot be used refuses at once and runs nothing, not even the sweep", async () => {
+    let calls = 0
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: { tryLock: () => "error", unlock: () => calls++ },
+        clear: async () => {
+          calls++
+          return { ok: true }
+        },
+        lockWaitMs: 60_000,
+      }),
+    )
+    const operation = guard(
+      Effect.sync(() => calls++),
+      (k) => new Refused(k),
+    )
+    // Tried again, it would wait the whole minute.
+    expect(await run(operation.pipe(Effect.timeout("5 seconds")))).toEqual(
+      Exit.fail(new Refused("busy-elsewhere")),
+    )
+    expect(calls).toBe(0)
+  })
+
   it("X6: the wait for the lock stays bounded when the system's clock is set back", async () => {
     const lock = fakeLock()
     lock.handle().tryLock()
@@ -391,7 +414,7 @@ describe("provider/run guard (X6, X5)", () => {
     await Effect.runPromise(program)
   })
 
-  it("X6: remove and sweep run under the per-user lock, with the sweep around them", async () => {
+  it("X6: every call to a store runs under the per-user lock, with the sweep around it", async () => {
     const lock = fakeLock()
     const calls: Array<string> = []
     const guards = await Effect.runPromise(
@@ -405,24 +428,37 @@ describe("provider/run guard (X6, X5)", () => {
       }),
     )
     const inner = await Effect.runPromise(InMemory.make([]))
+    const seen = (call: string) =>
+      Effect.sync(() => void calls.push(`${call}(held=${lock.held()})`))
     const provider: SecretProviderService = {
       ...inner,
-      remove: () => Effect.sync(() => void calls.push(`remove(held=${lock.held()})`)),
-      sweep: Effect.sync(() => void calls.push(`sweep(held=${lock.held()})`)),
+      list: Effect.as(seen("list"), []),
+      exists: () => Effect.as(seen("exists"), true),
+      resolve: () => Effect.as(seen("resolve"), []),
+      put: () => seen("put"),
+      remove: () => seen("remove"),
+      sweep: seen("sweep"),
     }
     const guarded = guards.provider(provider)
     expect(guarded.info).toBe(provider.info)
-    await Effect.runPromise(guarded.remove?.("NPM" as SecretName) ?? Effect.die("no remove"))
-    await Effect.runPromise(guarded.sweep ?? Effect.die("no sweep"))
-    expect(calls).toEqual([
-      "clear",
-      "remove(held=true)",
-      "clear",
-      "clear",
-      "sweep(held=true)",
-      "clear",
-    ])
-    expect(lock.held()).toBe(false)
+    const NPM = "NPM" as SecretName
+    const all: { readonly [K in keyof SecretProviderService]?: Effect.Effect<unknown, unknown> } = {
+      list: guarded.list,
+      exists: guarded.exists(NPM),
+      resolve: guarded.resolve([]),
+      put: guarded.put(NPM, [], { overwrite: false }),
+      remove: guarded.remove?.(NPM) ?? Effect.die("no remove"),
+      sweep: guarded.sweep ?? Effect.die("no sweep"),
+    }
+    // Whatever of a provider starts something is in the list above.
+    const inert = ["info", "references", "childEnvDenylist"]
+    expect([...Object.keys(all), ...inert].sort()).toEqual(Object.keys(provider).sort())
+    for (const [call, effect] of Object.entries(all)) {
+      calls.length = 0
+      await Effect.runPromise(effect)
+      expect(calls).toEqual(["clear", `${call}(held=true)`, "clear"])
+      expect(lock.held()).toBe(false)
+    }
     // A provider without them stays without them.
     expect(guards.provider(inner).remove).toBeUndefined()
     expect(guards.provider(inner).sweep).toBeUndefined()

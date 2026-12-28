@@ -502,26 +502,33 @@ describe("IntakeSessions", () => {
     }),
   )
 
-  it.effect("I1: concurrent submits on one session store exactly once", () => {
-    const { layer, sink } = setup()
-    return Effect.gen(function* () {
-      const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
-      const s = yield* intake.create({
-        name,
-        fields: [value],
-        reason: "",
-      })
-      const results = yield* Effect.all(
-        Array.from({ length: 10 }, () =>
-          intake.submit(tokenOf(s), submitted({ value: makeCanary() })),
-        ),
-        { concurrency: "unbounded" },
-      )
-      expect(results.filter((r) => r._tag === "stored")).toHaveLength(1)
-      expect(results.filter((r) => r._tag === "gone")).toHaveLength(9)
-      expect(sink.calls()).toBe(1)
-    }).pipe(Effect.provide(layer))
-  })
+  it.effect(
+    "I1: submits, a cancel and the expiry that meet a store under way change nothing: one store, and its outcome",
+    () => {
+      const { layer, sink } = setup()
+      sink.setMode("slow")
+      return Effect.gen(function* () {
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
+        const s = yield* intake.create({ name, fields: [value], reason: "", ttl: "2 minutes" })
+        yield* TestClock.adjust("90 seconds")
+        const submits = yield* Effect.all(
+          Array.from({ length: 10 }, () =>
+            intake.submit(tokenOf(s), submitted({ value: makeCanary() })),
+          ),
+          { concurrency: "unbounded" },
+        ).pipe(Effect.forkChild({ startImmediately: true }))
+        while (sink.calls() === 0) yield* Effect.yieldNow
+        const cancel = yield* Effect.forkChild(s.cancel, { startImmediately: true })
+        yield* TestClock.adjust("10 minutes")
+        const results = yield* Fiber.join(submits)
+        yield* Fiber.join(cancel)
+        expect(results.filter((r) => r._tag === "stored")).toHaveLength(1)
+        expect(results.filter((r) => r._tag === "gone")).toHaveLength(9)
+        expect(sink.calls()).toBe(1)
+        expect(yield* s.outcome).toEqual(STORED)
+      }).pipe(Effect.provide(layer))
+    },
+  )
 
   it.effect("I1: cancel ends a pending session once; later cancels are no-ops", () => {
     const { layer } = setup()
@@ -766,6 +773,33 @@ describe("IntakeSessions: links (L1)", () => {
         expect(yield* intake.pendingCount).toBe(0)
         // Settling again stores nothing more.
         expect(yield* approval.settle(true)).toEqual(STORED)
+        expect(sink.calls()).toBe(1)
+      }).pipe(Effect.provide(layer))
+    },
+  )
+
+  it.effect(
+    "I1 L1: an approval settled again while the link is being stored stores nothing more and changes nothing",
+    () => {
+      const { layer, sink } = linking()
+      sink.setMode("slow")
+      return Effect.gen(function* () {
+        const intake = fieldsOnly(yield* IntakeSessions.IntakeSessions)
+        const s = yield* intake.create({
+          name,
+          fields: [password, token],
+          reason: "",
+          linkApproval: true,
+        })
+        yield* intake.submit(tokenOf(s), withLink())
+        const approval = Option.getOrThrow(yield* (yield* confirm(s)).claim)
+        const settled = yield* Effect.all(
+          [approval.settle(true), approval.settle(true), approval.settle(false)],
+          { concurrency: "unbounded" },
+        ).pipe(Effect.forkChild({ startImmediately: true }))
+        while (sink.calls() === 0) yield* Effect.yieldNow
+        yield* TestClock.adjust("10 minutes")
+        expect(yield* Fiber.join(settled)).toEqual([STORED, STORED, STORED])
         expect(sink.calls()).toBe(1)
       }).pipe(Effect.provide(layer))
     },

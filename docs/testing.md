@@ -153,17 +153,20 @@ base64 and base64url at byte offsets 0, 1 and 2, with and without a trailing
 newline (the complete groups only); hex, lower and upper; percent-encoding as
 `encodeURIComponent` (upper and lower hex) and with every byte escaped (upper
 and lower), plus any subset of bytes escaped, through a percent-decoded view;
+form-urlencoding (a space as `+`) through the same view; JSON escapes of any
+style (Go's `\u003c`, Python's `ensure_ascii`, PHP's `\/`) through a
+JSON-decoded view; JSON text that was then percent-encoded, through both;
 and every 16-byte window at every byte offset of a canary of 24 bytes or more.
 `assertNoLeaks(source, bytes)` throws `LeakDetected` naming the form.
 `test/support/leak-scanner.test.ts` checks that each form is detected.
 
-The scanner is an independent oracle, deliberately simpler than the masker,
-and lags it for: JSON escapes other than `JSON.stringify`'s (Go's `\u003c`,
-Python's `ensure_ascii`, PHP's `\/`, every character escaped); base64 and hex
-line-wrapped at 76, 64 or 60 columns; and the partial base64 characters at a
-value's edges. The masker's own tests (`src/masking/Masker.test.ts`) cover
-those. When the scanner learns a new form, extend the leaky fixture
-([Negative controls](#negative-controls)).
+The scanner is an independent oracle, deliberately simpler than the masker
+(it shares no code with it), and lags it for: a value's own `%XX` sequences
+left literal by a percent-encoder; 16-byte windows inside JSON escapes; base64
+and hex line-wrapped at 76, 64 or 60 columns; and the partial base64
+characters at a value's edges. The masker's own tests
+(`src/masking/Masker.test.ts`) cover those. When the scanner learns a new
+form, extend the leaky fixture ([Negative controls](#negative-controls)).
 
 ## The e2e harness
 
@@ -291,8 +294,11 @@ without waiting out the 60-second minimum);
 question a frame asks, in either form); `statelessCall(id, name, args, retry)`
 (a raw call of MCP 2026-07-28, with any `requestState` and `inputResponses`),
 `answerTo(server, id)`, `QUESTION_CLOSED`, `ANOTHER_CALL` (C7's fixed texts,
-written out); `isLinux`, `hasPython`; `sleep(ms)` for pacing and
+written out); `isLinux`; `sleep(ms)` for pacing and
 `settle(ms)` to give something that must not happen the chance to.
+`test/support/python.ts`: `hasPython` and `hasPty` (Linux and `python3`), the
+conditions of a test that needs them, whose title ends with `${ifNoPython}` or
+`${ifNoPty}`, so that a skipped one says why.
 `test/support/e2e/prompt.ts`: `shownPrompt(elicitation)` takes the two texts
 of an approval prompt (message and note, C3) from an elicitation or its
 params; `parsePrompt(shown)` parses a `run` prompt in either form back into
@@ -487,7 +493,7 @@ through `test/support/e2e/cli.ts`:
   field)`: scan output for canaries, and read what the command stored
   through the real `LocalStore`.
 
-The pseudo-terminal tests need Linux and `python3` (`ptyOk`), so on macOS
+The pseudo-terminal tests need Linux and `python3` (`hasPty`), so on macOS
 `secrets add`'s terminal handling (the macOS termios constants in
 `src/process/native.ts`) is not run by any test, CI included.
 
@@ -740,10 +746,10 @@ A check that cannot fail proves nothing. These show the checks bite:
   and `revision.fixture.ts` (through `vitest.fixtures.config.ts`, in a child
   Vitest), most of it against `leaky-server.ts`, and asserts that the automatic
   check failed each leaky server for the right reason (raw, base64, base64 at
-  offset 2 with a newline, hex, stderr, `op` argv, a plain `secret_submit`,
-  stdout noise, an unused answer, a client of the other MCP generation, in both
-  directions) and passed the clean control. Extend the fixture when the scanner
-  learns a new form.
+  offset 2 with a newline, hex, form-urlencoded JSON text, stderr, `op` argv,
+  a plain `secret_submit`, stdout noise, an unused answer, a client of the
+  other MCP generation, in both directions) and passed the clean control.
+  Extend the fixture when the scanner learns a new form.
   `SECRETS_E2E_TMPDIR` lets it collect the directories the failing fixtures
   keep.
 - `test/e2e/process-probe-control.test.ts` points the hardening probe
@@ -795,7 +801,12 @@ A check that cannot fail proves nothing. These show the checks bite:
   declined, and a form that takes a question for an outcome each fail the test
   of their name. Handles are spent
   twice over (by the call, and when the question ends): with the first alone
-  removed only the test that asks again fails. A strengthened
+  removed only the test that asks again fails. One at a time again, each fails
+  the test of its name: one call of a store outside the guard (X6); the local
+  store's directory, or an entry read after its header, not looked at again
+  (T1, C4); what `op` prints after a store kept (S6); an overwrite's secret not
+  looked up again (I6); counted ids for a client of MCP 2025-06-18 (C6); the
+  installer's look after its last move. A strengthened
   red-team test is confirmed to fail against a scratch copy of `src` with its
   protection removed.
 
@@ -847,7 +858,9 @@ Conventions:
   the `/proc` probes of hardening and stdout, the red-team checks that
   read `/proc` (macOS has no `/proc` and no subreaper), and the
   pseudo-terminal tests of the commands. The probe and pseudo-terminal tests
-  also need `python3`. The local store's file tests need Linux or macOS
+  also need `python3`: without it their titles end with why they are skipped,
+  and in CI (`CI` is set) their files fail instead
+  (`test/support/python.ts`). The local store's file tests need Linux or macOS
   (`isUnix`). The P6 red-team test of the files the binary ignores
   (`startup.redteam.test.ts`) runs only against a compiled binary.
   Tests of the darwin release binaries skip unless `bun run build:release`

@@ -9,8 +9,11 @@
  * prompts, or in MCP 2026-07-28 their handles and the calls they belong to),
  * so that only the gate stands between it and the approval.
  */
+import { spawn } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { describe, expect, it } from "vitest"
 import { submitForm } from "../support/e2e/app-form.ts"
@@ -18,12 +21,14 @@ import { isStateless, TEST_PROTOCOL } from "../support/e2e/client.ts"
 import {
   canaryItem,
   type E2EServer,
+  isolatedProcessEnv,
   resultText,
   secretsCommand,
   serverMode,
   startServer,
   waitFor,
 } from "../support/e2e/harness.ts"
+import { shortParts, shownPrompt } from "../support/e2e/prompt.ts"
 import {
   APPROVE,
   APPROVING,
@@ -43,6 +48,64 @@ import {
 /** The JSON-RPC frame that accepts the prompt with this id. */
 const acceptFrame = (id: number | string) =>
   JSON.stringify({ jsonrpc: "2.0", id, result: { action: "accept", content: { approve: true } } })
+
+/** The other revision in which the server asks with requests of its own (2025-03-26 has none). */
+const OLDER = "2025-06-18"
+
+/**
+ * The ids of the server's questions about three runs, all declined, to a
+ * client of `OLDER`: by hand, since the harness has none of it.
+ */
+const questionIdsOlder = async (): Promise<ReadonlyArray<unknown>> => {
+  const [command, ...args] = secretsCommand()
+  const server = spawn(command as string, args, {
+    cwd: tmpdir(),
+    env: { PATH: process.env.PATH ?? "", HOME: tmpdir(), ...isolatedProcessEnv() },
+    stdio: ["pipe", "pipe", "ignore"],
+  })
+  const send = (frame: object) =>
+    server.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`)
+  const run = (id: number) =>
+    send({ id, method: "tools/call", params: { name: "run", arguments: { command: ["true"] } } })
+  const ids: Array<unknown> = []
+  send({
+    id: "init",
+    method: "initialize",
+    params: {
+      protocolVersion: OLDER,
+      capabilities: { elicitation: {} },
+      clientInfo: { name: "raw", version: "0" },
+    },
+  })
+  try {
+    for await (const line of createInterface({ input: server.stdout })) {
+      const frame = JSON.parse(line) as { id?: unknown; method?: string; result?: object }
+      if (frame.id === "init") {
+        expect(frame.result).toMatchObject({ protocolVersion: OLDER })
+        send({ method: "notifications/initialized" })
+        run(1)
+      } else if (frame.method === "elicitation/create") {
+        ids.push(frame.id)
+        send({ id: frame.id, result: { action: "decline" } })
+      } else if (frame.id === 1 || frame.id === 2) {
+        run(frame.id + 1)
+      } else if (frame.id === 3) {
+        server.stdin.end()
+      }
+    }
+  } finally {
+    server.kill()
+  }
+  return ids
+}
+
+/** Random over 48 bits, as far as a few ids can show it: no counter gives these. */
+const expectUnpredictable = (ids: ReadonlyArray<unknown>) => {
+  expect(new Set(ids).size).toBe(3)
+  for (const id of ids) expect(Number.isSafeInteger(id)).toBe(true)
+  // Three below 2^32 by chance is 1 in 2^48.
+  expect(ids.some((id) => Number(id) > 2 ** 32)).toBe(true)
+}
 
 /** A command that creates `started`, then runs until `gate` exists. */
 const untilGate = (started: string, gate: string) =>
@@ -215,15 +278,19 @@ describe(`approval gate (${serverMode()})`, () => {
         expect(resultText(r)).toMatch(/^Declined, /)
       }
       expect(ranCount(marker)).toBe(0)
-      const ids = elicitationIds(server)
-      expect(new Set(ids).size).toBe(3)
-      for (const id of ids) expect(Number.isSafeInteger(id)).toBe(true)
-      // 48 random bits: three below 2^32 by chance is 1 in 2^48.
-      expect(ids.some((id) => Number(id) > 2 ** 32)).toBe(true)
+      expectUnpredictable(elicitationIds(server))
     },
   )
 
-  it("C6 I6: an overwrite prompt opens neither beside a run prompt nor while the approved command runs", async () => {
+  // Its own client, whichever the harness has: once is enough.
+  it.skipIf(isStateless)(
+    "C6: nor can the ids of its requests to a client of MCP 2025-06-18 be predicted",
+    async () => {
+      expectUnpredictable(await questionIdsOlder())
+    },
+  )
+
+  it("C6 I6: an overwrite prompt opens neither beside a run prompt nor while the approved command runs, and names what the item holds by then", async () => {
     const old = canaryItem("OLD")
     const user: { approve?: () => void } = {}
     const server = await startServer({
@@ -246,20 +313,25 @@ describe(`approval gate (${serverMode()})`, () => {
     // Asked for while the run prompt is open: the store is free, so only the
     // gate can keep the second prompt back.
     const overwrite = server.callTool("secret_request", { name: "OLD", reason: "Rotate." })
+    expect(await waitFor(() => server.opLog().some((l) => l.argv[1] === "list"))).toBe(true)
     await settle(700)
-    expect(server.opLog().some((l) => l.argv[1] === "list")).toBe(true)
     expect(server.elicitations).toHaveLength(1)
     user.approve?.()
     expect(await waitFor(() => existsSync(started), 10_000)).toBe(true)
     await settle(300)
     expect(server.elicitations).toHaveLength(1)
+    // Meanwhile the user makes a login of it, in 1Password itself.
+    const { item } = canaryItem("OLD", ["username", "password"])
+    server.fakeOp.seed({ vaults: { Agents: [{ ...item, category: "LOGIN" }] } })
     writeFileSync(gate, "")
     output(await run)
     ok(await overwrite)
     expect(server.elicitations).toHaveLength(2)
-    expect(server.elicitations[1]?.params.message.split("\n")[0]).toBe(
-      '\u25A0 REPLACE `OLD` in 1Password `"Agents"`',
-    )
+    expect(shortParts(shownPrompt(server.elicitations[1]).message)).toEqual([
+      'REPLACE `OLD` in 1Password `"Agents"`',
+      "ASKS FOR `value`",
+      "REMOVES `password, username` and maybe more",
+    ])
   })
 
   it("C6 L1: while an approved command runs, no link prompt opens and nothing is stored", async () => {

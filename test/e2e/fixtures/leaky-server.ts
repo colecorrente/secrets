@@ -9,6 +9,7 @@
  *   base64          returns base64(value)
  *   base64-offset   returns base64("xy" + value + "\n") (alignment 2, trailing newline)
  *   hex             returns hex(value)
+ *   form            returns the value as JSON text in a form body
  *   stderr          writes the value to stderr
  *   argv            runs `op item get <value>` (value in a subprocess argv)
  *   noise           writes a non-JSON line to stdout
@@ -47,6 +48,9 @@ server.setRequestHandler(CallToolRequestSchema, async () => {
       break
     case "hex":
       text = Buffer.from(value).toString("hex")
+      break
+    case "form":
+      text = new URLSearchParams({ payload: JSON.stringify({ value }) }).toString()
       break
     case "stderr":
       process.stderr.write(`debug: ${value}\n`)

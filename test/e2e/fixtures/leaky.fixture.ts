@@ -6,11 +6,12 @@
  */
 import { join } from "node:path"
 import { it } from "vitest"
-import { makeCanary } from "../../support/canary.ts"
+import { makeCanary, registerCanary } from "../../support/canary.ts"
 import { canaryItem, REPO_ROOT, startServer } from "../../support/e2e/harness.ts"
 
-const leaky = (mode: string) => async () => {
-  const { item } = canaryItem("LEAKY")
+const leaky = (mode: string, value?: string) => async () => {
+  const item =
+    value === undefined ? canaryItem("LEAKY").item : { title: "LEAKY", fields: { value } }
   const server = await startServer({
     seed: { vaults: { Agents: [item] } },
     command: [
@@ -28,6 +29,7 @@ it("leak: raw", leaky("raw"))
 it("leak: base64", leaky("base64"))
 it("leak: base64-offset", leaky("base64-offset"))
 it("leak: hex", leaky("hex"))
+it("leak: form", leaky("form", registerCanary('cnry pass "phrase" 0123456789')))
 it("leak: stderr", leaky("stderr"))
 it("leak: argv", leaky("argv"))
 it("invalid: noise", leaky("noise"))

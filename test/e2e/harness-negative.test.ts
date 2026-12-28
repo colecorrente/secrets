@@ -87,6 +87,10 @@ describe("harness negative controls", () => {
     expectCaught("leak: hex", /LEAK DETECTED in server stdout.*hex-lower/)
   })
 
+  it("S2: catches a canary as JSON text in a form body", () => {
+    expectCaught("leak: form", /LEAK DETECTED in server stdout.*percent-json-decoded/)
+  })
+
   it("S1: catches a canary on stderr", () => {
     expectCaught("leak: stderr", /LEAK DETECTED in server stderr.*raw/)
   })
