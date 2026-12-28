@@ -67,6 +67,7 @@ const DONE: RunResult = {
   timedOut: false,
   truncated: false,
   invalidUtf8: false,
+  backgroundStopped: false,
   unmasked: [],
 }
 
