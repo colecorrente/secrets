@@ -155,7 +155,8 @@ scripts/      UI (build-ui.ts; ui-safety.ts: what its scripts may not
               install-local.ts (this checkout through install.sh),
               the pinned Bun and gitleaks for CI (ci-install-*.sh),
               heavy.sh (one heavy command at a time on a machine),
-              runtime-notices.ts (THIRD_PARTY_NOTICES_RUNTIME.md),
+              runtime-notices.ts and runtime-packages.ts
+              (THIRD_PARTY_NOTICES_RUNTIME.md),
               screenshots.ts (the intake form, for the docs)
 docs/         security.md, design.md, testing.md, releasing.md and effect-notes.md
               stay here; the rest is the documentation site (Starlight), a

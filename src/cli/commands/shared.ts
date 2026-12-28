@@ -18,12 +18,14 @@
  */
 import { isatty } from "node:tty"
 import { Cause, Context, Effect, Layer, Runtime, Schema, type Scope, Terminal } from "effect"
+import { BUSY_ELSEWHERE_TEXT } from "../../guard/Exclusive.ts"
 import { discardTerminalInput, keepTerminalSignals } from "../../process/terminal.ts"
 import { userLock } from "../../process/userLock.ts"
 import * as Registry from "../../provider/Registry.ts"
 import { readConfig, resolveSettings, type ServerSettings } from "../config.ts"
 import { guarded } from "../layers.ts"
 import { EXIT_CONFIG, EXIT_FAILURE, EXIT_SOFTWARE, EXIT_USAGE, type Refusal } from "./text.ts"
+import { WAITING_TEXT, type WatchedLock, watchLock } from "./waiting.ts"
 
 /** A command ended without doing what it was asked: fixed text, already printed. */
 export class CommandFailed extends Schema.TaggedError<CommandFailed>()("CommandFailed", {
@@ -167,6 +169,19 @@ export const providerFailure = (error: { readonly message: string }): CommandFai
   new CommandFailed({ text: error.message, code: EXIT_FAILURE })
 
 /**
+ * T3, T4: every store's sweep, before anything else. If it was given up
+ * because another process kept the lock all the while, the command ends here:
+ * its next call would wait just as long again.
+ */
+export const sweepFirst = (registry: Registry.SecretRegistryService, lock: WatchedLock) =>
+  Effect.andThen(
+    registry.sweep,
+    Effect.suspend(() =>
+      lock.wasBusy() ? fail({ text: BUSY_ELSEWHERE_TEXT, code: EXIT_FAILURE }) : Effect.void,
+    ),
+  )
+
+/**
  * Run `use` with the secret registry over `settings`' stores, guarded by the
  * per-user lock (X6). Refuses (exit 78) without the lock: never in-process
  * only. A store that cannot be opened is a provider failure (exit 1).
@@ -174,20 +189,23 @@ export const providerFailure = (error: { readonly message: string }): CommandFai
  * T3, T4: every store's sweep runs once first (expired entries, a crash's
  * temporary files), under the lock like every store call, as a server does
  * at start. A failed sweep is logged by the registry with fixed text and
- * never fails the command.
+ * does not fail the command, unless the lock was never free (`sweepFirst`).
+ * A wait for the lock is announced on stderr (`waiting.ts`).
  */
 export const withRegistry = <A, R>(
   settings: ServerSettings,
   use: (registry: Registry.SecretRegistryService) => Effect.Effect<A, CommandFailed, R>,
 ) =>
   Effect.gen(function* () {
-    if (userLock() === undefined) {
-      return yield* fail({ text: NO_LOCK_TEXT, code: EXIT_CONFIG })
-    }
-    const registry = yield* Registry.SecretRegistry
-    yield* registry.sweep
-    return yield* use(registry)
+    const io = yield* CommandIo
+    const opened = userLock()
+    if (opened === undefined) return yield* fail({ text: NO_LOCK_TEXT, code: EXIT_CONFIG })
+    const lock = watchLock(opened, () => Effect.runFork(io.err(`secrets: ${WAITING_TEXT}`)))
+    return yield* Effect.gen(function* () {
+      const registry = yield* Registry.SecretRegistry
+      yield* sweepFirst(registry, lock)
+      return yield* use(registry)
+    }).pipe(Effect.provide(guarded(settings, lock)))
   }).pipe(
-    Effect.provide(guarded(settings)),
     Effect.mapError((error) => (error instanceof CommandFailed ? error : providerFailure(error))),
   )

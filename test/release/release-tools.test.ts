@@ -20,7 +20,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { deflateRawSync } from "node:zlib"
+import { deflateRawSync, gzipSync } from "node:zlib"
 import { describe, expect, it } from "vitest"
 import {
   assetFor,
@@ -31,6 +31,16 @@ import {
 } from "../../scripts/bun-runtimes.ts"
 import { codeSignature, stripCodeSignature } from "../../scripts/macho.ts"
 import { COMPILE_FLAGS, NOTICES_FILES } from "../../scripts/release-targets.ts"
+import {
+  cratesOf,
+  licenseOf,
+  licenseTexts,
+  needsSource,
+  npmPackage,
+  npmPackagesOf,
+  packagesSection,
+  unpack,
+} from "../../scripts/runtime-packages.ts"
 import { BUNDLED_FILES } from "../../src/ui/generated/assets.ts"
 import { bunExecutable } from "../support/bun.ts"
 
@@ -433,6 +443,7 @@ describe("third-party notices (what the binaries contain)", () => {
     if (versions.bun !== readPins().version) skip("this Bun is not the pinned version")
     const runtime = read("THIRD_PARTY_NOTICES_RUNTIME.md")
     expect(runtime).toContain(`<https://github.com/oven-sh/bun/tree/${revision}>`)
+    expect(runtime).toContain(`(https://github.com/oven-sh/bun/blob/${revision}/Cargo.lock)`)
     // On macOS Bun uses the system's ICU (libicucore), so this is macOS's version there.
     if (process.platform !== "darwin") expect(runtime).toContain(`### ICU ${versions.icu}\n`)
     // `zig` is a compiler, not a library in the binary.
@@ -441,6 +452,64 @@ describe("third-party notices (what the binaries contain)", () => {
     )
     expect(commits.map(([name]) => name)).toEqual(expect.arrayContaining(["webkit", "tinycc"]))
     for (const [name, commit] of commits) expect(runtime, name).toContain(`/tree/${commit}>`)
+  })
+
+  /** The packages in a `## ` section of the runtime's notices: in its table, and above a text. */
+  const runtimePackages = (title: "Rust crates" | "npm packages") => {
+    const all = read("THIRD_PARTY_NOTICES_RUNTIME.md")
+    const start = all.indexOf(`\n## ${title}\n`)
+    const end = title === "Rust crates" ? all.indexOf("\n## npm packages\n") : all.length
+    expect(start, title).toBeGreaterThan(0)
+    const text = all.slice(start, end)
+    const table = [...text.matchAll(/^\| \[`([^`]+)` ([^\]]+)\]\([^)]+\) \| (.+) \|$/gm)]
+    const withText = [...text.matchAll(/^License of (.+):\n\n`{3,}\n\s*\S/gm)].flatMap((m) =>
+      [...m[1]!.matchAll(/`([^`]+)` ([^\s,]+)/g)].map((n) => `${n[1]} ${n[2]}`),
+    )
+    return {
+      total: Number(/^The (\d+) /m.exec(text)?.[1]),
+      listed: table.map((m) => `${m[1]} ${m[2]}`),
+      names: new Set(table.map((m) => m[1]!)),
+      mpl: table.filter((m) => m[3] === "MPL-2.0").map((m) => `\`${m[1]}\` ${m[2]}`),
+      withText: [...new Set(withText)].sort(),
+    }
+  }
+
+  it.each(["Rust crates", "npm packages"] as const)(
+    "release: the runtime's notices have a license text for each of the %s they list",
+    (title) => {
+      const { total, listed, withText } = runtimePackages(title)
+      expect(listed).toHaveLength(total)
+      expect(new Set(listed).size).toBe(total)
+      expect(withText).toEqual(listed.toSorted())
+    },
+  )
+
+  it("release: the runtime's notices say where the source of each package under the MPL is", () => {
+    const runtime = read("THIRD_PARTY_NOTICES_RUNTIME.md")
+    const { mpl } = runtimePackages("Rust crates")
+    expect(mpl.join()).toMatch(/`cssparser`.*`dtoa-short`.*`selectors`/)
+    for (const crate of mpl) {
+      const at = runtime.indexOf(`\n- ${crate}: <https://static.crates.io/crates/`)
+      expect(at, crate).toBeGreaterThan(0)
+      expect(runtime.slice(at, at + 300), crate).toMatch(/\.crate>,\n {2}SHA-256 [0-9a-f]{64}\n/)
+    }
+  })
+
+  it("release: the runtime's notices name every npm package whose files the pinned Bun has inlined", ({
+    skip,
+  }) => {
+    const bun = bunExecutable()
+    const version = spawnSync(bun, ["--version"], { encoding: "utf8" }).stdout.trim()
+    if (version !== readPins().version) skip("this Bun is not the pinned version")
+    // What esbuild leaves of a module: `"node_modules/<package>/<file>.js"(exports) {`.
+    const inlined = /"node_modules\/((?:@[\w.-]+\/)?[\w.-]+)\/[^"\n]*\.[cm]?js"\s*\(/g
+    const found = new Set(
+      [...readFileSync(bun).toString("latin1").matchAll(inlined)].map((m) => m[1]!),
+    )
+    // Control: the pattern finds what is known to be there.
+    expect([...found]).toEqual(expect.arrayContaining(["balanced-match", "brace-expansion"]))
+    const { names } = runtimePackages("npm packages")
+    for (const name of [...found, "minimatch"]) expect([...names], name).toContain(name)
   })
 
   it("release: the notices ship beside the binaries, in SHA256SUMS, the attestation and the draft release", () => {
@@ -460,6 +529,94 @@ describe("third-party notices (what the binaries contain)", () => {
       expect(read("docs/src/content/docs/start/getting-started.md")).toContain(`\`${file}\``)
     }
     expect(read("README.md")).toContain("[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)")
+  })
+})
+
+describe("the packages in the runtime (scripts/runtime-packages.ts)", () => {
+  const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+  const lock = (...packages: ReadonlyArray<Record<string, string>>) =>
+    ["version = 4", ...packages.map((p) => `[[package]]\n${toml(p)}`)].join("\n\n")
+  const toml = (fields: Record<string, string>) =>
+    Object.entries(fields)
+      .map(([key, value]) => `${key} = "${value}"`)
+      .join("\n")
+
+  /** An archive as crates.io and npm serve it: a gzipped tar with one top folder. */
+  const archive = (files: Record<string, string>): Buffer => {
+    const blocks = Object.entries(files).flatMap(([path, text]) => {
+      const header = Buffer.alloc(512)
+      header.write(`package/${path}`, 0)
+      header.write(Buffer.byteLength(text).toString(8).padStart(11, "0"), 124)
+      header.write("0", 156)
+      const body = Buffer.alloc(Math.ceil(Buffer.byteLength(text) / 512) * 512)
+      body.write(text)
+      return [header, body]
+    })
+    return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))
+  }
+
+  it("release: every crate a Cargo.lock takes from crates.io is listed, and one from anywhere else is refused", () => {
+    const own = { name: "own", version: "0.0.0" }
+    const one = { name: "one", version: "1.2.3", source: CRATES_IO, checksum: "ab" }
+    const two = { ...one, name: "two" }
+    expect(cratesOf(lock(own, one, two)).map((p) => `${p.name} ${p.version}`)).toEqual([
+      "one 1.2.3",
+      "two 1.2.3",
+    ])
+    const git = { ...one, name: "forked", source: "git+https://github.com/x/forked#abc" }
+    expect(() => cratesOf(lock(one, git))).toThrow("forked 1.2.3 is not from crates.io")
+  })
+
+  it("release: every package of a bun.lock is listed, and one that is not from npm is refused", () => {
+    const packages = (entries: string) => `{ "packages": { ${entries} }, }`
+    const scoped = `"@a/b": ["@a/b@1.0.0", "", { "dependencies": { "c": "^1", } }, "sha512-x"],`
+    expect(npmPackagesOf(packages(scoped))).toEqual([npmPackage("@a/b", "1.0.0", "sha512-x")])
+    expect(npmPackage("@a/b", "1.0.0", "").url).toBe(
+      "https://registry.npmjs.org/@a/b/-/b-1.0.0.tgz",
+    )
+    expect(() => npmPackagesOf(packages(`"d": ["d@workspace:d"],`))).toThrow("d is not from npm")
+  })
+
+  it("release: a package's license comes from the archive its lock file pins, and from no other", () => {
+    const files = { "Cargo.toml": '[package]\nlicense = "MIT/Apache-2.0"\n', "LICENSE-MIT": "text" }
+    const data = archive(files)
+    const digest = `sha256-${createHash("sha256").update(data).digest("hex")}`
+    const pkg = { ...npmPackage("one", "1.2.3", digest) }
+    const unpacked = unpack(pkg, data)
+    expect(Object.fromEntries(unpacked)).toEqual(files)
+    expect(licenseOf(pkg, unpacked)).toBe("MIT OR Apache-2.0")
+    expect(() => unpack(pkg, archive({ ...files, "LICENSE-MIT": "other" }))).toThrow(
+      "pinned digest",
+    )
+    expect(() => licenseOf(pkg, new Map([["Cargo.toml", "[package]\n"]]))).toThrow("no license")
+  })
+
+  it("release: the MIT text is taken only where it is enough; otherwise every license file is", () => {
+    const files = new Map([
+      ["LICENSE-APACHE", "apache"],
+      ["LICENSE-MIT", "mit"],
+      ["NOTICE", "notice"],
+      ["src/license.rs", "code"],
+    ])
+    expect(licenseTexts("MIT OR Apache-2.0", files)).toEqual(["mit"])
+    expect(licenseTexts("(MIT OR Apache-2.0) AND Unicode-3.0", files)).toHaveLength(3)
+    expect(licenseTexts("Apache-2.0", files)).toHaveLength(3)
+    const readme = (text: string) => new Map([["README.md", `# x\n\n## License\n\n${text}\n`]])
+    const whole = "Permission is hereby granted, free of charge"
+    expect(licenseTexts("MIT", readme(whole))).toEqual([expect.stringContaining(whole)])
+    expect(licenseTexts("MIT", readme("MIT"))).toEqual([])
+  })
+
+  it("release: a package without a license text, or under a copyleft license nobody has looked at, stops the notices", () => {
+    const pkg = { ...npmPackage("one", "1.2.3", ""), license: "MIT", texts: ["text"] }
+    expect(packagesSection([pkg, { ...pkg, name: "two" }], (t) => t)).toContain(
+      "License of `one` 1.2.3, `two` 1.2.3:\n\ntext",
+    )
+    expect(() => packagesSection([pkg, { ...pkg, texts: [] }], (t) => t)).toThrow("no license text")
+    expect(needsSource(pkg)).toBe(false)
+    expect(needsSource({ ...pkg, license: "MPL-2.0" })).toBe(true)
+    expect(needsSource({ ...pkg, license: "MIT OR LGPL-2.1-or-later" })).toBe(false)
+    expect(() => needsSource({ ...pkg, license: "GPL-3.0" })).toThrow("one 1.2.3 is under GPL-3.0")
   })
 })
 

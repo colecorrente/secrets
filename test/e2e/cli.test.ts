@@ -13,6 +13,7 @@ import { spawn } from "node:child_process"
 import { existsSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { WAITING_TEXT } from "../../src/cli/commands/waiting.ts"
 import { makeCanary } from "../support/canary.ts"
 import {
   type CliHome,
@@ -984,6 +985,24 @@ describe(`secrets list and remove (${serverMode()})`, () => {
 })
 
 describe(`settings, lock and hardening of the commands (${serverMode()})`, () => {
+  it.each([[["--wizard"]], [["list", "--wizard"]], [["add", "--wizard"]], [["mcp", "--wizard"]]])(
+    "T9: %j is an unknown option like any other: it starts nothing, and neither the help nor the completions offer it",
+    (args) => {
+      const h = home()
+      const r = runCli(args, h.env())
+      expect(r.status).not.toBe(0)
+      expect(r.stderr).toContain("secrets: unknown option; see the usage above\n")
+      expect(existsSync(h.storeDir)).toBe(false)
+      const command = args.slice(0, -1)
+      const help = runCli([...command, "--help"], h.env())
+      expect(help.stdout + help.stderr).toContain("--log-level")
+      expect(help.stdout + help.stderr).not.toContain("wizard")
+      const completions = runCli(["--completions", "bash"], h.env())
+      expect(completions.stdout).toContain("--log-level")
+      expect(completions.stdout).not.toContain("wizard")
+    },
+  )
+
   it.each([
     ["add", "NPM_TOKEN"],
     ["remove", "NPM_TOKEN"],
@@ -1023,7 +1042,7 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
   })
 
   it.runIf(ptyOk)(
-    "X6 T9: a command waits for the per-user lock while another process holds it",
+    "X6 T9: a command waits for the per-user lock while another process holds it, and says so in one line of fixed text",
     async () => {
       const h = home()
       add(h, "NPM_TOKEN", makeCanary())
@@ -1032,20 +1051,19 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
         [
           "-I",
           "-c",
-          "import fcntl, os, sys, time\n" +
+          "import fcntl, os, sys\n" +
             `fd = os.open(${JSON.stringify(h.runtimeDir)}, os.O_RDONLY)\n` +
-            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\ntime.sleep(2.5)\n",
+            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\nsys.stdin.read()\n",
         ],
-        { stdio: ["ignore", "pipe", "inherit"] },
+        { stdio: ["pipe", "pipe", "inherit"] },
       )
       await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()))
-      const lockedAt = Date.now()
       try {
-        const r = await runCliAsync(["list"], h.env())
-        expect(r.status, r.stderr).toBe(0)
+        // The holder lets go only once the command has said that it waits.
+        const r = await runCliAsync(["list"], h.env(), () => holder.stdin.end())
+        expect(r.stderr).toBe(`secrets: ${WAITING_TEXT}\n`)
+        expect(r.status).toBe(0)
         expect(r.stdout).toContain("NPM_TOKEN")
-        // The holder keeps the lock for 2.5 s; the listing could only finish after it.
-        expect(r.endedAt - lockedAt).toBeGreaterThanOrEqual(2000)
       } finally {
         holder.kill()
       }
@@ -1062,11 +1080,11 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
         [
           "-I",
           "-c",
-          "import fcntl, os, sys, time\n" +
+          "import fcntl, os, sys\n" +
             `fd = os.open(${JSON.stringify(h.runtimeDir)}, os.O_RDONLY)\n` +
-            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\ntime.sleep(3)\n",
+            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\nsys.stdin.read()\n",
         ],
-        { stdio: ["ignore", "pipe", "inherit"] },
+        { stdio: ["pipe", "pipe", "inherit"] },
       )
       await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()))
       try {
@@ -1079,7 +1097,7 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
         ])
         expect(r.failedStep).toBe(null)
         expect(r.probes).toEqual([{ echo: false, icanon: false }])
-        // SIGINT ends the command once the lock wait is over: no prompt is shown.
+        // SIGINT ends the wait itself (the lock is never let go here): no prompt is shown.
         expect(r.status === 130 || r.signal === 2, `${r.status} ${r.signal}`).toBe(true)
         expect(r.text).not.toContain("secret")
         expect({ echo: r.echo, icanon: r.icanon }).toEqual({ echo: true, icanon: true })

@@ -23,7 +23,7 @@ import { addCommand } from "./commands/add.ts"
 import { listCommand } from "./commands/list.ts"
 import { removeCommand } from "./commands/remove.ts"
 import { commandIoLive } from "./commands/shared.ts"
-import { presenterLayer, usageExitCode } from "./commands/usage.ts"
+import { cliConfigLayer, presenterLayer, usageExitCode } from "./commands/usage.ts"
 import { readConfig, resolveSettings, type ServerSettings } from "./config.ts"
 import { serverLayer } from "./layers.ts"
 import { reportEnd, Shutdown, StdoutNotGuarded } from "./serverEnd.ts"
@@ -116,6 +116,7 @@ secrets.pipe(
   Command.run({ version: VERSION }),
   usageExitCode,
   Effect.provide(presenterLayer),
+  Effect.provide(cliConfigLayer),
   Effect.provideService(References.LogToStderr, true),
   Effect.provide(Logger.layer([Logger.consolePretty({ colors: false })])),
   Effect.provide(commandIoLive),

@@ -2115,7 +2115,9 @@ argument or the environment, and none prints one.
 - `secrets remove` works on the local store only and needs a confirmation
   whose default is No.
 - The commands run the same hardening as the server and take the per-user
-  lock (X6).
+  lock (X6). One that waits for it longer than a second says so on stderr, in
+  one line of fixed text that names neither the running command nor a secret.
+  It ends when its first store call has waited in vain.
 - A wrong invocation of any command (the root and its flags, `secrets mcp`,
   a store command) is described by kind with fixed text, never by quoting
   the argument: a value typed as an argument is never printed back. A store
@@ -2169,7 +2171,8 @@ argument or the environment, and none prints one.
   it is not a barrier against a program that fakes a terminal.
 
 **Proof:** unit (`src/cli/commands/add.test.ts`,
-`src/cli/commands/list.test.ts`, `src/cli/commands/text.test.ts`); e2e, on
+`src/cli/commands/list.test.ts`, `src/cli/commands/text.test.ts`,
+`src/cli/commands/waiting.test.ts`); e2e, on
 pipes and on a pseudo-terminal
 (`test/e2e/cli.test.ts`, and the commands against a running server,
 `test/e2e/local-store.test.ts`); redteam-process, on a pseudo-terminal: the
@@ -2360,13 +2363,6 @@ never the user's NAME").
   another lock. The terminal also needs the same `SECRETS_PROVIDERS` as the
   client's configuration (the commands read their settings from the
   terminal's environment). This is not fixed.
-- Ctrl-C while a store command waits for the per-user lock takes effect
-  only when the wait ends: once the lock is acquired, or when the command
-  gives up after 60 seconds. Taking the lock is the acquire step of an
-  `acquireRelease` in `src/guard/Exclusive.ts`, which Effect runs
-  uninterruptibly. In the tested case (`secrets add` waiting before its
-  first prompt, `test/e2e/cli.test.ts`) the command then ends without
-  showing a prompt or storing anything.
 - A `secret_request` for a name that differs from an existing one only in
   letter case is treated as a new request: the registry's lookup
   (`find`) matches the exact name unless two stores hold it. The form is

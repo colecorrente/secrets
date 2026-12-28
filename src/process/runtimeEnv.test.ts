@@ -17,6 +17,7 @@ describe("Bun runtime variables (X8 startup refusal)", () => {
 
   it.each([
     "NODE_OPTIONS",
+    "NODE_COMPILE_CACHE",
     "NODE_ENV",
     "BUN_ENV",
     "BUN_INSTALL",

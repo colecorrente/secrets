@@ -344,9 +344,9 @@ flowchart TD
   s0 -- "yes" --> x78a["exit 78"]
   s0 -- "no" --> s1["fatal-error and<br/>signal handlers"]
   s1 --> mcpq{"mcp?"}
-  mcpq -- "yes" --> wiz{"--wizard or<br/>--completions?"}
-  wiz -- "yes" --> x64["exit 64"]
-  wiz -- "no" --> guardout["take stdout<br/>for MCP"]
+  mcpq -- "yes" --> comp{"--completions?"}
+  comp -- "yes" --> x64["exit 64"]
+  comp -- "no" --> guardout["take stdout<br/>for MCP"]
   guardout --> harden
   mcpq -- "no" --> harden["harden: scrub OP_*,<br/>non-dumpable, subreaper"]
   harden --> refuse{"mustRefuse?"}
@@ -379,8 +379,8 @@ Step by step (`src/cli/startup.ts`):
    `SIGQUIT`, `SIGUSR1`, `SIGUSR2`, `SIGALRM`, ...) are turned into an orderly
    shutdown so finalizers run and a running command's process group is
    killed.
-2. **stdout for MCP.** For `secrets mcp`, the interactive flags that would use
-   stdin/stdout are refused (exit 64), then `guardStdout`
+2. **stdout for MCP.** For `secrets mcp`, `--completions`, which would print to
+   stdout, is refused (exit 64), then `guardStdout`
    (`process/stdoutGuard.ts`) takes stdout over. See [3.2](#32-the-stdout-guard).
    For a store command, a SIGHUP handler that exits through `process.exit`
    (so the terminal leaves raw mode); for `secrets add`, then
@@ -671,10 +671,13 @@ What keeps values out of everything but the store:
 - **Fixed-text failures.** Every failure prints `secrets: <fixed text>` on
   stderr (`runCommand`); a defect prints `internal error; nothing was
   changed` and exits 70, never its message.
-- **Ctrl-C while waiting for the lock** takes effect once the wait ends
-  (the lock acquired, or the 60 s bound reached): taking the lock is the
-  acquire of an `acquireRelease` in `guard/Exclusive.ts`, which is
-  uninterruptible.
+- **Waiting for the lock** (`commands/waiting.ts`). The guard waits for it, as
+  in a server, for at most `USER_LOCK_WAIT_SECONDS` per store call. The
+  commands give it the lock through `watchLock`, which sees its attempts and
+  prints one fixed line on stderr once a wait has lasted a second. The first
+  call is the sweep, whose failure the registry only logs; when it was given
+  up because the lock was never free, the command ends (`sweepFirst`) instead
+  of waiting as long again for its next call. Ctrl-C ends the wait at once.
 
 Exit codes: 0; 1 a store error (including a store directory that is not
 private, and a change made but not confirmed on disk), the lock busy after
@@ -2912,10 +2915,18 @@ flowchart TD
   fonts in the intake form, the packages the server bundles, and the projects
   Effect adapted code from; `THIRD_PARTY_NOTICES_RUNTIME.md` covers the Bun
   runtime and is written by `scripts/runtime-notices.ts` from the sources the
-  pinned Bun is built from. Both are release files, in `SHA256SUMS` and the
-  attestation. `test/release/release-tools.test.ts` compares them with what
-  the bundler reports, the pinned Bun version and the library commits that
-  Bun itself reports.
+  pinned Bun is built from: the native libraries, and every Rust crate and npm
+  package that Bun's lock files name (`scripts/runtime-packages.ts`), also
+  those that are not in the binary, since a lock file does not say. A package
+  without a license text, or under a copyleft license other than the MPL 2.0
+  that offers no other, stops the script. Code that Bun's developers ported
+  into their own sources is named only as far as Bun's license file does. Both
+  are release files, in `SHA256SUMS` and the attestation.
+  `test/release/release-tools.test.ts` compares them with what the bundler
+  reports, the pinned Bun version, the library commits that Bun itself
+  reports, and the npm packages whose files are found in its binary. Rust
+  crates leave no name there: for those it only checks that the list belongs
+  to the commit Bun reports, and that each crate on it has a license text.
 - **Signing** (`scripts/release-sign.ts`, macOS). Bun leaves
   `secrets-darwin-x64` with the runtime's own Developer ID signature, which
   does not cover our code (darwin-arm64 gets a valid ad hoc signature from
@@ -2940,7 +2951,9 @@ flowchart TD
   ([releasing.md](releasing.md)).
 - **Install** (`scripts/install.sh`). Picks the asset for the machine,
   downloads it and `SHA256SUMS`, refuses on a mismatch or when no checksum
-  tool exists, runs the binary with `--version`, and moves it to
+  tool exists, runs the binary with `--version` (when that fails, a script of
+  its own in the same folder tells a temporary folder mounted `noexec` from a
+  binary that does not run here), and moves it to
   `~/.local/bin/secrets` without sudo, replacing only an earlier `secrets`
   binary (`SECRETS_OVERWRITE=1` replaces another file; a symbolic link at the
   destination is refused even then, and after the final move the destination

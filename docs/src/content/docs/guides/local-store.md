@@ -111,6 +111,10 @@ more than one line, `secrets add` stores nothing and tells you to use
 quarter of a second after the line break, so after pressing Enter, wait for
 the next question before you type.
 
+While an approved command runs, the store is in use: `secrets add`, `list` and
+`remove` say that they wait for it, and go on when it has finished. Ctrl-C
+stops the wait.
+
 The commands read their settings from your terminal's environment, not from
 your MCP client's configuration: give the terminal the same
 `SECRETS_PROVIDERS` (and the same `XDG_RUNTIME_DIR`) as the client's

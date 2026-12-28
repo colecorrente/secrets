@@ -815,7 +815,8 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 ## The runtime
 
-Every binary contains the runtime of [Bun](https://bun.sh) 1.4.4, which itself
-contains JavaScriptCore, TinyCC, BoringSSL, ICU and other libraries. Their
-licenses, their sources, and how to use `secrets` with a changed version of
-one are in [THIRD_PARTY_NOTICES_RUNTIME.md](THIRD_PARTY_NOTICES_RUNTIME.md).
+Every binary contains the runtime of [Bun](https://bun.sh) 1.4.5, which itself
+contains JavaScriptCore, TinyCC, BoringSSL, ICU and other libraries, Rust
+crates and npm packages. Their licenses, their sources, and how to use
+`secrets` with a changed version of a library are in
+[THIRD_PARTY_NOTICES_RUNTIME.md](THIRD_PARTY_NOTICES_RUNTIME.md).

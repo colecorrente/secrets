@@ -176,12 +176,17 @@ const enabledProviders = (settings: ServerSettings) =>
  * the Linux descendant sweep) around every provider call and run. Only the
  * registry is exposed, never a provider itself. X3: the registry always
  * reserves 1Password's variables, whether or not 1Password is enabled.
+ * `lock`: that lock as the guard takes it; the store commands pass one that
+ * also says when it is waited for (`commands/waiting.ts`).
  */
-export const guarded = (settings: ServerSettings) =>
+export const guarded = (
+  settings: ServerSettings,
+  lock: Exclusive.CrossProcessLock | undefined = userLock(),
+) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const guards = yield* Exclusive.makeGuards({
-        lock: userLock(),
+        lock,
         clear: () => clearDescendants(),
       })
       const providers = (yield* enabledProviders(settings)).map(guards.provider)
