@@ -99,7 +99,9 @@ const WAYS: Record<string, Way> = {
       // The form offers the link once the text starts like a reference.
       await type(form, "op://")
       await linkRadio(form, "value").click()
-      // Not the End key, which leaves the caret where it is on macOS.
+      // Not the End key, which leaves the caret where it is on macOS. With the
+      // focus, or the typing below would first put the caret at the start.
+      await control(form, "value").focus()
       await control(form, "value").evaluate((el) => {
         const input = el as HTMLInputElement
         input.setSelectionRange(input.value.length, input.value.length)
