@@ -77,6 +77,15 @@ const noteRows = (note: string, { columns, mode }: DialogWindow): ReadonlyArray<
     : text.split("\n").flatMap((l) => wrap(l, width))
 }
 
+/**
+ * The rows of a link's message (URL elicitation), in both display modes:
+ * measured with the same version, by the same rules, but a message without a
+ * newline is one line, cut like any other. The dialog shows the link itself
+ * below, whole.
+ */
+export const claudeLinkDialog = (message: string, columns: number): ReadonlyArray<string> =>
+  message.includes("\n") ? messageRows(message, columns) : [clip(message, columns - 6)]
+
 /** What `window` shows of a prompt with this message and note. */
 export const claudeDialog = (
   prompt: { readonly message: string; readonly note: string },

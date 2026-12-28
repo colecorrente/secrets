@@ -59,6 +59,7 @@ import {
 } from "../../approval/Approval.ts"
 import { renderOverwritePrompt } from "../../approval/prompt.ts"
 import { UserChannel } from "../../approval/UserChannel.ts"
+import { withinBudget } from "../../domain/callBudget.ts"
 import { MAX_PENDING_INTAKES, MAX_REMOVED_FIELDS } from "../../domain/limits.ts"
 import type { FieldMetadata } from "../../domain/metadata.ts"
 import { FIELD_NAME_PATTERN, type FieldName } from "../../domain/names.ts"
@@ -372,8 +373,8 @@ export const makeRequestHandler = (deps: RequestDeps) => {
         switch (reply._tag) {
           case "Replied":
             return action === "decline"
-              ? statusResult(args, "declined", messages.declined(args, stores))
-              : statusResult(args, "cancelled", messages.dismissed(args, stores))
+              ? statusResult(args, "declined", messages.declined(args, session))
+              : statusResult(args, "cancelled", messages.dismissed(args, session))
           case "TimedOut":
             return statusResult(args, "expired", messages.expired(args, stores))
           case "TooMany":
@@ -398,7 +399,9 @@ export const makeRequestHandler = (deps: RequestDeps) => {
       const link = next.value.link
       const claimed = yield* link.claim
       if (Option.isSome(claimed)) return yield* linkResult(claimed.value)
-      const outcome = yield* link.outcome.pipe(Effect.timeoutOption(deps.wait))
+      // Another call asks it. This one has waited for the form already.
+      const left = yield* withinBudget(Duration.toMillis(deps.wait))
+      const outcome = yield* link.outcome.pipe(Effect.timeoutOption(Duration.millis(left)))
       return Option.isSome(outcome) ? outcomeResult(args, outcome.value, stores) : pending()
     })
 

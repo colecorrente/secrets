@@ -1,6 +1,6 @@
 /** The emulated approval dialog cuts texts off by the rules measured with Claude Code 2.1.357. */
 import { describe, expect, it } from "vitest"
-import { claudeDialog, type DialogWindow } from "./claude-dialog.ts"
+import { claudeDialog, claudeLinkDialog, type DialogWindow } from "./claude-dialog.ts"
 
 const normal: DialogWindow = { columns: 80, rows: 100, mode: "normal" }
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`)
@@ -26,6 +26,15 @@ describe("claudeDialog", () => {
       "x".repeat(74),
       `${"x".repeat(73)}\u2026`,
     ])
+  })
+
+  it("shows a link's message by the same rules, and one without a newline as one line that is cut", () => {
+    expect(claudeLinkDialog(lines(4).join("\n"), 80)).toEqual(lines(4))
+    expect(claudeLinkDialog(lines(6).join("\n"), 80)).toEqual([
+      ...lines(3),
+      "\u2026 (+3 more lines)",
+    ])
+    expect(claudeLinkDialog("x".repeat(200), 80)).toEqual([`${"x".repeat(73)}\u2026`])
   })
 
   it("wraps the note in normal mode, up to 2,000 characters, and shows one row of it in fullscreen", () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
 import fc from "fast-check"
 import {
+  ENV_CREDENTIAL_NAMES,
   ENV_CREDENTIAL_SUFFIXES,
   ENV_DENYLIST,
   ENV_DENYLIST_PREFIXES,
@@ -217,7 +218,7 @@ describe("EnvVarName", () => {
   ])("X4: rejects denylisted %s", (n) => {
     const r = parseEnvVarName(n)
     expect(Result.isFailure(r)).toBe(true)
-    if (Result.isFailure(r)) expect(r.failure.reason).toContain("denylist")
+    if (Result.isFailure(r)) expect(r.failure.reason).toContain("refused")
   })
 
   it.each(["", "1ABC", "A-B", "A B", "A=B", "A\nB", "A\u0000", "\u{410}PI", "A".repeat(129)])(
@@ -247,6 +248,7 @@ describe("EnvVarName", () => {
         fc.constantFrom(...ENV_DENYLIST_PREFIXES),
         fc.stringMatching(/^[A-Za-z0-9_]{0,20}$/),
         (prefix, rest) => {
+          fc.pre(!ENV_CREDENTIAL_NAMES.has((prefix + rest).toUpperCase()))
           expect(Result.isFailure(parseEnvVarName(prefix + rest))).toBe(true)
         },
       ),
@@ -307,6 +309,13 @@ describe("EnvVarName", () => {
     "SECRET_KEY_BASE",
     "CLOUDFLARE_API_TOKEN",
     "NUGET_API_KEY",
+    "GIT_TOKEN",
+    "GIT_USERNAME",
+    "GIT_PASSWORD",
+    "RUBYGEMS_API_KEY",
+    "MAVEN_GPG_PASSPHRASE",
+    "SLACK_WEBHOOK",
+    "DISCORD_WEBHOOK",
     "constructor",
     "prototype",
   ]
@@ -375,6 +384,11 @@ describe("EnvVarName", () => {
     "XDG_RUNTIME_DIR",
     "SSH_AUTH_SOCK",
     "GIT_ASKPASS",
+    "GIT_PROXY_COMMAND",
+    "GIT_SSH",
+    "GIT_TEMPLATE_DIR",
+    "RUBYLIB",
+    "RUBYGEMS_GEMDEPS",
     "GIT_EDITOR",
     "BASH_XTRACEFD",
     "DBUS_SESSION_BUS_ADDRESS",
@@ -403,6 +417,7 @@ describe("EnvVarName", () => {
         fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,20}$/),
         fc.constantFrom(...ENV_DENYLIST_SUFFIXES),
         (head, suffix) => {
+          fc.pre(!ENV_CREDENTIAL_NAMES.has((head + suffix).toUpperCase()))
           expect(Result.isFailure(parseEnvVarName(head + suffix))).toBe(true)
         },
       ),
@@ -416,7 +431,8 @@ describe("EnvVarName", () => {
         fc.stringMatching(/^[A-Z0-9_]{0,20}$/),
         (prefix, rest) => {
           const n = prefix + rest
-          const credential = ENV_CREDENTIAL_SUFFIXES.some((s) => n.endsWith(s))
+          const credential =
+            ENV_CREDENTIAL_NAMES.has(n) || ENV_CREDENTIAL_SUFFIXES.some((s) => n.endsWith(s))
           if (!credential) expect(Result.isFailure(parseEnvVarName(n))).toBe(true)
         },
       ),

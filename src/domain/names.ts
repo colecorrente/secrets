@@ -8,7 +8,7 @@
  * smuggle control characters or other surprises into logs and transcripts.
  */
 import { Result, Schema } from "effect"
-import { isDeniedEnvVarName } from "./envDenylist.ts"
+import { envVarNameRefusal } from "./envDenylist.ts"
 import { InvalidInput } from "./errors.ts"
 import { ENV_VAR_NAME_PATTERN, FIELD_NAME_PATTERN, SECRET_NAME_PATTERN } from "./patterns.ts"
 
@@ -35,11 +35,7 @@ export const EnvVarName = Schema.String.check(
   Schema.isPattern(ENV_VAR_NAME_PATTERN, {
     message: "environment variable names must match ^[A-Za-z_][A-Za-z0-9_]*$ (max 128)",
   }),
-  Schema.makeFilter((name: string) =>
-    isDeniedEnvVarName(name)
-      ? "this environment variable name is on the loader/interpreter denylist"
-      : undefined,
-  ),
+  Schema.makeFilter((name: string) => envVarNameRefusal(name)),
 ).pipe(Schema.brand("EnvVarName"))
 export type EnvVarName = typeof EnvVarName.Type
 
@@ -82,9 +78,12 @@ export const parseFieldName = (input: unknown): Result.Result<FieldName, Invalid
 /** Parse an untrusted env var name (X4). The error never contains the input. */
 export const parseEnvVarName = (input: unknown): Result.Result<EnvVarName, InvalidInput> =>
   Result.mapError(decodeEnvVarName(input), () =>
-    typeof input === "string" && ENV_VAR_NAME_PATTERN.test(input)
-      ? invalid("envVarName", "this environment variable name is on the denylist")
-      : invalid("envVarName", "environment variable names must match ^[A-Za-z_][A-Za-z0-9_]*$"),
+    invalid(
+      "envVarName",
+      (typeof input === "string" && ENV_VAR_NAME_PATTERN.test(input)
+        ? envVarNameRefusal(input)
+        : undefined) ?? "environment variable names must match ^[A-Za-z_][A-Za-z0-9_]*$",
+    ),
   )
 
 /** Parse `NAME` or `NAME.field`. Exactly zero or one `.` is allowed. */

@@ -30,8 +30,18 @@ import { Input } from "../components/ui/input.tsx"
 import { Textarea } from "../components/ui/textarea.tsx"
 import type { Secret } from "./model.ts"
 
-/** What makes a control controlled, or hands its raw text on: not taken. */
-type Withheld = "value" | "defaultValue" | "onInput" | "onChange" | "children" | "ref"
+/**
+ * What makes a control controlled, or hands its raw text on; and
+ * `autoComplete`, which decides what the browser keeps (`KEEP_OUT`). Not taken.
+ */
+type Withheld =
+  | "value"
+  | "defaultValue"
+  | "onInput"
+  | "onChange"
+  | "children"
+  | "ref"
+  | "autoComplete"
 
 /** Reads a field's value where it is held (`IntakeStore.readValue`). */
 export type ReadValue = (field: string) => Secret
@@ -66,8 +76,18 @@ const useSecretText = <E extends HTMLInputElement | HTMLTextAreaElement>(
   return ref
 }
 
-/** Told to browsers and password managers: a value here is not theirs to check, fix or offer to save. */
+/**
+ * Told to browsers and password managers: a value here is not theirs to check,
+ * fix, offer to save or keep.
+ *
+ * `autoComplete` decides more than suggestions. Browsers write what a text
+ * control holds to disk, to bring it back after a restart; Chromium leaves out
+ * a password input, and a control whose autocomplete is off, itself or with
+ * its whole form (`../IntakeForm.tsx`: a second lock). `new-password` counts
+ * as on.
+ */
 const KEEP_OUT = {
+  autoComplete: "off",
   spellCheck: false,
   autoCapitalize: "off",
   autoCorrect: "off",
@@ -86,6 +106,10 @@ export const ValueInput = ({
   return (
     <Input
       {...KEEP_OUT}
+      // Only while the input is hidden. With `off`, Chromium fills in a login
+      // it has saved for this address; as text, the value would be kept. React
+      // sets this and `type` in one go, and the browser looks only afterwards.
+      autoComplete={props.type === "password" ? "new-password" : KEEP_OUT.autoComplete}
       {...props}
       ref={ref}
       onInput={(event) => onEdit(Redacted.make(event.currentTarget.value))}

@@ -5,10 +5,12 @@
  */
 import { describe, expect, it } from "@effect/vitest"
 import { Result } from "effect"
+import type { McpSchema } from "effect/ai"
+import { claudeLinkDialog } from "../../../test/support/claude-dialog.ts"
 import type { FieldName, SecretName } from "../../domain/names.ts"
 import { parseRequestArgs } from "./args.ts"
 import { channelFor } from "./capabilities.ts"
-import { requestTool, submitTool } from "./descriptors.ts"
+import { intakeTools } from "./descriptors.ts"
 import {
   linkOutcomeBody,
   messages,
@@ -23,6 +25,8 @@ import {
 const APPS = {
   extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } },
 }
+
+const [requestTool, submitTool] = intakeTools(APPS) as [McpSchema.Tool, McpSchema.Tool]
 
 describe("channelFor", () => {
   it("I5: MCP Apps only with the extension and our MIME type; URL only when declared; else none", () => {
@@ -105,6 +109,13 @@ describe("parseRequestArgs", () => {
     })
   })
 
+  it("I5: a client that does not say it supports MCP Apps is shown neither the App nor its submit tool, and the same secret_request otherwise", () => {
+    const { _meta, ...plain } = requestTool
+    for (const capabilities of [undefined, {}, { elicitation: { form: {}, url: {} } }]) {
+      expect(intakeTools(capabilities).map((tool) => ({ ...tool }))).toEqual([plain])
+    }
+  })
+
   it("I5: secret_submit is app-only and secret_request renders the App", () => {
     expect(submitTool._meta).toEqual({
       ui: { resourceUri: "ui://secrets/intake", visibility: ["app"] },
@@ -137,14 +148,21 @@ describe("stored results (I2, I11)", () => {
     expect(submitBody(op)).toEqual({ status: "stored", provider: "onepassword" })
     expect(linkOutcomeBody(op)).toEqual({ status: "stored", provider: "onepassword" })
     const r = outcomeResult(args, local, [LOCAL])
+    const text = (r.content[0] as { text: string }).text
+    // Some clients give the model only `structuredContent`: the text is in it.
     expect(r.structuredContent).toEqual({
       status: "stored",
+      message: text,
       name: "NPM",
       fields: ["value"],
       provider: "local",
       storedUntil: "2026-12-08T14:05:00.000Z",
     })
-    const text = (r.content[0] as { text: string }).text
+    const { properties, required } = requestTool.outputSchema as Record<string, object>
+    expect(Object.keys(properties as object)).toEqual(
+      expect.arrayContaining(Object.keys(r.structuredContent as object)),
+    )
+    expect(required).toEqual(["status", "message", "name", "fields"])
     expect(text).toContain("in the local store on their computer, until 2026-12-08T14:05:00.000Z")
     expect((outcomeResult(args, op, [ONEPASSWORD]).content[0] as { text: string }).text).toContain(
       "The user stored the secret NPM (fields: value) in 1Password.",
@@ -195,35 +213,95 @@ describe("a link the user's browser cannot open", () => {
   const args = { name: "NPM" as SecretName, fields: ["value" as FieldName], reason: "" }
   const login = { ...args, fields: ["user", "password"] as Array<FieldName> }
 
-  it("I11: the user is told where the link opens, and a way the session's stores allow instead", () => {
-    const ONLY =
-      "The link opens only in a browser on the computer where `secrets` runs; otherwise, "
-    expect(urlElicitationMessage(args, offers(LOCAL, ONEPASSWORD))).toContain(
-      `${ONLY}run \`secrets add NPM\` in a terminal there. Only open such links`,
+  /** The dialog's four lines; the second and the last are always the same. */
+  const dialog = (first: string, instead: string) => [
+    first,
+    "The link opens only on the computer where `secrets` runs; otherwise,",
+    instead,
+    "Open such links only from this prompt, never from a chat message.",
+  ]
+  const shown = (of: typeof args, offer: Parameters<typeof urlElicitationMessage>[1]) =>
+    claudeLinkDialog(urlElicitationMessage(of, offer), 80)
+
+  it("I11: the dialog with the link says what it is for, where it opens, a way the session's stores allow instead, and to open such links only there", () => {
+    const first = "Type the secret NPM into a local form. The agent never sees it."
+    expect(shown(args, offers(LOCAL, ONEPASSWORD))).toEqual(
+      dialog(first, "run `secrets add NPM` in a terminal there, then decline here."),
     )
-    expect(urlElicitationMessage(login, { ...offers(LOCAL), overwrite: true })).toContain(
-      `${ONLY}run \`secrets add NPM --field user --field password\` in a terminal there.`,
+    expect(shown(login, { ...offers(LOCAL), overwrite: true })).toEqual(
+      dialog(first, "run `secrets add NPM --field user --field password` in a terminal there."),
     )
     // `secrets add` stores in the local store only: never named without it.
-    const create = urlElicitationMessage(args, offers(ONEPASSWORD))
-    expect(create).toContain(
-      `${ONLY}in 1Password, in the vault "Agents", create an item titled exactly NPM (`,
+    expect(shown(args, offers(ONEPASSWORD))).toEqual(
+      dialog(first, "create the item NPM in 1Password, then decline here."),
     )
-    const replace = urlElicitationMessage(args, { ...offers(ONEPASSWORD), overwrite: true })
-    expect(replace).toContain(`${ONLY}edit the item NPM in 1Password.`)
-    for (const text of [create, replace]) expect(text).not.toContain("secrets add")
+    expect(shown(args, { ...offers(ONEPASSWORD), overwrite: true })).toEqual(
+      dialog(first, "edit the item NPM in 1Password."),
+    )
+  })
+
+  it("I11: Claude Code's dialog shows all of that for a name of any length: nothing is cut, and a command is whole or not there", () => {
+    const names = Array.from({ length: 64 }, (_, i) => "N".repeat(i + 1) as SecretName)
+    const fieldLists = [["value"], ["user", "password"], Array(16).fill("f".repeat(32))]
+    for (const offer of [offers(LOCAL), offers(LOCAL, ONEPASSWORD), offers(ONEPASSWORD)]) {
+      for (const overwrite of [false, true]) {
+        for (const fields of fieldLists as Array<Array<FieldName>>) {
+          for (const name of names) {
+            const message = urlElicitationMessage(
+              { name, fields, reason: "" },
+              { ...offer, overwrite },
+            )
+            expect(claudeLinkDialog(message, 80)).toEqual(message.split("\n"))
+            expect(message.split("\n")).toHaveLength(4)
+            expect(message.split("\n")[0]).toContain(name)
+            if (message.includes("`secrets add N")) {
+              const command = `secrets add ${name}${fields[0] === "value" ? "" : fields.map((f) => ` --field ${f}`).join("")}`
+              expect(message).toContain(`\`${command}\``)
+            }
+          }
+        }
+      }
+    }
+    const longest = names.at(-1) as SecretName
+    expect(shown({ ...args, name: longest }, offers(LOCAL))).toEqual(
+      dialog(`Form for ${longest}`, "run `secrets add` with that name in a terminal there."),
+    )
+    expect(shown({ ...login, name: longest }, offers(LOCAL))).toEqual(
+      dialog(
+        `Form for ${longest}`,
+        "decline, and the agent can tell you a command to run there instead.",
+      ),
+    )
+    expect(shown({ ...args, name: longest }, offers(ONEPASSWORD))).toEqual(
+      dialog(`Form for ${longest}`, "create an item with that name in 1Password."),
+    )
+  })
+
+  it("I11: after a no to the link the agent knows the whole way, which the dialog may have no room for", () => {
+    for (const text of [messages.declined, messages.dismissed]) {
+      expect(text(login, offers(LOCAL))).toContain(
+        "If the link did not open for them, tell them what to do instead: run `secrets add NPM --field user --field password` in a terminal there.",
+      )
+      expect(text(args, offers(ONEPASSWORD))).toContain(
+        'tell them what to do instead: in 1Password, in the vault "Agents", create an item titled exactly NPM (',
+      )
+    }
   })
 
   it("I11: the agent is told the same while the form is open, and to look with secrets_list when it ends unused", () => {
     expect(messages.urlPending(login, 0, offers(LOCAL))).toContain(
       "tell them what to do instead: run `secrets add NPM --field user --field password` in a terminal there.",
     )
-    const ended = [messages.declined, messages.dismissed, messages.expired]
+    const ended = [
+      (stores: ReadonlyArray<Store>) => messages.declined(args, offers(...stores)),
+      (stores: ReadonlyArray<Store>) => messages.dismissed(args, offers(...stores)),
+      (stores: ReadonlyArray<Store>) => messages.expired(args, stores),
+    ]
     for (const text of ended) {
-      expect(text(args, [LOCAL, ONEPASSWORD])).toContain(
+      expect(text([LOCAL, ONEPASSWORD])).toContain(
         "Nothing was stored there. The user may have stored it another way (with `secrets add NPM` in a terminal): look with secrets_list before you ask again.",
       )
-      expect(text(args, [ONEPASSWORD])).toContain(
+      expect(text([ONEPASSWORD])).toContain(
         "The user may have stored it another way: look with secrets_list before you ask again.",
       )
     }
@@ -241,8 +319,8 @@ describe("a no that may be the client's", () => {
       [messages.declined, "The form for the secret NPM was declined, "],
       [messages.dismissed, "The link to the form for the secret NPM was dismissed, "],
     ] as const) {
-      expect(text(args, [LOCAL]).startsWith(`${start}${BY}`)).toBe(true)
-      expect(text(args, [LOCAL])).toContain(TELL)
+      expect(text(args, offers(LOCAL)).startsWith(`${start}${BY}`)).toBe(true)
+      expect(text(args, offers(LOCAL))).toContain(TELL)
     }
     // Cancel in the form itself is the user's.
     expect(messages.cancelled(args)).toMatch(/^The user cancelled/)

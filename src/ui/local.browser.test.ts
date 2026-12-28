@@ -616,6 +616,7 @@ describe("localhost intake page (real browser, real CSP)", { timeout: 30_000 }, 
       await store(page).click()
       await page.getByRole("heading", { name: "Approve the link in your MCP client" }).waitFor()
       await page.getByText("it is stored only if you approve", { exact: false }).waitFor()
+      await page.getByText("it asks about the link only after that", { exact: false }).waitFor()
       expect(JSON.parse(server.posts[0]!.body).fields).toStrictEqual({
         username: { reference: ref },
         password: { value: canary, sensitive: true },

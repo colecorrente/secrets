@@ -142,6 +142,26 @@ export const LINK_TEXT = {
 } as const
 
 // ---------------------------------------------------------------------------
+// The local page (the form in the chat shows none of this): where to go on.
+
+const GO_BACK =
+  "Go back to your MCP client now. If it is waiting for you, confirm there that you are done with this page"
+const GO_ON = "If the agent has stopped, tell it to go on."
+
+/**
+ * What the client does while this page is open depends on it, and the page
+ * cannot see it: some go on once the link is open, some only when the user
+ * says there that they are done, and after a while the agent no longer waits.
+ * So the text says what to do in each case, and names no button.
+ */
+export const PAGE_TEXT = {
+  back: `${GO_BACK}. ${GO_ON}`,
+  /** L1: the approval of a link comes only after that. */
+  backForLink: `${GO_BACK}: it asks about the link only after that. ${GO_ON}`,
+  close: "You can close this page.",
+} as const
+
+// ---------------------------------------------------------------------------
 // Where the secret is kept (I11): fixed wording per store id. The offer's
 // `location` (1Password: the vault) is shown only through `displayText`, like
 // agent text. The offer's `label` is not shown: these names are fixed here.

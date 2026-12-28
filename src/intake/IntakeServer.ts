@@ -16,6 +16,7 @@
  */
 import { Clock, Context, Duration, Effect, Exit, Layer, Redacted, Scope, Semaphore } from "effect"
 import { NetAddress } from "effect/net"
+import { CallBudget, NO_BUDGET } from "../domain/callBudget.ts"
 import { IntakeServerUnavailable } from "./errors.ts"
 import { makeHandler } from "./http.ts"
 import { IntakeListener } from "./IntakeListener.ts"
@@ -111,9 +112,12 @@ export const make = Effect.gen(function* () {
         ) {
           return yield* new IntakeServerUnavailable({ reason: "not-loopback" })
         }
-        yield* server
-          .serve(makeHandler({ sessions, page, port: address.port }))
-          .pipe(Scope.provide(scope))
+        yield* server.serve(makeHandler({ sessions, page, port: address.port })).pipe(
+          // The page's requests outlive the tool call that starts the server:
+          // its budget is not theirs.
+          Effect.provideService(CallBudget, NO_BUDGET),
+          Scope.provide(scope),
+        )
         return address.port
       }).pipe(Effect.onError((cause) => Scope.close(scope, Exit.failCause(cause))))
       const current: Running = { scope, port, until }

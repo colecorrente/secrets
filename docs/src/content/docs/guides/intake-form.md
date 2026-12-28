@@ -15,9 +15,10 @@ The link opens only in a browser on the computer where `secrets` runs. If
 your client runs somewhere else (over SSH, in a container and, in some
 setups, in WSL), run `secrets add NAME` in a terminal there instead, with
 `--field` for each field name if it is not `value`. The prompt with the link
-shows the exact command. That stores the secret in the
+shows the exact command if there is room; the agent can tell you, too, once you
+declined the link. That stores the secret in the
 [local store](./local-store.md#managing-the-local-store-from-a-terminal); if
-only 1Password is enabled, the prompt says which item to create there. Then
+only 1Password is enabled, the prompt says to create the item there. Then
 decline the link and tell the agent: it finds the secret with `secrets_list`.
 
 The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.
@@ -39,8 +40,11 @@ The form needs Chrome or Edge 111, Safari 16.4 or Firefox 128, or later.
   out or restart.
 - **Store it.** If a field is empty or its value cannot be accepted, nothing
   is stored: the form goes to the first such field and says what to change.
-  If your client still shows the dialog with the link afterwards, say there
-  that you are done: some clients go on only then.
+- **Go back to your client,** if you used a link. If it still shows the
+  dialog with the link, say there that you are done: some clients go on only
+  then, and ask you to approve a [link to a 1Password
+  item](#linking-to-a-1password-item) only after that. If the agent has
+  stopped, tell it to go on.
 
 The agent cannot pick the store or the lifetime: you choose here, and the
 form says what each choice means.

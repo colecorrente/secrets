@@ -240,9 +240,17 @@ declined, ...`) and for replacing a secret it is the same; there you can run
 
 **`Another approval is waiting for the user's answer, or a command is still
 running in this server`.** `secrets` shows one approval prompt at a time, and
-none while a command you approved is running. The request waited 60 seconds
-and you were not asked. Answer the open prompt or let the command finish, then
-have the agent try again.
+none while a command you approved is running. The request waited for up to 40
+seconds and you were not asked. Answer the open prompt or let the command
+finish, then have the agent try again.
+
+**The client says that the request timed out, and the command did not finish.**
+Some MCP clients stop waiting for a tool after a time of their own, often 60
+seconds, whatever timeout the prompt showed. `secrets` then stops the command
+and everything it started. What the command had done by then stays done, and the
+agent gets no output. The time you take to answer the prompt can count too.
+Raise the client's timeout for tools if it has such a setting, or have the agent
+split the work into shorter commands.
 
 **`The question this call answers is no longer open: it was answered already,
 its time ran out, another request took its place, or the server was
@@ -250,7 +258,7 @@ restarted`.** Your answer came too late, or your client sent it twice. It was
 ignored. If you stored a secret in a form, look with `secrets list` first: it
 may be there. Otherwise have the agent ask again. "Another request took its
 place" happens to a prompt that was open for 30 seconds or more while another
-request waited for 60
+request waited for 35
 ([one at a time](../start/how-it-works.md#approving-a-command)).
 
 **`The answer came with another tool or other arguments than the call the user
@@ -263,6 +271,13 @@ and version of the client.
 most 16), so the user was not asked`.** Your client opened forms or prompts
 and did not come back for the results. They end by themselves within 10
 minutes, or when you restart the server.
+
+**`an environment variable name starts with ..., and all such names are
+refused, harmless ones too`**, or the same with **`ends with`.** Programs read
+many names such as `GIT_SSH_COMMAND` or `LD_PRELOAD` as a path, an option or
+code, and a secret must not end up there. `secrets` refuses whole families of
+them, so some harmless names too. The agent can try another name, as the
+message says. Only the variable is meant; the secret keeps its name.
 
 **`the request is too large to show the user in full`.** The approval prompt
 always holds the whole request, and is at most 3,900 characters long: the
@@ -340,7 +355,8 @@ that nothing was cut off, and that there are no quotes in the value.
 
 **`the 1Password CLI (op) did not answer in time; 1Password may be locked or
 waiting for your approval; unlock the app, or approve there, and try again`.**
-`secrets` waits 45 seconds. The app may show its request behind other windows.
+`secrets` waits 45 seconds at most. The app may show its request behind other
+windows.
 
 **`1Password did not confirm in time that the secret was stored; look in 1Password before you try again`.**
 `op` was given the secret and then took too long or was stopped, so the item

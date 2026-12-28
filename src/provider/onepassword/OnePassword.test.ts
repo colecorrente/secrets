@@ -25,6 +25,7 @@ import {
   secretName,
 } from "../../../test/support/provider-contract.ts"
 import { resolveOne, resolveShown } from "../../../test/support/resolve.ts"
+import { CallBudget } from "../../domain/callBudget.ts"
 import { matchesEnvNamePattern } from "../../domain/env.ts"
 import type { LinkFailed, ProviderUnavailable } from "../../domain/errors.ts"
 import { parseSecretRef, type SecretRef } from "../../domain/names.ts"
@@ -1577,6 +1578,37 @@ esac
       }
       expect(Result.isSuccess(yield* read(20_000))).toBe(true)
     }),
+  )
+
+  it.live(
+    "X6: an operation that only reads ends with the time its tool call has left; a store is not cut short",
+    () =>
+      Effect.gen(function* () {
+        const path = join(dir, "slow-to-answer-op")
+        writeFileSync(
+          path,
+          `#!/bin/sh\n[ "$1" = --version ] && { echo 2.44.0; exit 0; }\n` +
+            `sleep 0.6\n[ "$2" = list ] && printf '[]' || cat > /dev/null\n`,
+        )
+        chmodSync(path, 0o755)
+        const p = yield* OnePassword.make({ vault: "Agents", command: path }).pipe(
+          Effect.provide(NodeServices.layer),
+        )
+        const late = Effect.provideService(CallBudget, {
+          left: Effect.succeed(200),
+          restart: Effect.void,
+        })
+        const NAME = secretName("NEW")
+        for (const read of [p.list, p.exists(NAME)]) {
+          expect(yield* Effect.flip(late(read as typeof p.list))).toMatchObject({
+            _tag: "ProviderUnavailable",
+            reason: "timed-out",
+          })
+        }
+        const put = p.put(NAME, [pf("value", true, makeCanary())], { overwrite: false })
+        expect(Result.isSuccess(yield* Effect.result(late(put)))).toBe(true)
+        expect(yield* p.list).toEqual([])
+      }),
   )
 
   it.live(

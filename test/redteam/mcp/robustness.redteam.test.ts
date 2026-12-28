@@ -157,7 +157,7 @@ describe(`red team: robustness (${serverMode()})`, () => {
         elicitation: { answers: [APPROVE] },
       })
       // Half of them queue for the lock. On a slow machine the server refuses, as an
-      // answer, those that waited a minute: just when the client gives up by default.
+      // answer, those that waited too long (X6).
       const call = (name: string, args: Record<string, unknown>) =>
         server.callTool(name, args, { timeout: 150_000 })
       const calls: Array<Promise<unknown>> = []

@@ -668,7 +668,7 @@ describe(`red team: requestState (${serverMode()})`, () => {
     },
   )
 
-  it("C6 C7: a request that waited 60 s takes an abandoned prompt's place, but never that of a running command or of a session's prompt", async () => {
+  it("C6 C7: a request that waited its whole turn takes an abandoned prompt's place, but never that of a running command or of a session's prompt", async () => {
     const abandoned = async () => {
       const server = await start()
       const old = join(server.dir, "old")
@@ -710,7 +710,7 @@ describe(`red team: requestState (${serverMode()})`, () => {
       expect(await waitFor(() => existsSync(started), 10_000)).toBe(true)
       const waiting = await send(server, "run", { command: touch(file) })
       expect(textOf(await answered(server, waiting, 80_000))).toMatch(
-        /a command is still running in this server\. This request waited 60 seconds/,
+        /a command is still running in this server\. This request waited for it/,
       )
       expect(questionHandles(server)).toHaveLength(1)
       writeFileSync(gate, "")
@@ -751,6 +751,6 @@ describe(`red team: requestState (${serverMode()})`, () => {
       // A client that speaks only MCP 2026-07-28 has no such prompt.
       ...(isStateless ? [] : [inSession()]),
     ])
-    expect(waited).toBeGreaterThan(59_000)
+    expect(waited).toBeGreaterThan(34_000)
   }, 150_000)
 })

@@ -7,10 +7,12 @@ import { describe, expect, it } from "@effect/vitest"
 import { Deferred, Effect, Exit, Fiber, Layer, Logger, References } from "effect"
 import { McpSchema } from "effect/ai"
 import { TestClock } from "effect/testing"
+import { CallBudget, makeCallBudget } from "../domain/callBudget.ts"
 import {
   APPROVAL_GATE_WAIT_SECONDS,
   APPROVAL_KEPT_SECONDS,
   APPROVAL_TAKEOVER_SECONDS,
+  CALL_BUDGET_SECONDS,
 } from "../domain/limits.ts"
 import {
   ApprovalBusy,
@@ -301,7 +303,7 @@ describe("the approval gate (C6)", () => {
         yield* settle
         yield* user.answer(0, true)
         const next = yield* Effect.forkChild(call(approval.ask(prompt("next"))))
-        yield* TestClock.adjust("59 seconds")
+        yield* TestClock.adjust(`${APPROVAL_GATE_WAIT_SECONDS - 1} seconds`)
         expect(user.shown).toEqual(["run"])
         yield* Deferred.succeed(commandGone, undefined)
         expect(yield* Fiber.join(run)).toEqual(APPROVED)
@@ -331,7 +333,7 @@ describe("the approval gate (C6)", () => {
       const busy = yield* Fiber.join(body)
       expect(busy).toBeInstanceOf(ApprovalBusy)
       expect(busy.message).toBe(
-        "Another approval is waiting for the user's answer, or a command is still running in this server. This request waited 60 seconds for it, and the user was not asked. Try again when it has finished",
+        "Another approval is waiting for the user's answer, or a command is still running in this server. This request waited for it (40 seconds at most), and the user was not asked. Try again when it has finished",
       )
       expect(bodies).toBe(0)
       // The first prompt is untouched, and nothing asks later.
@@ -574,6 +576,33 @@ describe("the approval gate (C6)", () => {
         yield* Deferred.succeed(slow, undefined)
         expect(yield* Fiber.join(first)).toEqual(no("withdrawn"))
         expect(user.shown).toEqual(["first"])
+      }),
+  )
+
+  it.effect(
+    "C6: a call that has used up most of its time waits only as long as it has left and takes no prompt back; a free gate it still gets",
+    () =>
+      Effect.gen(function* () {
+        const user = unattended()
+        const approval = make({ cleared: NOTHING_LEFT })
+        const budget = yield* makeCallBudget
+        const late = Effect.provideService(CallBudget, budget)
+        const first = yield* Effect.forkChild(user.call(approval.ask(prompt("first"))))
+        // Longer than a prompt is kept.
+        const spent = CALL_BUDGET_SECONDS - 10
+        yield* TestClock.adjust(`${spent} seconds`)
+        const next = yield* Effect.forkChild(late(user.call(approval.ask(prompt("next")))))
+        yield* TestClock.adjust("9 seconds")
+        expect(next.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust("1 second")
+        expect(yield* Fiber.join(next)).toEqual(no("busy"))
+        expect(user.events).toEqual(["open first"])
+        yield* user.approve("first")
+        yield* Fiber.join(first)
+        const last = yield* Effect.forkChild(late(user.call(approval.ask(prompt("last")))))
+        yield* settle
+        yield* user.approve("last")
+        expect(yield* Fiber.join(last)).toEqual(APPROVED)
       }),
   )
 

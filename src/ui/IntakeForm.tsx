@@ -85,7 +85,7 @@ const Reason = ({ session }: Pick<PartProps, "session">) => {
  */
 const keepFocus = (event: React.MouseEvent) => event.preventDefault()
 
-type ViewProps = PartProps & { readonly readValue: ReadValue }
+type FormProps = PartProps & { readonly readValue: ReadValue }
 
 /** Editing and submitting: the reason, the warning, the form and what the live region says. */
 const Editor = ({
@@ -94,7 +94,7 @@ const Editor = ({
   send,
   readValue,
   name,
-}: ViewProps & { readonly name: string }) => {
+}: FormProps & { readonly name: string }) => {
   const submitting = view.phase === "submitting"
   const { linking } = view
   const action = session.overwrite ? "Replace secret" : "Store secret"
@@ -104,6 +104,8 @@ const Editor = ({
       {session.overwrite && <OverwriteWarning session={session} view={view} name={name} />}
       <form
         noValidate
+        // I9: the browser keeps no text of any control in it.
+        autoComplete="off"
         aria-labelledby={IDS.title}
         aria-busy={submitting}
         onSubmit={(event) => {
@@ -168,7 +170,13 @@ const Editor = ({
 }
 
 /** While editing or submitting: the form. Otherwise: "Cancelling..." or the outcome. */
-export const IntakeFormView = ({ session, view, send, readValue }: ViewProps) => {
+export const IntakeFormView = ({
+  session,
+  view,
+  send,
+  readValue,
+  inChat,
+}: FormProps & { readonly inChat: boolean }) => {
   const name = displayName(session.name)
   return (
     <main className="intake" aria-labelledby={IDS.title}>
@@ -179,7 +187,7 @@ export const IntakeFormView = ({ session, view, send, readValue }: ViewProps) =>
         // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- a message, not the output of a calculation
         <p role="status">{`Cancelling${ELLIPSIS}`}</p>
       ) : (
-        <Result session={session} view={view} name={name} phase={view.phase} />
+        <Result session={session} view={view} name={name} phase={view.phase} inChat={inChat} />
       )}
     </main>
   )
@@ -191,6 +199,14 @@ export const IntakeForm = ({ store }: { readonly store: IntakeStore }) => {
   useLayoutEffect(() => {
     if (focus !== null) document.getElementById(focusId(store.session, focus))?.focus()
   }, [store, focus])
-  const { session, send, readValue } = store
-  return <IntakeFormView session={session} view={view} send={send} readValue={readValue} />
+  const { session, inChat, send, readValue } = store
+  return (
+    <IntakeFormView
+      session={session}
+      view={view}
+      send={send}
+      readValue={readValue}
+      inChat={inChat}
+    />
+  )
 }

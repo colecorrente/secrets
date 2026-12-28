@@ -6,6 +6,7 @@ import { TestClock } from "effect/testing"
 import { makeFakeSink, testPageLayer } from "../../test/support/intake/fakes.ts"
 import { layerNode } from "../../test/support/intake/node-listener.ts"
 import { isListening, rawRequest } from "../../test/support/intake/raw-http.ts"
+import { CallBudget } from "../domain/callBudget.ts"
 import type { FieldName, SecretName } from "../domain/names.ts"
 import { IntakeListener } from "./IntakeListener.ts"
 import * as IntakeServer from "./IntakeServer.ts"
@@ -20,6 +21,8 @@ const request = {
 /** A listener that does not touch the network: counts starts and stops. */
 const fakeListener = (ip: string, options: { fail?: boolean } = {}) => {
   const counts = { started: 0, stopped: 0, ports: [] as Array<number> }
+  /** The time that what serves the page's requests has, in milliseconds. */
+  const budgets: Array<number> = []
   let nextPort = 40_000
   const layer = Layer.succeed(
     IntakeListener,
@@ -33,11 +36,17 @@ const fakeListener = (ip: string, options: { fail?: boolean } = {}) => {
         counts.ports.push(port)
         yield* Effect.addFinalizer(() => Effect.sync(() => counts.stopped++))
         const address = Result.getOrThrow(NetAddress.inetAddressFromIpString(ip, port))
-        return HttpServer.make({ address, serve: () => Effect.void })
+        return HttpServer.make({
+          address,
+          serve: () =>
+            Effect.gen(function* () {
+              budgets.push(yield* (yield* CallBudget).left)
+            }),
+        })
       }),
     }),
   )
-  return { counts, layer }
+  return { counts, budgets, layer }
 }
 
 const build = (listener: Layer.Layer<IntakeListener>) => {
@@ -118,6 +127,22 @@ describe("IntakeServer", () => {
       expect(listener.counts).toMatchObject({ started: 2, stopped: 1 })
     }).pipe(Effect.provide(build(listener.layer)))
   })
+
+  it.effect(
+    "X6: the page's requests do not share the time of the tool call that started the server",
+    () => {
+      const listener = fakeListener("127.0.0.1")
+      return Effect.gen(function* () {
+        const intake = yield* IntakeSessions.IntakeSessions
+        const server = yield* IntakeServer.IntakeServer
+        const spent = { left: Effect.succeed(0), restart: Effect.void }
+        yield* server
+          .urlFor(yield* intake.create(request))
+          .pipe(Effect.provideService(CallBudget, spent))
+        expect(listener.budgets).toEqual([Number.POSITIVE_INFINITY])
+      }).pipe(Effect.provide(build(listener.layer)))
+    },
+  )
 
   it.effect("I7: a session that already ended does not start the server", () => {
     const listener = fakeListener("127.0.0.1")

@@ -23,6 +23,9 @@ proves it, is in [docs/security.md](../../../security.md).
   the `secrets` process that asked for them can decrypt them.
 - A web page in your browser submitting, replaying or reading a secret
   through the local intake page.
+- Your browser saving what you type into the form to its profile on disk, as
+  it does with other forms, also when you press **Show**. This is tested with
+  Chromium only.
 
 ## The local store is the weaker store
 

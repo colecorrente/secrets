@@ -113,8 +113,8 @@ to the sign-in address of the one that has the vault (`my.1password.com`).
 1Password asks for an approval of its own, in its app, besides the one that
 `secrets` asks for in your client. How often is not verified: once for a while,
 or for every command. `secrets` calls `op` as little as it can: once to list the
-vault before it asks you, once per item after you approved. It waits 45 seconds
-for an answer.
+vault before it asks you, once per item after you approved. It waits at most 45
+seconds for an answer.
 
 ## A secret that changed after you approved
 

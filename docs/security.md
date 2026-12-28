@@ -781,13 +781,21 @@ where the client writes. Whatever it writes must find no prompt to answer.
 - One gate per server. Whoever asks holds it from before the prompt is
   rendered until the answer; `run` holds it until the command is gone. What
   the prompt shows is read while holding it, so it is current when shown.
-- Waiting for the gate is first come, first served and bounded (60 s). Then
+- Waiting for the gate is first come, first served and bounded (35 s). Then
   the request ends with fixed text and nobody was asked. A cancelled call
   leaves the queue. Success, failure and cancellation all release the gate.
+- A tool call has 45 s (`CALL_BUDGET_SECONDS`) until it asks the user or is
+  refused, all its waits together: for the gate, for the lock (X6) and for a
+  store to answer (S6). Common clients drop a call after 60 s without a word
+  to the user or the agent, and in MCP 2026-07-28 a prompt that comes later
+  belongs to nobody. The time the user takes is not counted; the 45 s start
+  again with the answer, for what is left to do before the command starts.
+  What has begun to change something, a store or an approved command, is not
+  cut short by this: each has its own limit.
 - One exception, in MCP 2026-07-28. While a prompt is open there no call is in
   flight, so the server cannot tell a user who is still reading from a client
   that gave the call up, and the prompt would keep everyone waiting for its
-  whole time limit. A request that has waited its whole 60 s then takes the
+  whole time limit. A request that has waited its whole 35 s then takes the
   prompt back, if the user has had it for at least 30 s, and is asked about
   next. The prompt taken back ends as not approved, before the next one opens,
   and an answer to it finds nothing (C7). A younger prompt stays, and so does
@@ -816,7 +824,9 @@ client's end of the pipe, and the second command does not run (Linux only, it
 needs `/proc`); neither an overwrite nor a link prompt opens while a command
 runs; guessed ids approve nothing); unit, with `TestClock`
 (`src/approval/Approval.test.ts`: order, bound, taking a prompt back,
-cancellation, release on every way out; `src/mcp/bridge.test.ts`;
+cancellation, release on every way out; `src/domain/callBudget.test.ts`, and
+`src/mcp/waits.test.ts`, the whole server's waits with the official clients
+and their own time limit; `src/mcp/bridge.test.ts`;
 `src/guard/Exclusive.test.ts`; `src/cli/layers.test.ts`, that the
 server's approval asks its guard for leftovers; `src/mcp/requestIds.test.ts`,
 `src/mcp/run.test.ts`, `src/mcp/intake/link.test.ts`,
@@ -972,8 +982,19 @@ The denylist is compared on the upper-cased name. Its authoritative home is
    `CARGO_REGISTRY_TOKEN` work, while `DOCKER_HOST` and `PIP_INDEX_URL` do
    not.
 
+Rules 2 to 4 refuse whole families, harmless names included, so the refusal
+says which prefix or suffix it is (an entry of the table, never the name) and
+how to choose another name. Seven exact names are allowed although a family
+would catch them. For `GIT_TOKEN`, `GIT_USERNAME`, `GIT_PASSWORD`,
+`RUBYGEMS_API_KEY` and `MAVEN_GPG_PASSPHRASE` the sources of the family's
+programs show that none of them reads the name as anything but that
+credential; `SLACK_WEBHOOK` and `DISCORD_WEBHOOK` hold a URL. A name joins the
+list only with such evidence.
+
 Names whose value is a URL or host stay allowed (`DATABASE_URL`, `DB_HOST`),
-because people store exactly those.
+because people store exactly those. Only names of environment variables are
+refused: a secret may be called `SLACK_HOOK` or `PATH`, and the variable it
+is bound to is named separately.
 
 #### X5 — Timeouts, output caps, and nothing left behind
 
@@ -1044,8 +1065,9 @@ attach a debugger.
   takes the new one too; if another process already has that, the operation is
   stopped and swept, and the request fails with fixed text. With no directory
   to lock, or no file descriptor to look with, nothing is started.
-- Waiting for the lock is bounded (60 s, also when the system's clock is set
-  back) and ends when the request is cancelled; when the time is up the
+- Waiting for the lock is bounded (45 s, also when the system's clock is set
+  back; in a tool call, by what is left of its 45 s if that is less, C6) and
+  ends when the request is cancelled; when the time is up the
   request fails with fixed text that says whether this server or another
   process of the user holds it.
 - The lock also orders every local-store write, delete and sweep, and the
@@ -1462,6 +1484,10 @@ The submit tool is app-only and also requires the session token.
 - `secret_submit` parses its raw arguments itself: every malformed shape gets
   one fixed answer, before the token is looked up, and no argument is logged
   at any log level.
+- `secret_submit`, the App and its place in `secret_request`'s description are
+  listed only for a client that supports MCP Apps, so that others do not tell
+  the model of a form it has nothing to do with. What is not listed still
+  answers a call: the token protects the form, not the list.
 - A token works on its own path only, for a cancel too: to the localhost page's
   endpoints an in-chat session's token is an unknown one, and to `secret_submit`
   a page's is.
@@ -1567,6 +1593,18 @@ The intake documents make no third-party requests and run under a strict CSP.
   by typing into it, and when it appears, is disabled or is enabled. So text
   that a password manager puts into several controls before it tells the page
   of any is kept in all of them.
+- The browser saves none of it in its profile. Browsers write the text of a
+  page's controls to disk, to bring it back after a restart: Chromium within
+  seconds and again when the tab is closed. It leaves out a password input,
+  and a control whose `autocomplete` is off (`new-password` counts as on). So
+  the whole form is `autocomplete="off"`, and so is every control whose text
+  can be read: a value that is shown, one that is not secret, a reference and
+  a textarea. Show and Hide change the attribute and the type in one step.
+  Only the password input of a hidden value says `new-password`, because
+  Chromium ignores `off` when it fills in a login it has saved for the same
+  address. Tested in Chromium. Firefox has the same rules in its source, but
+  this is not tested there, nor in Safari. Not covered: what the operating
+  system writes of the browser's memory (swap, a crash report).
 - A reference the user types is handled like a value (inputs and `Redacted`
   state only) until it is submitted.
 - They are cleared after a final outcome and on `pagehide`; they are kept
@@ -1635,6 +1673,11 @@ revealed, a plain, a link-mode and a multi-line field", "I9: in the localhost
 page, pagehide empties every input and textarea at once, and the form shows
 none of it again", "I9: in the localhost page filling every field first and
 only then telling the page of each keeps them all", all also in the MCP App;
+"I9: the browser writes no value to its profile: typed, shown, hidden again,
+of several lines, not secret or a reference; after storing, cancelling, a
+reload, closing the tab and closing the browser; in both hosts",
+`src/ui/profile.browser.test.ts`, which searches the files of a profile on
+disk and must find the text of ordinary controls there;
 "I9: "Stored" leaves every input and textarea empty" and the same for every
 other final outcome);
 real-browser tests whose runtime guards fail on any use of storage,

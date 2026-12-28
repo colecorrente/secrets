@@ -529,6 +529,7 @@ describe("MCP App intake (real browser, test host)", { timeout: 30_000 }, () => 
         await frame.getByRole("radio", { name: "Link to the existing item (value)" }).check()
         await frame.getByRole("button", { name: "Store secret" }).click()
         await frame.getByRole("heading", { name: "Approve the link in your MCP client" }).waitFor()
+        expect(await frame.getByText(/close this page|Go back/).count()).toBe(0)
         await waitForMethod(page, "ui/message")
         const messages = await log(page)
         expect(messages.find((m) => m.method === "ui/update-model-context")!.params).toMatchObject({

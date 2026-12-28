@@ -22,6 +22,7 @@ Bun is spawned as a separate Bun process from the tests
 - [The provider contract](#the-provider-contract)
 - [The local store's tests](#the-local-stores-tests)
 - [The command-line tests](#the-command-line-tests)
+- [Time limits against the official clients](#time-limits-against-the-official-clients)
 - [A real `op` without an account](#a-real-op-without-an-account)
 - [The live run against a real `op`](#the-live-run-against-a-real-op)
 - [The intake black-box harness](#the-intake-black-box-harness)
@@ -306,6 +307,7 @@ for; `columnsOf(line)` counts a sign as two; `unquote`; `SHORT_END`;
 `test/support/claude-dialog.ts`: `claudeDialog(prompt, { columns, rows, mode })`
 gives the rows Claude Code's approval dialog shows of a prompt, by rules
 measured with one version (design.md 4.2; `claude-dialog.test.ts` pins them).
+`claudeLinkDialog(message, columns)` does the same for the dialog with a link.
 When the dialog changes, measure again and change the rules there first.
 `test/support/e2e/app-form.ts`:
 `submitForm(server, { token, fields, storage })` sends `secret_submit` as the
@@ -492,6 +494,14 @@ The pseudo-terminal tests need Linux and `python3` (`ptyOk`), so on macOS
 `test/redteam/process/localstore.redteam.test.ts` uses the same helpers
 (`makeCliHome`, `runCli`, `runPty`) for its attacks on the commands.
 
+## Time limits against the official clients
+
+`src/mcp/waits.test.ts` holds the server's waits against the official clients'
+own time limit: the whole server in the test's process (the real gate, guard,
+bridge and 1Password provider; an `op` that never answers), and a client of each
+generation with default options. Both sides sleep on Vitest's fake timers, so a
+minute takes milliseconds. A new wait on the way to the user belongs in it.
+
 ## A real `op` without an account
 
 `src/provider/onepassword/OpCli.real.test.ts` runs a real `op` through
@@ -594,6 +604,15 @@ is not installed and says so; in CI (`CI` set) it never does, so a missing
 engine fails there, as a missing Chromium does everywhere. The DevTools
 protocol helpers below (fonts, heap) are Chromium only.
 
+`src/ui/profile.browser.test.ts` is another: what a browser writes to disk of
+the form (I9). `openPage` gives a page a context in memory, and the headless
+shell saves no sessions, so `openProfile(test)` (`test/support/ui/profile.ts`)
+starts the whole Chromium with a profile in a temporary directory.
+`filesWith(text)` names the profile's files that hold a text. Look first for
+the text of an ordinary control, which Chromium saves within seconds, or an
+empty answer proves nothing. Like `skipWithout`, `openProfile` skips the test
+when that browser is not installed, but not in CI.
+
 `openPage()` installs runtime guards in every frame (`installGuards`): any use
 of storage, `document.cookie`, `history.pushState`/`replaceState`,
 `window.name` writes, `eval`/`Function`, XHR, WebSocket, EventSource,
@@ -686,9 +705,18 @@ sudo "$(command -v bun)" x playwright-core install-deps firefox webkit   # Linux
 bunx vitest run src/ui/engines.browser.test.ts
 ```
 
-There is no rootless script for their libraries. Firefox often needs none
-beyond what a desktop has; WebKit needs many, and its launcher looks only in
-the system's folders and its own, so without root it is easiest left to CI.
+For the test with a profile on disk, also optional on your machine, the whole
+Chromium (it needs the same libraries as the headless shell):
+
+```sh
+bunx playwright-core install chromium
+bunx vitest run src/ui/profile.browser.test.ts
+```
+
+There is no rootless script for the libraries of Firefox and WebKit. Firefox
+often needs none beyond what a desktop has; WebKit needs many, and its
+launcher looks only in the system's folders and its own, so without root it is
+easiest left to CI.
 
 ## Runner on Node and Bun
 
@@ -754,9 +782,10 @@ A check that cannot fail proves nothing. These show the checks bite:
   server's end, that leaves the work running; a cancelled call or a refused
   answer that does not wait for the work to end; arguments that cannot be
   compared taken as the same; a prompt taken back before 30 s, before the
-  waiting request's 60 s, or never. For each a unit test fails, and for those a
-  client can see, one in `requeststate.redteam.test.ts` or
-  `elicitation.redteam.test.ts`. A handle that is logged, shown or the same
+  waiting request's 35 s, or never; a wait that ignores the call's budget, or a
+  budget that does not start again with the answer. For each a unit test fails,
+  and for most of those a client can see, one in
+  `requeststate.redteam.test.ts` or `elicitation.redteam.test.ts`. A handle that is logged, shown or the same
   twice, or a second question in one result, fails every e2e test that asks,
   and a form that asks for more than the yes fails them and the red team's
   hand-written calls (I8). A form that outlives its stopped call, or whose
@@ -823,8 +852,9 @@ Conventions:
   (`startup.redteam.test.ts`) runs only against a compiled binary.
   Tests of the darwin release binaries skip unless `bun run build:release`
   made them. Install tests skip a shell or fetcher the host lacks. The
-  Firefox and WebKit tests skip an engine that is not installed, except in
-  CI ([Browser tests](#browser-tests)). The live
+  Firefox and WebKit tests, and the one with a Chromium profile on disk, skip
+  a browser that is not installed, except in CI
+  ([Browser tests](#browser-tests)). The live
   `op` run skips unless `SECRETS_LIVE_OP=1`.
 - **Temp directories on macOS** are reached through the `/var` ->
   `/private/var` symlink: compare paths a child reports with `realpathSync`.
