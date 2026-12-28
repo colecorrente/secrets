@@ -2396,9 +2396,11 @@ never the user's NAME").
   rewritten"). A real `op` gives such a value back as it is; that it stores
   one with its line breaks is unverified. The 1Password app shows a concealed field on one line and
   may flatten its line breaks when the field is edited there.
-- `secrets` has not been used with a real MCP client. How a client cuts off an
-  approval form was measured for one: Claude Code 2.1.357, with a stand-in
-  server in a virtual terminal. The tests emulate those rules
+- `secrets` ran in one real MCP client, Claude Code 2.1.357 on Linux, with a
+  scripted model (approving, declining, Esc, quitting while a command ran, and
+  storing by link), not with a person and a live model, and in no other client.
+- How a client cuts off an approval form was measured for one: Claude Code
+  2.1.357, in a virtual terminal. The tests emulate those rules
   (`test/support/claude-dialog.ts`, C3); how they apply at widths other than 80
   columns is assumed, not measured, and another version may differ. That Codex
   CLI wraps a form and crops its end is read from its source. Whether clients
@@ -2413,10 +2415,11 @@ never the user's NAME").
 - The attack that C6's gate stops is reproduced on Linux only. On macOS the
   gate is the same code, but a process that calls `setsid` survives the run
   (X5) and could answer a later prompt.
-- No real MCP Apps host or URL-elicitation client has been used either: token
-  delivery through `_meta`, app-only tool visibility, whether the host shows
-  the form in a secure context (I12 needs WebCrypto) and the 45-second wait
-  against real tool-call timeouts are unverified. The kind of frame does
+- No real MCP Apps host has been used: token delivery through `_meta`, app-only
+  tool visibility, and whether the host shows the form in a secure context (I12
+  needs WebCrypto) are unverified. The 45-second wait for the link's form is
+  unverified against the tool-call timeouts of clients other than Claude Code.
+  The kind of frame does
   not matter for WebCrypto: under a secure top page Chromium, Firefox and
   WebKit have it in a sandboxed frame with and without `allow-same-origin`,
   through `srcdoc`, and nested in a proxy's frame through `srcdoc` or
@@ -2494,8 +2497,9 @@ never the user's NAME").
 - Both forms are tested in Playwright's current Firefox and WebKit
   (`src/ui/engines.browser.test.ts`), not in Safari itself, and in no browser
   as old as the oldest the user documentation names.
-- The local store has run only against the test suite: by hand nowhere, on
-  Linux in the test suite, and on macOS only in CI. Its file checks
+- The local store has been used by hand nowhere: on Linux it ran in the test
+  suite and under Claude Code with a scripted model, on macOS only in CI. Its
+  file checks
   (`O_NOFOLLOW`, `O_NONBLOCK`, owner, mode, link count) on macOS, and whether
   a write survives a power loss there (macOS's `fsync` does not flush the
   drive's cache), are unverified by hand.

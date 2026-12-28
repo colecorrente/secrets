@@ -19,9 +19,10 @@ given. For credentials that would do real harm if leaked, or that you want to
 keep longer, use [1Password](./guides/1password.md) instead.
 
 > **Status: early, and not released yet.** There is no release to install:
-> [build from source](./start/getting-started.md#build-from-source) to try it. Not
-> yet used with a real 1Password account or a real MCP client, and tested
-> mainly on Linux. Read
+> [build from source](./start/getting-started.md#build-from-source) to try it.
+> It ran in one real MCP client, Claude Code, with a scripted model, not yet
+> with a person and a live one. It was not yet used with a real 1Password
+> account, and is tested mainly on Linux. Read
 > [what it does not protect against](./what-it-protects.md) before you rely
 > on it. More under [Status](./project/status.md).
 
