@@ -19,7 +19,8 @@ permanent.
 2. **Version:** `package.json` and `src/version.ts` both say `0.0.1`. The
    build refuses a tag that differs. For a later version, also change the
    examples in `scripts/install.sh`, `scripts/release-smoke.sh` and
-   [Getting started](src/content/docs/start/getting-started.md).
+   [Getting started](src/content/docs/start/getting-started.md), and what
+   [the release notes](../.github/release-notes.md) say.
 3. **Green on the commit to be tagged, on `main`:** the CI workflow (`verify`
    on Linux and macOS, and gitleaks) and the Docs workflow. A failure is
    understood and fixed, not run again until it passes.
@@ -66,8 +67,12 @@ permanent.
    ```
 
    Then repeat steps 2 to 5 of the manual test with this binary.
-4. With the owner's go-ahead, edit the draft and publish it:
-   - say "alpha" in the title and the notes;
+4. With the owner's go-ahead, check the draft and publish it:
+   - the title says "alpha", and the notes, from
+     [`.github/release-notes.md`](../.github/release-notes.md), say what is true
+     on this day. "What was not tried" agrees with the
+     [manual test](#manual-test). A paragraph there is one line: GitHub shows
+     every line break in release notes;
    - leave **"This is a pre-release" unticked**. `scripts/install.sh`
      downloads from `releases/latest`, which skips pre-releases: with the box
      ticked, the documented install command fails;
