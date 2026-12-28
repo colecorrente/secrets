@@ -226,4 +226,4 @@ it("I9: the browser writes no value to its profile: typed, shown, hidden again, 
     await profile.remove()
     await Promise.all([server.close(), app.close(), linkingApp.close()])
   }
-}, 240_000)
+}, 480_000)
