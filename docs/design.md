@@ -542,7 +542,7 @@ finalizer:
 
 | Trigger | Handled by | Exit code |
 |---|---|---|
-| stdin closes (the client went away) | `McpServer.layerStdio` with `onStdinEnd: "interrupt"` | (server ends) |
+| stdin closes, or cannot be read any more (the client went away) | `McpServer.layerStdio` with `onStdinEnd: "interrupt"` | (server ends) |
 | `SIGINT`, `SIGTERM` | `BunRuntime.runMain` | per `runMain` (130 per the comment in `main.ts`) |
 | `SIGHUP` | `shutdownRequested` in `main.ts` | 129 |
 | Other catchable terminating signals | `startup.ts` handler, then the `onFatal` hook | 128 + signal number |
@@ -555,7 +555,9 @@ the first signal, so the 2 seconds that a command gets when its own time is up
 are too long. Every process group that the server has started
 (`cli/spawner.ts` keeps the list: commands and `op` calls) gets `SIGTERM` in
 the signal's own handler, or when stdin ends, and `SIGKILL` 200 ms later from a
-plain timer. From then on, on Linux, the server's other children are killed
+plain timer. (`stopRunning` does the same to what runs or is being started,
+and to nothing later, when the per-user lock turns out to be another
+process's; X6.) From then on, on Linux, the server's other children are killed
 too, every 10 ms for half a second: what left the group becomes one when its
 parent dies. None of this waits for a finalizer. Only the first trigger counts,
 and the handlers stay registered until the process is gone: a second signal
@@ -2598,9 +2600,9 @@ template (S6).
   calls together (`OP_DEADLINE_MS`): time enough to reach a fingerprint
   reader, and less than the 60 seconds some MCP clients give a request.
   Waiting for the guard's lock is not part of it. The three that only read
-  also end with the tool call's budget ([4.3](#43-the-approval-gate)); `put`
-  does not, since a store that is stopped may be there or not. `op` runs in a process group
-  of its own; when the time is up, or on interruption, the group gets
+  also end with the tool call's budget ([4.3](#43-the-approval-gate)), and so
+  does what `put` reads before it writes; the write does not, since one that is
+  stopped may be there or not. `op` runs in a process group of its own; when the time is up, or on interruption, the group gets
   `SIGTERM`, then `SIGKILL` after 1 second.
 - Once `op` was given something to store, only its own exit status says that
   it stored nothing. When the time is up, a signal ends `op` or the script, or

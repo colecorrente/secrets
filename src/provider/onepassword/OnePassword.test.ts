@@ -1653,6 +1653,38 @@ esac
       }),
   )
 
+  it.live(
+    "C6 I2: a store ends with the budget of its call while it only reads, and is not cut off once it writes",
+    () =>
+      Effect.gen(function* () {
+        const path = join(dir, "slow-op")
+        const asked = join(dir, "slow-op.log")
+        const put = (slow: string, seconds: number, leftMs: number) => {
+          writeFileSync(
+            path,
+            `#!/bin/sh\n[ "$1" = --version ] && { echo 2.44.0; exit 0; }\necho "$2" >> ${asked}\n` +
+              `[ "$2" = ${slow} ] && sleep ${seconds}\n[ "$2" = list ] && { echo '[]'; exit 0; }\ncat >/dev/null\n`,
+          )
+          chmodSync(path, 0o755)
+          return OnePassword.make({ vault: "Agents", command: path }).pipe(
+            Effect.flatMap((p) =>
+              p.put(secretName("NEW"), [pf("value", true, makeCanary())], { overwrite: false }),
+            ),
+            Effect.uninterruptible,
+            Effect.provideService(CallBudget, {
+              left: Effect.succeed(leftMs),
+              restart: Effect.void,
+            }),
+            Effect.provide(NodeServices.layer),
+          )
+        }
+        expect(yield* Effect.flip(put("list", 20, 300))).toMatchObject({ reason: "timed-out" })
+        expect(readFileSync(asked, "utf8")).toBe("list\n")
+        yield* put("create", 2, 1500)
+        expect(readFileSync(asked, "utf8")).toBe("list\nlist\ncreate\n")
+      }),
+  )
+
   it.live("S6 I6: what op prints after a store is thrown away unread, however much it is", () =>
     Effect.gen(function* () {
       const path = join(dir, "echoing-op")

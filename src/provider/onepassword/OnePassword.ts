@@ -512,12 +512,12 @@ export const make = (config: OnePasswordConfig) =>
       })
     })
 
-    /** `writing` is called just before `op` is given something to store. */
+    /** `writing` comes just before `op` is given something to store, and may refuse. */
     const put = Effect.fn("OnePassword.put")(function* (
       input: SecretName,
       inputFields: ReadonlyArray<PutField>,
       options: PutOptions,
-      writing: () => void,
+      writing: Effect.Effect<void, ProviderUnavailable>,
     ) {
       const name = yield* checkName(input)
       const { fields, links } = yield* checkPutContent(inputFields, options.links ?? [], references)
@@ -540,7 +540,7 @@ export const make = (config: OnePasswordConfig) =>
         const ref = new SecretRef({ name, field: l.name })
         yield* findTarget(listed, ref, parsed.success)
       }
-      writing()
+      yield* writing
       if (current === undefined) {
         const category = categoryForShape(fields)
         yield* itemCommand(CONFIGURED, "create", ["-"], [`--tags=${tagsFor(fields, links)}`], {
@@ -569,10 +569,29 @@ export const make = (config: OnePasswordConfig) =>
       resolve: (requests) => reading(resolve(requests)),
       put: (name, fields, options) =>
         Effect.suspend(() => {
-          let written = false
-          return put(name, fields, options, () => {
-            written = true
-          }).pipe(within(deadline, () => (written ? "unconfirmed" : "timed-out")))
+          let phase: "reading" | "writing" | "given-up" = "reading"
+          const tooLate = unavailable(new OpFailure("timed-out"))
+          // C6: what comes before the write ends with the call's budget. The
+          // write does not: cut off, nobody could say what was stored.
+          const budgetEnds = Effect.flatMap(withinBudget(deadline), (left) =>
+            Effect.sleep(left).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (phase === "writing") return Effect.never
+                  phase = "given-up"
+                  return Effect.fail(tooLate)
+                }),
+              ),
+            ),
+          )
+          const writing = Effect.suspend(() => {
+            if (phase === "given-up") return Effect.fail(tooLate)
+            phase = "writing"
+            return Effect.void
+          })
+          return Effect.raceFirst(put(name, fields, options, writing), budgetEnds).pipe(
+            within(deadline, () => (phase === "writing" ? "unconfirmed" : "timed-out")),
+          )
         }),
       remove: undefined,
       sweep: undefined,

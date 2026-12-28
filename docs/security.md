@@ -797,8 +797,9 @@ where the client writes. Whatever it writes must find no prompt to answer.
   to the user or the agent, and in MCP 2026-07-28 a prompt that comes later
   belongs to nobody. The time the user takes is not counted; the 45 s start
   again with the answer, for what is left to do before the command starts.
-  What has begun to change something, a store or an approved command, is not
-  cut short by this: each has its own limit.
+  What has begun to change something is not cut short by this: a write to a
+  store and an approved command have their own limits. What a store reads
+  before it writes is.
 - One exception, in MCP 2026-07-28. While a prompt is open there no call is in
   flight, so the server cannot tell a user who is still reading from a client
   that gave the call up, and the prompt would keep everyone waiting for its
@@ -1014,8 +1015,8 @@ is bound to is named separately.
 - The child leads its own process group. On timeout, on cancellation and after
   the command exits, the whole group gets SIGTERM, and SIGKILL after a grace
   period of 2 seconds.
-- When the server itself ends (its stdin closes, or it gets any terminating
-  signal that can be caught), the group gets SIGTERM at once and SIGKILL 200 ms
+- When the server itself ends (its stdin closes or cannot be read any more, or
+  it gets any terminating signal that can be caught), the group gets SIGTERM at once and SIGKILL 200 ms
   later, whatever else the server still does: a client that quits may kill its
   servers a few hundred milliseconds after the first signal. Further signals
   change nothing in that. Nothing new is started from then on, and on Linux
@@ -2447,7 +2448,8 @@ never the user's NAME").
   that directory (T1), so it shares these limits.
 - When the directory is replaced (X6), an operation that was running and one
   that a server started just then begins can overlap until the first server
-  looks again: 50 ms, longer when the machine gives it no time. A same-user
+  looks again (50 ms) and has stopped its own (SIGTERM at once, SIGKILL 200 ms
+  later); longer when the machine gives it no time. A same-user
   process, an approved command included, can bring that about: it cannot
   replace `/run/user/<uid>`, but can change its mode, which makes it unsuitable
   for a server started then. One that ran before still waits.
