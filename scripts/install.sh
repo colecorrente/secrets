@@ -41,8 +41,8 @@
 #                          A version, if given, is what the binary must report.
 #                          Setting SECRETS_DOWNLOAD_BASE as well is an error.
 #   TMPDIR                 where step 2 makes its temporary directory (default:
-#                          mktemp's, usually /tmp). Programs must be able to
-#                          run there: not a folder mounted noexec.
+#                          /tmp). Programs must be able to run there: not a
+#                          folder mounted noexec.
 #
 # Tools used: curl or wget (cp for file://), uname, sha256sum or shasum,
 # mktemp, mkdir, chmod, mv, rm. Everything else is POSIX sh built-ins.
@@ -259,7 +259,10 @@ main() {
     no_asset="no build for this platform in $what?"
   fi
 
-  tmp=$(mktemp -d 2>/dev/null || mktemp -d -t secrets-install) || die "mktemp failed"
+  # The folder is named: without a template, macOS's mktemp ignores TMPDIR.
+  # Never through `tmp`, which is deleted at the end.
+  tmp_parent=${TMPDIR:-/tmp}
+  tmp=$(mktemp -d "${tmp_parent%/}/secrets-install.XXXXXX") || die "mktemp failed"
   [ -d "$tmp" ] || die "mktemp did not create a directory"
 
   say "Installing secrets ($asset, $what)"

@@ -695,6 +695,39 @@ describe("install.sh", () => {
       expect(installedVersion()).toBe("secrets v0.1.0")
     })
 
+    it("install: TMPDIR is the temporary folder also where mktemp by itself ignores it, as on macOS", async () => {
+      publish("latest", "0.1.0")
+      const bin = join(work, "macos-mktemp")
+      mkdirSync(bin)
+      const mktemp = `#!/bin/sh\nunset TMPDIR\nexec ${HOST_TOOLS.get("mktemp")} "$@"\n`
+      writeFileSync(join(bin, "mktemp"), mktemp, { mode: 0o755 })
+      writeFileSync(join(bin, "chmod"), "#!/bin/sh\n", { mode: 0o755 })
+      const tools = [...HOST_TOOLS.keys()].filter((name) => name !== "chmod" && name !== "mktemp")
+      expectNoexec(await install({ tools, extraPath: [bin] }), tmp)
+    })
+
+    it("install: what it deletes at the end is only ever a folder that mktemp made for it, never TMPDIR itself", async () => {
+      expect(SCRIPT_TEXT.match(/^ *(?:[^#\n]*[ ;])?tmp=.*$/gm)?.map((line) => line.trim())).toEqual(
+        [
+          'tmp=""',
+          `tmp=$(mktemp -d "\${tmp_parent%/}/secrets-install.XXXXXX") || die "mktemp failed"`,
+        ],
+      )
+      publish("latest", "0.1.0")
+      const bin = join(work, "failing-mktemp")
+      mkdirSync(bin)
+      // Fails, and the whole group is told to end meanwhile.
+      const mktemp = "#!/bin/sh\ntrap '' TERM\nkill -TERM 0\nexit 1\n"
+      writeFileSync(join(bin, "mktemp"), mktemp, { mode: 0o755 })
+      const tools = [...HOST_TOOLS.keys()].filter((name) => name !== "mktemp")
+      const kept = join(tmp, "of-the-user")
+      writeFileSync(kept, "")
+      expect((await install({ tools, extraPath: [bin] })).code).not.toBe(0)
+      expect(existsSync(kept)).toBe(true)
+      rmSync(kept)
+      expectNothingInstalled()
+    })
+
     // Needs a user namespace, which some systems do not allow.
     const inNamespace = ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c"]
     const mount = 'mount -t tmpfs -o noexec none "$TMPDIR" && exec "$@"'

@@ -99,7 +99,11 @@ const WAYS: Record<string, Way> = {
       // The form offers the link once the text starts like a reference.
       await type(form, "op://")
       await linkRadio(form, "value").click()
-      await control(form, "value").press("End")
+      // Not the End key, which leaves the caret where it is on macOS.
+      await control(form, "value").evaluate((el) => {
+        const input = el as HTMLInputElement
+        input.setSelectionRange(input.value.length, input.value.length)
+      })
       await type(form, `Private/${value}/token`)
       expect(await control(form, "value").inputValue()).toBe(`op://Private/${value}/token`)
     },
