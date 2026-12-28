@@ -173,7 +173,8 @@ export interface Offer {
  * `secrets add` stores in the local store only.
  */
 const withoutLink = (args: RequestArgs, { overwrite, storage }: Offer): string => {
-  if (storage.providers.some(isLocal)) return `run ${addCommand(args)} in a terminal there`
+  if (storage.providers.some(isLocal))
+    return `run ${addCommand(args)} in a terminal on the computer where secrets runs`
   if (overwrite) return `edit the item ${args.name} in 1Password`
   return storage.providers.map((store) => byHand(args, store)).join("; or ")
 }

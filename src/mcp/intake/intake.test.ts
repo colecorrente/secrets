@@ -280,7 +280,7 @@ describe("a link the user's browser cannot open", () => {
   it("I11: after a no to the link the agent knows the whole way, which the dialog may have no room for", () => {
     for (const text of [messages.declined, messages.dismissed]) {
       expect(text(login, offers(LOCAL))).toContain(
-        "If the link did not open for them, tell them what to do instead: run `secrets add NPM --field user --field password` in a terminal there.",
+        "If the link did not open for them, tell them what to do instead: run `secrets add NPM --field user --field password` in a terminal on the computer where secrets runs.",
       )
       expect(text(args, offers(ONEPASSWORD))).toContain(
         'tell them what to do instead: in 1Password, in the vault "Agents", create an item titled exactly NPM (',
@@ -290,7 +290,7 @@ describe("a link the user's browser cannot open", () => {
 
   it("I11: the agent is told the same while the form is open, and to look with secrets_list when it ends unused", () => {
     expect(messages.urlPending(login, 0, offers(LOCAL))).toContain(
-      "tell them what to do instead: run `secrets add NPM --field user --field password` in a terminal there.",
+      "tell them what to do instead: run `secrets add NPM --field user --field password` in a terminal on the computer where secrets runs.",
     )
     const ended = [
       (stores: ReadonlyArray<Store>) => messages.declined(args, offers(...stores)),
