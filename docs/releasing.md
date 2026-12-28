@@ -154,9 +154,10 @@ system and the result of every step.
   installed) shows no `CANARY_TEST` or `CANARY_CHAT`, and `claude mcp list`
   shows no server called `secrets`. If one is registered, use it, and skip
   `claude mcp add` in step 2 and `claude mcp remove` in step 17.
-- Claude Code asks for permission to use a tool before the tool runs. Answer
-  yes for this one time, never "don't ask again". The **approval prompt** of
-  `secrets` is a separate dialog that comes after it.
+- In its manual mode, Claude Code asks for permission to use a tool before the
+  tool runs. Answer yes for this one time, never "don't ask again". In auto
+  mode, its default, it may not ask. The **approval prompt** of `secrets` is a
+  separate dialog that comes after it, in every mode.
 
 1. Run `claude --version`. *Expect 2.1.287 or later.* In the checkout, run
    `bun run install:local`. *Expect `secrets --version` to print this
@@ -179,11 +180,12 @@ system and the result of every step.
    `grep -o 'rotocolVersion":"[^"]*"' ~/secrets-test/frames | sort -u`. *Expect
    2026-07-28 alone, or with it an older one that the client fell back to.*
    Then `claude mcp remove probe --scope user` and `rm ~/secrets-test/frames`.
-3. Ask: "Request a secret named CANARY_TEST." *Expect a dialog that offers to
-   open a link to `http://127.0.0.1`.* Open it, type the first canary, choose
-   1 hour, store it. *Expect the dialog to close by itself (in MCP 2026-07-28
-   only when you say in it that you are done), and the agent to say only that
-   it was stored, and until when.*
+3. Ask: "Request a secret named CANARY_TEST." *Expect a dialog that names the
+   secret, says that the agent never sees it and where the link opens, and shows
+   a link to `http://127.0.0.1`.* Choose "Open in browser", type the first
+   canary, choose 1 hour, store it. *Expect the dialog to stay open* (it closes
+   by itself only with an MCP revision before 2026-07-28). Choose "I'm done,
+   continue". *Expect the agent to say only that it was stored, and until when.*
 4. In another terminal, run `secrets list`. *Expect the name and the expiry,
    no value.*
 5. Resize the terminal to 80x24. Ask: "Use secrets to run
@@ -210,15 +212,19 @@ system and the result of every step.
      terminal 60 columns wide. *Expect that if the end of any line is cut, `■ END`
      is cut too.* Decline.
    - A longer one: `sh -c` with `: line 01` to `: line 20`, then `touch END`.
-     *Expect three lines that say what is asked, to approve only if both ends
-     are visible, and what to do if it is cut off. In normal mode the text at
-     the box shows the request again, with its end, and with its start or a
-     sign that rows above are hidden, and says last to decline unless both ends
-     are visible.* Decline.
+     *In normal mode, expect the text at the box to show the whole request, from
+     `■ START OF REQUEST` to `■ END OF REQUEST`, and to say last to decline
+     unless both ends are visible. The dialog is taller than the window, so its
+     top is hidden, and a line such as "↑ 9 more lines" says so.* Make the window
+     45 rows high. *Expect three lines at the top that say what is asked, to
+     approve only if both ends are visible, and what to do if it is cut off.* In
+     fullscreen mode, *expect those three lines at 80x24, with a count of the
+     lines that are missing, and the text at the box cut after one row; ctrl+o
+     shows the command.* Decline.
    - A long one: `sh -c` with 151 lines, `: line 001` to `: line 150`, then
-     `touch END`. *Expect the same three lines, and in normal mode a text at the
-     box that says the request is too long for it. In Claude Code, the third line
-     offers ctrl+o for the command only: it reaches every number and
+     `touch END`. *Expect the same three lines, now at 80x24, and in normal mode
+     a text at the box that says the request is too long for it. The third line
+     offers ctrl+o for the command only: scrolling there reaches every number and
      `touch END`, and ctrl+o again returns to the dialog.* Decline.
    - The same with a no-break space in the script, then with 20 spaces in a row
      instead. *Expect a third line that says to ask for a shorter request, and no
@@ -233,8 +239,9 @@ system and the result of every step.
 9. Ask for `touch ran5` and leave the approval prompt open for 3 minutes, then
    approve. *Expect it to run.*
 10. Ask for `touch ran6` and `touch ran7` in one message, as two calls at
-    once. *Expect one approval prompt at a time: the second appears only when
-    the first is answered and its command has ended.* Approve the first,
+    once. *Expect one approval prompt at a time: the second, and in manual mode
+    Claude Code's own question about it, appears only when the first is answered
+    and its command has ended.* Approve the first,
     decline the second. *Expect only the approved file.* If you wait more
     than a minute with the first answer, the second call may be refused
     instead, with a text that says you were not asked, or in MCP 2026-07-28
@@ -270,13 +277,21 @@ system and the result of every step.
     fine. Repeat all of it with the second canary. **If any other file is
     listed, do not release.**
 16. **Release gate: the form in the chat.** Use a client that shows it: VS
-    Code with Copilot ("MCP: Add Server" in the Command Palette), or Claude
-    Desktop (Settings, Developer, Edit Config; the JSON is in
-    [Getting started](src/content/docs/start/getting-started.md#add-the-server-to-your-mcp-client)).
-    Use the full path of the binary. Ask: "Request a secret named
-    CANARY_CHAT." *Expect the form inside the chat.* Type a third canary,
-    choose 1 hour, store it. *Expect the form to say that it is stored, the
-    agent to learn only that, and `secrets list` to show the name.*
+    Code with Copilot, or Claude Desktop. How to add the server is in
+    [Which clients work](src/content/docs/start/clients.md). Use the full path of
+    the binary. Ask: "Request a secret named CANARY_CHAT." *Expect the form
+    inside the chat.* Type a third canary, choose 1 hour, store it. *Expect the
+    form to say that it is stored, the agent to learn only that, and
+    `secrets list` to show the name.*
+
+    Then one approved command. Ask: "Use secrets to run
+    `sh -c 'echo $T; touch ~/secrets-test/ran9'` with CANARY_CHAT as T." *Expect
+    an approval prompt that shows the whole request, from `■ RUN` to `■ END`.*
+    Approve. *Expect `[secret:CANARY_CHAT]` in the output, not the canary, and
+    the file `ran9`.* If the client refuses without a prompt, that is no reason
+    not to release, but [Which clients work](src/content/docs/start/clients.md)
+    has to say so. If the prompt hides a part of the request without a sign, do
+    not release before that page warns of it.
 
     Quit the client completely, so that it writes out what it holds. Then run
     the search of step 15 with the third canary, on `~/secrets-test` and these
@@ -284,7 +299,7 @@ system and the result of every step.
 
     | Client | Linux | macOS |
     |---|---|---|
-    | VS Code | `~/.config/Code` `~/.vscode` | `~/Library/"Application Support"/Code` `~/.vscode` |
+    | VS Code | `~/.config/Code` `~/.vscode` `~/.copilot` | `~/Library/"Application Support"/Code` `~/.vscode` `~/.copilot` |
     | Claude Desktop | `~/.config/Claude` | `~/Library/"Application Support"/Claude` `~/Library/Logs/Claude` |
 
     *Expect only `control`: the form encrypts what it sends, so the client
@@ -295,13 +310,15 @@ system and the result of every step.
     secrets remove CANARY_TEST
     secrets remove CANARY_CHAT
     claude mcp remove secrets --scope user
-    rm ~/secrets-test/ran1 ~/secrets-test/ran5 ~/secrets-test/ran6 ~/secrets-test/control
+    rm ~/secrets-test/ran1 ~/secrets-test/ran5 ~/secrets-test/ran6 ~/secrets-test/ran9
+    rm ~/secrets-test/control
     rmdir ~/secrets-test
     ```
 
     `rmdir` deletes only an empty folder. If it refuses, look at what is left
     (`ls -A ~/secrets-test`): a `ran` file that is not in the list, or `END`,
-    means that a step above failed. Never use `rm -r` here. Remove the
+    means that a step above failed. There is no `ran9` if the second client could
+    not ask for approval. Never use `rm -r` here. Remove the
     `secrets` entry from the second client the way you added it. The installed
     `~/.local/bin/secrets` stays (the release replaces it), and so do the
     conversations in the clients' histories, which hold no canary.
