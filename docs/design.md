@@ -212,7 +212,7 @@ structure:
 | `ui` | The intake form (one React component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
 | `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
 | `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts`, `requestIds.ts` (unpredictable request ids, C6), `bridge.ts` (questions in MCP 2026-07-28, C7), `digest.ts` (whether two calls are the same one) |
-| `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
+| `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, stopping what runs when the server ends, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `shutdown.ts` (`beginShutdown`, `holdGroup`), `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
 | `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`readConfig`, `resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `spawner.ts` (`reapingSpawner`), `serverEnd.ts` (`reportEnd`), `commands/` |
 
 ### How the layers are composed
@@ -423,7 +423,9 @@ Step by step (`src/cli/startup.ts`):
    `$HOME`, so servers started with different environments agree):
    `~/.local/state/secrets` (Linux) or `~/Library/Application Support/secrets`
    (macOS). It is opened `O_DIRECTORY | O_NOFOLLOW`, close-on-exec, and
-   re-checked with `fstat`. No suitable directory: exit 78.
+   re-checked with `fstat`. No suitable directory, or no free descriptor to open
+   one: exit 78. The choice is made again whenever the lock is taken
+   ([4.4](#44-the-exclusive-guard)).
 
 Then `src/cli/main.ts` runs: it parses the command line (`effect/cli`), reads
 the configuration (`readConfig` in `cli/config.ts`), builds the layer graph
@@ -534,8 +536,9 @@ store location is not configurable; it follows the lock directory, and so
 
 The server builds its layer graph in a scope and then waits forever, raced
 against `shutdownRequested` (`cli/main.ts`); `reportEnd` turns a failure into
-one line of fixed text ([3.1](#31-startup)). Any of these closes the
-server's scope, which runs every finalizer:
+one line of fixed text ([3.1](#31-startup)). Any of these stops what the
+server has started at once, and closes the server's scope, which runs every
+finalizer:
 
 | Trigger | Handled by | Exit code |
 |---|---|---|
@@ -545,16 +548,32 @@ server's scope, which runs every finalizer:
 | Other catchable terminating signals | `startup.ts` handler, then the `onFatal` hook | 128 + signal number |
 | Uncaught exception or unhandled rejection | `startup.ts` (`fatal`) | 70 |
 
-Finalizers: a running command's process group is killed (the runner's scope)
+**What runs is stopped first** (`beginShutdown`, `process/shutdown.ts`; X5). A
+client that quits gives its servers little time. Claude Code 2.1.357 sends
+`SIGINT`, `SIGTERM` after 100 ms, and has killed the server about 400 ms after
+the first signal, so the 2 seconds that a command gets when its own time is up
+are too long. Every process group that the server has started
+(`cli/spawner.ts` keeps the list: commands and `op` calls) gets `SIGTERM` in
+the signal's own handler, or when stdin ends, and `SIGKILL` 200 ms later from a
+plain timer. From then on, on Linux, the server's other children are killed
+too, every 10 ms for half a second: what left the group becomes one when its
+parent dies. None of this waits for a finalizer. Only the first trigger counts,
+and the handlers stay registered until the process is gone: a second signal
+would otherwise end the server by its default action, before the kill. If the
+process exits earlier for whatever reason, an exit handler sends the
+`SIGKILL`.
+
+Finalizers: a running command's process group is killed (the runner's scope;
+it finds it gone, or waits for that `SIGKILL`)
 and the guard's post-run sweep runs (it is uninterruptible); a handler that
 waits for an answer with no call in flight is stopped the same way
 ([4.6](#46-how-a-question-travels)); pending intake
 sessions end as `cancelled`; the localhost listener closes. `startup.ts`
 forces an exit 10 seconds after a fatal shutdown starts in case a finalizer
-hangs. `SIGKILL` cannot be handled: children then survive, as security.md
-states. `PR_SET_PDEATHSIG` would not help: it must be set in the child between
-fork and exec, which Bun's spawn cannot do, and it would cover only the direct
-child, not what that child forks.
+hangs. `SIGKILL` cannot be handled: children then survive, without a timeout,
+as security.md states. `PR_SET_PDEATHSIG` would not help: it must be set in the
+child between fork and exec, which Bun's spawn cannot do, and it would cover
+only the direct child, not what that child forks. macOS has nothing like it.
 
 Signals deliberately not handled are listed at `SHUTDOWN_SIGNALS` in
 `startup.ts`. In particular, Bun on Linux installs its own handlers for
@@ -743,7 +762,9 @@ sequenceDiagram
    executable); `env` (a plain object of at most 32 bindings; each name passes
    X4 syntax, the denylist and the provider's reserved names, unique ignoring
    case; each reference is `NAME` or `NAME.field`, P2); `cwd` (absolute, at
-   most 1024, default the server's working directory); `timeoutSeconds`
+   most 1024, default the server's working directory, which is looked up only
+   without a `cwd`: it may have been deleted, and then the call fails with
+   `NO_DEFAULT_CWD_TEXT`); `timeoutSeconds`
    (whole seconds 1..1800, default 120). It then computes which
    `SECRETS_PASS_ENV` names are set and not shadowed by a binding, and copies
    everything. Errors are `InvalidRunInput` with a fixed reason; the input is
@@ -791,7 +812,8 @@ sequenceDiagram
 7. **Execute.** `Runner.run` through the guard. See [4.5](#45-the-runner).
 8. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
    masked `stdout`/`stderr`, the bindings with whether each was masked, and
-   `notes` (`runNotes`) in a fixed order.
+   `notes` (`runNotes`) in a fixed order. One of them says that something the
+   command had left running was stopped (X5).
 
 The lock is taken separately for the listing, for each store resolved from,
 and for the run; it is never held while the prompt is open. (The approval gate is another
@@ -832,7 +854,7 @@ flowchart TD
 | Check | Fails when |
 |---|---|
 | valid? | `checkRunRequest` refuses a field. |
-| cwd ok? | The working directory does not exist or is not a directory. |
+| cwd ok? | The working directory does not exist or is not a directory, or no `cwd` was given and the server's own is gone. |
 | gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 60 seconds (C6). |
 | secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores or two items hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
 | prompt fits? | `freezeRunRequest` refuses: the prompt's message, links included, would exceed 3900 characters, or a bound secret has expired by the time it is frozen. |
@@ -1133,6 +1155,19 @@ does not lock.
    then the call fails with `BUSY_HERE_TEXT` (the semaphore: this server is
    busy) or `BUSY_ELSEWHERE_TEXT` (the `flock`: another process of the user
    is).
+
+   Every attempt chooses the directory anew, by the rules of
+   [3.1](#31-startup): systemd removes `/run/user/<uid>` when the user's last
+   session ends and makes a new one at the next login, and a server in tmux or
+   in an editor's daemon lives on. A lock on the removed directory would exclude
+   nobody who came later. The places used before stay open and are locked as
+   well (`process/userLock.ts`), for the servers that have not noticed yet, and
+   because a command can make the runtime directory look unsuitable by changing
+   its mode. With all of them locked the choice is made once more, and the
+   attempt starts over if it is another one: the directory may have changed
+   between opening and locking. Places are compared by device and inode; an open
+   descriptor keeps an inode from being used again. No directory at all, or no
+   free descriptor, is `NO_LOCK_TEXT` at once.
 2. **Sweep before** (`clearDescendants`, `src/process/reaper.ts`, Linux): kill
    and reap every descendant of the server. Because the server is a child
    subreaper, anything that escaped an earlier run with `setsid` or a double
@@ -1149,7 +1184,12 @@ does not lock.
    up after 3 seconds. If it fails, the call fails with `STUCK_TEXT` and the
    guard is *tainted*. Neither sweep is ever interrupted: one that ran on
    after the lock is released would kill what the next holder starts.
-3. Run the operation.
+3. Run the operation. Every 50 ms meanwhile, `tryLock` says whether the lock
+   still counts, and takes it at a new directory too. If another process has
+   that one, the operation is interrupted, swept like any other, and fails: a
+   run with `RUN_LOST_TEXT` (it was stopped half-way, not "nothing was run"), a
+   store call with `STORE_LOST_TEXT` as `unconfirmed`, since what it was storing
+   may be stored.
 4. **Sweep after**, also when the operation failed or was interrupted. If it
    fails, the guard stays tainted: the per-user lock is kept (other servers
    report "busy" rather than run `op` next to a leftover), and this server
@@ -1185,7 +1225,13 @@ because the branded types are only a compile-time promise:
    the platform spawner unwraps them.
 6. Spawn (`childCommand`): `shell: false` (X1), `extendEnv: false`,
    `detached: true` (the child leads its own process group), stdin ignored
-   (`/dev/null`), stdout and stderr piped (X2).
+   (`/dev/null`), stdout and stderr piped (X2). What Bun calls a pipe is a
+   socket, which Linux does not open again through `/dev/stdout`,
+   `/dev/stderr` or `/dev/fd/N` (`ENXIO`); the tool's description says what to
+   write instead. A real pipe takes `pipe2` through `bun:ffi` and a reader of
+   our own: Bun's streams read one with a blocking call that holds a thread of
+   its pool, so a few pipes that a process keeps open stop every other file
+   access of the server.
 7. Two fibers pump stdout and stderr into one `OutputCollector` each (mask,
    then cap; see [5](#5-output-masking)).
 8. Wait for the exit, then at most `drainGrace` (500 ms) for the pipes to
@@ -1197,7 +1243,15 @@ because the branded types are only a compile-time promise:
    they are reaped: `reapingSpawner` (`src/cli/spawner.ts`), around the
    platform's spawner for runs and `op` calls alike, does that meanwhile.
    Without it every run that leaves something behind would take 3 seconds
-   longer.
+   longer. When the server ends, the group has less time
+   ([3.4](#34-shutdown-and-signals)).
+9. After an exit in time, and before the scope closes, look whether something
+   the command started still runs (`isLeftRunning`, `src/process/reaper.ts`,
+   passed in by `cli/layers.ts`): on Linux any living child of the server, which
+   what the command left has become; on macOS the process group. If so, look
+   again 50 ms later, since the last parts of a pipeline may be about to end by
+   themselves. The answer goes into the result (`backgroundStopped`), nothing
+   else depends on it.
 
 Spawn errors are mapped to fixed-text errors (`mapSpawnError`), because the
 platform's own messages quote the command line.
@@ -2514,8 +2568,12 @@ directory, on any platform; else on Linux `/run/user/<uid>`, normally
 memory-backed and usually cleared at logout and reboot), otherwise
 `~/.local/state/secrets/store` (Linux) or
 `~/Library/Application Support/secrets/store` (macOS), under the home
-directory from the user database. So the store and the lock always agree,
-and servers that share a store share the lock (X6). It is not configurable,
+directory from the user database. So the store and the lock agree, and servers
+that share a store share the lock (X6). The path is fixed when the process
+starts. When the system removes a runtime directory and makes a new one, the
+store at that path is first unavailable and then empty, while the lock is taken
+at each place that counts ([4.4](#44-the-exclusive-guard)): two servers
+that use one store then still hold one lock. The location is not configurable,
 but it follows `XDG_RUNTIME_DIR`: a terminal and an MCP client with
 different values use different stores and locks (security.md, Known gaps).
 A missing directory (and its missing parent) is created 0700, but only
@@ -2796,6 +2854,7 @@ From `src/domain/limits.ts` unless another file is named:
 | Approval prompt: message / note (`approval/layout.ts`) | 3900 / 1900 characters | C3 |
 | Approval prompt, short form: message / note (`approval/layout.ts`) | 4 lines of 74 columns / 500 characters | C3 |
 | Kill grace / drain grace (`runner/Runner.ts`) | 2 s / 500 ms | X5 |
+| Kill grace when the server ends (`process/shutdown.ts`) | 200 ms | X5 |
 | Descendant sweep timeout (`process/reaper.ts`) | 3 s | X5, X6 |
 | One operation's `op` calls together / stdout / stderr of each (`provider/onepassword`) | 45 s / 32 MiB / 64 KiB | S6 |
 | Intake token / page key / CSP nonce (`intake/token.ts`) | 256 / 256 / 128 bits | I1, I10, I4 |
@@ -3030,7 +3089,7 @@ packages through `bun.lock` and the minimum release age.
 | A local store, and it is the default. | 1Password only. | Most users have no 1Password; their realistic alternative is a token pasted into chat or a permanent `.env` file. A private, expiring store with per-use approval and masking beats both. The cost is stated on every prompt: an approved command can read every local secret. |
 | Local store protected by file permissions only. | Encryption with a key beside the data; the macOS Keychain through `bun:ffi`; the Linux Secret Service. | A key beside the data is obfuscation. Any same-user process can query an unlocked Secret Service collection, so it adds nothing against the threat that matters. The Keychain needs about 200 lines of unsafe pointer code, testable only in CI, and ad hoc signing would prompt on every upgrade. On Linux the store sits in a memory-backed runtime directory instead, which keeps it out of backups. |
 | Every local entry expires (at most 7 days); expired entries are hidden. | Entries that live until deleted; a 30-day maximum; listing expired entries. | Expiry limits how long a value sits in a file any program of the user can read. Longer-lived credentials belong in 1Password. |
-| The store lives inside the per-user lock directory. | A directory under the home directory, or a configurable path. | Store and lock always agree, so servers that share a store share the lock; on Linux it is memory-backed. A configurable path could point into a synced or shared folder. |
+| The store lives inside the per-user lock directory. | A directory under the home directory, or a configurable path. | Servers that share a store then share the lock; on Linux it is memory-backed. A configurable path could point into a synced or shared folder. |
 | One file per secret with a length-prefixed header. | A separate metadata file per secret. | Two files cannot be replaced atomically. The header gives the same metadata-only listing (S8) from one file. |
 | Refuse a loose directory or entry; never repair it. | `chmod` it back, as the lock directory's fallback does. | A loose file or directory may already have been read; repairing it would hide that. |
 | The store of each binding is frozen with the request; the registry routes by it. | A combined provider that looks a name up in each store. | With two stores holding one name, a lookup by name would pick one silently, and a secret saved in the other store after the prompt could take its place. Names held by both are refused instead (P5). |

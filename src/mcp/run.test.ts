@@ -63,6 +63,7 @@ interface SetupOptions {
   readonly around?: ApprovalService["exclusively"]
 
   readonly childEnvDenylist?: ReadonlyArray<string>
+  readonly defaultCwd?: () => string
   readonly passEnv?: ReadonlyArray<string>
   readonly parentEnv?: Readonly<Record<string, string | undefined>>
   /** The provider's secrets (default: ALPHA with a canary `value`). */
@@ -151,6 +152,7 @@ const setup = (
             timedOut: false,
             truncated: false,
             invalidUtf8: false,
+            backgroundStopped: false,
             unmasked: [],
           }
         }),
@@ -160,7 +162,7 @@ const setup = (
   const layer = Layer.mergeAll(registry, approval, runner, NodeServices.layer)
   const run = (input: Parameters<Effect.Success<ReturnType<typeof makeRunHandler>>>[0]) =>
     makeRunHandler({
-      defaultCwd: () => process.cwd(),
+      defaultCwd: config.defaultCwd ?? (() => process.cwd()),
       passEnv: config.passEnv ?? [],
       parentEnv: () => config.parentEnv ?? {},
     }).pipe(
@@ -251,6 +253,27 @@ describe("run handler", () => {
         yield* Effect.flip(run({ command: [] }))
         yield* Effect.flip(run({ command: ["true"], cwd: "/nonexistent/secrets-unit" }))
         expect(events).toEqual([])
+      }),
+  )
+
+  it.effect(
+    "a run without cwd is refused with fixed text when the server's working directory is gone; one with cwd is not",
+    () =>
+      Effect.gen(function* () {
+        const { rec, run } = setup(() => ({ approved: true }), undefined, {
+          defaultCwd: () => {
+            throw new Error("ENOENT: /home/somebody/worktree")
+          },
+        })
+        for (const input of [{ command: ["true"] }, { command: ["true"], cwd: null }]) {
+          const error = yield* Effect.flip(run(input))
+          expect(error.message).toBe(
+            "The server's working directory, which is the default, does not exist any more or cannot be accessed. Pass cwd, or ask the user to restart the client. Nothing was run.",
+          )
+        }
+        expect(rec.events).toEqual([])
+        yield* run({ command: ["true"], cwd: "/" })
+        expect(rec.request?.cwd).toBe("/")
       }),
   )
 
@@ -555,6 +578,7 @@ describe("run handler", () => {
                 timedOut: false,
                 truncated: false,
                 invalidUtf8: false,
+                backgroundStopped: false,
                 unmasked: [],
               }
             }),

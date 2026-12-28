@@ -114,6 +114,9 @@ with `ls -ld`: every secret in it would be gone.
   them.
 - If it is a symbolic link or belongs to someone else, move it out of the
   way. `secrets` then makes a new, empty store.
+- If a server that was running already says this after you logged out (Linux),
+  the system has removed the directory and the secrets in it. Log in again and
+  store them again.
 
 **`... (store-unavailable): the local store could not open or create its
 directory or a file in it; the secrets in it are left as they are`**. Nothing
@@ -182,6 +185,9 @@ server configuration: `"env": { "NODE_PATH": "" }`.
 0700, or must be able to create `~/.local/state/secrets` (macOS:
 `~/Library/Application Support/secrets`). The local store lives there too.
 
+**`refusing to start: too many open files to open the provider lock`.** Close
+some programs, or raise the limit (`ulimit -n`), and start it again.
+
 **`Another secrets process of this user ... is still running a command or using
 a store`.** All your `secrets` servers, and the `secrets add`, `list` and
 `remove` commands, take turns. Wait for the other command, or restart that
@@ -194,6 +200,20 @@ it to finish (Ctrl-C to stop waiting)`.** `secrets add`, `list` or `remove` wait
 for its turn, for example while a command you approved runs. It goes on by
 itself, or gives up with the message above.
 
+**`The private directory in which the secrets processes of this user take turns
+is gone or cannot be used`**. On Linux the system removes your runtime directory
+(`/run/user/<uid>`) when you log out, and this server is still running, in tmux
+for example. Nothing was started. Log in again and try again, or restart the
+server.
+
+**`The command was stopped before its end: the directory in which the secrets
+processes of this user take turns was replaced meanwhile`**. You logged out and in
+again while the command ran, and another `secrets` server has started work
+since. Two of them must not work at the same time, so the older one stopped.
+Check what the command had done before you let it run again. `The call to the
+store was stopped before its end` means the same for reading or saving a secret:
+look with `secrets list` whether it is there.
+
 **``--completions cannot be used with `secrets mcp` ``** (exit code 64). That
 option prints to stdout, which carries the MCP connection. Leave out `mcp`.
 
@@ -201,6 +221,11 @@ option prints to stdout, which carries the MCP connection. Leave out `mcp`.
 
 **`This MCP client cannot show approval prompts (form elicitation)`.** Without
 form elicitation no command can be approved.
+
+**`The server's working directory, which is the default, does not exist any more
+or cannot be accessed`.** The folder in which your client started `secrets` was
+deleted, for example a Git worktree. The agent can go on by naming another folder
+(`cwd`). To get a default again, restart the client in a folder that exists.
 
 **`Declined, by the user or by the client without asking them`**, or **`The
 approval prompt was dismissed, by the user or by the client without asking
@@ -252,6 +277,12 @@ so, you can read the command first: ctrl+o shows it, and ctrl+o again returns
 to the dialog. It shows the command only, and when the agent made several calls
 at once, all of them
 ([details](../start/how-it-works.md#approving-a-command)).
+
+**`cannot create /dev/stderr: No such device or address`** (or `/dev/stdout`,
+`/dev/fd/1`, from any program). On Linux an approved command can write to its
+output but not open it by that name. Use `>&2` instead of `> /dev/stderr`, and
+leave out `> /dev/stdout`. Where a program wants a file name, use `-` if it
+accepts that (`curl -o -`), or let it print to its output without one.
 
 **My command cannot find a program, profile or socket it finds in my
 terminal.** Approved commands get a minimal environment. Fix `PATH` in the

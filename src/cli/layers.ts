@@ -38,7 +38,7 @@ import * as IntakeServer from "../intake/IntakeServer.ts"
 import * as IntakeSessions from "../intake/IntakeSessions.ts"
 import { IntakePage, SecretSink } from "../intake/ports.ts"
 import * as McpServerLive from "../mcp/server.ts"
-import { clearDescendants } from "../process/reaper.ts"
+import { clearDescendants, isLeftRunning } from "../process/reaper.ts"
 import { userLock } from "../process/userLock.ts"
 import * as LocalStore from "../provider/local/LocalStore.ts"
 import { OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
@@ -202,7 +202,7 @@ export const guarded = (
         Approval.layer({ timeout: settings.approvalTimeout, cleared: guards.cleared }),
       )
     }),
-  ).pipe(Layer.provide(Runner.layer()))
+  ).pipe(Layer.provide(Runner.layer({ isLeftRunning: (pgid) => isLeftRunning(pgid) })))
 
 /**
  * T4: every provider's sweep (expired entries, a crash's temporary files),

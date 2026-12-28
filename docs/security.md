@@ -203,7 +203,10 @@ State each of these plainly in user documentation.
   --user`, a tmux or screen server, `at`, D-Bus activation); on macOS any
   process that calls `setsid`, the `op daemon` of 1Password's own CLI included
   (it ends itself after 24 hours without use); and every child once the server itself is
-  killed with SIGKILL, which an approved command can do. A survivor of any of
+  killed with SIGKILL, which an approved command can do, and so can a client
+  that gives the server less than about a quarter of a second to end, or more
+  when the machine is overloaded. A
+  survivor of any of
   these can read the environment of later `op` calls, including a
   service-account token, and can answer a later prompt. A command that stops
   its server (SIGSTOP) outlives its timeout until the server runs again.
@@ -977,10 +980,25 @@ because people store exactly those.
 `run` enforces a timeout (default 120 s, maximum 1800 s) and an output cap
 (16 KiB per stream after masking), and kills everything the command started.
 
-- The child leads its own process group. On timeout, cancellation, server
-  shutdown (stdin close or any catchable terminating signal) or after the
-  command exits, the whole group gets SIGTERM and then SIGKILL after a grace
-  period.
+- The child leads its own process group. On timeout, on cancellation and after
+  the command exits, the whole group gets SIGTERM, and SIGKILL after a grace
+  period of 2 seconds.
+- When the server itself ends (its stdin closes, or it gets any terminating
+  signal that can be caught), the group gets SIGTERM at once and SIGKILL 200 ms
+  later, whatever else the server still does: a client that quits may kill its
+  servers a few hundred milliseconds after the first signal. Further signals
+  change nothing in that. Nothing new is started from then on, and on Linux
+  everything that left the group is killed together with it.
+- Not covered: a server that is itself killed with SIGKILL, by a client that
+  does not ask first or before those 200 ms are over. On an overloaded machine
+  they last longer, up to half a second in our measurements, and what left the
+  group up to a second. Nothing is left then to
+  stop the command, on Linux and on macOS alike: it runs on with its secrets
+  and without its timeout until it ends by itself, and the per-user lock is
+  free (X6). Linux can signal a child when its parent dies
+  (`PR_SET_PDEATHSIG`), but Bun cannot set that for what it starts, and it
+  would not reach what the command has started
+  ([design.md 3.4](design.md#34-shutdown-and-signals)).
 - On Linux the server is a child subreaper: before and after every provider
   call and every run it kills and reaps every descendant, including processes
   that left the group (`setsid`, double fork, daemons). It is done only when
@@ -989,6 +1007,10 @@ because people store exactly those.
   killed but slow to die, nor one that forks and exits again and again, nor
   one that is hidden gets past it. If one cannot be killed, or is killed but
   does not die, nothing more runs until it is gone.
+- When something still ran after the command had ended, the result says that it
+  was stopped, in fixed text: never which, since the names and arguments of
+  processes are not the agent's to know. On macOS only the process group is
+  looked at.
 
 **Proof:** unit on Node (`src/runner/Runner.test.ts`,
 `src/guard/Exclusive.test.ts`); integration on Bun
@@ -1013,6 +1035,15 @@ attach a debugger.
   this server or in any other `secrets` server of the same user: one per-user
   lock (`flock` on a private per-user directory, the runtime directory where
   there is one), released by the kernel when the holder dies.
+- That directory can be replaced while a server runs: the system removes the
+  runtime directory when the user logs out, and makes a new one at the next
+  login. So a server takes the lock where a server started at that moment would
+  take it, chosen and checked anew each time and once more when it has the lock,
+  and also at every place it has used before. While an operation runs, the
+  server looks every 50 ms whether its lock still is the one that counts. It
+  takes the new one too; if another process already has that, the operation is
+  stopped and swept, and the request fails with fixed text. With no directory
+  to lock, or no file descriptor to look with, nothing is started.
 - Waiting for the lock is bounded (60 s, also when the system's clock is set
   back) and ends when the request is cancelled; when the time is up the
   request fails with fixed text that says whether this server or another
@@ -1033,7 +1064,8 @@ attach a debugger.
 **Proof:** e2e on source and binary, with a probe that tries each route
 (`test/e2e/process-hardening.test.ts`) and its negative control
 (`test/e2e/process-probe-control.test.ts`), two-server tests
-(`test/e2e/process-lock-and-sweep.test.ts`), a store while a run executes
+(`test/e2e/process-lock-and-sweep.test.ts`, also with the directory replaced
+between their starts), a store while a run executes
 (`test/e2e/intake.test.ts`), the commands waiting for the lock
 (`test/e2e/cli.test.ts`), and `secrets add` and a running server sharing
 one store (`test/e2e/local-store.test.ts`); unit (`src/process/harden.test.ts`;
@@ -1933,6 +1965,11 @@ started with different values use different stores
   owned by the user, with no group or other permissions, opened
   `O_DIRECTORY|O_NOFOLLOW` and re-checked with `fstat` (same device and
   inode, owner, mode).
+- A running server's store keeps its path when the system removes the runtime
+  directory (logout) and makes a new one (login), while the lock may move (X6).
+  Between the two the store is unavailable; afterwards it is a new, empty one,
+  the same that a server started then uses. An earlier secret is then not
+  found: never another value in its place.
 - Otherwise the local store is unavailable with fixed text, and nothing is
   read or written. It is never repaired: a loose directory may already have
   been read.
@@ -2352,6 +2389,12 @@ never the user's NAME").
   runtime directory) can be renamed by a same-user process. Any same-user
   process can hold the lock and deny service. The local store sits inside
   that directory (T1), so it shares these limits.
+- When the directory is replaced (X6), an operation that was running and one
+  that a server started just then begins can overlap until the first server
+  looks again: 50 ms, longer when the machine gives it no time. A same-user
+  process, an approved command included, can bring that about: it cannot
+  replace `/run/user/<uid>`, but can change its mode, which makes it unsuitable
+  for a server started then. One that ran before still waits.
 - The lock directory is `$XDG_RUNTIME_DIR` when that is a private directory,
   and only then `/run/user/<uid>`. Two servers started with different
   `XDG_RUNTIME_DIR` values (or one with it unset and one with it set

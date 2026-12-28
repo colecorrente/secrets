@@ -117,6 +117,40 @@ export const directChildren = (parent: number): Array<ProcInfo> => {
   return out
 }
 
+const sigkill = (pid: number): void => {
+  try {
+    process.kill(pid, "SIGKILL")
+  } catch {}
+}
+
+/**
+ * SIGKILL the direct children that one scan finds, without reaping any (Linux;
+ * a no-op elsewhere). For `shutdown.ts`, which has no time to wait.
+ */
+export const killChildren = (): void => {
+  if (native()?.platform !== "linux") return
+  for (const child of directChildren(process.pid)) if (!child.killPending) sigkill(child.pid)
+}
+
+/**
+ * Whether something that a command started still runs once the command itself
+ * has ended (`pgid`: the process group it led). On Linux any child of this
+ * process that is not dead: what a command leaves is one, or is below one,
+ * since only one command runs at a time (X6). Elsewhere what is left of the
+ * group, all that can be found there.
+ */
+export const isLeftRunning = (pgid: number): boolean => {
+  if (native()?.platform === "linux") {
+    return directChildren(process.pid).some((child) => child.state !== "Z" && child.state !== "X")
+  }
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Whether this process has any child, dead or alive; true when in doubt. */
 const hasChild = (n: Extract<Native, { platform: "linux" }>): boolean => {
   const info = new Uint8Array(128) // siginfo_t
@@ -171,11 +205,7 @@ export const clearDescendants = (timeoutMs = 3000): Promise<ClearResult> => {
     {
       hasChild: () => hasChild(n),
       children: () => directChildren(self),
-      kill: (pid) => {
-        try {
-          process.kill(pid, "SIGKILL")
-        } catch {}
-      },
+      kill: sigkill,
       reap: (pid) => {
         try {
           n.libc.waitpid(pid, null, WNOHANG)

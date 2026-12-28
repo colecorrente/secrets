@@ -76,8 +76,13 @@ And it is the default. Be clear about what it is:
   more), and a command can signal what it knows through its exit code or
   timing.
 - **Processes that escape.** A process started through another service
-  (`systemd-run --user`, a tmux server), a detached process on macOS, or any
-  child once `secrets` is killed with `kill -9` outlives the run.
+  (`systemd-run --user`, a tmux server) or a detached process on macOS outlives
+  the run.
+- **A client that kills `secrets` outright.** When your client quits, a running
+  command is stopped with it, within about a quarter of a second (longer on an
+  overloaded computer). If `secrets` itself is killed before that (`kill -9`, a
+  crash), the command runs on, with its secrets and without a timeout, until it
+  ends by itself or you stop it.
 - **A program that acts as your MCP client.** A program running as your user,
   including something an approved command leaves behind or starts elsewhere (a
   scheduled job, another chat's server), can answer an approval prompt in your

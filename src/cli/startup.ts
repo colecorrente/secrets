@@ -36,6 +36,7 @@
 import { constants } from "node:os"
 import { hardenProcess, mustRefuse } from "../process/harden.ts"
 import { refusalMessage, refusedRuntimeVariables } from "../process/runtimeEnv.ts"
+import { beginShutdown } from "../process/shutdown.ts"
 import { guardStdout } from "../process/stdoutGuard.ts"
 import { discardTerminalInputAtExit, quietTerminalInput } from "../process/terminal.ts"
 import { initUserLock } from "../process/userLock.ts"
@@ -72,14 +73,11 @@ let fatalSeen = false
 /**
  * Called by `secrets mcp` with a function that interrupts the server so its
  * finalizers run (children killed, listeners closed) and exits with `code`.
- * Used for fatal errors and for terminating signals. Returns an unregister
- * function.
+ * Used for fatal errors and for terminating signals. It stays: without it,
+ * one of them that comes while the finalizers run would exit at once.
  */
-export const onFatal = (hook: FatalHook): (() => void) => {
+export const onFatal = (hook: FatalHook): void => {
   fatalHook = hook
-  return () => {
-    if (fatalHook === hook) fatalHook = undefined
-  }
 }
 
 const safeName = (error: unknown): string => {
@@ -94,6 +92,7 @@ const shutDown = (reason: string, code: number): void => {
   process.exitCode = code
   const hook = fatalHook
   if (hook === undefined) process.exit(code)
+  beginShutdown()
   // Give finalizers a bounded time to kill children, then exit regardless.
   setTimeout(() => process.exit(code), 10_000).unref?.()
   hook(reason, code)

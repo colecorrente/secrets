@@ -298,6 +298,29 @@ describe.runIf(isUnix)("local store: the directory (T1)", () => {
   )
 
   it.effect(
+    "T1: a store whose runtime directory is removed is unavailable, and in the one made next it is empty",
+    () =>
+      Effect.gen(function* () {
+        const run = join(freshParent(), "run")
+        mkdirSync(run, { mode: 0o700 })
+        const s = setup({ parent: join(run, "secrets") })
+        const p = yield* s.make()
+        yield* putNew(p, "NPM", makeCanary("gone"))
+        const revision = yield* revisionOf(p, "NPM")
+        const read = resolveOne(p, ref("NPM"), { link: null, revision })
+        rmSync(run, { recursive: true })
+        for (const call of [p.list, read, putNew(p, "OTHER", makeCanary("lost"))])
+          expect(yield* reasonOf(call)).toBe("ProviderUnavailable:store-unavailable")
+        expect(existsSync(run)).toBe(false)
+        mkdirSync(run, { mode: 0o700 })
+        expect(yield* p.list).toEqual([])
+        expect(yield* tagOf(read)).toBe("SecretNotFound")
+        yield* putNew(p, "OTHER", makeCanary("kept"))
+        expect((yield* p.list).map((m) => m.name)).toEqual(["OTHER"])
+      }),
+  )
+
+  it.effect(
     "T1: the directory is opened O_DIRECTORY|O_NOFOLLOW and refused when fstat shows another inode",
     () =>
       Effect.gen(function* () {

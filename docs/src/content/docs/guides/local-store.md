@@ -25,7 +25,9 @@ private directory of `secrets`' own:
 **On Linux a secret can be gone before its time.** The system usually clears
 the runtime directory when you log out of your last session (an SSH session
 counts) or restart, whatever lifetime you chose. In the other two
-directories, secrets are kept until they expire.
+directories, secrets are kept until they expire. A `secrets` server that is still
+running after a logout, in tmux for example, finds the local store unavailable,
+and empty once you have logged in again.
 
 **Do not count on a logout to delete one.** With another session still open,
 with lingering turned on (`loginctl enable-linger`), or with
