@@ -153,7 +153,7 @@ claude mcp add --scope user secrets -- ~/.local/bin/secrets mcp
 
 ## Add the server to your MCP client
 
-With Claude Code:
+With Claude Code (2.1.287 or later):
 
 ```sh
 claude mcp add --scope user secrets -- secrets mcp
@@ -167,31 +167,9 @@ Settings go in the server's environment: with `claude mcp add`, put
 `-e SECRETS_LOCAL_TTL_SECONDS=3600` to preselect 1 hour in the form (every
 setting is in [Configuration](../reference/configuration.md)).
 
-Clients that read a JSON configuration (use the full path if the client does
-not see your shell's `PATH`):
-
-```json
-{
-  "mcpServers": {
-    "secrets": {
-      "command": "/home/you/.local/bin/secrets",
-      "args": ["mcp"]
-    }
-  }
-}
-```
-
-What the client must support:
-
-- **MCP over stdio**, in revision 2026-07-28, 2025-11-25, 2025-06-18 or
-  2025-03-26. The client picks the revision; every promise is the same in all
-  of them.
-- `run` needs **form elicitation** (the approval prompt). Without it, `run`
-  refuses every command; `secrets_list` still works.
-- `secret_request` needs **MCP Apps** (the in-chat form) or **URL-mode
-  elicitation** (a link to a page `secrets` serves on `127.0.0.1`). Without
-  either, the agent is told to ask you to add the secret yourself, with
-  `secrets add` in a terminal (or in 1Password, if it is enabled).
+For Claude Desktop, VS Code, Cursor, Codex CLI and others, see
+[Which clients work](./clients.md): what to put where, and what each one can
+show.
 
 ## Store a first secret
 

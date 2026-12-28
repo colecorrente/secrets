@@ -221,7 +221,8 @@ option prints to stdout, which carries the MCP connection. Leave out `mcp`.
 ## Running commands
 
 **`This MCP client cannot show approval prompts (form elicitation)`.** Without
-form elicitation no command can be approved.
+form elicitation no command can be approved. See
+[Which clients work](../start/clients.md).
 
 **`The server's working directory, which is the default, does not exist any more
 or cannot be accessed`.** The folder in which your client started `secrets` was

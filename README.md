@@ -84,8 +84,10 @@ Once the first release is published, this will install it instead:
 curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | sh
 ```
 
-Other MCP clients, what a client must support, the manual download and
-uninstalling are in [Getting started](docs/src/content/docs/start/getting-started.md).
+Claude Desktop, VS Code, Cursor and Codex CLI are in
+[Which clients work](docs/src/content/docs/start/clients.md); upgrading, the
+manual download and uninstalling in
+[Getting started](docs/src/content/docs/start/getting-started.md).
 
 ## What it does not protect
 
@@ -102,6 +104,8 @@ before you rely on it.
 
 - [Getting started](docs/src/content/docs/start/getting-started.md): build,
   install, set up a client, first secret
+- [Which clients work](docs/src/content/docs/start/clients.md): the
+  configuration for each, and what was tried
 - [How it works](docs/src/content/docs/start/how-it-works.md): the tools, the
   stores, and the approval prompt
 - [The local store](docs/src/content/docs/guides/local-store.md): where secrets

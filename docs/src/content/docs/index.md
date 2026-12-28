@@ -29,6 +29,8 @@ keep longer, use [1Password](./guides/1password.md) instead.
 
 - [Getting started](./start/getting-started.md): install or build, add the server
   to your MCP client, store and use a first secret.
+- [Which clients work](./start/clients.md): the configuration for Claude Code,
+  Claude Desktop, VS Code, Cursor and Codex CLI, and what was tried.
 - [How it works](./start/how-it-works.md): the agent's tools, the two stores, and
   the approval prompt for every command.
 - [The local store](./guides/local-store.md): where secrets are kept, expiry, and
