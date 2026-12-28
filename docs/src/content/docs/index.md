@@ -41,7 +41,8 @@ keep longer, use [1Password](./guides/1password.md) instead.
 - [1Password](./guides/1password.md): enabling it, linking to existing items, and
   adding items by hand.
 - [Configuration](./reference/configuration.md): every environment variable.
-- [Troubleshooting](./reference/troubleshooting.md): every message, and what to do.
+- [Troubleshooting](./reference/troubleshooting.md): what messages mean, and what
+  to do.
 - [What it protects, and what it does not](./what-it-protects.md).
 - [Status](./project/status.md): what has and has not been tried.
 
