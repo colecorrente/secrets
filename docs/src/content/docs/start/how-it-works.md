@@ -81,6 +81,11 @@ the request if it fits there, and says so if it does not.
 
 What to know:
 
+- **Claude Code may ask first, and that is another question.** Depending on its
+  permission mode, it asks whether the agent may use the tool `run` at all.
+  "Don't ask again" there turns off only that question: `secrets` still asks
+  before every command. Decide by the prompt of `secrets`. Only that one shows
+  the command exactly as it will run, with its secrets, folder and timeout.
 - **Look for both ends of the request.** Clients cut off long texts, some
   without saying so. In a short request the ends are `■ RUN` and `■ END`, in a
   long one the lines `■ START OF REQUEST` and `■ END OF REQUEST`. If you do not
