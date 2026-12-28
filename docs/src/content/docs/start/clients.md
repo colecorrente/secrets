@@ -15,7 +15,7 @@ what their own documentation said in December 2026, not what was seen to work.
 | [Claude Code](#claude-code) | `claude mcp add` | by link | yes | in part, version 2.1.357 on Linux |
 | [Claude Desktop](#claude-desktop) | `claude_desktop_config.json` | in the chat | not known | no |
 | [VS Code (Copilot)](#vs-code-with-copilot) | `~/.copilot/mcp-config.json` | in the chat (experimental) or by link | yes, but not in Autopilot | no |
-| [Cursor, now Grok Build](#cursor) | `~/.cursor/mcp.json` | in the chat | not known | no |
+| [Cursor](#cursor) | `~/.cursor/mcp.json` | in the chat | not known | no |
 | [Codex CLI](#codex-cli) | `~/.codex/config.toml` | by link | yes | no |
 
 Where `run` cannot ask you, it refuses every command. Where no form can open,
@@ -42,8 +42,8 @@ claude mcp add --scope user secrets -- secrets mcp
 
 What was tried: the compiled `secrets mcp` in the real Claude Code 2.1.357 on
 Linux, with a scripted model in place of a live one. Approving, declining, Esc,
-quitting while a command ran, and storing a secret by link worked. No person
-has used it with a live model yet.
+quitting while a command ran, and storing a secret by link worked. The
+manual test by a person with a live model is still to be done.
 
 ## Claude Desktop
 
@@ -90,9 +90,9 @@ and the destination Global, Copilot Global. Or edit
 }
 ```
 
-An older setup keeps its servers in VS Code's own `mcp.json` (in `.vscode/`
-or your profile), under another name. VS Code calls this format deprecated and
-plans to remove it in February 2027:
+VS Code's older Local agent reads its own `mcp.json` instead (in `.vscode/` or
+your profile), where the servers are under another name. VS Code plans to
+remove that agent in February 2027:
 
 ```json
 {
@@ -113,8 +113,9 @@ plans to remove it in February 2027:
 
 ## Cursor
 
-Cursor is now called Grok Build. Edit `~/.cursor/mcp.json`, for all your
-projects ([its format](https://docs.grok.com/build/agents-window/mcp)):
+Edit `~/.cursor/mcp.json`, for all your projects. Cursor's page about this now
+leads to the documentation of Grok Build, which reads the same file
+([its format](https://docs.grok.com/build/agents-window/mcp)):
 
 ```json
 {
@@ -128,7 +129,7 @@ projects ([its format](https://docs.grok.com/build/agents-window/mcp)):
 }
 ```
 
-- The form: its documentation lists forms in the chat (MCP Apps) as supported.
+- The form: that documentation lists forms in the chat (MCP Apps) as supported.
 - `run`: it lists requests for input (elicitation) as supported, but not
   whether that includes the kind that an approval needs.
 

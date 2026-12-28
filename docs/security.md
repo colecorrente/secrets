@@ -2399,7 +2399,8 @@ never the user's NAME").
   may flatten its line breaks when the field is edited there.
 - `secrets` ran in one real MCP client, Claude Code 2.1.357 on Linux, with a
   scripted model (approving, declining, Esc, quitting while a command ran, and
-  storing by link), not with a person and a live model, and in no other client.
+  storing by link), and in no other client. The manual test by a person with a
+  live model is still to be done.
 - How a client cuts off an approval form was measured for one: Claude Code
   2.1.357, in a virtual terminal. The tests emulate those rules
   (`test/support/claude-dialog.ts`, C3); how they apply at widths other than 80
@@ -2426,8 +2427,8 @@ never the user's NAME").
   through `srcdoc`, and nested in a proxy's frame through `srcdoc` or
   `document.write`.
 - CI (`bun run verify`) passes in full on GitHub's Linux and macOS runners
-  (first on run 47740331804). macOS is covered only there: nobody has used
-  the tool on a Mac by hand, the Linux-only checks (the descendant sweep,
+  (first on run 47740331804). macOS is covered only there: there has been no
+  manual test on a Mac, the Linux-only checks (the descendant sweep,
   `/proc`) are skipped on it, and its `ptrace` protection stays best effort.
 - The release workflow has run once, for an early 1Password-only build
   whose release was later withdrawn (there is no release now): all four
@@ -2499,7 +2500,7 @@ never the user's NAME").
 - Both forms are tested in Playwright's current Firefox and WebKit
   (`src/ui/engines.browser.test.ts`), not in Safari itself, and in no browser
   as old as the oldest the user documentation names.
-- The local store has been used by hand nowhere: on Linux it ran in the test
+- The local store has had no manual test: on Linux it ran in the test
   suite and under Claude Code with a scripted model, on macOS only in CI. Its
   file checks
   (`O_NOFOLLOW`, `O_NONBLOCK`, owner, mode, link count) on macOS, and whether

@@ -113,30 +113,30 @@ building from source.
 
 The manual test makes other statements untrue: that `secrets` ran in a real
 client only with a scripted model and in no client but Claude Code, that how
-one shows the form in the chat is unverified, and that nobody has used the local
-store by hand. Change them to what was tried (client, version, system, date)
+one shows the form in the chat is unverified, and that this test is still to be
+done. Change them to what was tried (client, version, system, date)
 and no more. They are quoted here in the same way:
 
 | File | Phrase |
 |---|---|
-| `README.md`, Status | "scripted model, not yet with a person and a live one; and it has never been used" |
-| `.github/release-notes.md`, What was not tried | "A person using it with a live model." (the first three items) |
-| `docs/src/content/docs/index.md` | "It ran in one real MCP client, Claude Code, with a scripted model, not yet" |
+| `README.md`, Status | "scripted model; the manual test by a person is still to be done, and it has never" |
+| `.github/release-notes.md`, What was not tried | "The manual test by a person with a live model." (the first three items) |
+| `docs/src/content/docs/index.md` | "It ran in one real MCP client, Claude Code, with a scripted model; the" |
 | `docs/src/content/docs/start/clients.md` | "**Only Claude Code was tried with `secrets`.**" |
 | `docs/src/content/docs/start/clients.md`, the table | "in part, version 2.1.357 on Linux" (and the second client's row) |
 | `docs/src/content/docs/start/clients.md`, Claude Code | "What was tried: the compiled `secrets mcp` in the real Claude Code 2.1.357 on" |
 | `docs/src/content/docs/project/status.md` | "**Tried in one MCP client.**" |
-| `docs/src/content/docs/project/status.md` | "only in CI. Nobody has used the local store by hand on either." |
+| `docs/src/content/docs/project/status.md` | "only in CI. The manual test of the local store is still to be done on both." |
 | `docs/security.md`, Known gaps | "ran in one real MCP client, Claude Code 2.1.357 on Linux, with a" |
 | `docs/security.md`, Known gaps | "No real MCP Apps host has been used:" |
-| `docs/security.md`, Known gaps | "The local store has been used by hand nowhere:" |
+| `docs/security.md`, Known gaps | "The local store has had no manual test:" |
 | `docs/design.md`, What is not proven yet | "of the real MCP clients only Claude" |
 | `docs/design.md`, section 11 | "**Unverified against reality**: no 1Password account, no real MCP client but" |
 
 To find any that were added since:
 
 ```sh
-grep -rnEi "no release|not released|first release|release build so far|until the first|real MCP|real Claude Code|live model|not tried|used .*by hand|by hand nowhere" \
+grep -rnEi "no release|not released|first release|release build so far|until the first|real MCP|real Claude Code|live model|not tried|manual test" \
   README.md .github docs/*.md docs/src/content
 ```
 
@@ -416,7 +416,7 @@ date, and no more than was tried:
 |---|---|
 | `README.md`, Status | "a real 1Password account" |
 | `.github/release-notes.md`, What was not tried | "A real 1Password account." |
-| `docs/src/content/docs/index.md` | "with a person and a live one. It was not yet used with a real 1Password" |
+| `docs/src/content/docs/index.md` | "manual test by a person is still to be done. It was not yet used with a real" |
 | `docs/src/content/docs/project/status.md` | "**1Password has not been tried with an account.**" |
 | `docs/src/content/docs/guides/1password.md` | "No 1Password account has been used with"; under The desktop app, "How often is not verified" |
 | `docs/testing.md`, The live run | "It has never been run", and under The fake `op` the texts that were not seen |

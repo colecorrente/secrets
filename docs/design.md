@@ -2975,14 +2975,14 @@ the projects and files.
 [Known gaps in the proof](security.md#known-gaps-in-the-proof)): nothing has
 run against a 1Password account, and a real `op` only without one
 ([7.4](#74-unverified-against-a-real-op)); of the real MCP clients only Claude
-Code 2.1.357 on Linux has been used, with a scripted model, not with a person
-and a live one, so how others render the prompt
+Code 2.1.357 on Linux has been tested, with a scripted model (the manual test
+by a person is still to be done), so how others render the prompt
 ([4.2](#42-the-approval-prompt)) and the link is unverified; no real MCP Apps
 host has been used, so how hosts render the store choice and treat `_meta` is
 unverified; macOS is covered by CI only, and
 `secrets add`'s terminal handling there not at all (the pseudo-terminal
 tests are Linux only); the
-local store and the store commands have never been used by hand; the release
+local store and the store commands have had no manual test; the release
 workflow has run once, for an early 1Password-only build whose
 release was later withdrawn; there is no release now.
 
@@ -3192,8 +3192,8 @@ packages through `bun.lock` and the minimum release age.
 - **macOS** hardening is best effort and tested in CI only; there is no subreaper, so
   only the process group is killed.
 - **Unverified against reality**: no 1Password account, no real MCP client but
-  Claude Code with a scripted model, no real MCP Apps host, and the local store
-  has never been used by hand (see [9](#9-testing-and-verification)).
+  Claude Code with a scripted model, no real MCP Apps host, and no manual test
+  of the local store (see [9](#9-testing-and-verification)).
 - **What the design does not protect** at all, by intent: an agent with its own
   unsandboxed shell, what an approved command does with its secrets, transformed
   leaks through output, look-alike intake pages, persuasion, a malicious host

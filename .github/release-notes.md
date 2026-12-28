@@ -16,7 +16,7 @@ A command you approve can send its secrets anywhere. The local store is not encr
 
 ## What was not tried
 
-- A person using it with a live model. It ran in the real Claude Code 2.1.357 on Linux, with a scripted model.
+- The manual test by a person with a live model. It ran in the real Claude Code 2.1.357 on Linux, with a scripted model.
 - Any other MCP client ([which clients work](https://github.com/colecorrente/secrets/blob/main/docs/src/content/docs/start/clients.md)).
 - The form inside a chat, in a real client.
 - A real 1Password account.

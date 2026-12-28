@@ -124,8 +124,9 @@ before you rely on it.
 Early, and not released: everything here is on the main branch only, to be
 built from source. It is tested by its automated test suite (Linux, and macOS
 in CI). It ran in one real MCP client, Claude Code 2.1.357 on Linux, with a
-scripted model, not yet with a person and a live one; and it has never been used
-with a real 1Password account. Do not rely on it for anything important yet.
+scripted model; the manual test by a person is still to be done, and it has never
+been used with a real 1Password account. Do not rely on it for anything
+important yet.
 [Details](docs/src/content/docs/project/status.md).
 
 ## Contributing
