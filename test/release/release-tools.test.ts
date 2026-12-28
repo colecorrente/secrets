@@ -532,6 +532,68 @@ describe("third-party notices (what the binaries contain)", () => {
   })
 })
 
+describe("the release notes and the form for reports", () => {
+  it("release: the draft says alpha and takes its notes from a file that names only what the release has", () => {
+    const workflow = read(".github/workflows/release.yml")
+    const publish = workflow.slice(workflow.indexOf("\n  release:\n"))
+    expect(publish).toContain('--title "$TAG (alpha)" \\\n')
+    expect(publish).toContain("--notes-file .github/release-notes.md \\\n")
+    // The checkout empties the folder, so it comes before the files.
+    expect(publish.indexOf("actions/checkout@")).toBeGreaterThan(0)
+    expect(publish.indexOf("actions/checkout@")).toBeLessThan(
+      publish.indexOf("actions/download-artifact@"),
+    )
+
+    const notes = read(".github/release-notes.md")
+    expect(notes.split("\n")[0]).toContain("`secrets` is alpha software")
+    for (const heading of ["What it does not protect", "What was not tried"]) {
+      expect(notes).toContain(`\n## ${heading}\n`)
+    }
+    // GitHub shows a line break inside a paragraph of release notes as a break.
+    const text = notes.replaceAll(/^```[^]*?^```$/gm, "")
+    expect(text).not.toMatch(/^[^\n#][^\n]*\n(?!- )[^\n]/m)
+    // Relative links would lead nowhere there; ours name a file that exists.
+    for (const [, url = ""] of text.matchAll(/\]\(([^)]*)\)/g)) {
+      const path = url.match(
+        /^https:\/\/github\.com\/colecorrente\/secrets\/blob\/main\/([^#]+)/,
+      )?.[1]
+      if (path === undefined) expect(url).toContain("/issues/new?template=bug_report.yml")
+      else expect(existsSync(join(ROOT, path)), url).toBe(true)
+    }
+    const check =
+      "\ngh attestation verify secrets-linux-x64 --repo colecorrente/secrets \\\n" +
+      "  --signer-workflow colecorrente/secrets/.github/workflows/release.yml\n"
+    expect(notes).toContain(check)
+    expect(read("docs/src/content/docs/start/getting-started.md")).toContain(check)
+  })
+
+  it("release: the documentation links to a form for reports that exists and asks for made-up values only", () => {
+    const form = read(".github/ISSUE_TEMPLATE/bug_report.yml")
+    expect(form).toContain("Use made-up values only, never a real secret or a real item name.")
+    const config = read(".github/ISSUE_TEMPLATE/config.yml")
+    expect(config).toMatch(/^blank_issues_enabled: false$/m)
+    const PRIVATE = "https://github.com/colecorrente/secrets/security/advisories/new"
+    for (const [name, text] of Object.entries({
+      form,
+      config,
+      policy: read(".github/SECURITY.md"),
+    })) {
+      expect(text, name).toContain(PRIVATE)
+    }
+
+    const pages = readdirSync(join(ROOT, "docs/src/content/docs"), { recursive: true })
+      .map((file) => join("docs/src/content/docs", String(file)))
+      .filter((file) => file.endsWith(".md"))
+    const links = pages.flatMap((file) => read(file).match(/\/issues\/new[^)\s]*/g) ?? [])
+    expect(links.length).toBeGreaterThan(0)
+    for (const link of links) expect(link).toBe("/issues/new?template=bug_report.yml")
+    // A plea to report something says where.
+    for (const file of pages) {
+      expect(read(file).replaceAll(/\s+/g, " "), file).not.toMatch(/please report/i)
+    }
+  })
+})
+
 describe("the packages in the runtime (scripts/runtime-packages.ts)", () => {
   const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
   const lock = (...packages: ReadonlyArray<Record<string, string>>) =>

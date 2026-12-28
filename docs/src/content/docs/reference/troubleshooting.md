@@ -1,10 +1,39 @@
 ---
 title: Troubleshooting
-description: Every message secrets prints that needs you to act, and what to do about it.
+description: What to do when secrets does not connect, and what its messages mean.
 ---
 
 Messages are quoted as `secrets` prints them; `...` stands for a part that
-varies or is left out. Settings are in [Configuration](./configuration.md).
+varies or is left out. Settings are in [Configuration](./configuration.md). If
+something is not here, or this page does not help,
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml).
+
+## "Failed to connect"
+
+Claude Code says this in `claude mcp list` when the server did not start, and
+`/mcp` marks it as failed. Neither shows the reason that `secrets` gave. To
+see it, start the server yourself, in a terminal, with the same variables as
+in your client's configuration (in Claude Code, `claude mcp get secrets` lists
+their names):
+
+```sh
+SECRETS_PROVIDERS=local secrets mcp     # your variables, or none
+```
+
+Leave out `OP_SERVICE_ACCOUNT_TOKEN`: `secrets` starts without it, and a token
+typed here stays in your shell's history.
+
+- **It prints a line and ends.** The line is the reason: look for it on this
+  page.
+- **It prints `starting MCP server on stdio` and waits.** Then it works: end it
+  with Ctrl-C. Your client must be starting it in another way: with other
+  variables, or without finding it (next point).
+- **"command not found"**, or in Claude Code `Executable not found in $PATH`.
+  See [If the command is not found](../start/getting-started.md#if-the-command-is-not-found).
+  Clients started from the desktop often have a shorter `PATH` than your
+  terminal: give them the full path.
+
+After a change, restart the client.
 
 ## Settings
 
@@ -162,6 +191,16 @@ tell the agent when it is stored. With only 1Password enabled, create the item
 in 1Password. If the browser is on the same computer, the form has expired (it
 is valid for 10 minutes) or was already used: ask the agent for a new one.
 
+**`This MCP client can show neither an in-chat form (MCP Apps) nor a link to a
+local form (URL elicitation), so the secret cannot be entered through it`**.
+Nothing was stored. Run `secrets add NAME` in a terminal instead (or, with
+only 1Password enabled, create the item there). See
+[Which clients work](../start/clients.md).
+
+**`Too many secret requests are waiting for the user (at most 8)`**. The agent
+asked for many secrets and the forms were not filled in. Finish or decline one,
+or wait: each ends by itself within 10 minutes.
+
 **This chat app can't encrypt what you type**. The form encrypts the values
 you type so that the chat app can't read them from its messages or logs, and
 this chat app shows it in a way that gives it no encryption (outside a secure
@@ -173,7 +212,8 @@ secret the way it says: with `secrets add NAME` in a terminal, or in
 
 **`refusing to start: process hardening failed` (exit code 78).** `secrets`
 could not make its memory unreadable to other processes (some containers and
-sandboxes block this), and will not run without it. Please report it.
+sandboxes block this), and will not run without it. Please
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml).
 
 **`refusing to start: BUN_OPTIONS is set`** (or `BUN_INSPECT*`, `BUN_JSC_*`,
 `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, `NODE_PATH`; several as `... are set`).
@@ -220,7 +260,8 @@ option prints to stdout, which carries the MCP connection. Leave out `mcp`.
 ## Running commands
 
 **`This MCP client cannot show approval prompts (form elicitation)`.** Without
-form elicitation no command can be approved.
+form elicitation no command can be approved. See
+[Which clients work](../start/clients.md).
 
 **`The server's working directory, which is the default, does not exist any more
 or cannot be accessed`.** The folder in which your client started `secrets` was
@@ -244,6 +285,11 @@ none while a command you approved is running. The request waited for up to 40
 seconds and you were not asked. Answer the open prompt or let the command
 finish, then have the agent try again.
 
+**`Processes left behind by an earlier command could not be stopped, so the
+user was not asked. Restart the secrets server`.** Something that an approved
+command started is still running and could answer a prompt in your place. Nothing
+was run. Restart the client, or in Claude Code reconnect the server in `/mcp`.
+
 **The client says that the request timed out, and the command did not finish.**
 Some MCP clients stop waiting for a tool after a time of their own, often 60
 seconds, whatever timeout the prompt showed. `secrets` then stops the command
@@ -264,8 +310,9 @@ request waited for 35
 **`The answer came with another tool or other arguments than the call the user
 was asked about`.** Your client sent your answer with a different request than
 the one you saw. The answer was ignored and the request you saw was stopped:
-no command was run. This should not happen, so please report it with the name
-and version of the client.
+no command was run. This should not happen, so please
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml)
+with the name and version of the client.
 
 **`Too many questions are waiting for the user's answer in this server (at
 most 16), so the user was not asked`.** Your client opened forms or prompts
@@ -375,7 +422,9 @@ shows it`.** Nothing was used from that vault.
 
 **`the 1Password CLI (op) printed something that secrets cannot read; update it
 and try again`** or **`the 1Password CLI (op) printed more than secrets
-reads`.** If it stays, please report it with the output of `op --version`.
+reads`.** If it stays, please
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml)
+with the output of `op --version`.
 
 **``the 1Password CLI (op) failed with exit code 1; to see why, run
 `op vault list` in a terminal that has the server's OP_ variables``** (the

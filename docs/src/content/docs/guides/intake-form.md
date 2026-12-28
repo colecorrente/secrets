@@ -7,7 +7,7 @@ When the agent needs a credential you have not stored, it calls
 `secret_request` with a name, the field names (`value` for a single token,
 `username` and `password` for a login) and a reason. You get a form in the
 chat or a link to a local page on `127.0.0.1`, depending on your client
-([what the client must support](../start/getting-started.md#add-the-server-to-your-mcp-client)).
+([which clients do what](../start/clients.md)).
 The value goes straight to the store you choose there; the agent learns only
 whether it was stored.
 

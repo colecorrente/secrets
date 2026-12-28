@@ -29,6 +29,7 @@ export default defineConfig({
       sidebar: [
         { slug: "index", label: "Overview" },
         { slug: "start/getting-started" },
+        { slug: "start/clients" },
         { slug: "start/how-it-works" },
         {
           label: "Guides",

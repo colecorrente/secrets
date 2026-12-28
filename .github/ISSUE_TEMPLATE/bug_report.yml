@@ -1,0 +1,49 @@
+# The site and the README link to this form by its file name:
+# https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml
+name: Bug report or question
+description: Something does not work, a message is unclear, or you have an idea.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This is public. Use made-up values only, never a real secret or a real item name.**
+        Look through your logs and screenshots for them too. If a real secret may have leaked, revoke it first.
+
+        Could the problem show a secret, or run a command that nobody approved? Then do not write it here:
+        [report it privately](https://github.com/colecorrente/secrets/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Version of secrets
+      description: What `secrets --version` prints. If you built it from source, also the commit (`git rev-parse --short HEAD`).
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: The operating system, its version and the processor, for example "Debian 13, x64" or "macOS 15, Apple Silicon".
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: MCP client and its version
+      description: For example what `claude --version` prints. "None" if you used only the terminal.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead. Quote messages exactly, with made-up names.
+    validations:
+      required: true
+  - type: checkboxes
+    id: made-up
+    attributes:
+      label: Before you send it
+      options:
+        - label: Everything here is made up where it could be private. There is no real secret and no real item name in it.
+          required: true

@@ -8,8 +8,9 @@ Environment variables, set in your MCP client's configuration for the server
 `list` and `remove` read the same variables from your terminal. `secrets`
 ignores `.env`, `bunfig.toml`, `tsconfig.json` and `package.json` files in
 its working directory. Any invalid value of the variables marked *refuses*
-stops `secrets` from starting (exit code 78), with one line of text that
-never repeats the value. So does a number setting that is not a whole number
+stops `secrets` from starting (exit code 78), with one line of text. It never
+repeats what you wrote, except the name of a password manager's variable in
+`SECRETS_PASS_ENV`. So does a number setting that is not a whole number
 (`a SECRETS_ variable in the environment has a value of the wrong type`); a
 whole number out of range is clamped.
 

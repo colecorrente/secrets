@@ -14,11 +14,13 @@ permanent.
 
 1. **Settings (the owner, on GitHub):** release immutability, a ruleset that
    protects `v*` tags, private vulnerability reporting (`.github/SECURITY.md`
-   points to it), Dependabot alerts.
+   and the page for new issues point to it), Issues (the documentation links to
+   the [form](../.github/ISSUE_TEMPLATE/bug_report.yml)), Dependabot alerts.
 2. **Version:** `package.json` and `src/version.ts` both say `0.0.1`. The
    build refuses a tag that differs. For a later version, also change the
    examples in `scripts/install.sh`, `scripts/release-smoke.sh` and
-   [Getting started](src/content/docs/start/getting-started.md).
+   [Getting started](src/content/docs/start/getting-started.md), and what
+   [the release notes](../.github/release-notes.md) say.
 3. **Green on the commit to be tagged, on `main`:** the CI workflow (`verify`
    on Linux and macOS, and gitleaks) and the Docs workflow. A failure is
    understood and fixed, not run again until it passes.
@@ -49,8 +51,12 @@ permanent.
    D=$(mktemp -d)
    gh release download v0.0.1 --repo colecorrente/secrets --dir "$D"
    (cd "$D" && sha256sum -c SHA256SUMS)     # macOS: shasum -a 256 -c SHA256SUMS
-   for f in "$D"/*; do gh attestation verify "$f" --repo colecorrente/secrets; done
+   for f in "$D"/*; do gh attestation verify "$f" --repo colecorrente/secrets \
+     --signer-workflow colecorrente/secrets/.github/workflows/release.yml; done
    ```
+
+   This needs `gh` 2.102.0 or later: older ones compare only the start of the
+   workflow's name.
 
 3. Install from that folder, in a checkout of the tag, on Linux and if
    possible on a Mac:
@@ -61,8 +67,12 @@ permanent.
    ```
 
    Then repeat steps 2 to 5 of the manual test with this binary.
-4. With the owner's go-ahead, edit the draft and publish it:
-   - say "alpha" in the title and the notes;
+4. With the owner's go-ahead, check the draft and publish it:
+   - the title says "alpha", and the notes, from
+     [`.github/release-notes.md`](../.github/release-notes.md), say what is true
+     on this day. "What was not tried" agrees with the
+     [manual test](#manual-test). A paragraph there is one line: GitHub shows
+     every line break in release notes;
    - leave **"This is a pre-release" unticked**. `scripts/install.sh`
      downloads from `releases/latest`, which skips pre-releases: with the box
      ticked, the documented install command fails;
@@ -101,19 +111,32 @@ the file, and its whole sentence or paragraph has to change:
 In the README and Getting started, installing the release then comes before
 building from source.
 
-The manual test makes other statements untrue: that no real MCP client has
-been used, that how one shows the form is unverified (and the prompt, but for
-the rules measured with Claude Code), and that only the test suite has run the
-local store. Change them to what was tried
-(client, version, system, date) and no more. They are in `README.md`
-(Status), `index.md` and `project/status.md` of the site, `docs/security.md`
-(Known gaps, two items) and `docs/design.md` ("What is not proven yet" and
-"Unverified against reality").
+The manual test makes other statements untrue: that `secrets` ran in a real
+client only with a scripted model and in no client but Claude Code, that how
+one shows the form in the chat is unverified, and that nobody has used the local
+store by hand. Change them to what was tried (client, version, system, date)
+and no more. They are quoted here in the same way:
+
+| File | Phrase |
+|---|---|
+| `README.md`, Status | "scripted model, not yet with a person and a live one; and it has never been used" |
+| `.github/release-notes.md`, What was not tried | "A person using it with a live model." (the first three items) |
+| `docs/src/content/docs/index.md` | "It ran in one real MCP client, Claude Code, with a scripted model, not yet" |
+| `docs/src/content/docs/start/clients.md` | "**Only Claude Code was tried with `secrets`.**" |
+| `docs/src/content/docs/start/clients.md`, the table | "in part, version 2.1.357 on Linux" (and the second client's row) |
+| `docs/src/content/docs/start/clients.md`, Claude Code | "What was tried: the compiled `secrets mcp` in the real Claude Code 2.1.357 on" |
+| `docs/src/content/docs/project/status.md` | "**Tried in one MCP client.**" |
+| `docs/src/content/docs/project/status.md` | "only in CI. Nobody has used the local store by hand on either." |
+| `docs/security.md`, Known gaps | "ran in one real MCP client, Claude Code 2.1.357 on Linux, with a" |
+| `docs/security.md`, Known gaps | "No real MCP Apps host has been used:" |
+| `docs/security.md`, Known gaps | "The local store has been used by hand nowhere:" |
+| `docs/design.md`, What is not proven yet | "of the real MCP clients only Claude" |
+| `docs/design.md`, section 11 | "**Unverified against reality**: no 1Password account, no real MCP client but" |
 
 To find any that were added since:
 
 ```sh
-grep -rnEi "no release|not released|first release|release build so far|until the first|real MCP" \
+grep -rnEi "no release|not released|first release|release build so far|until the first|real MCP|real Claude Code|live model|not tried|used .*by hand|by hand nowhere" \
   README.md .github docs/*.md docs/src/content
 ```
 
@@ -131,9 +154,10 @@ system and the result of every step.
   installed) shows no `CANARY_TEST` or `CANARY_CHAT`, and `claude mcp list`
   shows no server called `secrets`. If one is registered, use it, and skip
   `claude mcp add` in step 2 and `claude mcp remove` in step 17.
-- Claude Code asks for permission to use a tool before the tool runs. Answer
-  yes for this one time, never "don't ask again". The **approval prompt** of
-  `secrets` is a separate dialog that comes after it.
+- In its manual mode, Claude Code asks for permission to use a tool before the
+  tool runs. Answer yes for this one time, never "don't ask again". In auto
+  mode, its default, it may not ask. The **approval prompt** of `secrets` is a
+  separate dialog that comes after it, in every mode.
 
 1. Run `claude --version`. *Expect 2.1.287 or later.* In the checkout, run
    `bun run install:local`. *Expect `secrets --version` to print this
@@ -156,11 +180,12 @@ system and the result of every step.
    `grep -o 'rotocolVersion":"[^"]*"' ~/secrets-test/frames | sort -u`. *Expect
    2026-07-28 alone, or with it an older one that the client fell back to.*
    Then `claude mcp remove probe --scope user` and `rm ~/secrets-test/frames`.
-3. Ask: "Request a secret named CANARY_TEST." *Expect a dialog that offers to
-   open a link to `http://127.0.0.1`.* Open it, type the first canary, choose
-   1 hour, store it. *Expect the dialog to close by itself (in MCP 2026-07-28
-   only when you say in it that you are done), and the agent to say only that
-   it was stored, and until when.*
+3. Ask: "Request a secret named CANARY_TEST." *Expect a dialog that names the
+   secret, says that the agent never sees it and where the link opens, and shows
+   a link to `http://127.0.0.1`.* Choose "Open in browser", type the first
+   canary, choose 1 hour, store it. *Expect the dialog to stay open* (it closes
+   by itself only with an MCP revision before 2026-07-28). Choose "I'm done,
+   continue". *Expect the agent to say only that it was stored, and until when.*
 4. In another terminal, run `secrets list`. *Expect the name and the expiry,
    no value.*
 5. Resize the terminal to 80x24. Ask: "Use secrets to run
@@ -187,15 +212,19 @@ system and the result of every step.
      terminal 60 columns wide. *Expect that if the end of any line is cut, `■ END`
      is cut too.* Decline.
    - A longer one: `sh -c` with `: line 01` to `: line 20`, then `touch END`.
-     *Expect three lines that say what is asked, to approve only if both ends
-     are visible, and what to do if it is cut off. In normal mode the text at
-     the box shows the request again, with its end, and with its start or a
-     sign that rows above are hidden, and says last to decline unless both ends
-     are visible.* Decline.
+     *In normal mode, expect the text at the box to show the whole request, from
+     `■ START OF REQUEST` to `■ END OF REQUEST`, and to say last to decline
+     unless both ends are visible. The dialog is taller than the window, so its
+     top is hidden, and a line such as "↑ 9 more lines" says so.* Make the window
+     45 rows high. *Expect three lines at the top that say what is asked, to
+     approve only if both ends are visible, and what to do if it is cut off.* In
+     fullscreen mode, *expect those three lines at 80x24, with a count of the
+     lines that are missing, and the text at the box cut after one row; ctrl+o
+     shows the command.* Decline.
    - A long one: `sh -c` with 151 lines, `: line 001` to `: line 150`, then
-     `touch END`. *Expect the same three lines, and in normal mode a text at the
-     box that says the request is too long for it. In Claude Code, the third line
-     offers ctrl+o for the command only: it reaches every number and
+     `touch END`. *Expect the same three lines, now at 80x24, and in normal mode
+     a text at the box that says the request is too long for it. The third line
+     offers ctrl+o for the command only: scrolling there reaches every number and
      `touch END`, and ctrl+o again returns to the dialog.* Decline.
    - The same with a no-break space in the script, then with 20 spaces in a row
      instead. *Expect a third line that says to ask for a shorter request, and no
@@ -210,8 +239,9 @@ system and the result of every step.
 9. Ask for `touch ran5` and leave the approval prompt open for 3 minutes, then
    approve. *Expect it to run.*
 10. Ask for `touch ran6` and `touch ran7` in one message, as two calls at
-    once. *Expect one approval prompt at a time: the second appears only when
-    the first is answered and its command has ended.* Approve the first,
+    once. *Expect one approval prompt at a time: the second, and in manual mode
+    Claude Code's own question about it, appears only when the first is answered
+    and its command has ended.* Approve the first,
     decline the second. *Expect only the approved file.* If you wait more
     than a minute with the first answer, the second call may be refused
     instead, with a text that says you were not asked, or in MCP 2026-07-28
@@ -247,13 +277,21 @@ system and the result of every step.
     fine. Repeat all of it with the second canary. **If any other file is
     listed, do not release.**
 16. **Release gate: the form in the chat.** Use a client that shows it: VS
-    Code with Copilot ("MCP: Add Server" in the Command Palette), or Claude
-    Desktop (Settings, Developer, Edit Config; the JSON is in
-    [Getting started](src/content/docs/start/getting-started.md#add-the-server-to-your-mcp-client)).
-    Use the full path of the binary. Ask: "Request a secret named
-    CANARY_CHAT." *Expect the form inside the chat.* Type a third canary,
-    choose 1 hour, store it. *Expect the form to say that it is stored, the
-    agent to learn only that, and `secrets list` to show the name.*
+    Code with Copilot, or Claude Desktop. How to add the server is in
+    [Which clients work](src/content/docs/start/clients.md). Use the full path of
+    the binary. Ask: "Request a secret named CANARY_CHAT." *Expect the form
+    inside the chat.* Type a third canary, choose 1 hour, store it. *Expect the
+    form to say that it is stored, the agent to learn only that, and
+    `secrets list` to show the name.*
+
+    Then one approved command. Ask: "Use secrets to run
+    `sh -c 'echo $T; touch ~/secrets-test/ran9'` with CANARY_CHAT as T." *Expect
+    an approval prompt that shows the whole request, from `■ RUN` to `■ END`.*
+    Approve. *Expect `[secret:CANARY_CHAT]` in the output, not the canary, and
+    the file `ran9`.* If the client refuses without a prompt, that is no reason
+    not to release, but [Which clients work](src/content/docs/start/clients.md)
+    has to say so. If the prompt hides a part of the request without a sign, do
+    not release before that page warns of it.
 
     Quit the client completely, so that it writes out what it holds. Then run
     the search of step 15 with the third canary, on `~/secrets-test` and these
@@ -261,7 +299,7 @@ system and the result of every step.
 
     | Client | Linux | macOS |
     |---|---|---|
-    | VS Code | `~/.config/Code` `~/.vscode` | `~/Library/"Application Support"/Code` `~/.vscode` |
+    | VS Code | `~/.config/Code` `~/.vscode` `~/.copilot` | `~/Library/"Application Support"/Code` `~/.vscode` `~/.copilot` |
     | Claude Desktop | `~/.config/Claude` | `~/Library/"Application Support"/Claude` `~/Library/Logs/Claude` |
 
     *Expect only `control`: the form encrypts what it sends, so the client
@@ -272,13 +310,15 @@ system and the result of every step.
     secrets remove CANARY_TEST
     secrets remove CANARY_CHAT
     claude mcp remove secrets --scope user
-    rm ~/secrets-test/ran1 ~/secrets-test/ran5 ~/secrets-test/ran6 ~/secrets-test/control
+    rm ~/secrets-test/ran1 ~/secrets-test/ran5 ~/secrets-test/ran6 ~/secrets-test/ran9
+    rm ~/secrets-test/control
     rmdir ~/secrets-test
     ```
 
     `rmdir` deletes only an empty folder. If it refuses, look at what is left
     (`ls -A ~/secrets-test`): a `ran` file that is not in the list, or `END`,
-    means that a step above failed. Never use `rm -r` here. Remove the
+    means that a step above failed. There is no `ran9` if the second client could
+    not ask for approval. Never use `rm -r` here. Remove the
     `secrets` entry from the second client the way you added it. The installed
     `~/.local/bin/secrets` stays (the release replaces it), and so do the
     conversations in the clients' histories, which hold no canary.
@@ -375,7 +415,8 @@ date, and no more than was tried:
 | File | What it says |
 |---|---|
 | `README.md`, Status | "a real 1Password account" |
-| `docs/src/content/docs/index.md` | "yet used with a real 1Password account or a real MCP client" |
+| `.github/release-notes.md`, What was not tried | "A real 1Password account." |
+| `docs/src/content/docs/index.md` | "with a person and a live one. It was not yet used with a real 1Password" |
 | `docs/src/content/docs/project/status.md` | "**1Password has not been tried with an account.**" |
 | `docs/src/content/docs/guides/1password.md` | "No 1Password account has been used with"; under The desktop app, "How often is not verified" |
 | `docs/testing.md`, The live run | "It has never been run", and under The fake `op` the texts that were not seen |

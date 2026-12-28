@@ -40,6 +40,8 @@ into the chat, the model, your shell history or a `.env` file.
 
 **There is no release yet**, so install it from source (Linux and macOS).
 You need [Bun](https://bun.com) 1.4.5; it does not build with a newer one.
+This command installs it in place of a Bun you may already have in `~/.bun`
+(`bun upgrade` brings the newest one back):
 
 ```sh
 curl -fsSL https://bun.com/install | bash -s "bun-v1.4.5"
@@ -59,7 +61,9 @@ claude mcp add --scope user secrets -- secrets mcp
 ```
 
 `--scope user` makes it available in all your projects, not only in the
-current directory.
+current directory. If `~/.local/bin` is not on your `PATH`, use the command the
+installer prints instead: it has the full path
+([more](docs/src/content/docs/start/getting-started.md#if-the-command-is-not-found)).
 
 Then ask your agent for something that needs a credential: "I need a Stripe
 test key for this; ask me for it." Type the key into the form that opens,
@@ -69,7 +73,7 @@ an approval prompt for the exact command; nothing runs until you accept.
 You can also manage the local store from a terminal:
 
 ```sh
-secrets add STRIPE_TEST_KEY      # asks for the value at a hidden prompt
+secrets add STRIPE_TEST_KEY      # asks if it is secret, then for the value, hidden
 secrets list                     # names, stores, expiry and fields; never values
 secrets remove STRIPE_TEST_KEY
 ```
@@ -80,8 +84,10 @@ Once the first release is published, this will install it instead:
 curl -fsSL https://raw.githubusercontent.com/colecorrente/secrets/main/scripts/install.sh | sh
 ```
 
-Other MCP clients, what a client must support, the manual download and
-uninstalling are in [Getting started](docs/src/content/docs/start/getting-started.md).
+Claude Desktop, VS Code, Cursor and Codex CLI are in
+[Which clients work](docs/src/content/docs/start/clients.md); upgrading, the
+manual download and uninstalling in
+[Getting started](docs/src/content/docs/start/getting-started.md).
 
 ## What it does not protect
 
@@ -98,6 +104,8 @@ before you rely on it.
 
 - [Getting started](docs/src/content/docs/start/getting-started.md): build,
   install, set up a client, first secret
+- [Which clients work](docs/src/content/docs/start/clients.md): the
+  configuration for each, and what was tried
 - [How it works](docs/src/content/docs/start/how-it-works.md): the tools, the
   stores, and the approval prompt
 - [The local store](docs/src/content/docs/guides/local-store.md): where secrets
@@ -114,9 +122,10 @@ before you rely on it.
 ## Status
 
 Early, and not released: everything here is on the main branch only, to be
-built from source. It has been tested only by its automated test suite
-(Linux, and macOS in CI), and has never been used with a real MCP client or
-a real 1Password account. Do not rely on it for anything important yet.
+built from source. It is tested by its automated test suite (Linux, and macOS
+in CI). It ran in one real MCP client, Claude Code 2.1.357 on Linux, with a
+scripted model, not yet with a person and a live one; and it has never been used
+with a real 1Password account. Do not rely on it for anything important yet.
 [Details](docs/src/content/docs/project/status.md).
 
 ## Contributing
