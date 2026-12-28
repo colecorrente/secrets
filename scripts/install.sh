@@ -40,6 +40,9 @@
 #                          from there, and that copy goes through steps 3 to 5.
 #                          A version, if given, is what the binary must report.
 #                          Setting SECRETS_DOWNLOAD_BASE as well is an error.
+#   TMPDIR                 where step 2 makes its temporary directory (default:
+#                          /tmp). Programs must be able to run there: not a
+#                          folder mounted noexec.
 #
 # Tools used: curl or wget (cp for file://), uname, sha256sum or shasum,
 # mktemp, mkdir, chmod, mv, rm. Everything else is POSIX sh built-ins.
@@ -256,7 +259,10 @@ main() {
     no_asset="no build for this platform in $what?"
   fi
 
-  tmp=$(mktemp -d 2>/dev/null || mktemp -d -t secrets-install) || die "mktemp failed"
+  # The folder is named: without a template, macOS's mktemp ignores TMPDIR.
+  # Never through `tmp`, which is deleted at the end.
+  tmp_parent=${TMPDIR:-/tmp}
+  tmp=$(mktemp -d "${tmp_parent%/}/secrets-install.XXXXXX") || die "mktemp failed"
   [ -d "$tmp" ] || die "mktemp did not create a directory"
 
   say "Installing secrets ($asset, $what)"
@@ -293,6 +299,12 @@ main() {
 
   chmod 755 "$tmp/$asset" || die "chmod failed"
   reported=$("$tmp/$asset" --version 2>/dev/null) || {
+    # Not the binary's fault if nothing runs there: try a script of our own.
+    printf '#!/bin/sh\n' >"$tmp/probe" && chmod 755 "$tmp/probe" || die "could not write to $tmp"
+    "$tmp/probe" 2>/dev/null || {
+      err "programs cannot run in the temporary folder ${tmp%/*} (mounted noexec?), so the binary could not be checked."
+      die "set TMPDIR to a folder where they can, for example: curl ... | TMPDIR=\"\$HOME\" sh"
+    }
     if [ -n "$musl" ]; then
       die "the binary does not run here; this looks like a musl system (Alpine?), and only glibc builds are published"
     fi

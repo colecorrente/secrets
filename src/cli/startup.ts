@@ -13,8 +13,8 @@
  *    a value) and shuts the server down. Every catchable signal whose default
  *    action terminates the process shuts it down the same way (finalizers
  *    run, so a running command's process group is killed).
- * 2. For `secrets mcp`: refuse the interactive/printing flags that would use
- *    the protocol's stdin/stdout, then take stdout over for the protocol
+ * 2. For `secrets mcp`: refuse `--completions`, which would print to the
+ *    protocol's stdout, then take stdout over for the protocol
  *    (`process/stdoutGuard.ts`) before anything can write to it.
  * 3. Process hardening (`process/harden.ts`) with 1Password's variables;
  *    refuse to start when it is incomplete in a way that exposes credentials
@@ -25,8 +25,8 @@
  *
  * `secrets add`, `list` and `remove` (T9) differ from `secrets mcp` only in
  * step 2 and in how a fatal error ends: stdout is theirs to print to (the
- * terminal), so it is not taken over, and the interactive flags are not
- * refused; they register no shutdown hook, so a fatal error or a terminating
+ * terminal), so it is not taken over, and `--completions` is not refused;
+ * they register no shutdown hook, so a fatal error or a terminating
  * signal (SIGHUP included) exits at once with `process.exit`, which puts the
  * terminal back out of raw mode if a hidden prompt was open. Steps 0, 1, 3
  * and 4 are the same. `secrets add` also puts its terminal in raw mode at
@@ -36,6 +36,7 @@
 import { constants } from "node:os"
 import { hardenProcess, mustRefuse } from "../process/harden.ts"
 import { refusalMessage, refusedRuntimeVariables } from "../process/runtimeEnv.ts"
+import { beginShutdown } from "../process/shutdown.ts"
 import { guardStdout } from "../process/stdoutGuard.ts"
 import { discardTerminalInputAtExit, quietTerminalInput } from "../process/terminal.ts"
 import { initUserLock } from "../process/userLock.ts"
@@ -72,14 +73,11 @@ let fatalSeen = false
 /**
  * Called by `secrets mcp` with a function that interrupts the server so its
  * finalizers run (children killed, listeners closed) and exits with `code`.
- * Used for fatal errors and for terminating signals. Returns an unregister
- * function.
+ * Used for fatal errors and for terminating signals. It stays: without it,
+ * one of them that comes while the finalizers run would exit at once.
  */
-export const onFatal = (hook: FatalHook): (() => void) => {
+export const onFatal = (hook: FatalHook): void => {
   fatalHook = hook
-  return () => {
-    if (fatalHook === hook) fatalHook = undefined
-  }
 }
 
 const safeName = (error: unknown): string => {
@@ -94,6 +92,7 @@ const shutDown = (reason: string, code: number): void => {
   process.exitCode = code
   const hook = fatalHook
   if (hook === undefined) process.exit(code)
+  beginShutdown()
   // Give finalizers a bounded time to kill children, then exit regardless.
   setTimeout(() => process.exit(code), 10_000).unref?.()
   hook(reason, code)
@@ -160,10 +159,8 @@ const mcpMode = args.includes("mcp")
 const storeCommandMode = args.some((a) => a === "add" || a === "list" || a === "remove")
 
 if (mcpMode) {
-  if (
-    args.some((a) => a === "--wizard" || a === "--completions" || a.startsWith("--completions="))
-  ) {
-    say("--wizard and --completions cannot be used with `secrets mcp` (stdin and stdout carry MCP)")
+  if (args.some((a) => a === "--completions" || a.startsWith("--completions="))) {
+    say("--completions cannot be used with `secrets mcp` (stdout carries MCP)")
     process.exit(EXIT_USAGE)
   }
   guardStdout()

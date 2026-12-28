@@ -55,12 +55,13 @@ jobs:
         run: bun install --frozen-lockfile
 
       # The intake UI browser tests (docs/testing.md, "Browser tests"):
-      # headless Chromium for all of them, Firefox and WebKit (on macOS the
-      # closest to Safari) for the smoke test, at the revisions the pinned
-      # playwright-core expects, plus their system libraries on Linux. Here
-      # (`CI` is set) a missing one fails the tests that need it.
+      # headless Chromium for all of them, the whole Chromium for the test with
+      # a profile on disk, Firefox and WebKit (on macOS the closest to Safari)
+      # for the smoke test, at the revisions the pinned playwright-core expects,
+      # plus their system libraries on Linux. Here (`CI` is set) a missing one
+      # fails the tests that need it.
       - name: Install the browsers
-        run: bun x playwright-core install chromium-headless-shell firefox webkit
+        run: bun x playwright-core install chromium-headless-shell chromium firefox webkit
 
       - name: Install the browsers' system libraries (Linux)
         if: runner.os == 'Linux'

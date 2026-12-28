@@ -13,6 +13,7 @@ import { spawn } from "node:child_process"
 import { existsSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
+import { WAITING_TEXT } from "../../src/cli/commands/waiting.ts"
 import { makeCanary } from "../support/canary.ts"
 import {
   type CliHome,
@@ -27,8 +28,8 @@ import {
   runPty,
 } from "../support/e2e/cli.ts"
 import { serverMode } from "../support/e2e/harness.ts"
-import { hasPython, isLinux } from "../support/e2e/run-helpers.ts"
 import { isMetadataOnlyOpCall, setupFakeOp } from "../support/fake-op/index.ts"
+import { hasPty, ifNoPty } from "../support/python.ts"
 
 const homes: Array<CliHome> = []
 const home = (options?: Parameters<typeof makeCliHome>[0]) => {
@@ -61,12 +62,9 @@ const add = (h: CliHome, name: string, value: string, extra: ReadonlyArray<strin
   return r
 }
 
-/** A pseudo-terminal needs Linux (the driver uses TIOCSCTTY semantics as tested) and python3. */
-const ptyOk = isLinux && hasPython
-
 describe(`secrets add (${serverMode()})`, () => {
-  it.runIf(ptyOk)(
-    "T9 S1: a value typed at the hidden prompt is stored in the local store and appears nowhere else: not on the terminal, stdout or stderr; echo is off while typing and back on after",
+  it.runIf(hasPty)(
+    `T9 S1: a value typed at the hidden prompt is stored in the local store and appears nowhere else: not on the terminal, stdout or stderr; echo is off while typing and back on after${ifNoPty}`,
     async () => {
       const h = home()
       const value = makeCanary()
@@ -85,8 +83,8 @@ describe(`secrets add (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: several fields, each asked for in turn; one may be marked not secret",
+  it.runIf(hasPty)(
+    `T9: several fields, each asked for in turn; one may be marked not secret${ifNoPty}`,
     async () => {
       const h = home()
       const password = makeCanary()
@@ -125,8 +123,8 @@ describe(`secrets add (${serverMode()})`, () => {
     expect(existsSync(h.storeDir) ? readdirSync(h.storeDir) : []).toEqual([])
   })
 
-  it.runIf(ptyOk)(
-    "T9: a terminal on stdin with stdout redirected is refused (64) as well; so is a pipe on stdin with stdout on the terminal",
+  it.runIf(hasPty)(
+    `T9: a terminal on stdin with stdout redirected is refused (64) as well; so is a pipe on stdin with stdout on the terminal${ifNoPty}`,
     () => {
       const h = home()
       const value = makeCanary()
@@ -167,8 +165,8 @@ describe(`secrets add (${serverMode()})`, () => {
     }
   })
 
-  it.runIf(ptyOk)(
-    "T9 T4: --ttl sets the lifetime; without it, the configured default (SECRETS_LOCAL_TTL_SECONDS)",
+  it.runIf(hasPty)(
+    `T9 T4: --ttl sets the lifetime; without it, the configured default (SECRETS_LOCAL_TTL_SECONDS)${ifNoPty}`,
     async () => {
       const h = home()
       const before = Date.now()
@@ -190,8 +188,8 @@ describe(`secrets add (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "I6 T9: replacing a local secret needs a confirmation whose default is No",
+  it.runIf(hasPty)(
+    `I6 T9: replacing a local secret needs a confirmation whose default is No${ifNoPty}`,
     async () => {
       const h = home()
       const first = makeCanary()
@@ -216,8 +214,8 @@ describe(`secrets add (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "P5 T9: a name 1Password holds, in any case, is refused (1) before any value is asked for",
+  it.runIf(hasPty)(
+    `P5 T9: a name 1Password holds, in any case, is refused (1) before any value is asked for${ifNoPty}`,
     async () => {
       const op = setupFakeOp({
         vaults: { Agents: [{ title: "npm_token", fields: { value: makeCanary() } }] },
@@ -241,8 +239,8 @@ describe(`secrets add (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: Ctrl-C at the value prompt stores nothing (130), prints nothing of what was typed, and the terminal echoes again",
+  it.runIf(hasPty)(
+    `T9: Ctrl-C at the value prompt stores nothing (130), prints nothing of what was typed, and the terminal echoes again${ifNoPty}`,
     async () => {
       const h = home()
       const value = makeCanary()
@@ -263,13 +261,13 @@ describe(`secrets add (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk).each([
+  it.runIf(hasPty).each([
     ["SIGTERM", 130],
     ["SIGINT", 130],
     ["SIGHUP", 129],
     ["SIGUSR1", 138],
   ])(
-    "T9: %s at the value prompt stores nothing, exits %i and leaves the terminal echoing",
+    `T9: %s at the value prompt stores nothing, exits %i and leaves the terminal echoing${ifNoPty}`,
     async (signal, code) => {
       const h = home()
       const value = makeCanary()
@@ -316,12 +314,12 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
     ).toEqual([])
   }
 
-  it.runIf(ptyOk).each([
+  it.runIf(hasPty).each([
     ["CR", "\r"],
     ["LF", "\n"],
     ["CR LF", "\r\n"],
   ])(
-    "T9: a pasted value of three lines (%s) is refused (1) with fixed text; nothing is stored, and no line reaches the terminal, stderr or the shell",
+    `T9: a pasted value of three lines (%s) is refused (1) with fixed text; nothing is stored, and no line reaches the terminal, stderr or the shell${ifNoPty}`,
     (_, eol) => {
       const h = home()
       const pasted = lines()
@@ -347,8 +345,8 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: a paste whose later lines arrive a moment after the first line break is refused just the same",
+  it.runIf(hasPty)(
+    `T9: a paste whose later lines arrive a moment after the first line break is refused just the same${ifNoPty}`,
     () => {
       const h = home()
       const pasted = lines()
@@ -374,8 +372,8 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: with --field a --field b, the second line never becomes field b or answers its question; nothing is stored",
+  it.runIf(hasPty)(
+    `T9: with --field a --field b, the second line never becomes field b or answers its question; nothing is stored${ifNoPty}`,
     () => {
       const h = home()
       const pasted = lines()
@@ -400,8 +398,8 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
     },
   )
 
-  it.runIf(ptyOk)(
-    "I6 T9: replacing an existing secret with a pasted value of more than one line is refused; the old entry is untouched",
+  it.runIf(hasPty)(
+    `I6 T9: replacing an existing secret with a pasted value of more than one line is refused; the old entry is untouched${ifNoPty}`,
     async () => {
       const h = home()
       const old = makeCanary()
@@ -429,12 +427,12 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
     },
   )
 
-  it.runIf(ptyOk).each([
+  it.runIf(hasPty).each([
     ["CR", "\r"],
     ["LF", "\n"],
     ["CR LF", "\r\n"],
   ])(
-    "T9: a single-line value pasted with one trailing line break (%s) is stored as it is",
+    `T9: a single-line value pasted with one trailing line break (%s) is stored as it is${ifNoPty}`,
     async (_, eol) => {
       const h = home()
       const value = makeCanary()
@@ -457,8 +455,8 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: input left unread when add or remove ends (declined, cancelled) is discarded, never left for the shell",
+  it.runIf(hasPty)(
+    `T9: input left unread when add or remove ends (declined, cancelled) is discarded, never left for the shell${ifNoPty}`,
     async () => {
       const h = home()
       add(h, "NPM_TOKEN", makeCanary())
@@ -522,8 +520,8 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
     return holder
   }
 
-  it.runIf(ptyOk)(
-    "T9 X6: what is typed while add waits for the lock after its last prompt is not echoed, answers nothing and never reaches the shell; the value is stored",
+  it.runIf(hasPty)(
+    `T9 X6: what is typed while add waits for the lock after its last prompt is not echoed, answers nothing and never reaches the shell; the value is stored${ifNoPty}`,
     async () => {
       const h = home()
       expect(runCli(["list"], h.env()).status).toBe(0)
@@ -562,8 +560,8 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9 X6: Ctrl-C while add waits for the lock after its last prompt is a signal: nothing is stored and the terminal echoes again",
+  it.runIf(hasPty)(
+    `T9 X6: Ctrl-C while add waits for the lock after its last prompt is a signal: nothing is stored and the terminal echoes again${ifNoPty}`,
     async () => {
       const h = home()
       expect(runCli(["list"], h.env()).status).toBe(0)
@@ -593,8 +591,8 @@ describe(`secrets add: a pasted value of more than one line (${serverMode()})`, 
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9 X6: a line typed while remove waits for the lock after its confirmation, which nothing reads, is discarded at exit, never left for the shell",
+  it.runIf(hasPty)(
+    `T9 X6: a line typed while remove waits for the lock after its confirmation, which nothing reads, is discarded at exit, never left for the shell${ifNoPty}`,
     async () => {
       const h = home()
       add(h, "NPM_TOKEN", makeCanary())
@@ -656,12 +654,12 @@ describe(`secrets add --multiline (${serverMode()})`, () => {
     ).toEqual([])
   }
 
-  it.runIf(ptyOk).each([
+  it.runIf(hasPty).each([
     ["CR", "\r"],
     ["LF", "\n"],
     ["CR LF", "\r\n"],
   ])(
-    "T9: a pasted value of several lines (%s), ended with Ctrl-D, is stored in canonical form (LF, one final LF); no line reaches the terminal, stderr or the shell; echo is off while typing and back on after",
+    `T9: a pasted value of several lines (%s), ended with Ctrl-D, is stored in canonical form (LF, one final LF); no line reaches the terminal, stderr or the shell; echo is off while typing and back on after${ifNoPty}`,
     async (_, eol) => {
       const h = home()
       const pasted = lines()
@@ -684,8 +682,8 @@ describe(`secrets add --multiline (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: a pasted value the size of a 4096-bit private key (over 3 KB, 120 lines) is stored whole, byte for byte, and no line of it reaches the terminal, stderr or the shell",
+  it.runIf(hasPty)(
+    `T9: a pasted value the size of a 4096-bit private key (over 3 KB, 120 lines) is stored whole, byte for byte, and no line of it reaches the terminal, stderr or the shell${ifNoPty}`,
     async () => {
       const h = home()
       const pasted = lines(120)
@@ -706,8 +704,8 @@ describe(`secrets add --multiline (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: what the multi-line prompt writes does not depend on the value: a value of 2 lines and one of 8 lines give the same bytes up to the success line",
+  it.runIf(hasPty)(
+    `T9: what the multi-line prompt writes does not depend on the value: a value of 2 lines and one of 8 lines give the same bytes up to the success line${ifNoPty}`,
     () => {
       const h = home()
       const run = (name: string, pasted: ReadonlyArray<string>) => {
@@ -725,8 +723,8 @@ describe(`secrets add --multiline (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: a control key in a multi-line value makes Ctrl-D show fixed text and ask again; the value typed then is stored, the first one nowhere",
+  it.runIf(hasPty)(
+    `T9: a control key in a multi-line value makes Ctrl-D show fixed text and ask again; the value typed then is stored, the first one nowhere${ifNoPty}`,
     async () => {
       const h = home()
       const first = lines(2)
@@ -750,11 +748,11 @@ describe(`secrets add --multiline (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk).each([
+  it.runIf(hasPty).each([
     ["Ctrl-C", "\x03"],
     ["Esc", "\x1b"],
   ])(
-    "T9: %s at a multi-line prompt cancels (130): nothing is stored and no line reaches the terminal or the shell",
+    `T9: %s at a multi-line prompt cancels (130): nothing is stored and no line reaches the terminal or the shell${ifNoPty}`,
     async (_, quit) => {
       const h = home()
       const pasted = lines()
@@ -809,8 +807,8 @@ describe(`secrets add --multiline (${serverMode()})`, () => {
 })
 
 describe(`secrets list and remove (${serverMode()})`, () => {
-  it.runIf(ptyOk)(
-    "T9 S7: list shows names, stores, fields and expiry, never a value, on stdout without a terminal",
+  it.runIf(hasPty)(
+    `T9 S7: list shows names, stores, fields and expiry, never a value, on stdout without a terminal${ifNoPty}`,
     () => {
       const h = home()
       const value = makeCanary()
@@ -921,8 +919,8 @@ describe(`secrets list and remove (${serverMode()})`, () => {
     expect(existsSync(other)).toBe(true)
   })
 
-  it.runIf(ptyOk)(
-    "T9: remove deletes a local secret after a confirmation whose default is No; a missing name exits 1",
+  it.runIf(hasPty)(
+    `T9: remove deletes a local secret after a confirmation whose default is No; a missing name exits 1${ifNoPty}`,
     async () => {
       const h = home()
       add(h, "NPM_TOKEN", makeCanary())
@@ -946,8 +944,8 @@ describe(`secrets list and remove (${serverMode()})`, () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: remove works on the local store only: a 1Password item is never touched and op is never run",
+  it.runIf(hasPty)(
+    `T9: remove works on the local store only: a 1Password item is never touched and op is never run${ifNoPty}`,
     () => {
       const op = setupFakeOp({
         vaults: { Agents: [{ title: "GH", fields: { token: makeCanary() } }] },
@@ -984,6 +982,24 @@ describe(`secrets list and remove (${serverMode()})`, () => {
 })
 
 describe(`settings, lock and hardening of the commands (${serverMode()})`, () => {
+  it.each([[["--wizard"]], [["list", "--wizard"]], [["add", "--wizard"]], [["mcp", "--wizard"]]])(
+    "T9: %j is an unknown option like any other: it starts nothing, and neither the help nor the completions offer it",
+    (args) => {
+      const h = home()
+      const r = runCli(args, h.env())
+      expect(r.status).not.toBe(0)
+      expect(r.stderr).toContain("secrets: unknown option; see the usage above\n")
+      expect(existsSync(h.storeDir)).toBe(false)
+      const command = args.slice(0, -1)
+      const help = runCli([...command, "--help"], h.env())
+      expect(help.stdout + help.stderr).toContain("--log-level")
+      expect(help.stdout + help.stderr).not.toContain("wizard")
+      const completions = runCli(["--completions", "bash"], h.env())
+      expect(completions.stdout).toContain("--log-level")
+      expect(completions.stdout).not.toContain("wizard")
+    },
+  )
+
   it.each([
     ["add", "NPM_TOKEN"],
     ["remove", "NPM_TOKEN"],
@@ -1022,8 +1038,8 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
     expect(r.stdout).toBe("")
   })
 
-  it.runIf(ptyOk)(
-    "X6 T9: a command waits for the per-user lock while another process holds it",
+  it.runIf(hasPty)(
+    `X6 T9: a command waits for the per-user lock while another process holds it, and says so in one line of fixed text${ifNoPty}`,
     async () => {
       const h = home()
       add(h, "NPM_TOKEN", makeCanary())
@@ -1032,28 +1048,27 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
         [
           "-I",
           "-c",
-          "import fcntl, os, sys, time\n" +
+          "import fcntl, os, sys\n" +
             `fd = os.open(${JSON.stringify(h.runtimeDir)}, os.O_RDONLY)\n` +
-            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\ntime.sleep(2.5)\n",
+            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\nsys.stdin.read()\n",
         ],
-        { stdio: ["ignore", "pipe", "inherit"] },
+        { stdio: ["pipe", "pipe", "inherit"] },
       )
       await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()))
-      const lockedAt = Date.now()
       try {
-        const r = await runCliAsync(["list"], h.env())
-        expect(r.status, r.stderr).toBe(0)
+        // The holder lets go only once the command has said that it waits.
+        const r = await runCliAsync(["list"], h.env(), () => holder.stdin.end())
+        expect(r.stderr).toBe(`secrets: ${WAITING_TEXT}\n`)
+        expect(r.status).toBe(0)
         expect(r.stdout).toContain("NPM_TOKEN")
-        // The holder keeps the lock for 2.5 s; the listing could only finish after it.
-        expect(r.endedAt - lockedAt).toBeGreaterThanOrEqual(2000)
       } finally {
         holder.kill()
       }
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9 X6: Ctrl-C typed before the first prompt (echo already off, the lock held elsewhere) is a signal that ends secrets add, not input; the terminal echoes again",
+  it.runIf(hasPty)(
+    `T9 X6: Ctrl-C typed before the first prompt (echo already off, the lock held elsewhere) is a signal that ends secrets add, not input; the terminal echoes again${ifNoPty}`,
     async () => {
       const h = home()
       expect(runCli(["list"], h.env()).status).toBe(0)
@@ -1062,11 +1077,11 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
         [
           "-I",
           "-c",
-          "import fcntl, os, sys, time\n" +
+          "import fcntl, os, sys\n" +
             `fd = os.open(${JSON.stringify(h.runtimeDir)}, os.O_RDONLY)\n` +
-            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\ntime.sleep(3)\n",
+            "fcntl.flock(fd, fcntl.LOCK_EX)\nprint('locked', flush=True)\nsys.stdin.read()\n",
         ],
-        { stdio: ["ignore", "pipe", "inherit"] },
+        { stdio: ["pipe", "pipe", "inherit"] },
       )
       await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()))
       try {
@@ -1079,7 +1094,7 @@ describe(`settings, lock and hardening of the commands (${serverMode()})`, () =>
         ])
         expect(r.failedStep).toBe(null)
         expect(r.probes).toEqual([{ echo: false, icanon: false }])
-        // SIGINT ends the command once the lock wait is over: no prompt is shown.
+        // SIGINT ends the wait itself (the lock is never let go here): no prompt is shown.
         expect(r.status === 130 || r.signal === 2, `${r.status} ${r.signal}`).toBe(true)
         expect(r.text).not.toContain("secret")
         expect({ echo: r.echo, icanon: r.icanon }).toEqual({ echo: true, icanon: true })

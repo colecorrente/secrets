@@ -38,7 +38,8 @@ import * as IntakeServer from "../intake/IntakeServer.ts"
 import * as IntakeSessions from "../intake/IntakeSessions.ts"
 import { IntakePage, SecretSink } from "../intake/ports.ts"
 import * as McpServerLive from "../mcp/server.ts"
-import { clearDescendants } from "../process/reaper.ts"
+import { clearDescendants, isLeftRunning } from "../process/reaper.ts"
+import { stopRunning } from "../process/shutdown.ts"
 import { userLock } from "../process/userLock.ts"
 import * as LocalStore from "../provider/local/LocalStore.ts"
 import { OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
@@ -176,13 +177,19 @@ const enabledProviders = (settings: ServerSettings) =>
  * the Linux descendant sweep) around every provider call and run. Only the
  * registry is exposed, never a provider itself. X3: the registry always
  * reserves 1Password's variables, whether or not 1Password is enabled.
+ * `lock`: that lock as the guard takes it; the store commands pass one that
+ * also says when it is waited for (`commands/waiting.ts`).
  */
-export const guarded = (settings: ServerSettings) =>
+export const guarded = (
+  settings: ServerSettings,
+  lock: Exclusive.CrossProcessLock | undefined = userLock(),
+) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const guards = yield* Exclusive.makeGuards({
-        lock: userLock(),
+        lock,
         clear: () => clearDescendants(),
+        stop: stopRunning,
       })
       const providers = (yield* enabledProviders(settings)).map(guards.provider)
       const registry = yield* Registry.make(providers, {
@@ -197,7 +204,7 @@ export const guarded = (settings: ServerSettings) =>
         Approval.layer({ timeout: settings.approvalTimeout, cleared: guards.cleared }),
       )
     }),
-  ).pipe(Layer.provide(Runner.layer()))
+  ).pipe(Layer.provide(Runner.layer({ isLeftRunning: (pgid) => isLeftRunning(pgid) })))
 
 /**
  * T4: every provider's sweep (expired entries, a crash's temporary files),

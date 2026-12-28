@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process"
-import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs"
+import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -56,12 +56,17 @@ describe("per-user provider lock (X6)", () => {
   const OPEN = (places: { runtimeDirs: Array<string>; home?: string }) =>
     `const { openUserLock } = await import("./src/process/userLock.ts"); const o = openUserLock(${JSON.stringify(places)});`
   const probe = (places: { runtimeDirs: Array<string>; home?: string }, code: string) =>
-    spawnSync(bunExecutable(), ["-e", `${OPEN(places)} ${code}`], {
-      cwd: REPO,
-      encoding: "utf8",
-      timeout: 20_000,
-      env: { PATH: process.env.PATH ?? "" },
-    })
+    // Few descriptors, for the test that uses them all up.
+    spawnSync(
+      "/bin/sh",
+      ["-c", 'ulimit -n 256; exec "$@"', "sh", bunExecutable(), "-e", `${OPEN(places)} ${code}`],
+      {
+        cwd: REPO,
+        encoding: "utf8",
+        timeout: 20_000,
+        env: { PATH: process.env.PATH ?? "" },
+      },
+    )
 
   it.runIf(isUnix)(
     "X6 (Bun): two processes exclude each other; the lock is released when the holder dies (SIGKILL)",
@@ -131,6 +136,181 @@ describe("per-user provider lock (X6)", () => {
       expect(statSync(loose).mode & 0o777).toBe(0o755)
     },
     60_000,
+  )
+
+  /**
+   * `code` in one Bun, with `open()`: a process that starts now (two locks of
+   * one process exclude each other as two processes' do), `replace(d)`: what
+   * the system does with a runtime directory between two logins, and `say`.
+   */
+  const script = (places: { runtimeDirs: Array<string>; home?: string }, code: string) => {
+    const r = probe(
+      places,
+      `const fs = require("fs"); const said = {}
+       const open = () => openUserLock(${JSON.stringify(places)}).lock
+       const remove = (d) => fs.rmSync(d, { recursive: true })
+       const create = (d) => { fs.mkdirSync(d); fs.chmodSync(d, 0o700) }
+       const replace = (d) => { remove(d); create(d) }
+       const say = (what, answer) => { said[what] = answer }
+       ${code}
+       console.log(JSON.stringify(said))`,
+    )
+    expect(r.status, r.stderr).toBe(0)
+    return JSON.parse(r.stdout) as unknown
+  }
+
+  it.runIf(isUnix)(
+    "X6 (Bun): when the directory is replaced, a process that runs already takes the lock where one that starts now does",
+    () => {
+      const d = JSON.stringify(join(privateDir(), "run"))
+      expect(
+        script(
+          { runtimeDirs: [JSON.parse(d) as string] },
+          `create(${d}); const old = open(); replace(${d}); const late = open()
+           say("late", late.tryLock()); say("old meanwhile", old.tryLock())
+           late.unlock(); say("old after it", old.tryLock()); say("late meanwhile", late.tryLock())
+           old.unlock(); say("late after it", late.tryLock())`,
+        ),
+      ).toEqual({
+        late: "acquired",
+        "old meanwhile": "busy",
+        "old after it": "acquired",
+        "late meanwhile": "busy",
+        "late after it": "acquired",
+      })
+    },
+    30_000,
+  )
+
+  it.runIf(isUnix)(
+    "X6 (Bun): with the lock held, tryLock says whether it still counts: it follows to a new directory, unless another process has that one",
+    () => {
+      const d = JSON.stringify(join(privateDir(), "run"))
+      expect(
+        script(
+          { runtimeDirs: [JSON.parse(d) as string] },
+          `create(${d}); const a = open(); const waits = open(); say("a", a.tryLock())
+           replace(${d}); const late = open()
+           say("a follows", a.tryLock()); say("late then", late.tryLock()); say("waits then", waits.tryLock())
+           replace(${d}); const later = open()
+           say("later first", later.tryLock()); say("a has lost it", a.tryLock())
+           a.unlock(); say("a again", a.tryLock()); later.unlock(); say("a in its turn", a.tryLock())`,
+        ),
+      ).toEqual({
+        a: "acquired",
+        "a follows": "acquired",
+        "late then": "busy",
+        "waits then": "busy",
+        "later first": "acquired",
+        "a has lost it": "busy",
+        "a again": "busy",
+        "a in its turn": "acquired",
+      })
+    },
+    30_000,
+  )
+
+  it.runIf(isUnix)(
+    "X6 (Bun): while the runtime directory is gone, or made to look unsuitable, all go to the same other one and back, and nobody passes a holder",
+    () => {
+      const d = JSON.stringify(join(privateDir(), "run"))
+      const home = privateDir()
+      const fallback = fallbackDir(home, process.platform)
+      expect(
+        script(
+          { runtimeDirs: [JSON.parse(d) as string], home },
+          `create(${d}); const a = open(); remove(${d})
+           say("a, gone", a.tryLock()); const b = open(); say("b is at", b.path); say("b, gone", b.tryLock())
+           create(${d}); say("a, back", a.tryLock()); const c = open(); say("c is at", c.path); say("c, back", c.tryLock())
+           a.unlock(); say("c in its turn", c.tryLock()); c.unlock()
+           say("b holds", b.tryLock()); fs.chmodSync(${d}, 0o755)
+           const e = open(); say("e is at", e.path); say("a, loose", a.tryLock()); say("b, loose", b.tryLock()); say("e, loose", e.tryLock())`,
+        ),
+      ).toEqual({
+        "a, gone": "acquired",
+        "b is at": fallback,
+        "b, gone": "busy",
+        "a, back": "acquired",
+        "c is at": JSON.parse(d),
+        "c, back": "busy",
+        "c in its turn": "acquired",
+        "b holds": "acquired",
+        "e is at": fallback,
+        "a, loose": "busy",
+        "b, loose": "acquired",
+        "e, loose": "busy",
+      })
+    },
+    30_000,
+  )
+
+  it.runIf(isUnix)(
+    "X6 (Bun): a directory that is replaced between opening it and locking it does not count",
+    () => {
+      const d = JSON.stringify(join(privateDir(), "run"))
+      expect(
+        script(
+          { runtimeDirs: [JSON.parse(d) as string] },
+          `create(${d}); let swap = false
+           // Read once for each choice, and left as soon as a place is open: that is the moment.
+           const places = { home: undefined, runtimeDirs: { *[Symbol.iterator]() {
+             try { yield ${d} } finally { if (swap) { swap = false; replace(${d}) } } } } }
+           const racing = openUserLock(places).lock
+           swap = true; say("racing", racing.tryLock()); say("swapped", !swap)
+           say("one that starts now", open().tryLock())`,
+        ),
+      ).toEqual({ racing: "acquired", swapped: true, "one that starts now": "busy" })
+    },
+    30_000,
+  )
+
+  it.runIf(isUnix)(
+    "X6 (Bun): with no directory left the lock is refused, and one that is held stays held",
+    () => {
+      const d = JSON.stringify(join(privateDir(), "run"))
+      expect(
+        script(
+          { runtimeDirs: [JSON.parse(d) as string] },
+          `create(${d}); const a = open(); const b = open(); say("a", a.tryLock()); remove(${d})
+           say("a, gone", a.tryLock()); say("b, gone", b.tryLock())
+           a.unlock(); say("a anew", a.tryLock()); create(${d}); say("a, back", a.tryLock())`,
+        ),
+      ).toEqual({
+        a: "acquired",
+        "a, gone": "acquired",
+        "b, gone": "error",
+        "a anew": "error",
+        "a, back": "acquired",
+      })
+    },
+    30_000,
+  )
+
+  it.runIf(process.platform === "linux")(
+    "X6 (Bun): with no descriptor free the lock is refused, never taken in another directory; and looking again leaves none open",
+    () => {
+      const d = JSON.stringify(privateDir())
+      const home = privateDir()
+      const said = script(
+        { runtimeDirs: [JSON.parse(d) as string], home },
+        `const a = open(); const count = () => fs.readdirSync("/proc/self/fd").length
+         const before = count()
+         for (let i = 0; i < 200; i++) { a.tryLock(); a.tryLock(); a.unlock() }
+         say("left open", count() - before)
+         for (let i = 0; i < 100; i++) { replace(${d}); a.tryLock(); a.unlock() }
+         say("left open by 100 logins", count() - before <= 32)
+         const taken = []; try { for (;;) taken.push(fs.openSync("/dev/null", "r")) } catch {}
+         say("full", a.tryLock()); fs.closeSync(taken.pop()); fs.closeSync(taken.pop()); say("free", a.tryLock())`,
+      )
+      expect(said).toEqual({
+        "left open": 0,
+        "left open by 100 logins": true,
+        full: "error",
+        free: "acquired",
+      })
+      expect(readdirSync(home)).toEqual([])
+    },
+    30_000,
   )
 
   it.runIf(process.platform === "linux")(

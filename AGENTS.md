@@ -116,8 +116,9 @@ src/
   domain/     pure kernel: names, X4 denylist, env lists, limits, errors,
               store ids and expiry policy (storage.ts), SECRETS_PROVIDERS
               parsing (providerSettings.ts), the canonical form of a
-              value of several lines (lines.ts), how the in-chat form's
-              submit is encrypted (sealedSubmit.ts on hpke.ts, used by the
+              value of several lines (lines.ts), the time a tool call has
+              until the user is asked (callBudget.ts; C6), how the in-chat
+              form's submit is encrypted (sealedSubmit.ts on hpke.ts, used by the
               App and the server; I12)
   provider/   SecretProvider port, Registry (every enabled store; P5, C4),
               local/ (the local store and its file format), onepassword/
@@ -140,8 +141,9 @@ src/
               a question ends a call and the next one answers it in MCP
               2026-07-28 (C7)
   process/    OS level: hardening, stdout guard, user lock, reaper,
-              terminal.ts (type-ahead before secrets add's first prompt,
-              input left on the terminal at exit)
+              shutdown.ts (what runs is stopped at once when the server
+              ends, X5), terminal.ts (type-ahead before secrets add's first
+              prompt, input left on the terminal at exit)
   cli/        boot sequence, configuration, layer wiring, command line
               (serverEnd.ts: reportEnd, how secrets mcp ends; spawner.ts:
               reaps what a command leaves dead);
@@ -155,7 +157,8 @@ scripts/      UI (build-ui.ts; ui-safety.ts: what its scripts may not
               install-local.ts (this checkout through install.sh),
               the pinned Bun and gitleaks for CI (ci-install-*.sh),
               heavy.sh (one heavy command at a time on a machine),
-              runtime-notices.ts (THIRD_PARTY_NOTICES_RUNTIME.md),
+              runtime-notices.ts and runtime-packages.ts
+              (THIRD_PARTY_NOTICES_RUNTIME.md),
               screenshots.ts (the intake form, for the docs)
 docs/         security.md, design.md, testing.md, releasing.md and effect-notes.md
               stay here; the rest is the documentation site (Starlight), a
@@ -281,8 +284,9 @@ See
 
 **Add an MCP tool.** Arguments that never carry a value: a `Tool` in
 `src/mcp/tools.ts`, errors through `SecretsToolError`. Arguments that may, or
-a result that needs `_meta`: raw `McpServer.addTool` with hand-parsed
-arguments, like `src/mcp/intake/index.ts`. Update the tool-list test in
+a result that needs `_meta`: raw `McpServer.addTool` (or `addToolSource`, when
+what is listed depends on the client) with hand-parsed arguments, like
+`src/mcp/intake/index.ts`. Update the tool-list test in
 `test/e2e/mcp.test.ts`, the tool table in
 `docs/src/content/docs/start/how-it-works.md` (and the README's "What it
 does" if the tool changes what it says) and design.md §1.

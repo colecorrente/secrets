@@ -1,4 +1,5 @@
 /**
+ * The options `effect/cli` gives every command, without its `--wizard`; and
  * T9: how a wrong invocation of `secrets` is reported. `effect/cli` quotes
  * the offending argument ("Unexpected positional argument: \"...\"",
  * "Unknown subcommand \"...\"", "Invalid value for flag --completions:
@@ -11,9 +12,18 @@
  * invocations and print as `effect/cli` does.
  */
 import { Console, Effect, Layer } from "effect"
-import { CliError, CliOutput } from "effect/cli"
+import { CliConfig, CliError, CliOutput, GlobalFlag } from "effect/cli"
 import { CommandFailed } from "./shared.ts"
 import { EXIT_USAGE } from "./text.ts"
+
+/**
+ * The options every command has. Not `effect/cli`'s `--wizard`: it chooses a
+ * command after `startup.ts` has read the command line, so the lock would not
+ * be open for `list` (X6), nor stdout taken over for `mcp`.
+ */
+export const cliConfigLayer: Layer.Layer<never> = CliConfig.layer({
+  builtIns: [GlobalFlag.Help, GlobalFlag.Version, GlobalFlag.Completions, GlobalFlag.LogLevel],
+})
 
 const STORE_COMMANDS = ["add", "list", "remove"]
 

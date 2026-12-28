@@ -117,6 +117,46 @@ function safeEncodeURIComponent(v: string): string {
   return encodeURIComponent(wellFormed)
 }
 
+/**
+ * JSON string escaping in any style: each character raw, as a short escape or
+ * as `\uXXXX`. A space stays one, as every encoder leaves it: what a form body
+ * makes of it (`+`) is then the same for all of them.
+ */
+const jsonInAnyStyle = (value: string, pick: (n: number) => number): string =>
+  [...value]
+    .map((ch) => {
+      if (ch === " ") return ch
+      const strict = JSON.stringify(ch).slice(1, -1)
+      const style = pick(4)
+      if (style === 0 && strict === ch) return ch
+      if (style === 1) return ch === "/" ? "\\/" : strict
+      return Array.from({ length: ch.length }, (_, i) => {
+        const h = ch.charCodeAt(i).toString(16).padStart(4, "0")
+        return `\\u${style === 2 ? h : h.toUpperCase()}`
+      }).join("")
+    })
+    .join("")
+
+/** Percent-encoding by any encoder: any set of characters left alone, either hex case. */
+const percentInAnyStyle = (
+  value: string,
+  form: boolean,
+  pick: (n: number) => number,
+): Uint8Array => {
+  const kept = new Set(Array.from({ length: 256 }, (_, b) => b).filter(() => pick(2) === 0))
+  kept.delete(0x25)
+  if (form) kept.delete(0x2b)
+  const upper = pick(2) === 0
+  return Uint8Array.from(
+    [...enc.encode(value)].flatMap((b) => {
+      if (form && b === 0x20) return [0x2b]
+      if (kept.has(b)) return [b]
+      const h = b.toString(16).padStart(2, "0")
+      return [...enc.encode(`%${upper ? h.toUpperCase() : h}`)]
+    }),
+  )
+}
+
 const surroundings = (value: string) =>
   fc.oneof(
     fc.uint8Array({ maxLength: 64 }),
@@ -172,6 +212,38 @@ describe("Masker properties", () => {
         },
       ),
       { numRuns: 1500 },
+    )
+  })
+
+  it("S2 S3: any percent- or form-urlencoding of a value, of its trimmed text, or of either as JSON text of any style, is masked whole for any chunking", () => {
+    const space = fc.constantFrom("", " ", "\n", "\t \r\n")
+    fc.assert(
+      fc.property(
+        fc.array(nastyChar, { minLength: 8, maxLength: 30 }).map((cs) => cs.join("")),
+        fc.tuple(space, space),
+        fc.record({ trimmed: fc.boolean(), json: fc.boolean(), form: fc.boolean() }),
+        fc.infiniteStream(fc.nat()),
+        fc.array(fc.nat(), { maxLength: 20 }),
+        (core, [before, after], { trimmed, json, form }, choices, cuts) => {
+          fc.pre(!/[<>]/.test(core) && [...core.trim()].length >= 8)
+          const value = before + core + after
+          const m = build([["K", value]])
+          fc.pre(m !== undefined)
+          if (m === undefined) return
+          const pick = (n: number) => (choices.next().value as number) % n
+          const printed = trimmed ? value.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "") : value
+          const end = pick(2) === 0 ? ">" : ""
+          const input = Buffer.concat([
+            enc.encode("<"),
+            percentInAnyStyle(json ? jsonInAnyStyle(printed, pick) : printed, form, pick),
+            enc.encode(end),
+          ])
+          expect(scanForLeaks(input, [printed])).not.toEqual([])
+          expect(Buffer.from(m.mask(input)).toString()).toBe(`<[secret:K]${end}`)
+          expect(Buffer.from(streamed(m, input, cuts)).toString()).toBe(`<[secret:K]${end}`)
+        },
+      ),
+      { numRuns: 600 },
     )
   })
 

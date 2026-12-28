@@ -2,6 +2,7 @@ import { Cause, Effect, Exit, Layer, Redacted } from "effect"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { makeCanary } from "../../test/support/canary.ts"
 import { resolveOne } from "../../test/support/resolve.ts"
+import { CallBudget } from "../domain/callBudget.ts"
 import type { SecretName } from "../domain/names.ts"
 import { SecretRef } from "../domain/names.ts"
 import type { LinkReference } from "../domain/reference.ts"
@@ -18,7 +19,10 @@ import {
   layer as guardLayer,
   makeGuard,
   makeGuards,
+  NO_LOCK_TEXT,
   type Refusal,
+  RUN_LOST_TEXT,
+  STORE_LOST_TEXT,
 } from "./Exclusive.ts"
 
 class Refused {
@@ -121,6 +125,29 @@ describe("provider/run guard (X6, X5)", () => {
       ),
     ).toBe(true)
     expect(ran).toBe(true)
+  })
+
+  it("X6: a per-user lock that cannot be used refuses at once and runs nothing, not even the sweep", async () => {
+    let calls = 0
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: { tryLock: () => "error", unlock: () => calls++ },
+        clear: async () => {
+          calls++
+          return { ok: true }
+        },
+        lockWaitMs: 60_000,
+      }),
+    )
+    const operation = guard(
+      Effect.sync(() => calls++),
+      (k) => new Refused(k),
+    )
+    // Tried again, it would wait the whole minute.
+    expect(await run(operation.pipe(Effect.timeout("5 seconds")))).toEqual(
+      Exit.fail(new Refused("no-lock")),
+    )
+    expect(calls).toBe(0)
   })
 
   it("X6: the wait for the lock stays bounded when the system's clock is set back", async () => {
@@ -251,6 +278,88 @@ describe("provider/run guard (X6, X5)", () => {
     expect(lock.held()).toBe(false)
   })
 
+  it("X6: an operation is stopped, and swept, when the lock it runs under no longer counts; the refusals say so", async () => {
+    const calls: Array<string> = []
+    let ours = true
+    const lock = {
+      tryLock: (): TryLock => (ours ? "acquired" : "busy"),
+      unlock: () => void calls.push("unlock"),
+    }
+    const clear = async () => {
+      calls.push("sweep")
+      return { ok: true, killed: 0 }
+    }
+    const guards = await Effect.runPromise(makeGuards({ lock, clear, lockWaitMs: 100 }))
+    const endless = Effect.sync(() => {
+      calls.push("started")
+      setTimeout(() => (ours = false), 120)
+    }).pipe(
+      Effect.andThen(Effect.never),
+      Effect.onInterrupt(() => Effect.sync(() => void calls.push("stopped"))),
+    )
+    const order = ["sweep", "started", "stopped", "sweep", "unlock"]
+    const ran = await run(guards.runner({ run: () => endless }).run({} as never, [], {} as never))
+    expect(calls).toEqual(order)
+    expect(Exit.isFailure(ran) && Cause.squash(ran.cause)).toMatchObject({
+      _tag: "SpawnFailed",
+      message: RUN_LOST_TEXT,
+    })
+    expect(RUN_LOST_TEXT).not.toContain("Nothing was run")
+    // The next one is refused: another process has the lock.
+    const next = await run(guards.runner({ run: () => endless }).run({} as never, [], {} as never))
+    expect(Exit.isFailure(next) && Cause.squash(next.cause)).toMatchObject({
+      message: `${BUSY_ELSEWHERE_TEXT}. Nothing was run.`,
+    })
+    // What was being stored may be stored: `unconfirmed`, never "not stored".
+    ours = true
+    calls.length = 0
+    const base = await Effect.runPromise(InMemory.make([]))
+    const put = guards.provider({ ...base, put: () => endless }).put
+    const stored = await run(put("NPM" as SecretName, [], { overwrite: false }))
+    expect(calls).toEqual(order)
+    expect(Exit.isFailure(stored) && Cause.squash(stored.cause)).toMatchObject({
+      _tag: "ProviderUnavailable",
+      reason: "unconfirmed",
+      message: STORE_LOST_TEXT,
+    })
+  })
+
+  it("X6: with no directory to lock an operation is refused at once, and the refusal does not blame another process", async () => {
+    const guards = await Effect.runPromise(
+      makeGuards({
+        lock: { tryLock: () => "error", unlock: () => {} },
+        clear: async () => ({ ok: true, killed: 0 }),
+      }),
+    )
+    let ran = false
+    const refused = await run(
+      guards
+        .runner({ run: () => Effect.sync(() => (ran = true)) as never })
+        .run({} as never, [], {} as never),
+    )
+    expect(ran).toBe(false)
+    expect(Exit.isFailure(refused) && Cause.squash(refused.cause)).toMatchObject({
+      _tag: "SpawnFailed",
+      message: `${NO_LOCK_TEXT}. Nothing was run.`,
+    })
+  })
+
+  it("X6: a lock kept because of leftovers is asked again before the next operation", async () => {
+    const results = [true, false]
+    let ours = true
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: { tryLock: () => (ours ? "acquired" : "busy"), unlock: () => {} },
+        clear: async () => ({ ok: results.shift() ?? true, killed: 0 }),
+        lockWaitMs: 100,
+      }),
+    )
+    const operation = guard(Effect.void, (k) => new Refused(k))
+    expect(Exit.isSuccess(await run(operation))).toBe(true)
+    ours = false
+    expect(await run(operation)).toEqual(Exit.fail(new Refused("busy-elsewhere")))
+  })
+
   it("X5: the post-run sweep also runs when the operation fails or is interrupted", async () => {
     let sweeps = 0
     const guard = await Effect.runPromise(
@@ -305,7 +414,7 @@ describe("provider/run guard (X6, X5)", () => {
     await Effect.runPromise(program)
   })
 
-  it("X6: remove and sweep run under the per-user lock, with the sweep around them", async () => {
+  it("X6: every call to a store runs under the per-user lock, with the sweep around it", async () => {
     const lock = fakeLock()
     const calls: Array<string> = []
     const guards = await Effect.runPromise(
@@ -319,24 +428,37 @@ describe("provider/run guard (X6, X5)", () => {
       }),
     )
     const inner = await Effect.runPromise(InMemory.make([]))
+    const seen = (call: string) =>
+      Effect.sync(() => void calls.push(`${call}(held=${lock.held()})`))
     const provider: SecretProviderService = {
       ...inner,
-      remove: () => Effect.sync(() => void calls.push(`remove(held=${lock.held()})`)),
-      sweep: Effect.sync(() => void calls.push(`sweep(held=${lock.held()})`)),
+      list: Effect.as(seen("list"), []),
+      exists: () => Effect.as(seen("exists"), true),
+      resolve: () => Effect.as(seen("resolve"), []),
+      put: () => seen("put"),
+      remove: () => seen("remove"),
+      sweep: seen("sweep"),
     }
     const guarded = guards.provider(provider)
     expect(guarded.info).toBe(provider.info)
-    await Effect.runPromise(guarded.remove?.("NPM" as SecretName) ?? Effect.die("no remove"))
-    await Effect.runPromise(guarded.sweep ?? Effect.die("no sweep"))
-    expect(calls).toEqual([
-      "clear",
-      "remove(held=true)",
-      "clear",
-      "clear",
-      "sweep(held=true)",
-      "clear",
-    ])
-    expect(lock.held()).toBe(false)
+    const NPM = "NPM" as SecretName
+    const all: { readonly [K in keyof SecretProviderService]?: Effect.Effect<unknown, unknown> } = {
+      list: guarded.list,
+      exists: guarded.exists(NPM),
+      resolve: guarded.resolve([]),
+      put: guarded.put(NPM, [], { overwrite: false }),
+      remove: guarded.remove?.(NPM) ?? Effect.die("no remove"),
+      sweep: guarded.sweep ?? Effect.die("no sweep"),
+    }
+    // Whatever of a provider starts something is in the list above.
+    const inert = ["info", "references", "childEnvDenylist"]
+    expect([...Object.keys(all), ...inert].sort()).toEqual(Object.keys(provider).sort())
+    for (const [call, effect] of Object.entries(all)) {
+      calls.length = 0
+      await Effect.runPromise(effect)
+      expect(calls).toEqual(["clear", `${call}(held=true)`, "clear"])
+      expect(lock.held()).toBe(false)
+    }
     // A provider without them stays without them.
     expect(guards.provider(inner).remove).toBeUndefined()
     expect(guards.provider(inner).sweep).toBeUndefined()
@@ -395,6 +517,55 @@ describe("provider/run guard (X6, X5)", () => {
     })
     expect(BUSY_ELSEWHERE_TEXT).toMatch(/^Another secrets process of this user/)
     await first
+  })
+
+  it("X6: a tool call waits for the lock no longer than it has time left; a free lock it still gets", async () => {
+    const lock = fakeLock()
+    const clear = async () => ({ ok: true, killed: 0 })
+    const theirs = await Effect.runPromise(makeGuard({ lock: lock.handle(), clear }))
+    const ours = await Effect.runPromise(makeGuard({ lock: lock.handle(), clear }))
+    const withLeft = (ms: number) =>
+      Effect.provideService(CallBudget, { left: Effect.succeed(ms), restart: Effect.void })
+    const refused = (kind: Refusal) => new Refused(kind)
+    const first = run(theirs(Effect.sleep("600 millis"), refused))
+    await new Promise((r) => setTimeout(r, 50))
+    const began = performance.now()
+    const elsewhere = run(withLeft(100)(ours(Effect.void, refused)))
+    await new Promise((r) => setTimeout(r, 20))
+    // The call before it waits for the other process as well: that one is busy.
+    expect(await run(withLeft(20)(ours(Effect.void, refused)))).toEqual(
+      Exit.fail(new Refused("busy-elsewhere")),
+    )
+    expect(await elsewhere).toEqual(Exit.fail(new Refused("busy-elsewhere")))
+    expect(performance.now() - began).toBeLessThan(500)
+    await first
+    expect(Exit.isSuccess(await run(withLeft(0)(ours(Effect.void, refused))))).toBe(true)
+  })
+
+  it("X6: when another process has the lock that counts, what runs is stopped without the usual grace", async () => {
+    const events: Array<string> = []
+    let ours = true
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: { tryLock: () => (ours ? "acquired" : "busy"), unlock: () => {} },
+        clear: async () => ({ ok: true }),
+        stop: () => events.push("stop"),
+      }),
+    )
+    const refused = (kind: Refusal) => new Refused(kind)
+    // The end of a run takes its time; the stop must not come after it.
+    const operation = Effect.never.pipe(
+      Effect.onInterrupt(() => Effect.sync(() => events.push("ends"))),
+    )
+    const running = run(guard(operation, refused))
+    await new Promise((r) => setTimeout(r, 120))
+    expect(events).toEqual([])
+    ours = false
+    expect(await running).toEqual(Exit.fail(new Refused("lost")))
+    expect(events).toEqual(["stop", "ends"])
+    ours = true
+    expect(Exit.isSuccess(await run(guard(Effect.void, refused)))).toBe(true)
+    expect(events).toHaveLength(2)
   })
 
   it("C6: `cleared` is true at once after a clean sweep, and after a failed one only once a new sweep succeeds", async () => {

@@ -203,7 +203,7 @@ structure:
 
 | Module | Owns | Public entry points |
 |---|---|---|
-| `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, the store ids, labels and expiry policy, `SECRETS_PROVIDERS` parsing, numeric limits, tagged errors, secret metadata, Unicode checks, the encryption of the in-chat form's submit (I12). Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`isDeniedEnvVarName`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `storage.ts` (`PROVIDER_IDS`, `PROVIDER_LABELS`, `ExpiryPolicy`), `providerSettings.ts` (`parseProviderSettings`, `MIGRATION_TEXT`), `limits.ts`, `errors.ts`, `unicode.ts`, `sealedSubmit.ts` (`sealSubmit`, `openSubmit`) over `hpke.ts` |
+| `domain` | Shared kernel: identifier patterns and branded names (P2, X4), the env-name denylist, the minimal child environment list, `SECRETS_PASS_ENV` parsing, the store ids, labels and expiry policy, `SECRETS_PROVIDERS` parsing, numeric limits, tagged errors, secret metadata, Unicode checks, the encryption of the in-chat form's submit (I12). Pure; no I/O. | `names.ts` (`SecretName`, `FieldName`, `EnvVarName`, `SecretRef`, `parseSecretRef`), `envDenylist.ts` (`envVarNameRefusal`), `env.ts` (`DEFAULT_PASS_ENV`), `passEnv.ts` (`parsePassEnv`), `storage.ts` (`PROVIDER_IDS`, `PROVIDER_LABELS`, `ExpiryPolicy`), `providerSettings.ts` (`parseProviderSettings`, `MIGRATION_TEXT`), `limits.ts`, `errors.ts`, `unicode.ts`, `sealedSubmit.ts` (`sealSubmit`, `openSubmit`) over `hpke.ts` |
 | `provider` | The store port, its implementations, and the registry over the enabled ones. | `SecretProvider.ts` (`SecretProvider`, `checkName`, `checkRef`, `checkPutContent`, `checkExpectation`), `Registry.ts` (`SecretRegistry`, `make`), `local/LocalStore.ts` (`make`, `makeWithIo`), `local/format.ts`, `onepassword/OnePassword.ts` (`make`), `InMemory.ts` (tests only, P4) |
 | `masking` | Streaming redaction of values in command output, and the output cap. | `Masker.ts` (`make`, `Masker`, `MaskStream`), `cap.ts` (`OutputCap`) |
 | `runner` | Spawning one approved argv in a minimal environment, masking and capping its output, killing its process group. | `Runner.ts` (`Runner`, `layer`), `env.ts` (`buildChildEnv`, `presentPassEnv`), `policy.ts` (`planMasking`) |
@@ -212,7 +212,7 @@ structure:
 | `ui` | The intake form (one React component) and the two documents that host it; server-side, the prebuilt documents as strings. | `index.ts` (`renderLocalPage`, `intakeAppResourceContents`, the `_meta` objects) |
 | `guard` | Mutual exclusion of provider calls and runs across all servers and store commands of one user, with the descendant sweep. A decorator over each provider and the `Runner`, all sharing one guard. | `Exclusive.ts` (`makeGuards`, `makeGuard`) |
 | `mcp` | Tool and resource definitions, their handlers, and the stdio server. | `server.ts` (`layerStdio`), `tools.ts`, `run.ts`, `intake/index.ts`, `requestIds.ts` (unpredictable request ids, C6), `bridge.ts` (questions in MCP 2026-07-28, C7), `digest.ts` (whether two calls are the same one) |
-| `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
+| `process` | OS-level code: hardening, the stdout guard, the per-user lock, the descendant reaper, stopping what runs when the server ends, the terminal's type-ahead handling for `secrets add`, `bun:ffi` bindings. Imports nothing of the application; only `cli` imports it. | `harden.ts`, `stdoutGuard.ts`, `userLock.ts`, `reaper.ts`, `shutdown.ts` (`beginShutdown`, `holdGroup`), `runtimeEnv.ts`, `terminal.ts` (`quietTerminalInput`, `discardTerminalInput`, `keepTerminalSignals`, `discardTerminalInputAtExit`), `native.ts` |
 | `cli` | The boot sequence, configuration, layer wiring and the command line (`secrets mcp`, `add`, `list`, `remove`). The only place that knows which providers exist and that the platform is Bun. | `startup.ts`, `config.ts` (`readConfig`, `resolveSettings`), `layers.ts` (`serverLayer`, `guarded`, `localStoreDir`), `main.ts`, `spawner.ts` (`reapingSpawner`), `serverEnd.ts` (`reportEnd`), `commands/` |
 
 ### How the layers are composed
@@ -344,9 +344,9 @@ flowchart TD
   s0 -- "yes" --> x78a["exit 78"]
   s0 -- "no" --> s1["fatal-error and<br/>signal handlers"]
   s1 --> mcpq{"mcp?"}
-  mcpq -- "yes" --> wiz{"--wizard or<br/>--completions?"}
-  wiz -- "yes" --> x64["exit 64"]
-  wiz -- "no" --> guardout["take stdout<br/>for MCP"]
+  mcpq -- "yes" --> comp{"--completions?"}
+  comp -- "yes" --> x64["exit 64"]
+  comp -- "no" --> guardout["take stdout<br/>for MCP"]
   guardout --> harden
   mcpq -- "no" --> harden["harden: scrub OP_*,<br/>non-dumpable, subreaper"]
   harden --> refuse{"mustRefuse?"}
@@ -379,8 +379,8 @@ Step by step (`src/cli/startup.ts`):
    `SIGQUIT`, `SIGUSR1`, `SIGUSR2`, `SIGALRM`, ...) are turned into an orderly
    shutdown so finalizers run and a running command's process group is
    killed.
-2. **stdout for MCP.** For `secrets mcp`, the interactive flags that would use
-   stdin/stdout are refused (exit 64), then `guardStdout`
+2. **stdout for MCP.** For `secrets mcp`, `--completions`, which would print to
+   stdout, is refused (exit 64), then `guardStdout`
    (`process/stdoutGuard.ts`) takes stdout over. See [3.2](#32-the-stdout-guard).
    For a store command, a SIGHUP handler that exits through `process.exit`
    (so the terminal leaves raw mode); for `secrets add`, then
@@ -423,7 +423,9 @@ Step by step (`src/cli/startup.ts`):
    `$HOME`, so servers started with different environments agree):
    `~/.local/state/secrets` (Linux) or `~/Library/Application Support/secrets`
    (macOS). It is opened `O_DIRECTORY | O_NOFOLLOW`, close-on-exec, and
-   re-checked with `fstat`. No suitable directory: exit 78.
+   re-checked with `fstat`. No suitable directory, or no free descriptor to open
+   one: exit 78. The choice is made again whenever the lock is taken
+   ([4.4](#44-the-exclusive-guard)).
 
 Then `src/cli/main.ts` runs: it parses the command line (`effect/cli`), reads
 the configuration (`readConfig` in `cli/config.ts`), builds the layer graph
@@ -534,27 +536,46 @@ store location is not configurable; it follows the lock directory, and so
 
 The server builds its layer graph in a scope and then waits forever, raced
 against `shutdownRequested` (`cli/main.ts`); `reportEnd` turns a failure into
-one line of fixed text ([3.1](#31-startup)). Any of these closes the
-server's scope, which runs every finalizer:
+one line of fixed text ([3.1](#31-startup)). Any of these stops what the
+server has started at once, and closes the server's scope, which runs every
+finalizer:
 
 | Trigger | Handled by | Exit code |
 |---|---|---|
-| stdin closes (the client went away) | `McpServer.layerStdio` with `onStdinEnd: "interrupt"` | (server ends) |
+| stdin closes, or cannot be read any more (the client went away) | `McpServer.layerStdio` with `onStdinEnd: "interrupt"` | (server ends) |
 | `SIGINT`, `SIGTERM` | `BunRuntime.runMain` | per `runMain` (130 per the comment in `main.ts`) |
 | `SIGHUP` | `shutdownRequested` in `main.ts` | 129 |
 | Other catchable terminating signals | `startup.ts` handler, then the `onFatal` hook | 128 + signal number |
 | Uncaught exception or unhandled rejection | `startup.ts` (`fatal`) | 70 |
 
-Finalizers: a running command's process group is killed (the runner's scope)
+**What runs is stopped first** (`beginShutdown`, `process/shutdown.ts`; X5). A
+client that quits gives its servers little time. Claude Code 2.1.357 sends
+`SIGINT`, `SIGTERM` after 100 ms, and has killed the server about 400 ms after
+the first signal, so the 2 seconds that a command gets when its own time is up
+are too long. Every process group that the server has started
+(`cli/spawner.ts` keeps the list: commands and `op` calls) gets `SIGTERM` in
+the signal's own handler, or when stdin ends, and `SIGKILL` 200 ms later from a
+plain timer. (`stopRunning` does the same to what runs or is being started,
+and to nothing later, when the per-user lock turns out to be another
+process's; X6.) From then on, on Linux, the server's other children are killed
+too, every 10 ms for half a second: what left the group becomes one when its
+parent dies. None of this waits for a finalizer. Only the first trigger counts,
+and the handlers stay registered until the process is gone: a second signal
+would otherwise end the server by its default action, before the kill. If the
+process exits earlier for whatever reason, an exit handler sends the
+`SIGKILL`.
+
+Finalizers: a running command's process group is killed (the runner's scope;
+it finds it gone, or waits for that `SIGKILL`)
 and the guard's post-run sweep runs (it is uninterruptible); a handler that
 waits for an answer with no call in flight is stopped the same way
 ([4.6](#46-how-a-question-travels)); pending intake
 sessions end as `cancelled`; the localhost listener closes. `startup.ts`
 forces an exit 10 seconds after a fatal shutdown starts in case a finalizer
-hangs. `SIGKILL` cannot be handled: children then survive, as security.md
-states. `PR_SET_PDEATHSIG` would not help: it must be set in the child between
-fork and exec, which Bun's spawn cannot do, and it would cover only the direct
-child, not what that child forks.
+hangs. `SIGKILL` cannot be handled: children then survive, without a timeout,
+as security.md states. `PR_SET_PDEATHSIG` would not help: it must be set in the
+child between fork and exec, which Bun's spawn cannot do, and it would cover
+only the direct child, not what that child forks. macOS has nothing like it.
 
 Signals deliberately not handled are listed at `SHUTDOWN_SIGNALS` in
 `startup.ts`. In particular, Bun on Linux installs its own handlers for
@@ -671,14 +692,17 @@ What keeps values out of everything but the store:
 - **Fixed-text failures.** Every failure prints `secrets: <fixed text>` on
   stderr (`runCommand`); a defect prints `internal error; nothing was
   changed` and exits 70, never its message.
-- **Ctrl-C while waiting for the lock** takes effect once the wait ends
-  (the lock acquired, or the 60 s bound reached): taking the lock is the
-  acquire of an `acquireRelease` in `guard/Exclusive.ts`, which is
-  uninterruptible.
+- **Waiting for the lock** (`commands/waiting.ts`). The guard waits for it, as
+  in a server, for at most `USER_LOCK_WAIT_SECONDS` per store call. The
+  commands give it the lock through `watchLock`, which sees its attempts and
+  prints one fixed line on stderr once a wait has lasted a second. The first
+  call is the sweep, whose failure the registry only logs; when it was given
+  up because the lock was never free, the command ends (`sweepFirst`) instead
+  of waiting as long again for its next call. Ctrl-C ends the wait at once.
 
 Exit codes: 0; 1 a store error (including a store directory that is not
 private, and a change made but not confirmed on disk), the lock busy after
-60 s, a declined confirmation, a name another store holds; 64 bad arguments
+45 s, a declined confirmation, a name another store holds; 64 bad arguments
 or no terminal; 78 settings, local store not enabled, no lock; 130 cancelled
 at a prompt; 70 a defect.
 
@@ -740,11 +764,14 @@ sequenceDiagram
    executable); `env` (a plain object of at most 32 bindings; each name passes
    X4 syntax, the denylist and the provider's reserved names, unique ignoring
    case; each reference is `NAME` or `NAME.field`, P2); `cwd` (absolute, at
-   most 1024, default the server's working directory); `timeoutSeconds`
+   most 1024, default the server's working directory, which is looked up only
+   without a `cwd`: it may have been deleted, and then the call fails with
+   `NO_DEFAULT_CWD_TEXT`); `timeoutSeconds`
    (whole seconds 1..1800, default 120). It then computes which
    `SECRETS_PASS_ENV` names are set and not shadowed by a binding, and copies
    everything. Errors are `InvalidRunInput` with a fixed reason; the input is
-   never quoted.
+   never quoted. For a name on the denylist the reason says which rule refused
+   it and how to choose another (`envVarNameRefusal`).
 2. **Working directory.** `fs.stat` before the prompt, so the user is never
    asked to approve a run that cannot start. The runner checks again at spawn
    time (`checkCwdAtSpawn`), because the directory can disappear while the
@@ -788,7 +815,8 @@ sequenceDiagram
 7. **Execute.** `Runner.run` through the guard. See [4.5](#45-the-runner).
 8. **Result.** `exitCode`, `signal`, `timedOut`, `truncated`, `invalidUtf8`,
    masked `stdout`/`stderr`, the bindings with whether each was masked, and
-   `notes` (`runNotes`) in a fixed order.
+   `notes` (`runNotes`) in a fixed order. One of them says that something the
+   command had left running was stopped (X5).
 
 The lock is taken separately for the listing, for each store resolved from,
 and for the run; it is never held while the prompt is open. (The approval gate is another
@@ -829,13 +857,13 @@ flowchart TD
 | Check | Fails when |
 |---|---|
 | valid? | `checkRunRequest` refuses a field. |
-| cwd ok? | The working directory does not exist or is not a directory. |
-| gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 60 seconds (C6). |
-| secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores or two items hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable, lock busy, sweep stuck). |
+| cwd ok? | The working directory does not exist or is not a directory, or no `cwd` was given and the server's own is gone. |
+| gate free in time? | Another approval prompt was open, or an approved command was still running in this server, for 35 seconds (C6, [the call's budget](#43-the-approval-gate)). |
+| secrets listed? | A referenced secret is not in the listing (expired local entries are not listed), two stores or two items hold its name, its local entry is unusable, a bound field is listed as an invalid link (its stored reference is not valid or its vault is not allowed), its store, revision or expiry cannot be trusted, it expired since the listing, or the listing failed (a store unavailable or too slow for what is left of the call's budget, lock busy, sweep stuck). |
 | prompt fits? | `freezeRunRequest` refuses: the prompt's message, links included, would exceed 3900 characters, or a bound secret has expired by the time it is frozen. |
 | approved? | Something an earlier command left behind cannot be killed, so nobody is asked (C6); the client has no form elicitation; the user declines, cancels, or accepts with `approve: false`; the reply has another shape; the prompt times out; the request fails. |
 | values ok? | Resolving fails (not found, field not found, ambiguous, unusable, unavailable), a link or a revision differs from what the prompt showed (`SecretChanged`), the entry expired while the prompt was open (`SecretExpired`), a link cannot be followed (`LinkFailed`), or a value contains NUL or an unpaired surrogate. |
-| lock and sweep? | The per-user lock is not free within 60 seconds, or leftover processes cannot be killed. |
+| lock and sweep? | The per-user lock is not free within 45 seconds of the answer, or leftover processes cannot be killed. |
 | maskable? | A sensitive value is under 8 code points, a value is too large, or it collides with the mask token. |
 | spawned? | Command not found, permission denied, the cwd vanished, or another spawn failure. |
 
@@ -1067,15 +1095,29 @@ semaphore of one permit, per server (C6):
 The permit belongs to a scope from the step that takes it, so success,
 failure and interruption release it, after the finalizers of `body` (which
 kill a running command). Waiting is first come, first served, interruptible
-and bounded by `APPROVAL_GATE_WAIT_SECONDS`, the same 60 seconds as the
-per-user lock; then the call ends with `NOT_ASKED_TEXT.busy` and nobody was
-asked.
+and bounded by `APPROVAL_GATE_WAIT_SECONDS` (35); then the call ends with
+`NOT_ASKED_TEXT.busy` and nobody was asked.
+
+**One budget for the call.** The official MCP clients drop a request after 60
+seconds by default, and whatever the server says later is lost: a refusal with
+its reason, and in MCP 2026-07-28 even the prompt. On the way to the user a
+call can wait for the gate, for the lock and for `op`, one after the other. So
+these waits do not each have a time that must add up. `makeBridge` gives every
+tool call a budget of `CALL_BUDGET_SECONDS` (45), and each wait ends when that
+is used up, if not at its own limit (`withinBudget`,
+`src/domain/callBudget.ts`). Ending `op` (1 second) and the sweep after it (3)
+come on top. The gate's own limit is shorter, so that a call whose turn comes
+late can still read what its prompt shows. The budget starts again with each
+answer: the user's time is not the server's to count, although with a session
+the client's clock runs on while the user reads. It never cuts off a store or a
+command that has begun. The localhost form's requests, the store commands and
+the timed sweep belong to no call and have none.
 
 **Taking a prompt back.** In MCP 2026-07-28 no call is in flight while a prompt
 is open ([4.6](#46-how-a-question-travels)). A client that gave up (its own
 time limit, an interrupted turn, a dialog that crashed) tells the server
 nothing, and its prompt would hold the gate for ten minutes. So a caller that
-has waited the whole 60 seconds may take it back
+has waited its whole 35 seconds may take it back
 (`UserChannel.withdraw`), if the user has had it for at least 30 seconds
 (`APPROVAL_KEPT_SECONDS`): otherwise the user would lose a prompt that
 has only just appeared, whenever two calls wait for the same one. The question
@@ -1126,10 +1168,24 @@ does not lock.
 1. Take an in-process semaphore (orders fibers of this server), then poll the
    per-user `flock` every 50 ms (orders all `secrets mcp` servers of the user,
    across chats and agents). Both waits can be interrupted and are together
-   bounded by `USER_LOCK_WAIT_SECONDS` (60), measured on a monotonic clock;
-   then the call fails with `BUSY_HERE_TEXT` (the semaphore: this server is
+   bounded by `USER_LOCK_WAIT_SECONDS` (45), measured on a monotonic clock, or
+   by what is left of the tool call's budget
+   ([4.3](#43-the-approval-gate)); then the call fails with `BUSY_HERE_TEXT` (the semaphore: this server is
    busy) or `BUSY_ELSEWHERE_TEXT` (the `flock`: another process of the user
    is).
+
+   Every attempt chooses the directory anew, by the rules of
+   [3.1](#31-startup): systemd removes `/run/user/<uid>` when the user's last
+   session ends and makes a new one at the next login, and a server in tmux or
+   in an editor's daemon lives on. A lock on the removed directory would exclude
+   nobody who came later. The places used before stay open and are locked as
+   well (`process/userLock.ts`), for the servers that have not noticed yet, and
+   because a command can make the runtime directory look unsuitable by changing
+   its mode. With all of them locked the choice is made once more, and the
+   attempt starts over if it is another one: the directory may have changed
+   between opening and locking. Places are compared by device and inode; an open
+   descriptor keeps an inode from being used again. No directory at all, or no
+   free descriptor, is `NO_LOCK_TEXT` at once.
 2. **Sweep before** (`clearDescendants`, `src/process/reaper.ts`, Linux): kill
    and reap every descendant of the server. Because the server is a child
    subreaper, anything that escaped an earlier run with `setsid` or a double
@@ -1146,7 +1202,12 @@ does not lock.
    up after 3 seconds. If it fails, the call fails with `STUCK_TEXT` and the
    guard is *tainted*. Neither sweep is ever interrupted: one that ran on
    after the lock is released would kill what the next holder starts.
-3. Run the operation.
+3. Run the operation. Every 50 ms meanwhile, `tryLock` says whether the lock
+   still counts, and takes it at a new directory too. If another process has
+   that one, the operation is interrupted, swept like any other, and fails: a
+   run with `RUN_LOST_TEXT` (it was stopped half-way, not "nothing was run"), a
+   store call with `STORE_LOST_TEXT` as `unconfirmed`, since what it was storing
+   may be stored.
 4. **Sweep after**, also when the operation failed or was interrupted. If it
    fails, the guard stays tainted: the per-user lock is kept (other servers
    report "busy" rather than run `op` next to a leftover), and this server
@@ -1182,7 +1243,13 @@ because the branded types are only a compile-time promise:
    the platform spawner unwraps them.
 6. Spawn (`childCommand`): `shell: false` (X1), `extendEnv: false`,
    `detached: true` (the child leads its own process group), stdin ignored
-   (`/dev/null`), stdout and stderr piped (X2).
+   (`/dev/null`), stdout and stderr piped (X2). What Bun calls a pipe is a
+   socket, which Linux does not open again through `/dev/stdout`,
+   `/dev/stderr` or `/dev/fd/N` (`ENXIO`); the tool's description says what to
+   write instead. A real pipe takes `pipe2` through `bun:ffi` and a reader of
+   our own: Bun's streams read one with a blocking call that holds a thread of
+   its pool, so a few pipes that a process keeps open stop every other file
+   access of the server.
 7. Two fibers pump stdout and stderr into one `OutputCollector` each (mask,
    then cap; see [5](#5-output-masking)).
 8. Wait for the exit, then at most `drainGrace` (500 ms) for the pipes to
@@ -1194,7 +1261,15 @@ because the branded types are only a compile-time promise:
    they are reaped: `reapingSpawner` (`src/cli/spawner.ts`), around the
    platform's spawner for runs and `op` calls alike, does that meanwhile.
    Without it every run that leaves something behind would take 3 seconds
-   longer.
+   longer. When the server ends, the group has less time
+   ([3.4](#34-shutdown-and-signals)).
+9. After an exit in time, and before the scope closes, look whether something
+   the command started still runs (`isLeftRunning`, `src/process/reaper.ts`,
+   passed in by `cli/layers.ts`): on Linux any living child of the server, which
+   what the command left has become; on macOS the process group. If so, look
+   again 50 ms later, since the last parts of a pipeline may be about to end by
+   themselves. The answer goes into the result (`backgroundStopped`), nothing
+   else depends on it.
 
 Spawn errors are mapped to fixed-text errors (`mapSpawnError`), because the
 platform's own messages quote the command line.
@@ -1312,8 +1387,9 @@ still at least 8 code points):
 
 | Form | Searched in |
 |---|---|
-| raw UTF-8 | output as is, percent-decoded view, JSON-unescaped view |
-| `v` with every non-empty subset of its own literal `%XX` sequences decoded (at most 4 such sequences) | percent-decoded view |
+| raw UTF-8 | output as is, percent-decoded view, JSON-unescaped view, percent-decoded then JSON-unescaped view |
+| `v` with `+` for every space, as form-urlencoding writes it | percent-decoded view, percent-decoded then JSON-unescaped view |
+| both of these with every non-empty subset of `v`'s own literal `%XX` sequences decoded (at most 4 such sequences) | percent-decoded view |
 | JSON string escaping as `JSON.stringify` writes it | output as is |
 | base64 and base64url at byte offsets 0, 1 and 2, with and without a trailing newline: the full groups, the characters whose bits come only from the value, and the final group with padding | output as is |
 | base64 of the value at the start of the data, wrapped at 76 and 64 columns | output as is |
@@ -1325,8 +1401,15 @@ still at least 8 code points):
 The JSON-unescaped view decodes any mix of `\uXXXX` and short escapes, so it
 catches JSON printed by Go, Python or PHP, not only JavaScript. The
 percent-decoded view decodes `%XX` in either case, so it catches a print that
-escapes any subset of bytes. Patterns shorter than 8 bytes are never used
-(`MIN_PATTERN_BYTES`).
+escapes any subset of bytes. That is what makes one pattern enough for every
+encoder: they differ in the characters they leave alone (`~`, `*`, `/`, `!`,
+...), in the case of the hex (`curl --data-urlencode` writes lower case) and
+in the space (`%20`, or `+` in a form), and only the space is left after
+decoding. JSON text in a URL or a form body (`payload=%7B%22text%22...`) is
+decoded twice, first `%XX`, then the JSON escapes. The percent-encoded forms
+that are also searched in the output as is cover the one thing a decoded view
+cannot: a stray `%` right before the value. Patterns shorter than 8 bytes are
+never used (`MIN_PATTERN_BYTES`).
 
 ### 5.2 How one chunk passes through
 
@@ -1337,9 +1420,11 @@ flowchart TD
   ring --> widen["extend a region<br/>that cut a character"]
   widen --> main["main<br/>automaton"]
   widen --> pv["percent view<br/>automaton"]
+  pv --> pj["its JSON view<br/>automaton"]
   widen --> jv["JSON view<br/>automaton"]
   main --> match{"match<br/>ends here?"}
   pv --> match
+  pj --> match
   jv --> match
   match -- "yes" --> region["add region: widen to<br/>characters, merge"]
   match -- "no" --> fin
@@ -1353,24 +1438,26 @@ flowchart TD
 
 The pieces, in `src/masking/Masker.ts` and its helpers:
 
-- **Automata.** `build` splits every pattern of every secret into three
+- **Automata.** `build` splits every pattern of every secret into four
   byte-level Aho-Corasick automata (`src/masking/automaton.ts`): one for the
   output as is, one for the percent-decoded view, one for the JSON-unescaped
-  view. Matching is linear in the input whatever the patterns are, and each
-  state reports the longest pattern ending there and its labels (several
-  secrets may share a value).
+  view and one for the percent-decoded view JSON-unescaped. Matching is
+  linear in the input whatever the patterns are, and each state reports the
+  longest pattern ending there and its labels (several secrets may share a
+  value).
 - **Decoded views** (`src/masking/views.ts`). Each view decodes the byte
   stream and remembers, for every decoded byte, the span of input bytes it
   came from, so a match in a view becomes a region over the escapes that
   produced it.
 - **Hold-back.** A byte is final once no later match can start at or before
   it. `reach` is 3 (UTF-8 widening) plus the largest of: the longest main
-  pattern, `3 × longest percent pattern + 3`, and `6 × longest JSON pattern +
-  36`. The stream keeps the last `reach` bytes in a ring and releases
-  position `q` when position `q + reach` has arrived (`finalizeUpTo`). The
-  decision for each byte depends only on the bytes seen, never on chunk
-  boundaries, so any chunking gives the same output as masking the whole
-  stream at once (S3).
+  pattern, `3 × longest percent pattern + 3`, `6 × longest JSON pattern + 36`,
+  and, for the view decoded twice, `3 × (6 × longest pattern + 36) + 3` (about
+  300 KB for the largest value accepted). The stream keeps the last `reach`
+  bytes in a ring and releases position `q` when position `q + reach` has
+  arrived (`finalizeUpTo`). The decision for each byte depends only on the
+  bytes seen, never on chunk boundaries, so any chunking gives the same output
+  as masking the whole stream at once (S3).
 - **Regions and tokens.** Overlapping or adjacent matches of any form or
   secret merge into one region; the region becomes one token per distinct
   label in it, left to right, so no byte of any match survives.
@@ -1403,8 +1490,8 @@ synchronously, on the server's only thread (comment on `SecretTooLargeToMask`).
 The runner maps each refusal to `UnmaskableSecret`, which names the secret.
 
 What masking cannot catch is listed in security.md; in short, any
-transformation not in the table above (base32, reversal, compression, stacked
-encodings, hex with separators), and any copy shorter than 16 bytes.
+transformation not in the table above (base32, reversal, compression, other
+stacked encodings, hex with separators), and any copy shorter than 16 bytes.
 Non-sensitive values shorter than 8 characters, and `SECRETS_PASS_ENV`
 values, are not masked at all.
 
@@ -1553,6 +1640,21 @@ sequenceDiagram
   which core MCP lets clients show to the model (I5). The MCP Apps
   specification says hosts keep `_meta` out of model context; it does not
   require it, which is why security.md lists the host as out of scope.
+- Every result of `secret_request` that is not an error has its text twice: in
+  `content`, and as `message` in `structuredContent` (`statusResult`). Some
+  clients, Claude Code among them, give the model only `structuredContent` when
+  there is one, and the text says what to do next. The results of
+  `secrets_list` and `run` are the same JSON in both, and errors have only
+  `content`.
+- `secret_submit`, `_meta.ui` of `secret_request` and the App's resource are
+  listed only for a client that says it supports MCP Apps, as that
+  specification asks (`intakeTools`). Otherwise Claude Code tells the model
+  that the user cannot see the tool's view, which is true and beside the
+  point. The core specification forbids a tool list
+  that varies by connection, not one that varies by what a request itself
+  says, and in 2026-07-28 the capabilities come with each request. Clients may
+  keep a list only as long as the server allows, and it allows nothing
+  (`ttlMs: 0`, `cacheScope: "private"`, Effect's default, which a test holds).
 - `secret_submit` is declared with `_meta.ui.visibility: ["app"]`, so hosts
   hide it from the model. It also requires the token, since a host might not
   enforce visibility. Its arguments are parsed by hand (`parseSubmitArgs`);
@@ -1690,11 +1792,27 @@ sequenceDiagram
   offered stores allow (`withoutLink` in `src/mcp/intake/messages.ts`:
   `secrets add NAME`, or the 1Password item). When the form then ends unused,
   the agent is told to look with `secrets_list` before it asks again.
+- That message has four lines of at most 74 columns (`urlElicitationMessage`):
+  what the link is for, where it opens, what to do otherwise, and to open such
+  links only from this prompt. Claude Code's dialog shows four lines, each cut
+  at the right edge, and only the first line's worth of a message without line
+  breaks ([4.2](#42-the-approval-prompt)). Where a long name or a list of
+  fields leaves no room, a shorter text of the same meaning takes the place; a
+  command is whole or not there. The agent gets the whole way after a
+  no, for the user who asks.
 - After an accept, the call waits for the outcome for at most
   `SECRETS_INTAKE_WAIT_SECONDS` (default 45, at most 50, below common 60-second
   tool-call timeouts), then returns `pending`. The session lives on either
   way, and a background fiber sends `notifications/elicitation/complete` when
   it ends (MCP 2026-07-28 has no such notification).
+- Some clients accept when they open the link, some only when the user says
+  that they are done, and Claude Code does so in MCP 2026-07-28 ("I'm done,
+  continue"); after `pending` the agent has stopped. The page cannot see
+  which, so every end state of the local page says all of it (`PAGE_TEXT` in
+  `src/ui/form/text.ts`): go back to the client, confirm there if it waits,
+  tell the agent to go on if it has stopped. The form in the chat says none
+  of this (`IntakeHost.inChat`): there is no page to leave, and the App
+  tells the conversation what happened.
 
 **A submit with a link** (L1). The page's POST cannot wait for the approval
 (the listener's idle timeout is 30 seconds; the approval may take 10
@@ -1703,7 +1821,8 @@ minutes), and the server must not elicit without a tool call in flight. So:
 1. The POST validates the submit, moves the session to `confirming` (the
    token is spent, I1, I5) and answers HTTP 202
    `{"status":"confirming","proof"}`, proven like any outcome (I10). The page
-   clears its inputs and says to approve the link in the MCP client.
+   clears its inputs and says to approve the link in the MCP client, and to
+   confirm there first if the client is waiting for the user.
 2. The approval is asked inside a `secret_request` call:
    - the call still waiting on this session (`IntakeSession.next` reports
      `confirming`), which claims it, asks it and returns the final outcome;
@@ -2480,8 +2599,10 @@ template (S6).
 - `list`, `exists`, `resolve` and `put` each have 45 seconds for all their `op`
   calls together (`OP_DEADLINE_MS`): time enough to reach a fingerprint
   reader, and less than the 60 seconds some MCP clients give a request.
-  Waiting for the guard's lock is not part of it. `op` runs in a process group
-  of its own; when the time is up, or on interruption, the group gets
+  Waiting for the guard's lock is not part of it. The three that only read
+  also end with the tool call's budget ([4.3](#43-the-approval-gate)), and so
+  does what `put` reads before it writes; the write does not, since one that is
+  stopped may be there or not. `op` runs in a process group of its own; when the time is up, or on interruption, the group gets
   `SIGTERM`, then `SIGKILL` after 1 second.
 - Once `op` was given something to store, only its own exit status says that
   it stored nothing. When the time is up, a signal ends `op` or the script, or
@@ -2511,8 +2632,12 @@ directory, on any platform; else on Linux `/run/user/<uid>`, normally
 memory-backed and usually cleared at logout and reboot), otherwise
 `~/.local/state/secrets/store` (Linux) or
 `~/Library/Application Support/secrets/store` (macOS), under the home
-directory from the user database. So the store and the lock always agree,
-and servers that share a store share the lock (X6). It is not configurable,
+directory from the user database. So the store and the lock agree, and servers
+that share a store share the lock (X6). The path is fixed when the process
+starts. When the system removes a runtime directory and makes a new one, the
+store at that path is first unavailable and then empty, while the lock is taken
+at each place that counts ([4.4](#44-the-exclusive-guard)): two servers
+that use one store then still hold one lock. The location is not configurable,
 but it follows `XDG_RUNTIME_DIR`: a terminal and an MCP client with
 different values use different stores and locks (security.md, Known gaps).
 A missing directory (and its missing parent) is created 0700, but only
@@ -2779,8 +2904,9 @@ From `src/domain/limits.ts` unless another file is named:
 | `run` timeout | 120 s (1..1800) | X5 |
 | `run` output per stream, after masking | 16 KiB | X5, S4 |
 | `SECRETS_PASS_ENV` names | 32 | X7 |
-| Wait for the per-user lock | 60 s | X6 |
-| Wait for the approval gate | 60 s | C6 |
+| One tool call until the user is asked or it is refused, and from the answer until the command starts | 45 s | C6, X6 |
+| Wait for the per-user lock | 45 s | X6 |
+| Wait for the approval gate | 35 s | C6 |
 | Shortest time a prompt is kept before a waiting call takes it back / wait for the gate after that | 30 s / 5 s | C6 |
 | Open questions (MCP 2026-07-28) | 16 | C7 |
 | Local store lifetime: default / bounds / form presets | 24 h / 60 s..7 days / 1 h, 24 h, 7 days | T4, I11 |
@@ -2793,6 +2919,7 @@ From `src/domain/limits.ts` unless another file is named:
 | Approval prompt: message / note (`approval/layout.ts`) | 3900 / 1900 characters | C3 |
 | Approval prompt, short form: message / note (`approval/layout.ts`) | 4 lines of 74 columns / 500 characters | C3 |
 | Kill grace / drain grace (`runner/Runner.ts`) | 2 s / 500 ms | X5 |
+| Kill grace when the server ends (`process/shutdown.ts`) | 200 ms | X5 |
 | Descendant sweep timeout (`process/reaper.ts`) | 3 s | X5, X6 |
 | One operation's `op` calls together / stdout / stderr of each (`provider/onepassword`) | 45 s / 32 MiB / 64 KiB | S6 |
 | Intake token / page key / CSP nonce (`intake/token.ts`) | 256 / 256 / 128 bits | I1, I10, I4 |
@@ -2847,15 +2974,16 @@ the projects and files.
 **What is not proven yet** (details in
 [Known gaps in the proof](security.md#known-gaps-in-the-proof)): nothing has
 run against a 1Password account, and a real `op` only without one
-([7.4](#74-unverified-against-a-real-op)); no real MCP client, MCP Apps
-host or URL-elicitation client has been used, so how hosts render the store
-choice and `_meta` is unverified, and how they render the prompt was measured
-for Claude Code only, with a stand-in server
-([4.2](#42-the-approval-prompt)); macOS is covered by CI only, and
+([7.4](#74-unverified-against-a-real-op)); of the real MCP clients only Claude
+Code 2.1.357 on Linux has been tested, with a scripted model (the manual test
+by a person is still to be done), so how others render the prompt
+([4.2](#42-the-approval-prompt)) and the link is unverified; no real MCP Apps
+host has been used, so how hosts render the store choice and treat `_meta` is
+unverified; macOS is covered by CI only, and
 `secrets add`'s terminal handling there not at all (the pseudo-terminal
 tests are Linux only); the
-local store and the store commands have been run only by the test suite,
-never by hand; the release workflow has run once, for an early 1Password-only build whose
+local store and the store commands have had no manual test; the release
+workflow has run once, for an early 1Password-only build whose
 release was later withdrawn; there is no release now.
 
 ## 10. Build and release
@@ -2912,10 +3040,18 @@ flowchart TD
   fonts in the intake form, the packages the server bundles, and the projects
   Effect adapted code from; `THIRD_PARTY_NOTICES_RUNTIME.md` covers the Bun
   runtime and is written by `scripts/runtime-notices.ts` from the sources the
-  pinned Bun is built from. Both are release files, in `SHA256SUMS` and the
-  attestation. `test/release/release-tools.test.ts` compares them with what
-  the bundler reports, the pinned Bun version and the library commits that
-  Bun itself reports.
+  pinned Bun is built from: the native libraries, and every Rust crate and npm
+  package that Bun's lock files name (`scripts/runtime-packages.ts`), also
+  those that are not in the binary, since a lock file does not say. A package
+  without a license text, or under a copyleft license other than the MPL 2.0
+  that offers no other, stops the script. Code that Bun's developers ported
+  into their own sources is named only as far as Bun's license file does. Both
+  are release files, in `SHA256SUMS` and the attestation.
+  `test/release/release-tools.test.ts` compares them with what the bundler
+  reports, the pinned Bun version, the library commits that Bun itself
+  reports, and the npm packages whose files are found in its binary. Rust
+  crates leave no name there: for those it only checks that the list belongs
+  to the commit Bun reports, and that each crate on it has a license text.
 - **Signing** (`scripts/release-sign.ts`, macOS). Bun leaves
   `secrets-darwin-x64` with the runtime's own Developer ID signature, which
   does not cover our code (darwin-arm64 gets a valid ad hoc signature from
@@ -2940,7 +3076,9 @@ flowchart TD
   ([releasing.md](releasing.md)).
 - **Install** (`scripts/install.sh`). Picks the asset for the machine,
   downloads it and `SHA256SUMS`, refuses on a mismatch or when no checksum
-  tool exists, runs the binary with `--version`, and moves it to
+  tool exists, runs the binary with `--version` (when that fails, a script of
+  its own in the same folder tells a temporary folder mounted `noexec` from a
+  binary that does not run here), and moves it to
   `~/.local/bin/secrets` without sudo, replacing only an earlier `secrets`
   binary (`SECRETS_OVERWRITE=1` replaces another file; a symbolic link at the
   destination is refused even then, and after the final move the destination
@@ -2984,10 +3122,11 @@ packages through `bun.lock` and the minimum release age.
 |---|---|---|
 | No reveal tool; `run` is the only way to use a value. | A tool that returns a value "for the agent to use". | The model is assumed prompt-injected; anything it can read it can leak. Using without reading is the whole point (S7). |
 | Every `run` prompts; no approval caching (C5). | "Always allow this command" or a time-boxed grant. | A cached grant approves future requests the user has not seen. Cost: one prompt per run. |
-| One approval prompt at a time, and none while an approved command runs (C6). | Letting every pending call ask at once. | An approved command can answer a prompt that is open while it runs. Commands already take turns (X6), so parallel calls lose little: a second one waits up to 60 seconds, then is refused. |
+| One approval prompt at a time, and none while an approved command runs (C6). | Letting every pending call ask at once. | An approved command can answer a prompt that is open while it runs. Commands already take turns (X6), so parallel calls lose little: a second one waits up to 35 seconds, then is refused. |
 | What waits for an answer stays in the server; `requestState` is a random handle (C7). | The frozen request in `requestState`, signed or encrypted. | A signed state can be sent twice, or to a second server, and would need a list of used ones, which is state again. The gate (C6) must be held while the user reads, and that takes a living handler. Cost: an answer that comes after a restart finds no question, and the agent has to call again. |
 | One path to an approval, with a port for how the question travels. | Handlers that start again for each answer, as the revision has it. | Every rule about consent exists once and is tested once, and nothing between the question and the answer is computed a second time. |
-| A waiting call takes back a prompt that is at least 30 seconds old, after its own 60 (C6). | Never; or at once. | Without it, one client that gave up blocks every approval for ten minutes. At once would take a prompt away from a user who is reading it. |
+| All waits of a call share one budget of 45 seconds (C6). | A limit for each wait; or progress notifications. | Limits that must add up break when one is changed or a wait is added. The official clients do not wait longer for progress unless they are told to. Cost: a call can be refused although its turn would have come a little later. |
+| A waiting call takes back a prompt that is at least 30 seconds old, after its own 35 (C6). | Never; or at once. | Without it, one client that gave up blocks every approval for ten minutes. At once would take a prompt away from a user who is reading it. |
 | The request comes before the explanations in a prompt (C3). | Explaining first. | Some clients cut a long form off without a sign. What is cut must not be the command. |
 | A request that fits in 4 short lines is the whole message (C3). | One layout for every request. | Claude Code shows 4 lines of a message and cuts longer ones to 3. Under a title and headings, no command would be visible there. |
 | Parts share lines when 4 are not enough for one each (C3). | The long form at once. | In fullscreen mode a long request cannot be read, and a user with a passed-through variable has one more part in every request. |
@@ -3006,18 +3145,18 @@ packages through `bun.lock` and the minimum release age.
 | React gets a `ViewState` without values. | Giving it the Model with its `Redacted` values; a second render after clearing, to push the old props out. | React keeps earlier props and state, so the values would outlive the form's own copy (I9). How many renders it takes to push them out is React's internal matter, and a page being hidden may get none. |
 | A pure `update` and a small store, outside React. | `useReducer` and effects in components. | Every rule about values, links and storage is tested as a function of messages, without a DOM, and clearing values does not wait for a render. |
 | Native checkboxes, radios and selects with shadcn's look. | Base UI's `Checkbox`, `Radio` and `Select`. | A native control is one element with its own role, label and keys. Base UI's popups inject a `<style>`, which the CSP refuses, and are clipped by the App's frame. |
-| Intake tools registered with raw `McpServer.addTool`. | The Effect `Toolkit` used for `secrets_list` and `run`. | Toolkit results cannot carry `_meta` (I5), and the arguments of an ordinary Toolkit tool are Schema-decoded (a `SchemaError` can quote values). |
+| Intake tools from a raw tool source (`McpServer.addToolSource`). | The Effect `Toolkit` used for `secrets_list` and `run`; or `addTool`. | Toolkit results cannot carry `_meta` (I5), and the arguments of an ordinary Toolkit tool are Schema-decoded (a `SchemaError` can quote values). A tool added with `addTool` has one description for every client; a source is asked at each `tools/list`. |
 | `run` refuses an argument it does not know (C3). | Ignoring it; naming it in the error. | A client's transcript shows it, so it could pose as the command or as the prompt's own text there. |
 | A layering test (`src/layering.test.ts`). | A lint rule or path aliases. | It also checks three security closures (nothing but builtins before hardening; no server policy in the browser bundles; none of the form's libraries in the server), which a generic import rule cannot express. |
 | Refuse to start when hardening, the lock or `SECRETS_PASS_ENV` is not right. | Warn and continue. | Without hardening or the lock, approved commands could read the provider token; a silently dropped `SECRETS_PASS_ENV` name would change what commands get without the user noticing. Only protections whose absence exposes nothing (macOS `PT_DENY_ATTACH`) are warnings. |
-| One per-user lock across all servers (X6). | Per-server locking. | Children are not covered by the non-dumpable flag, so a command approved in one chat could otherwise read the `op` token of another chat's server. Cost: commands from different sessions take turns (60-second bound). |
+| One per-user lock across all servers (X6). | Per-server locking. | Children are not covered by the non-dumpable flag, so a command approved in one chat could otherwise read the `op` token of another chat's server. Cost: commands from different sessions take turns (45-second bound). |
 | An approved command can stop its server (SIGSTOP) and outlive its timeout. | A watchdog process that enforces the timeout. | Nothing of the same user can enforce it: a command that can stop the server can stop or kill any watchdog too (`kill(-1, SIGSTOP)` stops every process of the user but the caller), and can SIGKILL the server outright. What holds: the stopped server keeps the per-user lock, so no `op` of any server overlaps the command; when the server runs again it kills the command at once and sweeps before releasing the lock. |
 | Localhost listener kept until the latest URL expiry (I7). | Stopping when the last session ends. | A page left open would talk to whatever bound the freed port next. The HMAC proof (I10) is the second line. |
 | The user, not the agent, decides sensitivity (S5). | A `sensitive` argument on `secret_request`. | A non-sensitive value may be shorter than 8 characters, and a value that short is never masked; letting the agent choose would let it downgrade a password. The form starts every field as secret. |
 | A local store, and it is the default. | 1Password only. | Most users have no 1Password; their realistic alternative is a token pasted into chat or a permanent `.env` file. A private, expiring store with per-use approval and masking beats both. The cost is stated on every prompt: an approved command can read every local secret. |
 | Local store protected by file permissions only. | Encryption with a key beside the data; the macOS Keychain through `bun:ffi`; the Linux Secret Service. | A key beside the data is obfuscation. Any same-user process can query an unlocked Secret Service collection, so it adds nothing against the threat that matters. The Keychain needs about 200 lines of unsafe pointer code, testable only in CI, and ad hoc signing would prompt on every upgrade. On Linux the store sits in a memory-backed runtime directory instead, which keeps it out of backups. |
 | Every local entry expires (at most 7 days); expired entries are hidden. | Entries that live until deleted; a 30-day maximum; listing expired entries. | Expiry limits how long a value sits in a file any program of the user can read. Longer-lived credentials belong in 1Password. |
-| The store lives inside the per-user lock directory. | A directory under the home directory, or a configurable path. | Store and lock always agree, so servers that share a store share the lock; on Linux it is memory-backed. A configurable path could point into a synced or shared folder. |
+| The store lives inside the per-user lock directory. | A directory under the home directory, or a configurable path. | Servers that share a store then share the lock; on Linux it is memory-backed. A configurable path could point into a synced or shared folder. |
 | One file per secret with a length-prefixed header. | A separate metadata file per secret. | Two files cannot be replaced atomically. The header gives the same metadata-only listing (S8) from one file. |
 | Refuse a loose directory or entry; never repair it. | `chmod` it back, as the lock directory's fallback does. | A loose file or directory may already have been read; repairing it would hide that. |
 | The store of each binding is frozen with the request; the registry routes by it. | A combined provider that looks a name up in each store. | With two stores holding one name, a lookup by name would pick one silently, and a secret saved in the other store after the prompt could take its place. Names held by both are refused instead (P5). |
@@ -3052,9 +3191,9 @@ packages through `bun.lock` and the minimum release age.
 - **Approval caching** is deliberately absent in v1 (C5).
 - **macOS** hardening is best effort and tested in CI only; there is no subreaper, so
   only the process group is killed.
-- **Unverified against reality**: no 1Password account, no real MCP client, no
-  real MCP Apps host, and the local store has been used only by the test suite
-  (see [9](#9-testing-and-verification)).
+- **Unverified against reality**: no 1Password account, no real MCP client but
+  Claude Code with a scripted model, no real MCP Apps host, and no manual test
+  of the local store (see [9](#9-testing-and-verification)).
 - **What the design does not protect** at all, by intent: an agent with its own
   unsandboxed shell, what an approved command does with its secrets, transformed
   leaks through output, look-alike intake pages, persuasion, a malicious host

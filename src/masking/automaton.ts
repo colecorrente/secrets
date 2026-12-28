@@ -86,50 +86,41 @@ export const buildAutomaton = (patterns: ReadonlyArray<AutomatonPattern>): Autom
   const outLength = new Int32Array(n)
   const outLabels = new Int32Array(n).fill(NONE)
 
-  const children = (s: number): Array<readonly [number, number]> => {
-    const out: Array<readonly [number, number]> = []
-    if (s === 0) {
-      for (let b = 0; b < 256; b++) if (root[b] !== NONE) out.push([b, root[b] as number])
-      return out
-    }
-    if (firstByte[s] !== NONE) out.push([firstByte[s] as number, firstChild[s] as number])
-    const m = more.get(s)
-    if (m !== undefined) for (const e of m) out.push(e)
-    return out
-  }
-
   const queue = new Int32Array(n)
   let qh = 0
   let qt = 0
   queue[qt++] = 0
+
+  /** Set the failure link and the output of `t`, the child of `s` on `b`, and queue it. */
+  const visit = (s: number, b: number, t: number) => {
+    if (s !== 0) {
+      let f = fail[s] as number
+      let c = child(f, b)
+      while (c === NONE && f !== 0) {
+        f = fail[f] as number
+        c = child(f, b)
+      }
+      fail[t] = c === NONE ? 0 : c
+    }
+    if (terminal[t] !== NONE) {
+      outLength[t] = depth[t] as number
+      outLabels[t] = terminal[t] as number
+    } else {
+      outLength[t] = outLength[fail[t] as number] as number
+      outLabels[t] = outLabels[fail[t] as number] as number
+    }
+    queue[qt++] = t
+  }
+
   while (qh < qt) {
     const s = queue[qh++] as number
-    for (const [b, t] of children(s)) {
-      if (s === 0) fail[t] = 0
-      else {
-        let f = fail[s] as number
-        for (;;) {
-          const c = child(f, b)
-          if (c !== NONE) {
-            fail[t] = c
-            break
-          }
-          if (f === 0) {
-            fail[t] = 0
-            break
-          }
-          f = fail[f] as number
-        }
-      }
-      if (terminal[t] !== NONE) {
-        outLength[t] = depth[t] as number
-        outLabels[t] = terminal[t] as number
-      } else {
-        outLength[t] = outLength[fail[t] as number] as number
-        outLabels[t] = outLabels[fail[t] as number] as number
-      }
-      queue[qt++] = t
+    if (s === 0) {
+      for (let b = 0; b < 256; b++) if (root[b] !== NONE) visit(0, b, root[b] as number)
+      continue
     }
+    if (firstByte[s] !== NONE) visit(s, firstByte[s] as number, firstChild[s] as number)
+    const m = more.get(s)
+    if (m !== undefined) for (const [b, t] of m) visit(s, b, t)
   }
 
   // Root transitions become total: a missing edge loops back to the root.

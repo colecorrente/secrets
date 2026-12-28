@@ -22,6 +22,7 @@ Bun is spawned as a separate Bun process from the tests
 - [The provider contract](#the-provider-contract)
 - [The local store's tests](#the-local-stores-tests)
 - [The command-line tests](#the-command-line-tests)
+- [Time limits against the official clients](#time-limits-against-the-official-clients)
 - [A real `op` without an account](#a-real-op-without-an-account)
 - [The live run against a real `op`](#the-live-run-against-a-real-op)
 - [The intake black-box harness](#the-intake-black-box-harness)
@@ -99,8 +100,8 @@ The e2e files by area:
 | `local-store.test.ts` | The local store against the real server: the default configuration, both stores, the commands and a running server sharing one store, entries planted, expired or damaged on disk, the canary scan; every refusal to start as one line of fixed text (S1, S6, P5, P6, I11, T1-T9). |
 | `cli.test.ts` | `secrets add`, `list` and `remove` as a user runs them, on pipes and on a pseudo-terminal: the hidden prompt, type-ahead, pasted values of more than one line, `--multiline`, input left on the terminal at exit, `list` with 1Password alone, the sweep, the lock (T9, T3, T4, X6, X8, P4). |
 | `process-hardening.test.ts`, `process-probe-control.test.ts` | Hardening against a probe of every route, and the probe's negative control (X6, X3, X8). |
-| `process-lock-and-sweep.test.ts` | The per-user lock across servers and the descendant sweep (X6, X5). |
-| `process-shutdown.test.ts` | Stdin close and every terminating signal while a command runs (X5). |
+| `process-lock-and-sweep.test.ts` | The per-user lock across servers, also after its directory was replaced, and the descendant sweep (X6, X5). |
+| `process-shutdown.test.ts` | Stdin close and every terminating signal, alone and one after another, while a command runs; how soon the command is gone (X5). |
 | `process-stdout-and-flags.test.ts` | Stdout ownership, refused flags, log levels (S1, X2). |
 | `startup-fatal-errors.test.ts` | Uncaught errors under Bun (S1). |
 | `shipped-artifact.test.ts` | The in-memory provider is not in the build (P4). |
@@ -152,17 +153,20 @@ base64 and base64url at byte offsets 0, 1 and 2, with and without a trailing
 newline (the complete groups only); hex, lower and upper; percent-encoding as
 `encodeURIComponent` (upper and lower hex) and with every byte escaped (upper
 and lower), plus any subset of bytes escaped, through a percent-decoded view;
+form-urlencoding (a space as `+`) through the same view; JSON escapes of any
+style (Go's `\u003c`, Python's `ensure_ascii`, PHP's `\/`) through a
+JSON-decoded view; JSON text that was then percent-encoded, through both;
 and every 16-byte window at every byte offset of a canary of 24 bytes or more.
 `assertNoLeaks(source, bytes)` throws `LeakDetected` naming the form.
 `test/support/leak-scanner.test.ts` checks that each form is detected.
 
-The scanner is an independent oracle, deliberately simpler than the masker,
-and lags it for: JSON escapes other than `JSON.stringify`'s (Go's `\u003c`,
-Python's `ensure_ascii`, PHP's `\/`, every character escaped); base64 and hex
-line-wrapped at 76, 64 or 60 columns; and the partial base64 characters at a
-value's edges. The masker's own tests (`src/masking/Masker.test.ts`) cover
-those. When the scanner learns a new form, extend the leaky fixture
-([Negative controls](#negative-controls)).
+The scanner is an independent oracle, deliberately simpler than the masker
+(it shares no code with it), and lags it for: a value's own `%XX` sequences
+left literal by a percent-encoder; 16-byte windows inside JSON escapes; base64
+and hex line-wrapped at 76, 64 or 60 columns; and the partial base64
+characters at a value's edges. The masker's own tests
+(`src/masking/Masker.test.ts`) cover those. When the scanner learns a new
+form, extend the leaky fixture ([Negative controls](#negative-controls)).
 
 ## The e2e harness
 
@@ -290,8 +294,11 @@ without waiting out the 60-second minimum);
 question a frame asks, in either form); `statelessCall(id, name, args, retry)`
 (a raw call of MCP 2026-07-28, with any `requestState` and `inputResponses`),
 `answerTo(server, id)`, `QUESTION_CLOSED`, `ANOTHER_CALL` (C7's fixed texts,
-written out); `isLinux`, `hasPython`; `sleep(ms)` for pacing and
+written out); `isLinux`; `sleep(ms)` for pacing and
 `settle(ms)` to give something that must not happen the chance to.
+`test/support/python.ts`: `hasPython` and `hasPty` (Linux and `python3`), the
+conditions of a test that needs them, whose title ends with `${ifNoPython}` or
+`${ifNoPty}`, so that a skipped one says why.
 `test/support/e2e/prompt.ts`: `shownPrompt(elicitation)` takes the two texts
 of an approval prompt (message and note, C3) from an elicitation or its
 params; `parsePrompt(shown)` parses a `run` prompt in either form back into
@@ -306,6 +313,7 @@ for; `columnsOf(line)` counts a sign as two; `unquote`; `SHORT_END`;
 `test/support/claude-dialog.ts`: `claudeDialog(prompt, { columns, rows, mode })`
 gives the rows Claude Code's approval dialog shows of a prompt, by rules
 measured with one version (design.md 4.2; `claude-dialog.test.ts` pins them).
+`claudeLinkDialog(message, columns)` does the same for the dialog with a link.
 When the dialog changes, measure again and change the rules there first.
 `test/support/e2e/app-form.ts`:
 `submitForm(server, { token, fields, storage })` sends `secret_submit` as the
@@ -485,12 +493,20 @@ through `test/support/e2e/cli.ts`:
   field)`: scan output for canaries, and read what the command stored
   through the real `LocalStore`.
 
-The pseudo-terminal tests need Linux and `python3` (`ptyOk`), so on macOS
+The pseudo-terminal tests need Linux and `python3` (`hasPty`), so on macOS
 `secrets add`'s terminal handling (the macOS termios constants in
 `src/process/native.ts`) is not run by any test, CI included.
 
 `test/redteam/process/localstore.redteam.test.ts` uses the same helpers
 (`makeCliHome`, `runCli`, `runPty`) for its attacks on the commands.
+
+## Time limits against the official clients
+
+`src/mcp/waits.test.ts` holds the server's waits against the official clients'
+own time limit: the whole server in the test's process (the real gate, guard,
+bridge and 1Password provider; an `op` that never answers), and a client of each
+generation with default options. Both sides sleep on Vitest's fake timers, so a
+minute takes milliseconds. A new wait on the way to the user belongs in it.
 
 ## A real `op` without an account
 
@@ -594,6 +610,15 @@ is not installed and says so; in CI (`CI` set) it never does, so a missing
 engine fails there, as a missing Chromium does everywhere. The DevTools
 protocol helpers below (fonts, heap) are Chromium only.
 
+`src/ui/profile.browser.test.ts` is another: what a browser writes to disk of
+the form (I9). `openPage` gives a page a context in memory, and the headless
+shell saves no sessions, so `openProfile(test)` (`test/support/ui/profile.ts`)
+starts the whole Chromium with a profile in a temporary directory.
+`filesWith(text)` names the profile's files that hold a text. Look first for
+the text of an ordinary control, which Chromium saves within seconds, or an
+empty answer proves nothing. Like `skipWithout`, `openProfile` skips the test
+when that browser is not installed, but not in CI.
+
 `openPage()` installs runtime guards in every frame (`installGuards`): any use
 of storage, `document.cookie`, `history.pushState`/`replaceState`,
 `window.name` writes, `eval`/`Function`, XHR, WebSocket, EventSource,
@@ -686,9 +711,18 @@ sudo "$(command -v bun)" x playwright-core install-deps firefox webkit   # Linux
 bunx vitest run src/ui/engines.browser.test.ts
 ```
 
-There is no rootless script for their libraries. Firefox often needs none
-beyond what a desktop has; WebKit needs many, and its launcher looks only in
-the system's folders and its own, so without root it is easiest left to CI.
+For the test with a profile on disk, also optional on your machine, the whole
+Chromium (it needs the same libraries as the headless shell):
+
+```sh
+bunx playwright-core install chromium
+bunx vitest run src/ui/profile.browser.test.ts
+```
+
+There is no rootless script for the libraries of Firefox and WebKit. Firefox
+often needs none beyond what a desktop has; WebKit needs many, and its
+launcher looks only in the system's folders and its own, so without root it is
+easiest left to CI.
 
 ## Runner on Node and Bun
 
@@ -712,10 +746,10 @@ A check that cannot fail proves nothing. These show the checks bite:
   and `revision.fixture.ts` (through `vitest.fixtures.config.ts`, in a child
   Vitest), most of it against `leaky-server.ts`, and asserts that the automatic
   check failed each leaky server for the right reason (raw, base64, base64 at
-  offset 2 with a newline, hex, stderr, `op` argv, a plain `secret_submit`,
-  stdout noise, an unused answer, a client of the other MCP generation, in both
-  directions) and passed the clean control. Extend the fixture when the scanner
-  learns a new form.
+  offset 2 with a newline, hex, form-urlencoded JSON text, stderr, `op` argv,
+  a plain `secret_submit`, stdout noise, an unused answer, a client of the
+  other MCP generation, in both directions) and passed the clean control.
+  Extend the fixture when the scanner learns a new form.
   `SECRETS_E2E_TMPDIR` lets it collect the directories the failing fixtures
   keep.
 - `test/e2e/process-probe-control.test.ts` points the hardening probe
@@ -754,9 +788,10 @@ A check that cannot fail proves nothing. These show the checks bite:
   server's end, that leaves the work running; a cancelled call or a refused
   answer that does not wait for the work to end; arguments that cannot be
   compared taken as the same; a prompt taken back before 30 s, before the
-  waiting request's 60 s, or never. For each a unit test fails, and for those a
-  client can see, one in `requeststate.redteam.test.ts` or
-  `elicitation.redteam.test.ts`. A handle that is logged, shown or the same
+  waiting request's 35 s, or never; a wait that ignores the call's budget, or a
+  budget that does not start again with the answer. For each a unit test fails,
+  and for most of those a client can see, one in
+  `requeststate.redteam.test.ts` or `elicitation.redteam.test.ts`. A handle that is logged, shown or the same
   twice, or a second question in one result, fails every e2e test that asks,
   and a form that asks for more than the yes fails them and the red team's
   hand-written calls (I8). A form that outlives its stopped call, or whose
@@ -766,7 +801,12 @@ A check that cannot fail proves nothing. These show the checks bite:
   declined, and a form that takes a question for an outcome each fail the test
   of their name. Handles are spent
   twice over (by the call, and when the question ends): with the first alone
-  removed only the test that asks again fails. A strengthened
+  removed only the test that asks again fails. One at a time again, each fails
+  the test of its name: one call of a store outside the guard (X6); the local
+  store's directory, or an entry read after its header, not looked at again
+  (T1, C4); what `op` prints after a store kept (S6); an overwrite's secret not
+  looked up again (I6); counted ids for a client of MCP 2025-06-18 (C6); the
+  installer's look after its last move. A strengthened
   red-team test is confirmed to fail against a scratch copy of `src` with its
   protection removed.
 
@@ -818,13 +858,16 @@ Conventions:
   the `/proc` probes of hardening and stdout, the red-team checks that
   read `/proc` (macOS has no `/proc` and no subreaper), and the
   pseudo-terminal tests of the commands. The probe and pseudo-terminal tests
-  also need `python3`. The local store's file tests need Linux or macOS
+  also need `python3`: without it their titles end with why they are skipped,
+  and in CI (`CI` is set) their files fail instead
+  (`test/support/python.ts`). The local store's file tests need Linux or macOS
   (`isUnix`). The P6 red-team test of the files the binary ignores
   (`startup.redteam.test.ts`) runs only against a compiled binary.
   Tests of the darwin release binaries skip unless `bun run build:release`
   made them. Install tests skip a shell or fetcher the host lacks. The
-  Firefox and WebKit tests skip an engine that is not installed, except in
-  CI ([Browser tests](#browser-tests)). The live
+  Firefox and WebKit tests, and the one with a Chromium profile on disk, skip
+  a browser that is not installed, except in CI
+  ([Browser tests](#browser-tests)). The live
   `op` run skips unless `SECRETS_LIVE_OP=1`.
 - **Temp directories on macOS** are reached through the `/var` ->
   `/private/var` symlink: compare paths a child reports with `realpathSync`.

@@ -21,7 +21,7 @@ import { DEFAULT_PASS_ENV, matchesEnvNamePattern } from "../domain/env.ts"
 import type { EnvVarName } from "../domain/names.ts"
 import { buildChildEnv, presentPassEnv } from "./env.ts"
 import { planMasking } from "./policy.ts"
-import type { Injection } from "./Runner.ts"
+import { type Injection, layer, Runner } from "./Runner.ts"
 
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "secrets-runner-")))
 afterAll(() => rmSync(tmp, { recursive: true, force: true }))
@@ -87,6 +87,27 @@ describe("Runner: request validation", () => {
     observeRun({ command, timeoutSeconds: 5, maxOutputBytes: 1024, ...extra }, injections, {
       childEnvDenylist: ["OP_SESSION_*"],
     }).pipe(Effect.provide(NodeServices.layer))
+
+  it.live(
+    "X5: what still runs shortly after the command ended is reported, not what ends by itself",
+    () =>
+      Effect.gen(function* () {
+        const seen = (answers: ReadonlyArray<boolean>) => {
+          const left = [...answers]
+          return Effect.gen(function* () {
+            const runner = yield* Runner
+            const request = { command: ["true"], timeoutSeconds: 20, maxOutputBytes: 100 }
+            return (yield* runner.run(request, [], { childEnvDenylist: [] })).backgroundStopped
+          }).pipe(
+            Effect.provide(layer({ isLeftRunning: () => left.shift() ?? false })),
+            Effect.provide(NodeServices.layer),
+          )
+        }
+        expect(yield* seen([false])).toBe(false)
+        expect(yield* seen([true, false])).toBe(false)
+        expect(yield* seen([true, true])).toBe(true)
+      }),
+  )
 
   it.live("X4: the runner cannot be handed a raw string as an env name", () =>
     Effect.gen(function* () {

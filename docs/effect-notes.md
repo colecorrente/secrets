@@ -42,7 +42,7 @@ page collects them so they are not rediscovered.
 
 ## WebCrypto
 
-Checked on Bun 1.4.4 (also inside a compiled binary) and Node 24:
+Checked on Bun 1.4.5 (also inside a compiled binary) and Node 24:
 
 - ECDH on P-256, AES-GCM with associated data and HMAC-SHA-256 work, and a
   private key made with `extractable: false` cannot be exported.
@@ -101,8 +101,16 @@ Checked on Bun 1.4.4 (also inside a compiled binary) and Node 24:
   the `CallToolResult`, `_meta` included; `handle` gets the raw `arguments`
   record. Tools of a `Toolkit` are registered through the same `addTool`, so a
   registry that wraps it sees every call. `registry.addResource` does
-  the same for resources (`McpServer.resource` cannot set `_meta`). The intake
-  tools use these (`src/mcp/intake/index.ts`).
+  the same for resources (`McpServer.resource` cannot set `_meta`).
+- `registry.addToolSource({ owns, list, call })` is for tools whose description
+  depends on the request: `list` runs for every `tools/list` and `call` for
+  every call of a name it `owns`, both with `McpRequestContext`. A
+  registered tool of the same name wins, also a hidden one, so all of a tool
+  comes from the source. `EnabledWhen` (an annotation) hides a tool or
+  resource from calls and reads too; so does `McpServer.visibility`, unless its
+  check looks at `method`. A raw registration gets the middleware
+  of its layer only through `services: yield* Effect.context<never>()`. The
+  intake tools use a source and a visibility (`src/mcp/intake/index.ts`).
 - `registry.notifyElicitationComplete({ clientId, elicitationId })` sends
   `notifications/elicitation/complete`. `ClientCapabilities` keeps
   `extensions` (keys must look like `vendor/name`).
@@ -237,9 +245,12 @@ server keeps working.
 
 `Command.make("name", { flags }, handler)`, `Command.withSubcommands`,
 `Command.run({ version })`, provided `BunServices.layer`, run with
-`BunRuntime.runMain`. The root command also gets `--log-level`,
-`--completions` and `--wizard` for free; the last two use stdin and stdout, so
-`src/cli/startup.ts` refuses them under `secrets mcp`.
+`BunRuntime.runMain`. Every command also gets `--help`, `--version`,
+`--log-level`, `--completions` and `--wizard` for free, unless a
+`CliConfig.layer({ builtIns })` names fewer. `src/cli/commands/usage.ts` leaves
+out `--wizard`, which picks a command after `src/cli/startup.ts` has prepared
+the process for the one on the command line. `--completions` prints to stdout,
+so `startup.ts` refuses it under `secrets mcp`.
 
 ## HTTP on Bun
 

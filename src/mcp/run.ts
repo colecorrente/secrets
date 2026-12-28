@@ -135,9 +135,11 @@ export const Run = Tool.dynamic("run", {
     "command, working directory, variables and timeout and must approve every call; nothing " +
     "runs otherwise. You never see the secret values: in stdout/stderr every occurrence of an " +
     "injected value (raw, base64, hex, URL- or JSON-encoded) is replaced by [secret:NAME]. " +
-    `Output is capped at ${RUN_OUTPUT_MAX_BYTES} bytes per stream (\`truncated\`). The command runs ` +
+    `Output is capped at ${RUN_OUTPUT_MAX_BYTES} bytes per stream (\`truncated\`). On Linux the ` +
+    "command cannot open /dev/stdout or /dev/stderr: use >&2, - or no redirect instead. It runs " +
     "without a shell, with stdin closed, in its own process group, which is killed on timeout " +
-    "or cancellation. It gets a minimal environment: the injected secrets, PATH, HOME, USER, " +
+    "or cancellation; what it leaves running in the background is stopped when it ends. It gets " +
+    "a minimal environment: the injected secrets, PATH, HOME, USER, " +
     "LOGNAME, SHELL, TMPDIR, TERM, TZ and locale variables, plus any variables the user chose to " +
     "pass through; nothing else of the server's environment. If a command needs another " +
     "variable, tell the user: only they can allow it. Check names with secrets_list first. " +
@@ -176,7 +178,7 @@ const NOT_APPROVED: Record<NotApprovedReason, string> = {
 export interface RunToolConfig {
   /** X7: the user's `SECRETS_PASS_ENV`, already parsed and validated. */
   readonly passEnv: ReadonlyArray<string>
-  /** The working directory used when the agent gives none (read per request). */
+  /** The working directory used when the agent gives none (read per request; throws when it is gone). */
   readonly defaultCwd: () => string
   /** Where pass-through names are looked up for the prompt (read per request). */
   readonly parentEnv: () => Readonly<Record<string, string | undefined>>
@@ -190,6 +192,11 @@ const foldAscii = (name: string): string =>
 export const unknownStoreText = (name: SecretName): string =>
   `Secret ${name} cannot be used: which store holds it, or when it expires, could not be ` +
   `determined${NOTHING_RUN}`
+
+/** Without a `cwd`, and the server's own working directory is gone. */
+export const NO_DEFAULT_CWD_TEXT =
+  "The server's working directory, which is the default, does not exist any more or cannot be " +
+  `accessed. Pass cwd, or ask the user to restart the client${NOTHING_RUN}`
 
 /** Step 8: what the agent should know about the result, in a fixed order. */
 export const runNotes = (request: FrozenRunRequest, result: RunResult): ReadonlyArray<string> => {
@@ -209,6 +216,12 @@ export const runNotes = (request: FrozenRunRequest, result: RunResult): Readonly
       `The command was killed after ${request.timeoutSeconds} seconds (timedOut); output is partial.`,
     )
   }
+  if (result.backgroundStopped) {
+    notes.push(
+      "What the command left running in the background was stopped when it ended, as after every " +
+        "run. To use such a process, start it and use it in the same command.",
+    )
+  }
   if (result.truncated) {
     notes.push(`Output was cut at ${RUN_OUTPUT_MAX_BYTES} bytes per stream (truncated).`)
   }
@@ -226,17 +239,30 @@ export const makeRunHandler = (config: RunToolConfig) =>
     const runner = yield* Runner
     const fs = yield* FileSystem.FileSystem
 
-    /** Step 1: the agent's input, validated and copied. */
-    const check = (input: unknown) => {
-      const checked = checkRunRequest(input, {
-        defaultCwd: config.defaultCwd(),
-        providerEnvDenylist: secrets.childEnvDenylist,
-        passEnv: presentPassEnv(config.parentEnv(), config.passEnv, secrets.childEnvDenylist),
-      })
-      return Result.isFailure(checked)
-        ? Effect.fail(toToolError(checked.failure))
-        : Effect.succeed(checked.success)
+    /**
+     * The working directory when the agent gives none, asked for only then:
+     * the server's own may have been deleted while it runs (a worktree, a
+     * temporary directory), and asking for it then throws.
+     */
+    const defaultCwd = (input: unknown) => {
+      const given = (input as { readonly cwd?: unknown } | null | undefined)?.cwd ?? undefined
+      return given === undefined
+        ? Effect.try({ try: config.defaultCwd, catch: () => toolError(NO_DEFAULT_CWD_TEXT) })
+        : Effect.succeed("/") // not used
     }
+
+    /** Step 1: the agent's input, validated and copied. */
+    const check = (input: unknown) =>
+      Effect.flatMap(defaultCwd(input), (cwd) => {
+        const checked = checkRunRequest(input, {
+          defaultCwd: cwd,
+          providerEnvDenylist: secrets.childEnvDenylist,
+          passEnv: presentPassEnv(config.parentEnv(), config.passEnv, secrets.childEnvDenylist),
+        })
+        return Result.isFailure(checked)
+          ? Effect.fail(toToolError(checked.failure))
+          : Effect.succeed(checked.success)
+      })
 
     /**
      * Step 4 (C3, C4): frozen with the binding states, and the prompt rendered

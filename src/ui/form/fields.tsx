@@ -264,7 +264,6 @@ export const FormField = ({
           <ValueInput
             {...editable}
             type={secret && !revealed ? "password" : "text"}
-            autoComplete={secret ? "new-password" : "off"}
             className="font-mono"
             // I9: text of several lines replaces the value (or, for a
             // reference, is refused); never stored with its line breaks dropped.
@@ -300,7 +299,6 @@ export const FormField = ({
             {...editable}
             rows={Math.min(Math.max(lines, 1), MAX_TEXTAREA_ROWS)}
             wrap="off"
-            autoComplete="off"
             className="field-sizing-fixed min-h-7 min-w-0 grow basis-56 resize-y overflow-auto font-mono whitespace-pre"
           />
         )}

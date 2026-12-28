@@ -4,10 +4,15 @@
  * argument, I11: no store or lifetime argument, I12: `secret_submit` takes
  * what the user entered only encrypted). The JSON Schemas are advisory for
  * clients; the handlers parse the raw arguments themselves (`args.ts`).
+ *
+ * What belongs to the MCP App is shown only to a client that says it can show
+ * one, as the MCP Apps specification asks. Others would tell the model of a
+ * view that the user cannot see, or offer it a tool that is not for it.
  */
 import { McpSchema } from "effect/ai"
 import { MAX_FIELDS, MAX_REASON_LENGTH } from "../../domain/limits.ts"
 import { FIELD_NAME_PATTERN, SECRET_NAME_PATTERN } from "../../domain/names.ts"
+import { PROVIDER_IDS } from "../../domain/storage.ts"
 import {
   INTAKE_APP_MIME_TYPE,
   INTAKE_APP_URI,
@@ -16,6 +21,8 @@ import {
   secretRequestToolMeta,
   secretSubmitToolMeta,
 } from "../../ui/index.ts"
+import { supportsMcpApps } from "./capabilities.ts"
+import { REQUEST_STATUSES } from "./messages.ts"
 
 export const REQUEST_TOOL_NAME = "secret_request"
 
@@ -26,7 +33,7 @@ const NOT_READ_ONLY = {
   openWorldHint: false,
 } as McpSchema.ToolAnnotations
 
-export const requestTool = new McpSchema.Tool({
+const requestFields = {
   name: REQUEST_TOOL_NAME,
   title: "Ask the user to store a secret",
   description:
@@ -71,11 +78,32 @@ export const requestTool = new McpSchema.Tool({
     required: ["name", "reason"],
     additionalProperties: false,
   },
+  // `statusResult` (`messages.ts`). Clients may check a result against it.
+  outputSchema: {
+    type: "object",
+    properties: {
+      status: { type: "string", enum: REQUEST_STATUSES },
+      message: { type: "string", description: "What happened, and what to do next." },
+      name: { type: "string" },
+      fields: { type: "array", items: { type: "string" } },
+      expiresAt: { type: "string", description: "Until when the form is open (UTC)." },
+      provider: { type: "string", enum: PROVIDER_IDS, description: "The store that has it." },
+      storedUntil: { type: "string", description: "When the store deletes it (UTC)." },
+    },
+    required: ["status", "message", "name", "fields"],
+  },
   annotations: NOT_READ_ONLY,
+} as const
+
+const requestTool = new McpSchema.Tool(requestFields)
+
+/** The same tool, with the App that shows its form. */
+const requestToolWithApp = new McpSchema.Tool({
+  ...requestFields,
   _meta: secretRequestToolMeta as unknown as Record<string, unknown>,
 })
 
-export const submitTool = new McpSchema.Tool({
+const submitTool = new McpSchema.Tool({
   name: SUBMIT_TOOL_NAME,
   title: "Submit the secret form",
   description:
@@ -101,6 +129,10 @@ export const submitTool = new McpSchema.Tool({
   annotations: NOT_READ_ONLY,
   _meta: secretSubmitToolMeta as unknown as Record<string, unknown>,
 })
+
+/** The intake tools as `tools/list` shows them to a client with these capabilities. */
+export const intakeTools = (capabilities: unknown): ReadonlyArray<McpSchema.Tool> =>
+  supportsMcpApps(capabilities) ? [requestToolWithApp, submitTool] : [requestTool]
 
 export const appResource = new McpSchema.Resource({
   uri: INTAKE_APP_URI,

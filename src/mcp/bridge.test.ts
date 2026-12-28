@@ -55,16 +55,26 @@ const connect = (
   const registrations = Layer.effectDiscard(
     Effect.gen(function* () {
       const registry = bridge.registry(yield* McpServer.McpServer)
+      const handled = (work: Work) => (input: unknown) =>
+        Effect.map(
+          work(input as Record<string, unknown>),
+          (text) => new McpSchema.CallToolResult({ content: [{ type: "text", text }] }),
+        )
+      const toolOf = (name: string) => new McpSchema.Tool({ name, inputSchema: { type: "object" } })
       for (const [name, work] of Object.entries(tools)) {
-        yield* registry.addTool({
-          tool: new McpSchema.Tool({ name, inputSchema: { type: "object" } }),
-          annotations: Context.empty(),
-          handle: (input: unknown) =>
-            Effect.map(
-              work(input as Record<string, unknown>),
-              (text) => new McpSchema.CallToolResult({ content: [{ type: "text", text }] }),
-            ),
-        })
+        if (name.startsWith("sourced")) {
+          yield* registry.addToolSource({
+            owns: (called) => called === name,
+            list: Effect.succeed([toolOf(name)]),
+            call: (_, input) => handled(work)(input),
+          })
+        } else {
+          yield* registry.addTool({
+            tool: toolOf(name),
+            annotations: Context.empty(),
+            handle: handled(work),
+          })
+        }
       }
     }),
   )
@@ -191,6 +201,30 @@ describe("bridge", () => {
         stopped: 0,
         went: [`{"a":1} ${JSON.stringify(ACCEPT)}`],
       })
+    }),
+  )
+
+  it.effect("C7: a tool from a source asks, is answered and spends its handle like any other", () =>
+    Effect.gen(function* () {
+      const bridge = yield* makeBridge
+      const client = yield* connect(bridge, {
+        sourced: () => Effect.map(ask(), told),
+        other: () => Effect.succeed("other ran"),
+      })
+      const asked = handleOf(yield* call(client, "sourced"))
+      const answer = { requestState: asked, inputResponses: answers(ACCEPT) }
+      expect(yield* call(client, "sourced", {}, answer)).toEqual({ text: JSON.stringify(ACCEPT) })
+      expect(yield* call(client, "sourced", {}, answer)).toEqual({ text: QUESTION_CLOSED })
+      // The answer to another tool's question, and one with other arguments.
+      for (const [name, args] of [
+        ["other", {}],
+        ["sourced", { a: 1 }],
+      ] as const) {
+        const handle = handleOf(yield* call(client, "sourced"))
+        const stolen = { requestState: handle, inputResponses: answers(ACCEPT) }
+        expect(yield* call(client, name, args, stolen)).toEqual({ text: ANOTHER_CALL })
+        expect(yield* call(client, "sourced", {}, stolen)).toEqual({ text: QUESTION_CLOSED })
+      }
     }),
   )
 

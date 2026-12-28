@@ -1,10 +1,39 @@
 ---
 title: Troubleshooting
-description: Every message secrets prints that needs you to act, and what to do about it.
+description: What to do when secrets does not connect, and what its messages mean.
 ---
 
 Messages are quoted as `secrets` prints them; `...` stands for a part that
-varies or is left out. Settings are in [Configuration](./configuration.md).
+varies or is left out. Settings are in [Configuration](./configuration.md). If
+something is not here, or this page does not help,
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml).
+
+## "Failed to connect"
+
+Claude Code says this in `claude mcp list` when the server did not start, and
+`/mcp` marks it as failed. Neither shows the reason that `secrets` gave. To
+see it, start the server yourself, in a terminal, with the same variables as
+in your client's configuration (in Claude Code, `claude mcp get secrets` lists
+their names):
+
+```sh
+SECRETS_PROVIDERS=local secrets mcp     # your variables, or none
+```
+
+Leave out `OP_SERVICE_ACCOUNT_TOKEN`: `secrets` starts without it, and a token
+typed here stays in your shell's history.
+
+- **It prints a line and ends.** The line is the reason: look for it on this
+  page.
+- **It prints `starting MCP server on stdio` and waits.** Then it works: end it
+  with Ctrl-C. Your client must be starting it in another way: with other
+  variables, or without finding it (next point).
+- **"command not found"**, or in Claude Code `Executable not found in $PATH`.
+  See [If the command is not found](../start/getting-started.md#if-the-command-is-not-found).
+  Clients started from the desktop often have a shorter `PATH` than your
+  terminal: give them the full path.
+
+After a change, restart the client.
 
 ## Settings
 
@@ -114,6 +143,9 @@ with `ls -ld`: every secret in it would be gone.
   them.
 - If it is a symbolic link or belongs to someone else, move it out of the
   way. `secrets` then makes a new, empty store.
+- If a server that was running already says this after you logged out (Linux),
+  the system has removed the directory and the secrets in it. Log in again and
+  store them again.
 
 **`... (store-unavailable): the local store could not open or create its
 directory or a file in it; the secrets in it are left as they are`**. Nothing
@@ -159,6 +191,16 @@ tell the agent when it is stored. With only 1Password enabled, create the item
 in 1Password. If the browser is on the same computer, the form has expired (it
 is valid for 10 minutes) or was already used: ask the agent for a new one.
 
+**`This MCP client can show neither an in-chat form (MCP Apps) nor a link to a
+local form (URL elicitation), so the secret cannot be entered through it`**.
+Nothing was stored. Run `secrets add NAME` in a terminal instead (or, with
+only 1Password enabled, create the item there). See
+[Which clients work](../start/clients.md).
+
+**`Too many secret requests are waiting for the user (at most 8)`**. The agent
+asked for many secrets and the forms were not filled in. Finish or decline one,
+or wait: each ends by itself within 10 minutes.
+
 **This chat app can't encrypt what you type**. The form encrypts the values
 you type so that the chat app can't read them from its messages or logs, and
 this chat app shows it in a way that gives it no encryption (outside a secure
@@ -170,7 +212,8 @@ secret the way it says: with `secrets add NAME` in a terminal, or in
 
 **`refusing to start: process hardening failed` (exit code 78).** `secrets`
 could not make its memory unreadable to other processes (some containers and
-sandboxes block this), and will not run without it. Please report it.
+sandboxes block this), and will not run without it. Please
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml).
 
 **`refusing to start: BUN_OPTIONS is set`** (or `BUN_INSPECT*`, `BUN_JSC_*`,
 `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, `NODE_PATH`; several as `... are set`).
@@ -182,6 +225,9 @@ server configuration: `"env": { "NODE_PATH": "" }`.
 0700, or must be able to create `~/.local/state/secrets` (macOS:
 `~/Library/Application Support/secrets`). The local store lives there too.
 
+**`refusing to start: too many open files to open the provider lock`.** Close
+some programs, or raise the limit (`ulimit -n`), and start it again.
+
 **`Another secrets process of this user ... is still running a command or using
 a store`.** All your `secrets` servers, and the `secrets add`, `list` and
 `remove` commands, take turns. Wait for the other command, or restart that
@@ -189,13 +235,38 @@ session's server if it is stuck. `This secrets server is still running a command
 or using a store` means the same for this chat's own server: wait for its
 command to finish.
 
-**``--wizard and --completions cannot be used with `secrets mcp` ``** (exit
-code 64). Those options use stdin and stdout, which carry the MCP connection.
+**`another secrets process is running a command or using a store; waiting for
+it to finish (Ctrl-C to stop waiting)`.** `secrets add`, `list` or `remove` waits
+for its turn, for example while a command you approved runs. It goes on by
+itself, or gives up with the message above.
+
+**`The private directory in which the secrets processes of this user take turns
+is gone or cannot be used`**. On Linux the system removes your runtime directory
+(`/run/user/<uid>`) when you log out, and this server is still running, in tmux
+for example. Nothing was started. Log in again and try again, or restart the
+server.
+
+**`The command was stopped before its end: the directory in which the secrets
+processes of this user take turns was replaced meanwhile`**. You logged out and in
+again while the command ran, and another `secrets` server has started work
+since. Two of them must not work at the same time, so the older one stopped.
+Check what the command had done before you let it run again. `The call to the
+store was stopped before its end` means the same for reading or saving a secret:
+look with `secrets list` whether it is there.
+
+**``--completions cannot be used with `secrets mcp` ``** (exit code 64). That
+option prints to stdout, which carries the MCP connection. Leave out `mcp`.
 
 ## Running commands
 
 **`This MCP client cannot show approval prompts (form elicitation)`.** Without
-form elicitation no command can be approved.
+form elicitation no command can be approved. See
+[Which clients work](../start/clients.md).
+
+**`The server's working directory, which is the default, does not exist any more
+or cannot be accessed`.** The folder in which your client started `secrets` was
+deleted, for example a Git worktree. The agent can go on by naming another folder
+(`cwd`). To get a default again, restart the client in a folder that exists.
 
 **`Declined, by the user or by the client without asking them`**, or **`The
 approval prompt was dismissed, by the user or by the client without asking
@@ -210,9 +281,22 @@ declined, ...`) and for replacing a secret it is the same; there you can run
 
 **`Another approval is waiting for the user's answer, or a command is still
 running in this server`.** `secrets` shows one approval prompt at a time, and
-none while a command you approved is running. The request waited 60 seconds
-and you were not asked. Answer the open prompt or let the command finish, then
-have the agent try again.
+none while a command you approved is running. The request waited for up to 40
+seconds and you were not asked. Answer the open prompt or let the command
+finish, then have the agent try again.
+
+**`Processes left behind by an earlier command could not be stopped, so the
+user was not asked. Restart the secrets server`.** Something that an approved
+command started is still running and could answer a prompt in your place. Nothing
+was run. Restart the client, or in Claude Code reconnect the server in `/mcp`.
+
+**The client says that the request timed out, and the command did not finish.**
+Some MCP clients stop waiting for a tool after a time of their own, often 60
+seconds, whatever timeout the prompt showed. `secrets` then stops the command
+and everything it started. What the command had done by then stays done, and the
+agent gets no output. The time you take to answer the prompt can count too.
+Raise the client's timeout for tools if it has such a setting, or have the agent
+split the work into shorter commands.
 
 **`The question this call answers is no longer open: it was answered already,
 its time ran out, another request took its place, or the server was
@@ -220,19 +304,27 @@ restarted`.** Your answer came too late, or your client sent it twice. It was
 ignored. If you stored a secret in a form, look with `secrets list` first: it
 may be there. Otherwise have the agent ask again. "Another request took its
 place" happens to a prompt that was open for 30 seconds or more while another
-request waited for 60
+request waited for 35
 ([one at a time](../start/how-it-works.md#approving-a-command)).
 
 **`The answer came with another tool or other arguments than the call the user
 was asked about`.** Your client sent your answer with a different request than
 the one you saw. The answer was ignored and the request you saw was stopped:
-no command was run. This should not happen, so please report it with the name
-and version of the client.
+no command was run. This should not happen, so please
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml)
+with the name and version of the client.
 
 **`Too many questions are waiting for the user's answer in this server (at
 most 16), so the user was not asked`.** Your client opened forms or prompts
 and did not come back for the results. They end by themselves within 10
 minutes, or when you restart the server.
+
+**`an environment variable name starts with ..., and all such names are
+refused, harmless ones too`**, or the same with **`ends with`.** Programs read
+many names such as `GIT_SSH_COMMAND` or `LD_PRELOAD` as a path, an option or
+code, and a secret must not end up there. `secrets` refuses whole families of
+them, so some harmless names too. The agent can try another name, as the
+message says. Only the variable is meant; the secret keeps its name.
 
 **`the request is too large to show the user in full`.** The approval prompt
 always holds the whole request, and is at most 3,900 characters long: the
@@ -247,6 +339,12 @@ so, you can read the command first: ctrl+o shows it, and ctrl+o again returns
 to the dialog. It shows the command only, and when the agent made several calls
 at once, all of them
 ([details](../start/how-it-works.md#approving-a-command)).
+
+**`cannot create /dev/stderr: No such device or address`** (or `/dev/stdout`,
+`/dev/fd/1`, from any program). On Linux an approved command can write to its
+output but not open it by that name. Use `>&2` instead of `> /dev/stderr`, and
+leave out `> /dev/stdout`. Where a program wants a file name, use `-` if it
+accepts that (`curl -o -`), or let it print to its output without one.
 
 **My command cannot find a program, profile or socket it finds in my
 terminal.** Approved commands get a minimal environment. Fix `PATH` in the
@@ -304,7 +402,8 @@ that nothing was cut off, and that there are no quotes in the value.
 
 **`the 1Password CLI (op) did not answer in time; 1Password may be locked or
 waiting for your approval; unlock the app, or approve there, and try again`.**
-`secrets` waits 45 seconds. The app may show its request behind other windows.
+`secrets` waits 45 seconds at most. The app may show its request behind other
+windows.
 
 **`1Password did not confirm in time that the secret was stored; look in 1Password before you try again`.**
 `op` was given the secret and then took too long or was stopped, so the item
@@ -323,7 +422,9 @@ shows it`.** Nothing was used from that vault.
 
 **`the 1Password CLI (op) printed something that secrets cannot read; update it
 and try again`** or **`the 1Password CLI (op) printed more than secrets
-reads`.** If it stays, please report it with the output of `op --version`.
+reads`.** If it stays, please
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml)
+with the output of `op --version`.
 
 **``the 1Password CLI (op) failed with exit code 1; to see why, run
 `op vault list` in a terminal that has the server's OP_ variables``** (the

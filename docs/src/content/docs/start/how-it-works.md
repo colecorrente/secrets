@@ -16,8 +16,9 @@ only into that command's environment. The agent never sees a value.
 | `run` | Runs one command with the secrets you approve as environment variables. You see the exact command first and must approve it. Output comes back with each injected value, and its common encodings, replaced by `[secret:NAME]`. |
 | `secret_request` | Asks you to type a new secret into a form. The value goes straight to the store you choose there; the agent learns only whether it was stored. |
 
-A fourth tool, `secret_submit`, is how the in-chat form sends what you typed;
-clients hide it from the agent, and it needs the form's one-time token. What
+A fourth tool, `secret_submit`, is how the in-chat form sends what you typed.
+Only clients that can show that form get it; they hide it from the agent, and it
+needs the form's one-time token. What
 you type is encrypted before it leaves the form, so the chat app that passes
 it on can't read it from its messages or logs. Only the reference of a
 [1Password link](../guides/1password.md#linking-to-an-existing-item) is shown
@@ -80,6 +81,11 @@ the request if it fits there, and says so if it does not.
 
 What to know:
 
+- **Claude Code may ask first, and that is another question.** Depending on its
+  permission mode, it asks whether the agent may use the tool `run` at all.
+  "Don't ask again" there turns off only that question: `secrets` still asks
+  before every command. Decide by the prompt of `secrets`. Only that one shows
+  the command exactly as it will run, with its secrets, folder and timeout.
 - **Look for both ends of the request.** Clients cut off long texts, some
   without saying so. In a short request the ends are `■ RUN` and `■ END`, in a
   long one the lines `■ START OF REQUEST` and `■ END OF REQUEST`. If you do not
@@ -134,10 +140,13 @@ What to know:
   through, a symbolic link, the command runs where the link points.
 - **Limits.** Output is capped at 16 KiB per stream. The command and the
   processes it started are killed after its timeout (120 seconds by default,
-  at most 30 minutes).
+  at most 30 minutes), or when your client stops waiting for it
+  ([clients with a time limit](../reference/troubleshooting.md#running-commands)).
+  What a command leaves running in the background is stopped when it ends, and the
+  agent is told so: a server it starts lives only as long as that one command.
 - **One at a time.** A server shows one approval prompt at a time, and none
   while a command you approved is still running. One command runs at a time
-  across all your `secrets` servers. Another request waits up to 60 seconds,
+  across all your `secrets` servers. Another request waits up to 45 seconds,
   then is refused. If your client uses MCP 2026-07-28, the request that has
   waited takes the place of a prompt you have not answered instead, once that
   has been open for 30 seconds. An answer to the old prompt then does nothing.

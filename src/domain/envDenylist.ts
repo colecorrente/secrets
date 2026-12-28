@@ -22,11 +22,13 @@
  * Rules, all compared on the upper-cased name (Windows env names are
  * case-insensitive), in this order:
  * 1. `ENV_DENYLIST`: exact names. Refused.
- * 2. `ENV_DENYLIST_PREFIXES`: loader/interpreter families. Refused.
- * 3. `ENV_DENYLIST_SUFFIXES`: names whose value is, by convention, a path, a
+ * 2. `ENV_CREDENTIAL_NAMES`: exact names that a rule below would refuse with
+ *    its family although they are credentials. Allowed.
+ * 3. `ENV_DENYLIST_PREFIXES`: loader/interpreter families. Refused.
+ * 4. `ENV_DENYLIST_SUFFIXES`: names whose value is, by convention, a path, a
  *    file, a directory, an option/flag string, a hook, an init/rc script, a
  *    proxy or registry endpoint, a history file or a program to run. Refused.
- * 4. `ENV_TOOL_PREFIXES`: tool configuration namespaces (npm, pip, docker,
+ * 5. `ENV_TOOL_PREFIXES`: tool configuration namespaces (npm, pip, docker,
  *    cargo, ...) where almost every name is an option, refused unless the name
  *    ends with one of `ENV_CREDENTIAL_SUFFIXES` (`DOCKER_PASSWORD`,
  *    `CARGO_REGISTRY_TOKEN`, `YARN_NPM_AUTH_TOKEN` stay usable).
@@ -156,7 +158,30 @@ export const ENV_DENYLIST: ReadonlySet<string> = new Set([
   "R_ENVIRON_USER",
 ])
 
-/** X4: loader/interpreter families refused by prefix, with no exception. */
+/**
+ * X4: credentials that the family rules below would refuse. Only exact names,
+ * and only where the sources of the family's own programs show that none of
+ * them reads the name as anything but the credential it says:
+ *
+ * - `GIT_*`: git, git-lfs, libgit2 and Git Credential Manager read none of
+ *   the three; git's own FAQ keeps a token in `GIT_TOKEN`.
+ * - `RUBYGEMS_API_KEY`: ruby, RubyGems and Bundler do not read it.
+ * - `MAVEN_GPG_PASSPHRASE`: where Maven's GPG plugin looks for the passphrase
+ *   unless it is configured otherwise.
+ * - `*_WEBHOOK`: a URL, like `SLACK_WEBHOOK_URL`, which no rule refuses. The
+ *   `HOOK` rule is about programs and scripts to run.
+ */
+export const ENV_CREDENTIAL_NAMES: ReadonlySet<string> = new Set([
+  "GIT_TOKEN",
+  "GIT_USERNAME",
+  "GIT_PASSWORD",
+  "RUBYGEMS_API_KEY",
+  "MAVEN_GPG_PASSPHRASE",
+  "SLACK_WEBHOOK",
+  "DISCORD_WEBHOOK",
+])
+
+/** X4: loader/interpreter families refused by prefix. */
 export const ENV_DENYLIST_PREFIXES: ReadonlyArray<string> = [
   "LD_",
   "DYLD_",
@@ -259,13 +284,44 @@ export const ENV_CREDENTIAL_SUFFIXES: ReadonlyArray<string> = [
   "_USERNAME",
 ]
 
-export const isDeniedEnvVarName = (name: string): boolean => {
+/**
+ * Why X4 refuses `name`, or `undefined` if it does not. The text says which
+ * rule it is and what to do, since a family also catches harmless names. It
+ * is made of fixed text and entries of the tables above, never of the name
+ * (S7).
+ */
+export const envVarNameRefusal = (name: string): string | undefined => {
   const upper = name.toUpperCase()
-  if (ENV_DENYLIST.has(upper)) return true
-  if (ENV_DENYLIST_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true
-  if (ENV_DENYLIST_SUFFIXES.some((suffix) => upper.endsWith(suffix))) return true
-  return (
-    ENV_TOOL_PREFIXES.some((prefix) => upper.startsWith(prefix)) &&
-    !ENV_CREDENTIAL_SUFFIXES.some((suffix) => upper.endsWith(suffix))
-  )
+  if (ENV_DENYLIST.has(upper)) {
+    return (
+      "an environment variable name is refused because programs read it as a path, an address, " +
+      "an option or code (like PATH or HTTP_PROXY); use another name"
+    )
+  }
+  if (ENV_CREDENTIAL_NAMES.has(upper)) return undefined
+  const prefix = ENV_DENYLIST_PREFIXES.find((p) => upper.startsWith(p))
+  if (prefix !== undefined) {
+    return (
+      `an environment variable name starts with ${prefix}, and all such names are refused, ` +
+      "harmless ones too: programs read many of them as a path, an option or code; put a word " +
+      "in front of it, such as APP_"
+    )
+  }
+  const suffix = ENV_DENYLIST_SUFFIXES.find((s) => upper.endsWith(s))
+  if (suffix !== undefined) {
+    return (
+      `an environment variable name ends with ${suffix}, and all such names are refused, ` +
+      "harmless ones too: programs read many of them as a path, an address, an option or a " +
+      "program to run; add a word at its end, such as _URL or _VALUE"
+    )
+  }
+  const tool = ENV_TOOL_PREFIXES.find((p) => upper.startsWith(p))
+  if (tool !== undefined && !ENV_CREDENTIAL_SUFFIXES.some((s) => upper.endsWith(s))) {
+    return (
+      `an environment variable name starts with ${tool} but does not end like a credential, and ` +
+      "all such names are refused, harmless ones too: most are options of that tool; end it " +
+      "with _TOKEN, _PASSWORD, _SECRET or _KEY, or put a word in front of it, such as APP_"
+    )
+  }
+  return undefined
 }

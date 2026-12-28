@@ -1,0 +1,7 @@
+# The page that "New issue" opens: the bug report form beside it, and a link to
+# private reporting for vulnerabilities. No blank issues.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability, privately
+    url: https://github.com/colecorrente/secrets/security/advisories/new
+    about: Anything that could show or leak a secret, or run a command nobody approved. Never in a public issue.

@@ -125,6 +125,37 @@ describe("install.sh", () => {
   )
 
   it.each([
+    ["a directory", "mkdir"],
+    ["a link to a directory", "ln -s ../../../elsewhere"],
+  ])(
+    "install: %s put at the destination just before the last move is noticed: it fails, and the binary is left nowhere",
+    async (_, plant) => {
+      publish("download/v0.1.0", "0.1.0")
+      const bin = join(work, "home", ".local", "bin")
+      const elsewhere = join(work, "elsewhere")
+      const shims = join(work, "shims")
+      for (const d of [elsewhere, shims]) mkdirSync(d)
+      // The first `mv` whose target is the destination finds it taken.
+      writeFileSync(
+        join(shims, "mv"),
+        `#!/bin/sh
+for to; do :; done
+if [ "$to" = "${bin}/secrets" ]; then ${plant} "$to"; fi
+exec ${which("mv")} "$@"
+`,
+        { mode: 0o755 },
+      )
+      const r = await run(SHELL, [SCRIPT, "v0.1.0"], { PATH: `${shims}:${process.env.PATH}` })
+      expect(r.code, r.stdout).toBe(1)
+      expect(r.stderr).toMatch(/changed while installing; the binary was not installed/)
+      expect(r.stdout).not.toMatch(/Installed/)
+      const left = (d: string): Array<string> => (existsSync(d) ? readdirSync(d) : [])
+      expect(left(bin).filter((f) => f !== "secrets")).toEqual([])
+      expect([left(join(bin, "secrets")), left(elsewhere)]).toEqual([[], []])
+    },
+  )
+
+  it.each([
     ["CRLF line endings", (h: string) => `${h}  ${ASSET}\r\n`],
     ["a path before the name", (h: string) => `${h}  ./${ASSET}\n`],
     ["a directory before the name", (h: string) => `${h}  x/${ASSET}\n`],

@@ -40,14 +40,15 @@
  * is gone too (`exclusively`). A command runs as the user and can write to
  * the client's end of our stdin, so an accept it forges must find no prompt
  * open. The gate is first come, first served. Waiting for it is bounded
- * (`APPROVAL_GATE_WAIT_SECONDS`), ends with nobody asked, and an interrupted
- * caller (a cancelled tool call) leaves the queue. It is held in the caller's
- * scope, so success, failure and interruption all release it, after the
- * caller's own finalizers (which kill a running command).
+ * (`APPROVAL_GATE_WAIT_SECONDS`, and the call's budget, `domain/callBudget.ts`),
+ * ends with nobody asked, and an interrupted caller (a cancelled tool call)
+ * leaves the queue. It is held in the caller's scope, so success, failure and
+ * interruption all release it, after the caller's own finalizers (which kill a
+ * running command).
  *
  * In MCP 2026-07-28 no call is in flight while a prompt is open, so a client
  * that gave up on it (its own time limit, a crash of its dialog) cannot be
- * told from a user who is still reading. Whoever has waited the whole bound
+ * told from a user who is still reading. Whoever has waited its whole turn
  * then takes the prompt back and goes next, if the user had it for
  * `APPROVAL_KEPT_SECONDS`. The prompt is closed before the next one opens, so
  * there is still never more than one that can be answered.
@@ -57,6 +58,7 @@
  */
 import { Clock, Context, Duration, Effect, Layer, Option, Schema, Semaphore } from "effect"
 import { McpSchema } from "effect/ai"
+import { withinBudget } from "../domain/callBudget.ts"
 import {
   APPROVAL_GATE_WAIT_SECONDS,
   APPROVAL_KEPT_SECONDS,
@@ -92,8 +94,9 @@ export type ApprovalDecision =
 export const NOT_ASKED_TEXT = {
   busy:
     "Another approval is waiting for the user's answer, or a command is still running in this " +
-    `server. This request waited ${APPROVAL_GATE_WAIT_SECONDS} seconds for it, and the user was ` +
-    "not asked. Try again when it has finished",
+    "server. This request waited for it " +
+    `(${APPROVAL_GATE_WAIT_SECONDS + APPROVAL_TAKEOVER_SECONDS} seconds at most), and the user ` +
+    "was not asked. Try again when it has finished",
   leftovers:
     "Processes left behind by an earlier command could not be stopped, so the user was not " +
     "asked. Restart the secrets server",
@@ -175,6 +178,9 @@ export const approvalSchemaFor = (kind: ApprovalKind, note: string) =>
 /** `APPROVAL_KEPT_SECONDS` on the monotonic clock. */
 const KEPT_NANOS = BigInt(APPROVAL_KEPT_SECONDS) * 1_000_000_000n
 
+const TURN_MS = APPROVAL_GATE_WAIT_SECONDS * 1000
+const TAKEOVER_MS = APPROVAL_TAKEOVER_SECONDS * 1000
+
 const notApproved = (reason: NotApprovedReason): ApprovalDecision => ({ approved: false, reason })
 
 /** Form mode is supported when `elicitation` is declared with `form`, or with no mode at all. */
@@ -254,19 +260,23 @@ export const make = (config: ApprovalConfig): ApprovalService => {
     )
 
   /**
-   * C6: ends when a caller has waited long enough for the gate. After the
-   * bound it takes back the prompt that is in the way, if it can, and gives
+   * C6: ends when a caller has waited long enough for the gate. After its
+   * whole turn it takes back the prompt that is in the way, if it can, and gives
    * the work behind it a moment to end. The caller keeps its place in the
-   * queue, which is the first: whoever came earlier has given up earlier.
+   * queue, which is the first: whoever came earlier has given up earlier. A
+   * call that had spent too much of its budget before it came here gives up
+   * sooner, and takes no prompt back.
    */
   const waitedLongEnough = Effect.gen(function* () {
-    yield* Effect.sleep(Duration.seconds(APPROVAL_GATE_WAIT_SECONDS))
+    const patience = yield* withinBudget(TURN_MS)
+    yield* Effect.sleep(Duration.millis(patience))
+    if (patience < TURN_MS) return
     const now = yield* Clock.monotonicTimeNanos
     const prompt = open
     if (prompt === undefined || now - prompt.since < KEPT_NANOS) return
     if (yield* prompt.channel.withdraw) {
       yield* Effect.logInfo("approval: an unanswered prompt was taken back for a waiting request")
-      yield* Effect.sleep(Duration.seconds(APPROVAL_TAKEOVER_SECONDS))
+      yield* Effect.sleep(Duration.millis(yield* withinBudget(TAKEOVER_MS)))
     }
   })
 

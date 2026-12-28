@@ -25,6 +25,7 @@ import {
   secretName,
 } from "../../../test/support/provider-contract.ts"
 import { resolveOne, resolveShown } from "../../../test/support/resolve.ts"
+import { CallBudget } from "../../domain/callBudget.ts"
 import { matchesEnvNamePattern } from "../../domain/env.ts"
 import type { LinkFailed, ProviderUnavailable } from "../../domain/errors.ts"
 import { parseSecretRef, type SecretRef } from "../../domain/names.ts"
@@ -1579,6 +1580,34 @@ esac
     }),
   )
 
+  it.live("X6: an operation that only reads ends with the time its tool call has left", () =>
+    Effect.gen(function* () {
+      const path = join(dir, "slow-to-answer-op")
+      writeFileSync(
+        path,
+        `#!/bin/sh\n[ "$1" = --version ] && { echo 2.44.0; exit 0; }\n` +
+          `sleep 0.6\n[ "$2" = list ] && printf '[]' || cat > /dev/null\n`,
+      )
+      chmodSync(path, 0o755)
+      const p = yield* OnePassword.make({ vault: "Agents", command: path }).pipe(
+        Effect.provide(NodeServices.layer),
+      )
+      const late = Effect.provideService(CallBudget, {
+        left: Effect.succeed(200),
+        restart: Effect.void,
+      })
+      const NAME = secretName("NEW")
+      for (const read of [p.list, p.exists(NAME)]) {
+        expect(yield* Effect.flip(late(read as typeof p.list))).toMatchObject({
+          _tag: "ProviderUnavailable",
+          reason: "timed-out",
+        })
+      }
+      // The same reads succeed without that limit.
+      expect(yield* p.list).toEqual([])
+    }),
+  )
+
   it.live(
     "I2 I6: a store whose time is up says that nothing was stored only if op was not given the secret yet",
     () =>
@@ -1619,6 +1648,64 @@ esac
         }
         expect(readFileSync(started, "utf8")).toBe("list\ncreate\nedit\n")
       }),
+  )
+
+  it.live(
+    "C6 I2: a store ends with the budget of its call while it only reads, and is not cut off once it writes",
+    () =>
+      Effect.gen(function* () {
+        const path = join(dir, "slow-op")
+        const asked = join(dir, "slow-op.log")
+        const put = (slow: string, seconds: number, leftMs: number) => {
+          writeFileSync(
+            path,
+            `#!/bin/sh\n[ "$1" = --version ] && { echo 2.44.0; exit 0; }\necho "$2" >> ${asked}\n` +
+              `[ "$2" = ${slow} ] && sleep ${seconds}\n[ "$2" = list ] && { echo '[]'; exit 0; }\ncat >/dev/null\n`,
+          )
+          chmodSync(path, 0o755)
+          return OnePassword.make({ vault: "Agents", command: path }).pipe(
+            Effect.flatMap((p) =>
+              p.put(secretName("NEW"), [pf("value", true, makeCanary())], { overwrite: false }),
+            ),
+            Effect.uninterruptible,
+            Effect.provideService(CallBudget, {
+              left: Effect.succeed(leftMs),
+              restart: Effect.void,
+            }),
+            Effect.provide(NodeServices.layer),
+          )
+        }
+        expect(yield* Effect.flip(put("list", 20, 300))).toMatchObject({ reason: "timed-out" })
+        expect(readFileSync(asked, "utf8")).toBe("list\n")
+        yield* put("create", 4, 3000)
+        expect(readFileSync(asked, "utf8")).toBe("list\nlist\ncreate\n")
+      }),
+  )
+
+  it.live("S6 I6: what op prints after a store is thrown away unread, however much it is", () =>
+    Effect.gen(function* () {
+      const path = join(dir, "echoing-op")
+      const stored = join(dir, "stored")
+      const item = { id: ID, title: "OLD", version: 1, vault: agentsVault }
+      // More than any answer may be: read, it would end the call as unconfirmed.
+      writeFileSync(
+        path,
+        `#!/bin/sh
+case "$1 $2" in
+  --version*) echo 2.44.0 ;;
+  "item list") ${sh([item])} ;;
+  *) cat > /dev/null; head -c 33554433 /dev/zero && echo "$2" >> ${stored} ;;
+esac
+`,
+      )
+      chmodSync(path, 0o755)
+      for (const name of ["NEW", "OLD"]) {
+        yield* run(path, (p) =>
+          p.put(secretName(name), [pf("value", true, makeCanary())], { overwrite: true }),
+        )
+      }
+      expect(readFileSync(stored, "utf8")).toBe("create\nedit\n")
+    }),
   )
 
   it.live("L4: a plain (non-link) field resolves whatever its section information looks like", () =>

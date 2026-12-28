@@ -63,6 +63,7 @@ interface SetupOptions {
   readonly around?: ApprovalService["exclusively"]
 
   readonly childEnvDenylist?: ReadonlyArray<string>
+  readonly defaultCwd?: () => string
   readonly passEnv?: ReadonlyArray<string>
   readonly parentEnv?: Readonly<Record<string, string | undefined>>
   /** The provider's secrets (default: ALPHA with a canary `value`). */
@@ -151,6 +152,7 @@ const setup = (
             timedOut: false,
             truncated: false,
             invalidUtf8: false,
+            backgroundStopped: false,
             unmasked: [],
           }
         }),
@@ -160,7 +162,7 @@ const setup = (
   const layer = Layer.mergeAll(registry, approval, runner, NodeServices.layer)
   const run = (input: Parameters<Effect.Success<ReturnType<typeof makeRunHandler>>>[0]) =>
     makeRunHandler({
-      defaultCwd: () => process.cwd(),
+      defaultCwd: config.defaultCwd ?? (() => process.cwd()),
       passEnv: config.passEnv ?? [],
       parentEnv: () => config.parentEnv ?? {},
     }).pipe(
@@ -255,6 +257,27 @@ describe("run handler", () => {
   )
 
   it.effect(
+    "a run without cwd is refused with fixed text when the server's working directory is gone; one with cwd is not",
+    () =>
+      Effect.gen(function* () {
+        const { rec, run } = setup(() => ({ approved: true }), undefined, {
+          defaultCwd: () => {
+            throw new Error("ENOENT: /home/somebody/worktree")
+          },
+        })
+        for (const input of [{ command: ["true"] }, { command: ["true"], cwd: null }]) {
+          const error = yield* Effect.flip(run(input))
+          expect(error.message).toBe(
+            "The server's working directory, which is the default, does not exist any more or cannot be accessed. Pass cwd, or ask the user to restart the client. Nothing was run.",
+          )
+        }
+        expect(rec.events).toEqual([])
+        yield* run({ command: ["true"], cwd: "/" })
+        expect(rec.request?.cwd).toBe("/")
+      }),
+  )
+
+  it.effect(
     "C6: when the gate stays taken, nothing is read, asked or run, and the text says why",
     () =>
       Effect.gen(function* () {
@@ -263,7 +286,7 @@ describe("run handler", () => {
         })
         const error = yield* Effect.flip(run({ command: ["true"], env: { A: "ALPHA" } }))
         expect(error.message).toBe(
-          "Another approval is waiting for the user's answer, or a command is still running in this server. This request waited 60 seconds for it, and the user was not asked. Try again when it has finished. Nothing was run.",
+          "Another approval is waiting for the user's answer, or a command is still running in this server. This request waited for it (40 seconds at most), and the user was not asked. Try again when it has finished. Nothing was run.",
         )
         expect(rec.events).toEqual([])
       }),
@@ -273,7 +296,11 @@ describe("run handler", () => {
     Effect.gen(function* () {
       const { rec, run } = setup(() => ({ approved: true }))
       const error = yield* Effect.flip(run({ command: ["true"], env: { PATH: "ALPHA" } }))
-      expect(error.message).toMatch(/^Invalid run request: .*denylist.*Nothing was run\.$/)
+      expect(error.message).toBe(
+        "Invalid run request: an environment variable name is refused because programs read it " +
+          "as a path, an address, an option or code (like PATH or HTTP_PROXY); use another " +
+          "name. Nothing was run.",
+      )
       expect(rec.events).toEqual([])
     }),
   )
@@ -555,6 +582,7 @@ describe("run handler", () => {
                 timedOut: false,
                 truncated: false,
                 invalidUtf8: false,
+                backgroundStopped: false,
                 unmasked: [],
               }
             }),

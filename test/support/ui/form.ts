@@ -266,10 +266,14 @@ const parse = (html: string): Rendered => {
   }
 }
 
-/** The form's markup for `model`, as React writes it. */
-export const render = (session: IntakeFormProps, model: IntakeFormModel): Rendered => {
+/** The form's markup for `model`, as React writes it: on the local page, or in the chat. */
+export const render = (
+  session: IntakeFormProps,
+  model: IntakeFormModel,
+  inChat = false,
+): Rendered => {
   const view = viewState(session, model)
   const readValue = (field: string) => valueIn(model, field)
-  const element = createElement(IntakeFormView, { session, view, send: () => {}, readValue })
-  return parse(renderToStaticMarkup(element))
+  const props = { session, view, send: () => {}, readValue, inChat }
+  return parse(renderToStaticMarkup(createElement(IntakeFormView, props)))
 }

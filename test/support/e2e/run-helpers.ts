@@ -3,7 +3,6 @@
  * suite (re-exported by `test/redteam/mcp/support.ts`): approval answers,
  * Node one-liner commands, seeds, the `run` result shape, stdout frames.
  */
-import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import { Effect, Redacted } from "effect"
@@ -54,7 +53,6 @@ export const ranCount = (path: string): number => {
 // ---------------------------------------------------------------------------
 
 export const isLinux = process.platform === "linux"
-export const hasPython = spawnSync("python3", ["-c", "pass"]).status === 0
 
 // ---------------------------------------------------------------------------
 // Seeds and the fake op's state

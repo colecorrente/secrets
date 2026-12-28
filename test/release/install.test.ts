@@ -10,7 +10,7 @@
  * (symlinks to the host's), so a dependency on anything else fails here.
  * Shells: dash and `bash --posix` when installed, else /bin/sh.
  */
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import {
   existsSync,
   lstatSync,
@@ -663,8 +663,87 @@ describe("install.sh", () => {
       publish("latest", "0.1.0", { SHA256SUMS: Buffer.from(sums), [HOST_ASSET]: broken })
       const r = await install()
       expect(r.code).toBe(1)
-      expect(r.stderr).toContain("does not run")
+      expect(r.stderr).toContain("does not run on this machine")
+      expect(r.stderr).not.toContain("TMPDIR")
       expectNothingInstalled()
+    })
+
+    /** What the installer says when nothing can run in its temporary folder. */
+    const expectNoexec = (r: Exited, folder: string) => {
+      expect(r.stderr).toBe(
+        `secrets install: error: programs cannot run in the temporary folder ${folder} ` +
+          "(mounted noexec?), so the binary could not be checked.\n" +
+          "secrets install: error: set TMPDIR to a folder where they can, for example: " +
+          'curl ... | TMPDIR="$HOME" sh\n' +
+          "secrets install: error: nothing was installed.\n",
+      )
+      expect(r.code).toBe(1)
+      expectNothingInstalled()
+    }
+
+    it("install: a temporary folder where nothing can run is named as the reason, not the binary, and TMPDIR helps", async () => {
+      publish("latest", "0.1.0")
+      // A `chmod` that sets nothing: running a file then fails as on a noexec mount (EACCES).
+      const tools = [...HOST_TOOLS.keys()].filter((name) => name !== "chmod")
+      const bin = join(work, "no-chmod")
+      mkdirSync(bin)
+      writeFileSync(join(bin, "chmod"), "#!/bin/sh\n", { mode: 0o755 })
+      expectNoexec(await install({ tools, extraPath: [bin] }), tmp)
+
+      const r = await install({ env: { TMPDIR: home } })
+      expect(r.code).toBe(0)
+      expect(installedVersion()).toBe("secrets v0.1.0")
+    })
+
+    it("install: TMPDIR is the temporary folder also where mktemp by itself ignores it, as on macOS", async () => {
+      publish("latest", "0.1.0")
+      const bin = join(work, "macos-mktemp")
+      mkdirSync(bin)
+      const mktemp = `#!/bin/sh\nunset TMPDIR\nexec ${HOST_TOOLS.get("mktemp")} "$@"\n`
+      writeFileSync(join(bin, "mktemp"), mktemp, { mode: 0o755 })
+      writeFileSync(join(bin, "chmod"), "#!/bin/sh\n", { mode: 0o755 })
+      const tools = [...HOST_TOOLS.keys()].filter((name) => name !== "chmod" && name !== "mktemp")
+      expectNoexec(await install({ tools, extraPath: [bin] }), tmp)
+    })
+
+    it("install: what it deletes at the end is only ever a folder that mktemp made for it, never TMPDIR itself", async () => {
+      expect(SCRIPT_TEXT.match(/^ *(?:[^#\n]*[ ;])?tmp=.*$/gm)?.map((line) => line.trim())).toEqual(
+        [
+          'tmp=""',
+          `tmp=$(mktemp -d "\${tmp_parent%/}/secrets-install.XXXXXX") || die "mktemp failed"`,
+        ],
+      )
+      publish("latest", "0.1.0")
+      const bin = join(work, "failing-mktemp")
+      mkdirSync(bin)
+      // Fails, and the whole group is told to end meanwhile.
+      const mktemp = "#!/bin/sh\ntrap '' TERM\nkill -TERM 0\nexit 1\n"
+      writeFileSync(join(bin, "mktemp"), mktemp, { mode: 0o755 })
+      const tools = [...HOST_TOOLS.keys()].filter((name) => name !== "mktemp")
+      const kept = join(tmp, "of-the-user")
+      writeFileSync(kept, "")
+      expect((await install({ tools, extraPath: [bin] })).code).not.toBe(0)
+      expect(existsSync(kept)).toBe(true)
+      rmSync(kept)
+      expectNothingInstalled()
+    })
+
+    // Needs a user namespace, which some systems do not allow.
+    const inNamespace = ["unshare", "--user", "--map-root-user", "--mount", "sh", "-c"]
+    const mount = 'mount -t tmpfs -o noexec none "$TMPDIR" && exec "$@"'
+    const canMount =
+      process.platform === "linux" &&
+      spawnSync(inNamespace[0]!, [...inNamespace.slice(1), mount, "sh", "true"], {
+        env: { PATH: process.env.PATH, TMPDIR: "/mnt" },
+      }).status === 0
+    it.runIf(canMount)("install: the same on a folder that is mounted noexec", async () => {
+      publish("latest", "0.1.0")
+      const shell = [which("unshare")!, ...inNamespace.slice(1, 4)]
+      const run = `PATH=${process.env.PATH} mount -t tmpfs -o noexec none "$TMPDIR" && exec "$@"`
+      expectNoexec(
+        await install({ shell: [...shell, which("sh")!, "-c", run, "sh", ...SHELL] }),
+        tmp,
+      )
     })
   })
 

@@ -268,6 +268,24 @@ describe("leak scanner: byte windows, lone surrogates and percent subsets", () =
     }
   })
 
+  it("S2: form-urlencoding, JSON escapes of any style and JSON text that was percent-encoded are detected", () => {
+    const value = registerCanary('cnry+a b/"\u00e9-0123')
+    const quotePlus = (s: string) => encodeURIComponent(s).replaceAll("%20", "+")
+    const php = JSON.stringify(value)
+      .slice(1, -1)
+      .replaceAll("/", "\\/")
+      .replace("\u00e9", "\\u00E9")
+    for (const [form, printed] of [
+      ["form-decoded", quotePlus(value)],
+      ["form-decoded", quotePlus(value).toLowerCase()],
+      ["json-decoded", php],
+      ["percent-json-decoded", encodeURIComponent(php)],
+      ["percent-json-decoded", quotePlus(php)],
+    ] as const) {
+      expect([...forms(`<${printed}>`, value)], printed).toEqual([form])
+    }
+  })
+
   it("S1: the percent-decoded view adds no false alarms for unrelated escaped text", () => {
     const canary = makeCanary()
     expect(detected(`${encodeURIComponent("hello world/äöü?&=")}%zz%4`, canary)).toBe(false)

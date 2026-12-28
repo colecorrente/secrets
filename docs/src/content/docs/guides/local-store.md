@@ -25,7 +25,9 @@ private directory of `secrets`' own:
 **On Linux a secret can be gone before its time.** The system usually clears
 the runtime directory when you log out of your last session (an SSH session
 counts) or restart, whatever lifetime you chose. In the other two
-directories, secrets are kept until they expire.
+directories, secrets are kept until they expire. A `secrets` server that is still
+running after a logout, in tmux for example, finds the local store unavailable,
+and empty once you have logged in again.
 
 **Do not count on a logout to delete one.** With another session still open,
 with lingering turned on (`loginctl enable-linger`), or with
@@ -66,7 +68,8 @@ secrets remove NAME
 
 - **`secrets add NAME`** asks, for each field, whether it is secret (default
   yes), then for the value at a hidden prompt: nothing you type is shown, not
-  even its length. One field `value` unless you give `--field` (repeatable,
+  even its length. Answer the first question before you paste the value: a `y` or
+  `n` in what you paste would answer it. One field `value` unless you give `--field` (repeatable,
   e.g. `--field username --field password`). `--ttl` sets the lifetime, from
   `1m` to `7d` (default 24 hours, or `SECRETS_LOCAL_TTL_SECONDS`). If the
   name is already in the local store, it asks before replacing it (default
@@ -110,6 +113,10 @@ more than one line, `secrets add` stores nothing and tells you to use
 `--multiline`. It notices the extra lines by their arriving within a
 quarter of a second after the line break, so after pressing Enter, wait for
 the next question before you type.
+
+While an approved command runs, the store is in use: `secrets add`, `list` and
+`remove` say that they wait for it, and go on when it has finished. Ctrl-C
+stops the wait.
 
 The commands read their settings from your terminal's environment, not from
 your MCP client's configuration: give the terminal the same

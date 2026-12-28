@@ -190,10 +190,14 @@ State each of these plainly in user documentation.
   compressed or otherwise transformed values; hex with separators (`de:ad`,
   `\x41`); base64 wrapped at widths other than 64 and 76 columns or with the
   value mid-data; base64 characters that mix the value's bits with a
-  neighbouring byte; encodings stacked on one another; copies shorter than 16
-  bytes, including a value cut off mid-print; and, for a value containing more
-  than four literal `%XX` sequences, a percent-encoded print that leaves some
-  but not all of them literal.
+  neighbouring byte; percent-encoding of another character set than UTF-8
+  (JavaScript's old `escape`: `%E9`, `%u5BC6`); encodings stacked on one
+  another, but for JSON text that was then percent-encoded; copies shorter
+  than 16 bytes, including a value cut off mid-print; for a value containing
+  more than four literal `%XX` sequences, a percent-encoded print that leaves
+  some but not all of them literal; and a percent-encoded or JSON-escaped copy
+  right after a stray `%` or `\` that reads as an escape together with the
+  copy's first characters (`100%` before a value that starts with `ab`).
 - **The env-name denylist (X4) cannot be complete.** A program may treat a
   name we do not know as a path, an endpoint or code. The approval prompt,
   which shows every variable name, is the control.
@@ -203,7 +207,10 @@ State each of these plainly in user documentation.
   --user`, a tmux or screen server, `at`, D-Bus activation); on macOS any
   process that calls `setsid`, the `op daemon` of 1Password's own CLI included
   (it ends itself after 24 hours without use); and every child once the server itself is
-  killed with SIGKILL, which an approved command can do. A survivor of any of
+  killed with SIGKILL, which an approved command can do, and so can a client
+  that gives the server less than about a quarter of a second to end, or more
+  when the machine is overloaded. A
+  survivor of any of
   these can read the environment of later `op` calls, including a
   service-account token, and can answer a later prompt. A command that stops
   its server (SIGSTOP) outlives its timeout until the server runs again.
@@ -336,9 +343,12 @@ Command output is masked before it leaves the process: each match becomes
     data; base64 of a value at the start of the data, line-wrapped at 76 and
     at 64 columns;
   - lowercase and uppercase hex, and hex wrapped at 60 columns;
-  - percent-encoding with any subset of bytes escaped, and form-urlencoding;
-    for a value that contains up to four literal `%XX` sequences, also every
-    print that decodes some of them.
+  - percent-encoding of the UTF-8 bytes, whichever of them the encoder
+    leaves alone, in upper or lower case hex, with a space as `%20` or, as
+    form-urlencoding writes it, `+`; the same of the value JSON-escaped in any
+    style first (JSON text in a URL or a form body); for a value that contains
+    up to four literal `%XX` sequences, also every print that decodes some of
+    them.
 - Lines of 16+ bytes of a multi-line value, and every 16-byte window at any
   byte offset of a value of 24+ bytes, are masked too. A value of several
   lines is therefore masked when printed raw, by `echo`, by an unquoted
@@ -778,13 +788,22 @@ where the client writes. Whatever it writes must find no prompt to answer.
 - One gate per server. Whoever asks holds it from before the prompt is
   rendered until the answer; `run` holds it until the command is gone. What
   the prompt shows is read while holding it, so it is current when shown.
-- Waiting for the gate is first come, first served and bounded (60 s). Then
+- Waiting for the gate is first come, first served and bounded (35 s). Then
   the request ends with fixed text and nobody was asked. A cancelled call
   leaves the queue. Success, failure and cancellation all release the gate.
+- A tool call has 45 s (`CALL_BUDGET_SECONDS`) until it asks the user or is
+  refused, all its waits together: for the gate, for the lock (X6) and for a
+  store to answer (S6). Common clients drop a call after 60 s without a word
+  to the user or the agent, and in MCP 2026-07-28 a prompt that comes later
+  belongs to nobody. The time the user takes is not counted; the 45 s start
+  again with the answer, for what is left to do before the command starts.
+  What has begun to change something is not cut short by this: a write to a
+  store and an approved command have their own limits. What a store reads
+  before it writes is.
 - One exception, in MCP 2026-07-28. While a prompt is open there no call is in
   flight, so the server cannot tell a user who is still reading from a client
   that gave the call up, and the prompt would keep everyone waiting for its
-  whole time limit. A request that has waited its whole 60 s then takes the
+  whole time limit. A request that has waited its whole 35 s then takes the
   prompt back, if the user has had it for at least 30 s, and is asked about
   next. The prompt taken back ends as not approved, before the next one opens,
   and an answer to it finds nothing (C7). A younger prompt stays, and so does
@@ -811,9 +830,13 @@ where the client writes. Whatever it writes must find no prompt to answer.
 process it leaves behind, write accepts for a second pending `run` through the
 client's end of the pipe, and the second command does not run (Linux only, it
 needs `/proc`); neither an overwrite nor a link prompt opens while a command
-runs; guessed ids approve nothing); unit, with `TestClock`
+runs, and the overwrite prompt then says what the item holds by then; guessed
+ids approve nothing, nor can a client of MCP 2025-06-18 guess them); unit,
+with `TestClock`
 (`src/approval/Approval.test.ts`: order, bound, taking a prompt back,
-cancellation, release on every way out; `src/mcp/bridge.test.ts`;
+cancellation, release on every way out; `src/domain/callBudget.test.ts`, and
+`src/mcp/waits.test.ts`, the whole server's waits with the official clients
+and their own time limit; `src/mcp/bridge.test.ts`;
 `src/guard/Exclusive.test.ts`; `src/cli/layers.test.ts`, that the
 server's approval asks its guard for leftovers; `src/mcp/requestIds.test.ts`,
 `src/mcp/run.test.ts`, `src/mcp/intake/link.test.ts`,
@@ -935,9 +958,10 @@ Env var names must match `^[A-Za-z_][A-Za-z0-9_]*$`, be at most 128
 characters, be unique ignoring case, and not be refused by the denylist below
 or the provider's own (X3).
 
-**Proof:** unit, with must-allow and must-refuse tables
-(`src/domain/envDenylist.test.ts`, `src/domain/names.test.ts`,
-`src/domain/env.test.ts`, `src/runner/Runner.test.ts`); redteam-core
+**Proof:** unit (what must be refused, written out by what a program does with
+the value, `src/domain/envDenylist.test.ts`; what must be allowed,
+`src/domain/names.test.ts`; `src/domain/env.test.ts`,
+`src/runner/Runner.test.ts`); redteam-core
 (`test/redteam/core/domain.redteam.test.ts`,
 `test/redteam/core/runner.redteam.test.ts`).
 
@@ -969,18 +993,44 @@ The denylist is compared on the upper-cased name. Its authoritative home is
    `CARGO_REGISTRY_TOKEN` work, while `DOCKER_HOST` and `PIP_INDEX_URL` do
    not.
 
+Rules 2 to 4 refuse whole families, harmless names included, so the refusal
+says which prefix or suffix it is (an entry of the table, never the name) and
+how to choose another name. Seven exact names are allowed although a family
+would catch them. For `GIT_TOKEN`, `GIT_USERNAME`, `GIT_PASSWORD`,
+`RUBYGEMS_API_KEY` and `MAVEN_GPG_PASSPHRASE` the sources of the family's
+programs show that none of them reads the name as anything but that
+credential; `SLACK_WEBHOOK` and `DISCORD_WEBHOOK` hold a URL. A name joins the
+list only with such evidence.
+
 Names whose value is a URL or host stay allowed (`DATABASE_URL`, `DB_HOST`),
-because people store exactly those.
+because people store exactly those. Only names of environment variables are
+refused: a secret may be called `SLACK_HOOK` or `PATH`, and the variable it
+is bound to is named separately.
 
 #### X5 — Timeouts, output caps, and nothing left behind
 
 `run` enforces a timeout (default 120 s, maximum 1800 s) and an output cap
 (16 KiB per stream after masking), and kills everything the command started.
 
-- The child leads its own process group. On timeout, cancellation, server
-  shutdown (stdin close or any catchable terminating signal) or after the
-  command exits, the whole group gets SIGTERM and then SIGKILL after a grace
-  period.
+- The child leads its own process group. On timeout, on cancellation and after
+  the command exits, the whole group gets SIGTERM, and SIGKILL after a grace
+  period of 2 seconds.
+- When the server itself ends (its stdin closes or cannot be read any more, or
+  it gets any terminating signal that can be caught), the group gets SIGTERM at once and SIGKILL 200 ms
+  later, whatever else the server still does: a client that quits may kill its
+  servers a few hundred milliseconds after the first signal. Further signals
+  change nothing in that. Nothing new is started from then on, and on Linux
+  everything that left the group is killed together with it.
+- Not covered: a server that is itself killed with SIGKILL, by a client that
+  does not ask first or before those 200 ms are over. On an overloaded machine
+  they last longer, up to half a second in our measurements, and what left the
+  group up to a second. Nothing is left then to
+  stop the command, on Linux and on macOS alike: it runs on with its secrets
+  and without its timeout until it ends by itself, and the per-user lock is
+  free (X6). Linux can signal a child when its parent dies
+  (`PR_SET_PDEATHSIG`), but Bun cannot set that for what it starts, and it
+  would not reach what the command has started
+  ([design.md 3.4](design.md#34-shutdown-and-signals)).
 - On Linux the server is a child subreaper: before and after every provider
   call and every run it kills and reaps every descendant, including processes
   that left the group (`setsid`, double fork, daemons). It is done only when
@@ -989,6 +1039,10 @@ because people store exactly those.
   killed but slow to die, nor one that forks and exits again and again, nor
   one that is hidden gets past it. If one cannot be killed, or is killed but
   does not die, nothing more runs until it is gone.
+- When something still ran after the command had ended, the result says that it
+  was stopped, in fixed text: never which, since the names and arguments of
+  processes are not the agent's to know. On macOS only the process group is
+  looked at.
 
 **Proof:** unit on Node (`src/runner/Runner.test.ts`,
 `src/guard/Exclusive.test.ts`); integration on Bun
@@ -1013,8 +1067,18 @@ attach a debugger.
   this server or in any other `secrets` server of the same user: one per-user
   lock (`flock` on a private per-user directory, the runtime directory where
   there is one), released by the kernel when the holder dies.
-- Waiting for the lock is bounded (60 s, also when the system's clock is set
-  back) and ends when the request is cancelled; when the time is up the
+- That directory can be replaced while a server runs: the system removes the
+  runtime directory when the user logs out, and makes a new one at the next
+  login. So a server takes the lock where a server started at that moment would
+  take it, chosen and checked anew each time and once more when it has the lock,
+  and also at every place it has used before. While an operation runs, the
+  server looks every 50 ms whether its lock still is the one that counts. It
+  takes the new one too; if another process already has that, the operation is
+  stopped and swept, and the request fails with fixed text. With no directory
+  to lock, or no file descriptor to look with, nothing is started.
+- Waiting for the lock is bounded (45 s, also when the system's clock is set
+  back; in a tool call, by what is left of its 45 s if that is less, C6) and
+  ends when the request is cancelled; when the time is up the
   request fails with fixed text that says whether this server or another
   process of the user holds it.
 - The lock also orders every local-store write, delete and sweep, and the
@@ -1033,12 +1097,13 @@ attach a debugger.
 **Proof:** e2e on source and binary, with a probe that tries each route
 (`test/e2e/process-hardening.test.ts`) and its negative control
 (`test/e2e/process-probe-control.test.ts`), two-server tests
-(`test/e2e/process-lock-and-sweep.test.ts`), a store while a run executes
+(`test/e2e/process-lock-and-sweep.test.ts`, also with the directory replaced
+between their starts), a store while a run executes
 (`test/e2e/intake.test.ts`), the commands waiting for the lock
 (`test/e2e/cli.test.ts`), and `secrets add` and a running server sharing
 one store (`test/e2e/local-store.test.ts`); unit (`src/process/harden.test.ts`;
-`src/guard/Exclusive.test.ts`, which also covers the local store's
-`remove`, `sweep` and writes and two stores sharing one lock;
+`src/guard/Exclusive.test.ts`, which also covers every call a store takes,
+two stores sharing one lock and a lock that cannot be used;
 `src/cli/layers.test.ts`, the store inside the lock directory;
 `src/layering.test.ts`); integration on Bun (the scrub,
 `src/process/harden.bun.test.ts`; `src/process/userLock.bun.test.ts`,
@@ -1293,7 +1358,9 @@ TTL, and is bound to one secret name and list of field names.
 - Once its time is over a session takes nothing more, though its timer is late
   (the machine slept). A submit whose session ends while it is being decrypted
   (I12), by its time or by a shutdown, stores nothing.
-- Submits to one session are serialized, so concurrent submits store once.
+- Submits to one session are serialized, so concurrent submits store once. A
+  cancel, or the expiry, that comes while a store is under way waits for it: a
+  secret that was stored is reported as stored.
 
 **Proof:** unit, with `TestClock` (`src/intake/IntakeSessions.test.ts`,
 `src/intake/sealedSessions.test.ts`), and
@@ -1430,6 +1497,10 @@ The submit tool is app-only and also requires the session token.
 - `secret_submit` parses its raw arguments itself: every malformed shape gets
   one fixed answer, before the token is looked up, and no argument is logged
   at any log level.
+- `secret_submit`, the App and its place in `secret_request`'s description are
+  listed only for a client that supports MCP Apps, so that others do not tell
+  the model of a form it has nothing to do with. What is not listed still
+  answers a call: the token protects the form, not the list.
 - A token works on its own path only, for a cancel too: to the localhost page's
   endpoints an in-chat session's token is an unknown one, and to `secret_submit`
   a page's is.
@@ -1477,7 +1548,8 @@ that says so.
 `src/provider/onepassword/OnePassword.test.ts`; `secrets add`'s own
 confirmation, `src/cli/commands/add.test.ts`); e2e
 (`test/e2e/intake.test.ts`, `test/e2e/local-store.test.ts`,
-`test/e2e/cli.test.ts`); redteam-mcp
+`test/e2e/cli.test.ts`; an item changed while its overwrite waits,
+`test/e2e/approval-gate.test.ts`); redteam-mcp
 (`test/redteam/mcp/intake.redteam.test.ts`,
 `test/redteam/mcp/storage.redteam.test.ts`).
 
@@ -1535,6 +1607,18 @@ The intake documents make no third-party requests and run under a strict CSP.
   by typing into it, and when it appears, is disabled or is enabled. So text
   that a password manager puts into several controls before it tells the page
   of any is kept in all of them.
+- The browser saves none of it in its profile. Browsers write the text of a
+  page's controls to disk, to bring it back after a restart: Chromium within
+  seconds and again when the tab is closed. It leaves out a password input,
+  and a control whose `autocomplete` is off (`new-password` counts as on). So
+  the whole form is `autocomplete="off"`, and so is every control whose text
+  can be read: a value that is shown, one that is not secret, a reference and
+  a textarea. Show and Hide change the attribute and the type in one step.
+  Only the password input of a hidden value says `new-password`, because
+  Chromium ignores `off` when it fills in a login it has saved for the same
+  address. Tested in Chromium. Firefox has the same rules in its source, but
+  this is not tested there, nor in Safari. Not covered: what the operating
+  system writes of the browser's memory (swap, a crash report).
 - A reference the user types is handled like a value (inputs and `Redacted`
   state only) until it is submitted.
 - They are cleared after a final outcome and on `pagehide`; they are kept
@@ -1603,6 +1687,11 @@ revealed, a plain, a link-mode and a multi-line field", "I9: in the localhost
 page, pagehide empties every input and textarea at once, and the form shows
 none of it again", "I9: in the localhost page filling every field first and
 only then telling the page of each keeps them all", all also in the MCP App;
+"I9: the browser writes no value to its profile: typed, shown, hidden again,
+of several lines, not secret or a reference; after storing, cancelling, a
+reload, closing the tab and closing the browser; in both hosts",
+`src/ui/profile.browser.test.ts`, which searches the files of a profile on
+disk and must find the text of ordinary controls there;
 "I9: "Stored" leaves every input and textarea empty" and the same for every
 other final outcome);
 real-browser tests whose runtime guards fail on any use of storage,
@@ -1933,6 +2022,11 @@ started with different values use different stores
   owned by the user, with no group or other permissions, opened
   `O_DIRECTORY|O_NOFOLLOW` and re-checked with `fstat` (same device and
   inode, owner, mode).
+- A running server's store keeps its path when the system removes the runtime
+  directory (logout) and makes a new one (login), while the lock may move (X6).
+  Between the two the store is unavailable; afterwards it is a new, empty one,
+  the same that a server started then uses. An earlier secret is then not
+  found: never another value in its place.
 - Otherwise the local store is unavailable with fixed text, and nothing is
   read or written. It is never repaired: a loose directory may already have
   been read.
@@ -2115,7 +2209,9 @@ argument or the environment, and none prints one.
 - `secrets remove` works on the local store only and needs a confirmation
   whose default is No.
 - The commands run the same hardening as the server and take the per-user
-  lock (X6).
+  lock (X6). One that waits for it longer than a second says so on stderr, in
+  one line of fixed text that names neither the running command nor a secret.
+  It ends when its first store call has waited in vain.
 - A wrong invocation of any command (the root and its flags, `secrets mcp`,
   a store command) is described by kind with fixed text, never by quoting
   the argument: a value typed as an argument is never printed back. A store
@@ -2169,7 +2265,8 @@ argument or the environment, and none prints one.
   it is not a barrier against a program that fakes a terminal.
 
 **Proof:** unit (`src/cli/commands/add.test.ts`,
-`src/cli/commands/list.test.ts`, `src/cli/commands/text.test.ts`); e2e, on
+`src/cli/commands/list.test.ts`, `src/cli/commands/text.test.ts`,
+`src/cli/commands/waiting.test.ts`); e2e, on
 pipes and on a pseudo-terminal
 (`test/e2e/cli.test.ts`, and the commands against a running server,
 `test/e2e/local-store.test.ts`); redteam-process, on a pseudo-terminal: the
@@ -2300,9 +2397,12 @@ never the user's NAME").
   rewritten"). A real `op` gives such a value back as it is; that it stores
   one with its line breaks is unverified. The 1Password app shows a concealed field on one line and
   may flatten its line breaks when the field is edited there.
-- `secrets` has not been used with a real MCP client. How a client cuts off an
-  approval form was measured for one: Claude Code 2.1.357, with a stand-in
-  server in a virtual terminal. The tests emulate those rules
+- `secrets` ran in one real MCP client, Claude Code 2.1.357 on Linux, with a
+  scripted model (approving, declining, Esc, quitting while a command ran, and
+  storing by link), and in no other client. The manual test by a person with a
+  live model is still to be done.
+- How a client cuts off an approval form was measured for one: Claude Code
+  2.1.357, in a virtual terminal. The tests emulate those rules
   (`test/support/claude-dialog.ts`, C3); how they apply at widths other than 80
   columns is assumed, not measured, and another version may differ. That Codex
   CLI wraps a form and crops its end is read from its source. Whether clients
@@ -2317,17 +2417,18 @@ never the user's NAME").
 - The attack that C6's gate stops is reproduced on Linux only. On macOS the
   gate is the same code, but a process that calls `setsid` survives the run
   (X5) and could answer a later prompt.
-- No real MCP Apps host or URL-elicitation client has been used either: token
-  delivery through `_meta`, app-only tool visibility, whether the host shows
-  the form in a secure context (I12 needs WebCrypto) and the 45-second wait
-  against real tool-call timeouts are unverified. The kind of frame does
+- No real MCP Apps host has been used: token delivery through `_meta`, app-only
+  tool visibility, and whether the host shows the form in a secure context (I12
+  needs WebCrypto) are unverified. The 45-second wait for the link's form is
+  unverified against the tool-call timeouts of clients other than Claude Code.
+  The kind of frame does
   not matter for WebCrypto: under a secure top page Chromium, Firefox and
   WebKit have it in a sandboxed frame with and without `allow-same-origin`,
   through `srcdoc`, and nested in a proxy's frame through `srcdoc` or
   `document.write`.
 - CI (`bun run verify`) passes in full on GitHub's Linux and macOS runners
-  (first on run 47740331804). macOS is covered only there: nobody has used
-  the tool on a Mac by hand, the Linux-only checks (the descendant sweep,
+  (first on run 47740331804). macOS is covered only there: there has been no
+  manual test on a Mac, the Linux-only checks (the descendant sweep,
   `/proc`) are skipped on it, and its `ptrace` protection stays best effort.
 - The release workflow has run once, for an early 1Password-only build
   whose release was later withdrawn (there is no release now): all four
@@ -2349,6 +2450,13 @@ never the user's NAME").
   runtime directory) can be renamed by a same-user process. Any same-user
   process can hold the lock and deny service. The local store sits inside
   that directory (T1), so it shares these limits.
+- When the directory is replaced (X6), an operation that was running and one
+  that a server started just then begins can overlap until the first server
+  looks again (50 ms) and has stopped its own (SIGTERM at once, SIGKILL 200 ms
+  later); longer when the machine gives it no time. A same-user
+  process, an approved command included, can bring that about: it cannot
+  replace `/run/user/<uid>`, but can change its mode, which makes it unsuitable
+  for a server started then. One that ran before still waits.
 - The lock directory is `$XDG_RUNTIME_DIR` when that is a private directory,
   and only then `/run/user/<uid>`. Two servers started with different
   `XDG_RUNTIME_DIR` values (or one with it unset and one with it set
@@ -2360,13 +2468,6 @@ never the user's NAME").
   another lock. The terminal also needs the same `SECRETS_PROVIDERS` as the
   client's configuration (the commands read their settings from the
   terminal's environment). This is not fixed.
-- Ctrl-C while a store command waits for the per-user lock takes effect
-  only when the wait ends: once the lock is acquired, or when the command
-  gives up after 60 seconds. Taking the lock is the acquire step of an
-  `acquireRelease` in `src/guard/Exclusive.ts`, which Effect runs
-  uninterruptibly. In the tested case (`secrets add` waiting before its
-  first prompt, `test/e2e/cli.test.ts`) the command then ends without
-  showing a prompt or storing anything.
 - A `secret_request` for a name that differs from an existing one only in
   letter case is treated as a new request: the registry's lookup
   (`find`) matches the exact name unless two stores hold it. The form is
@@ -2399,8 +2500,9 @@ never the user's NAME").
 - Both forms are tested in Playwright's current Firefox and WebKit
   (`src/ui/engines.browser.test.ts`), not in Safari itself, and in no browser
   as old as the oldest the user documentation names.
-- The local store has run only against the test suite: by hand nowhere, on
-  Linux in the test suite, and on macOS only in CI. Its file checks
+- The local store has had no manual test: on Linux it ran in the test
+  suite and under Claude Code with a scripted model, on macOS only in CI. Its
+  file checks
   (`O_NOFOLLOW`, `O_NONBLOCK`, owner, mode, link count) on macOS, and whether
   a write survives a power loss there (macOS's `fsync` does not flush the
   drive's cache), are unverified by hand.

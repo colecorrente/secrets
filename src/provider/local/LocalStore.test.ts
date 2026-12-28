@@ -298,6 +298,29 @@ describe.runIf(isUnix)("local store: the directory (T1)", () => {
   )
 
   it.effect(
+    "T1: a store whose runtime directory is removed is unavailable, and in the one made next it is empty",
+    () =>
+      Effect.gen(function* () {
+        const run = join(freshParent(), "run")
+        mkdirSync(run, { mode: 0o700 })
+        const s = setup({ parent: join(run, "secrets") })
+        const p = yield* s.make()
+        yield* putNew(p, "NPM", makeCanary("gone"))
+        const revision = yield* revisionOf(p, "NPM")
+        const read = resolveOne(p, ref("NPM"), { link: null, revision })
+        rmSync(run, { recursive: true })
+        for (const call of [p.list, read, putNew(p, "OTHER", makeCanary("lost"))])
+          expect(yield* reasonOf(call)).toBe("ProviderUnavailable:store-unavailable")
+        expect(existsSync(run)).toBe(false)
+        mkdirSync(run, { mode: 0o700 })
+        expect(yield* p.list).toEqual([])
+        expect(yield* tagOf(read)).toBe("SecretNotFound")
+        yield* putNew(p, "OTHER", makeCanary("kept"))
+        expect((yield* p.list).map((m) => m.name)).toEqual(["OTHER"])
+      }),
+  )
+
+  it.effect(
     "T1: the directory is opened O_DIRECTORY|O_NOFOLLOW and refused when fstat shows another inode",
     () =>
       Effect.gen(function* () {
@@ -318,6 +341,42 @@ describe.runIf(isUnix)("local store: the directory (T1)", () => {
         }
         swap = true
         expect(yield* reasonOf(p.list)).toBe("ProviderUnavailable:store-unavailable")
+      }),
+  )
+
+  it.effect(
+    "T1: a store directory exchanged for another private one while a call reads it is unavailable: what was read counts for nothing",
+    () =>
+      Effect.gen(function* () {
+        for (const call of ["list", "exists", "resolve"] as const) {
+          let exchange = false
+          const s = setup({
+            faults: {
+              // At the first entry's open: the directory itself has passed its checks.
+              open: (path) => {
+                if (exchange && path !== s.dir) {
+                  exchange = false
+                  renameSync(s.dir, `${s.dir}.was`)
+                  renameSync(`${s.dir}.other`, s.dir)
+                }
+                return undefined
+              },
+            },
+          })
+          const p: SecretProviderService = yield* s.make()
+          const { header } = plant(s.dir, "NPM")
+          mkdirSync(`${s.dir}.other`, { mode: 0o700 })
+          // The same revision, so only the directory tells the two apart.
+          plant(`${s.dir}.other`, "NPM", header)
+          exchange = true
+          const result: Effect.Effect<unknown, unknown> = {
+            list: p.list,
+            exists: p.exists(secretName("NPM")),
+            resolve: resolveOne(p, ref("NPM"), { link: null, revision: header.rev }),
+          }[call]
+          expect(yield* reasonOf(result), call).toBe("ProviderUnavailable:store-unavailable")
+          expect(exchange, call).toBe(false)
+        }
       }),
   )
 
@@ -1022,6 +1081,36 @@ describe.runIf(isUnix)("local store: lifetimes (T4) and revisions (C4)", () => {
           const before = s.rec.bytesRead(path)
           expect(yield* tagOf(resolveOne(p, ref("NPM"), expect_))).toBe("SecretChanged")
           expect(s.rec.bytesRead(path) - before).toBe(headerOnly)
+        }
+      }),
+  )
+
+  it.effect(
+    "C4 C2: an entry replaced between the check of its header and the read of its values is SecretChanged",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.adjust("1 minute")
+        const rev = randomRev()
+        for (const [what, over] of [
+          ["another revision", {}],
+          ["the same revision, expired", { rev, expiresAt: MIN }],
+        ] as const) {
+          let opens = 0
+          const s = setup({
+            faults: {
+              open: (path) => {
+                if (path !== s.dir && ++opens === 2) renameSync(other.path, path)
+                return undefined
+              },
+            },
+          })
+          const p: SecretProviderService = yield* s.make()
+          const elsewhere = freshParent()
+          const other = plant(elsewhere, "NPM", over)
+          plant(s.dir, "NPM", { rev })
+          const read = resolveOne(p, ref("NPM"), { link: null, revision: rev })
+          expect(yield* tagOf(read), what).toBe("SecretChanged")
+          expect([opens, readdirSync(elsewhere)], what).toEqual([2, []])
         }
       }),
   )

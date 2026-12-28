@@ -220,7 +220,11 @@ const main = async () => {
     const mounted = mountIntake({
       container,
       session: form,
-      host: { submit: submitVia(bridge, token, key), cancel: cancelVia(bridge, token) },
+      host: {
+        inChat: true,
+        submit: submitVia(bridge, token, key),
+        cancel: cancelVia(bridge, token),
+      },
       onEmit: (event) => tellConversation(bridge, form.name, event, form.storage !== undefined),
     })
     clear = mounted.clear

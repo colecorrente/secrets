@@ -65,6 +65,8 @@ export const testLinkSyntax: ReferenceSyntax = opReferenceSyntax({
 export type SinkMode =
   /** Store normally (create, or replace when overwrite was approved). */
   | "ok"
+  /** Store normally, but take a minute: what else is asked of the session meets a store under way. */
+  | "slow"
   /** Fail with SinkUnavailable. */
   | "unavailable"
   /** Fail with SinkUnconfirmed. */
@@ -135,6 +137,17 @@ export const makeFakeSink = (): FakeSink => {
       if (existing.has(name) && !options.overwrite) {
         return Effect.fail(new AlreadyExists({ secret: name }))
       }
+      if (mode === "slow")
+        return Effect.andThen(Effect.sleep("1 minute"), record(name, fields, options))
+      return record(name, fields, options)
+    })
+  const record = (
+    name: SecretName,
+    fields: ReadonlyArray<SinkField>,
+    options: SinkStoreOptions,
+  ): Effect.Effect<void> =>
+    Effect.sync(() => {
+      const links = options.links ?? []
       existing.add(name)
       stored.push({
         name,
@@ -149,7 +162,6 @@ export const makeFakeSink = (): FakeSink => {
           : { links: links.map((l) => ({ name: l.name, reference: l.reference })) }),
         storage: options.storage,
       })
-      return Effect.void
     })
   let linking = false
   let stores: ReadonlyArray<SinkStore> = [fakeStore("onepassword")]

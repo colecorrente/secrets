@@ -13,6 +13,7 @@
  */
 import { McpSchema } from "effect/ai"
 import { NOT_ASKED_TEXT, type NotApprovedReason } from "../../approval/Approval.ts"
+import { LINE_COLUMNS } from "../../approval/layout.ts"
 import { MAX_OPEN_QUESTIONS, MAX_PENDING_INTAKES } from "../../domain/limits.ts"
 import { DEFAULT_FIELD } from "../../domain/names.ts"
 import { PROVIDER_LABELS, type ProviderId } from "../../domain/storage.ts"
@@ -25,15 +26,18 @@ import type { RequestArgs } from "./args.ts"
 // Result builders
 // ---------------------------------------------------------------------------
 
-export type RequestStatus =
-  | "stored"
-  | "pending"
-  | "declined"
-  | "cancelled"
-  | "expired"
-  | "exists"
-  | "failed"
-  | "unconfirmed"
+export const REQUEST_STATUSES = [
+  "stored",
+  "pending",
+  "declined",
+  "cancelled",
+  "expired",
+  "exists",
+  "failed",
+  "unconfirmed",
+] as const
+
+export type RequestStatus = (typeof REQUEST_STATUSES)[number]
 
 export const textResult = (
   text: string,
@@ -53,8 +57,11 @@ const storedFields = (where: StoredIn) => ({
 })
 
 /**
- * A non-error `secret_request` result: the status, the name and field names,
- * the form's expiry, and for `stored` the store and `storedUntil` (I2, I11).
+ * A non-error `secret_request` result: the status, the text, the name and
+ * field names, the form's expiry, and for `stored` the store and `storedUntil`
+ * (I2, I11). The text is in both parts: clients give the model either `content`
+ * or, when there is one, only `structuredContent`, and what to do next is
+ * nowhere else.
  */
 export const statusResult = (
   args: RequestArgs,
@@ -69,6 +76,7 @@ export const statusResult = (
   textResult(text, false, {
     structuredContent: {
       status,
+      message: text,
       name: args.name,
       fields: [...args.fields],
       ...(extra.expiresAt === undefined
@@ -165,10 +173,18 @@ export interface Offer {
  * `secrets add` stores in the local store only.
  */
 const withoutLink = (args: RequestArgs, { overwrite, storage }: Offer): string => {
-  if (storage.providers.some(isLocal)) return `run ${addCommand(args)} in a terminal there`
+  if (storage.providers.some(isLocal))
+    return `run ${addCommand(args)} in a terminal on the computer where secrets runs`
   if (overwrite) return `edit the item ${args.name} in 1Password`
   return storage.providers.map((store) => byHand(args, store)).join("; or ")
 }
+
+/**
+ * The link was not opened, maybe because it could not be. The dialog has no
+ * room for every detail of the other way, so the agent has them too.
+ */
+const ifItDidNotOpen = (args: RequestArgs, offer: Offer) =>
+  `If the link did not open for them, tell them what to do instead: ${withoutLink(args, offer)}.`
 
 /** The form ended with nothing stored, but the user may have used another way meanwhile. */
 const lookBeforeAsking = (args: RequestArgs, stores: ReadonlyArray<Store>) =>
@@ -203,13 +219,15 @@ export const messages = {
     `The user stored the secret ${args.name} (fields: ${fieldList(args.fields)}) ` +
     `${storedWhere(where)}. ${useIt(args)}`,
   /** The link to the form was declined. */
-  declined: (args: RequestArgs, stores: ReadonlyArray<Store>) =>
+  declined: (args: RequestArgs, offer: Offer) =>
     `The form for the secret ${args.name} was declined, ${BY_WHOM}. Nothing was stored there. ` +
-    `${lookBeforeAsking(args, stores)} ${TELL_THE_USER} ${NEVER_IN_CHAT}`,
+    `${lookBeforeAsking(args, offer.storage.providers)} ${TELL_THE_USER} ` +
+    `${ifItDidNotOpen(args, offer)} ${NEVER_IN_CHAT}`,
   /** The link to the form was dismissed. */
-  dismissed: (args: RequestArgs, stores: ReadonlyArray<Store>) =>
+  dismissed: (args: RequestArgs, offer: Offer) =>
     `The link to the form for the secret ${args.name} was dismissed, ${BY_WHOM}. Nothing was ` +
-    `stored there. ${lookBeforeAsking(args, stores)} ${TELL_THE_USER} ${NEVER_IN_CHAT}`,
+    `stored there. ${lookBeforeAsking(args, offer.storage.providers)} ${TELL_THE_USER} ` +
+    `${ifItDidNotOpen(args, offer)} ${NEVER_IN_CHAT}`,
   /** Cancel, in the form itself. */
   cancelled: (args: RequestArgs) =>
     `The user cancelled storing the secret ${args.name}. Nothing was stored. ${NEVER_IN_CHAT}`,
@@ -268,13 +286,56 @@ export const messages = {
   internal: () => "secret_request failed unexpectedly. Nothing was stored.",
 } as const
 
-/** The message of the URL elicitation: shown to the user by the client, not to the model. */
+/** The first text that a client's dialog shows whole on one line; the last one always does. */
+const fitting = (...texts: readonly [string, ...ReadonlyArray<string>]): string =>
+  texts.find((text) => text.length <= LINE_COLUMNS) ?? (texts.at(-1) as string)
+
+/**
+ * `withoutLink` as one line of the dialog with the link, after "otherwise". A
+ * command is whole or not there: one that is cut off could still be run.
+ */
+const withoutLinkLine = (args: RequestArgs, { overwrite, storage }: Offer): string => {
+  if (storage.providers.some(isLocal)) {
+    const command = addCommand(args)
+    return fitting(
+      `run ${command} in a terminal there, then decline here.`,
+      `run ${command} in a terminal there.`,
+      `run ${command} there.`,
+      isDefaultFieldOnly(args)
+        ? "run `secrets add` with that name in a terminal there."
+        : "decline, and the agent can tell you a command to run there instead.",
+    )
+  }
+  if (overwrite) {
+    return fitting(
+      `edit the item ${args.name} in 1Password.`,
+      "edit the item with that name in 1Password.",
+    )
+  }
+  return fitting(
+    `create the item ${args.name} in 1Password, then decline here.`,
+    `create the item ${args.name} in 1Password.`,
+    "create an item with that name in 1Password.",
+  )
+}
+
+/**
+ * The message of the URL elicitation: shown to the user by the client, not to
+ * the model. Claude Code shows a message of up to 4 lines, each cut at the
+ * right edge (`SHORT_LINES`, `LINE_COLUMNS`), and of a longer one or a line
+ * that is too long only the start, so this is 4 lines that fit.
+ */
 export const urlElicitationMessage = (args: RequestArgs, offer: Offer) =>
-  `Open this link to type the secret ${args.name} into a local form (http://127.0.0.1). ` +
-  "It goes straight to the store you choose in the form; the agent never sees it. " +
-  "The link opens only in a browser on the computer where `secrets` runs; otherwise, " +
-  `${withoutLink(args, offer)}. ` +
-  "Only open such links from this prompt, never from a chat message."
+  [
+    fitting(
+      `Type the secret ${args.name} into a local form. The agent never sees it.`,
+      `Type the secret ${args.name} into a local form.`,
+      `Form for ${args.name}`,
+    ),
+    "The link opens only on the computer where `secrets` runs; otherwise,",
+    withoutLinkLine(args, offer),
+    "Open such links only from this prompt, never from a chat message.",
+  ].join("\n")
 
 // ---------------------------------------------------------------------------
 // secret_request: results

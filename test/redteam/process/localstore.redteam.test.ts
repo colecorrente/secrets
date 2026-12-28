@@ -30,15 +30,9 @@ import {
 } from "../../support/e2e/cli.ts"
 import { REPO_ROOT, startServer } from "../../support/e2e/harness.ts"
 import { parsePrompt, shownPrompt } from "../../support/e2e/prompt.ts"
-import {
-  APPROVE,
-  hasPython,
-  isLinux,
-  js,
-  output,
-  writeLocal,
-} from "../../support/e2e/run-helpers.ts"
+import { APPROVE, js, output, writeLocal } from "../../support/e2e/run-helpers.ts"
 import { setupFakeOp } from "../../support/fake-op/index.ts"
+import { hasPty, ifNoPty } from "../../support/python.ts"
 
 const homes: Array<CliHome> = []
 const home = (options?: Parameters<typeof makeCliHome>[0]) => {
@@ -50,7 +44,6 @@ afterEach(() => {
   for (const h of homes.splice(0)) h.cleanup()
 })
 
-const ptyOk = isLinux && hasPython
 const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex")
 
 const typeValue = (value: string): ReadonlyArray<PtyStep> => [
@@ -158,8 +151,8 @@ describe("T9: the command line never prints a value", () => {
   // turned echo off (`ahead`, typed the instant the process exists) is
   // already on the screen: the documented window. `typed` arrives after
   // echo is off and before the prompt.
-  it.runIf(ptyOk)(
-    "T9: input typed ahead of the first prompt is neither echoed (once the process has started) nor taken as an answer",
+  it.runIf(hasPty)(
+    `T9: input typed ahead of the first prompt is neither echoed (once the process has started) nor taken as an answer${ifNoPty}`,
     async () => {
       const h = home()
       const ahead = makeCanary("ahead")
@@ -189,8 +182,8 @@ describe("T9: the command line never prints a value", () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: a value pasted at the yes/no prompt is not echoed and not stored (only its first key answers)",
+  it.runIf(hasPty)(
+    `T9: a value pasted at the yes/no prompt is not echoed and not stored (only its first key answers)${ifNoPty}`,
     async () => {
       const h = home()
       const value = makeCanary("paste")
@@ -207,8 +200,8 @@ describe("T9: the command line never prints a value", () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: escape sequences, arrow keys and tabs in a typed value are refused, never stored or echoed",
+  it.runIf(hasPty)(
+    `T9: escape sequences, arrow keys and tabs in a typed value are refused, never stored or echoed${ifNoPty}`,
     async () => {
       const h = home()
       const value = makeCanary("ctl")
@@ -230,8 +223,8 @@ describe("T9: the command line never prints a value", () => {
   // Every piece of an escape sequence (`ESC ]` arrives as a key with no
   // text), any Ctrl key but U, and any Meta key mark the value invalid:
   // what is stored is exactly what was typed, or nothing.
-  it.runIf(ptyOk)(
-    "T9: a typed value with any control character in it is refused, never stored altered",
+  it.runIf(hasPty)(
+    `T9: a typed value with any control character in it is refused, never stored altered${ifNoPty}`,
     async () => {
       const h = home()
       const value = makeCanary("ctl")
@@ -250,8 +243,8 @@ describe("T9: the command line never prints a value", () => {
     },
   )
 
-  it.runIf(ptyOk)(
-    "T9: SIGHUP, SIGTERM and SIGINT in the middle of a typed value restore the terminal and store nothing",
+  it.runIf(hasPty)(
+    `T9: SIGHUP, SIGTERM and SIGINT in the middle of a typed value restore the terminal and store nothing${ifNoPty}`,
     async () => {
       const h = home()
       for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"]) {
@@ -320,8 +313,8 @@ describe("T9: the command line never prints a value", () => {
     expect(leaksIn("stdout", r.stdout).concat(leaksIn("stderr", r.stderr))).toEqual([])
   })
 
-  it.runIf(ptyOk)(
-    "T9 T8: `secrets remove` never touches 1Password and removes a planted symbolic link, not its target",
+  it.runIf(hasPty)(
+    `T9 T8: \`secrets remove\` never touches 1Password and removes a planted symbolic link, not its target${ifNoPty}`,
     () => {
       const dir = home().dir
       const op = setupFakeOp(
@@ -437,23 +430,22 @@ describe("P6 P4 X3: the store choice is configuration, checked at start-up", () 
     }
   })
 
-  it("P6 X6: the store follows the lock directory exactly: one runtime directory spelled two ways shares it; another private directory does not (the documented gap)", () => {
-    const h = home()
-    const value = makeCanary()
-    if (ptyOk) {
+  it.runIf(hasPty)(
+    `P6 X6: the store follows the lock directory exactly: one runtime directory spelled two ways shares it; another private directory does not (the documented gap)${ifNoPty}`,
+    () => {
+      const h = home()
+      const value = makeCanary()
       const r = runPty(["add", "NPM"], h.env(), [...typeValue(value), { expect: "Stored" }])
       expect(r.status, r.text).toBe(0)
-    } else {
-      return
-    }
-    const listWith = (runtime: string) => runCli(["list"], h.env({ XDG_RUNTIME_DIR: runtime }))
-    expect(listWith(`${h.runtimeDir}/`).stdout).toContain("NPM")
-    expect(listWith(`${h.runtimeDir}/./`).stdout).toContain("NPM")
-    const other = join(h.dir, "other-runtime")
-    spawnSync("mkdir", ["-m", "700", other])
-    const elsewhere = listWith(other)
-    expect(elsewhere.status).toBe(0)
-    expect(elsewhere.stdout).not.toContain("NPM")
-    expect(leaksIn("stdout", elsewhere.stdout)).toEqual([])
-  })
+      const listWith = (runtime: string) => runCli(["list"], h.env({ XDG_RUNTIME_DIR: runtime }))
+      expect(listWith(`${h.runtimeDir}/`).stdout).toContain("NPM")
+      expect(listWith(`${h.runtimeDir}/./`).stdout).toContain("NPM")
+      const other = join(h.dir, "other-runtime")
+      spawnSync("mkdir", ["-m", "700", other])
+      const elsewhere = listWith(other)
+      expect(elsewhere.status).toBe(0)
+      expect(elsewhere.stdout).not.toContain("NPM")
+      expect(leaksIn("stdout", elsewhere.stdout)).toEqual([])
+    },
+  )
 })

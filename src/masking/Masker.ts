@@ -112,12 +112,14 @@ interface Built {
   readonly main: Automaton
   readonly percent: Automaton
   readonly json: Automaton
+  readonly percentJson: Automaton
   readonly reach: number
 }
 
 /**
- * Every pattern of every secret, split into the three automata (output as is,
- * percent-decoded view, JSON-unescaped view), and the hold-back they need.
+ * Every pattern of every secret, split into the four automata (output as is,
+ * percent-decoded view, JSON-unescaped view, and the JSON-unescaped form of
+ * the percent-decoded view), and the hold-back they need.
  */
 const build = (
   secrets: ReadonlyArray<MaskSecret>,
@@ -128,6 +130,7 @@ const build = (
   const main: Array<AutomatonPattern> = []
   const percent: Array<AutomatonPattern> = []
   const json: Array<AutomatonPattern> = []
+  const percentJson: Array<AutomatonPattern> = []
 
   for (const secret of secrets) {
     // Secrets that share a label share a token.
@@ -151,6 +154,7 @@ const build = (
         if (p.main) main.push(entry)
         if (p.percent) percent.push(entry)
         if (p.json) json.push(entry)
+        if (p.percentJson) percentJson.push(entry)
       }
     }
   }
@@ -158,6 +162,7 @@ const build = (
   const mainA = buildAutomaton(main)
   const percentA = buildAutomaton(percent)
   const jsonA = buildAutomaton(json)
+  const percentJsonA = buildAutomaton(percentJson)
   // How far back a match found now can start: its length in the output as
   // is, or the views' bound for a match in a decoded view; then every match
   // is widened by up to UTF8_WIDEN bytes to a character boundary.
@@ -168,8 +173,15 @@ const build = (
       mainA.maxLength,
       percentViewReach(percentA.maxLength),
       jsonViewReach(jsonA.maxLength),
+      percentViewReach(jsonViewReach(percentJsonA.maxLength)),
     )
-  return Result.succeed({ main: mainA, percent: percentA, json: jsonA, reach })
+  return Result.succeed({
+    main: mainA,
+    percent: percentA,
+    json: jsonA,
+    percentJson: percentJsonA,
+    reach,
+  })
 }
 
 /** The first reason any secret cannot be masked at all, checked before any pattern is built. */
@@ -200,7 +212,7 @@ export const make = (secrets: ReadonlyArray<MaskSecret>): Result.Result<Masker, 
   const labels = secrets.map((s) => s.label)
   const built = build(secrets, labels)
   if (Result.isFailure(built)) return Result.fail(built.failure)
-  const { main, percent, json, reach } = built.success
+  const automata = built.success
   const labelTokens = labels.map(tokenBytes)
   const tokenCache = new Map<string, Uint8Array>()
   const tokenOf = (ids: ReadonlyArray<number>): Uint8Array => {
@@ -213,7 +225,7 @@ export const make = (secrets: ReadonlyArray<MaskSecret>): Result.Result<Masker, 
     return t
   }
 
-  const stream = (): MaskStream => makeStream(main, percent, json, reach, tokenOf)
+  const stream = (): MaskStream => makeStream(automata, tokenOf)
   const maskSegments = (input: Uint8Array): ReadonlyArray<MaskedSegment> => {
     const s = stream()
     return [...s.push(input), ...s.end()]
@@ -254,10 +266,7 @@ const mergeLabels = (
  * emitted as text, and each region as its token once its last byte is final.
  */
 const makeStream = (
-  main: Automaton,
-  percent: Automaton,
-  json: Automaton,
-  reach: number,
+  { main, percent, json, percentJson, reach }: Built,
   tokenOf: (ids: ReadonlyArray<number>) => Uint8Array,
 ): MaskStream => {
   const ring = new Uint8Array(reach)
@@ -369,7 +378,7 @@ const makeStream = (
     if (last !== undefined && last.end === p && continuesCut(p)) last.end = p + 1
   }
 
-  const percentView: DecodedView = makePercentView(percent, addMatch)
+  const percentView: DecodedView = makePercentView(percent, percentJson, addMatch)
   const jsonView: DecodedView = makeJsonView(json, addMatch)
 
   // --- Releasing output ---
@@ -420,8 +429,8 @@ const makeStream = (
       mainState = main.step(mainState, b)
       const len = main.matchLength(mainState)
       if (len > 0) addMatch(pos - len, pos, main.matchLabels(mainState))
-      percentView.feed(b, p)
-      jsonView.feed(b, p)
+      percentView.feed(b, p, pos)
+      jsonView.feed(b, p, pos)
       // Positions at least `reach` bytes back are out of reach of any later match.
       finalizeUpTo(pos + 1 - reach)
     }

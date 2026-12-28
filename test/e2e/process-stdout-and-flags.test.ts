@@ -14,11 +14,12 @@ import {
   startServer,
   isolatedProcessEnv,
 } from "../support/e2e/harness.ts"
-import { APPROVE, credentials, hasPython, isLinux, js, output } from "../support/e2e/run-helpers.ts"
+import { APPROVE, credentials, js, output } from "../support/e2e/run-helpers.ts"
+import { hasPty, ifNoPty } from "../support/python.ts"
 
 describe(`the approved command's descriptors (${serverMode()})`, () => {
-  it.runIf(isLinux && hasPython)(
-    "X2 S1: an approved command inherits only /dev/null and two output pipes, never the protocol's stdout",
+  it.runIf(hasPty)(
+    `X2 S1: an approved command inherits only /dev/null and two output pipes, never the protocol's stdout${ifNoPty}`,
     async () => {
       const server = await startServer({ elicitation: { answers: [APPROVE] } })
       // Python opens no descriptors of its own at startup (Node opens ~20).
@@ -58,7 +59,7 @@ describe(`CLI flags under secrets mcp (${serverMode()})`, () => {
     })
   }
 
-  it.each([["--wizard"], ["--completions", "bash"], ["--completions=zsh"]])(
+  it.each([["--completions", "bash"], ["--completions=zsh"]])(
     "S1: `secrets mcp %s` is refused without touching stdout",
     (...flags) => {
       const r = runCli(flags)
