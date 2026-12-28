@@ -604,6 +604,15 @@ is not installed and says so; in CI (`CI` set) it never does, so a missing
 engine fails there, as a missing Chromium does everywhere. The DevTools
 protocol helpers below (fonts, heap) are Chromium only.
 
+`src/ui/profile.browser.test.ts` is another: what a browser writes to disk of
+the form (I9). `openPage` gives a page a context in memory, and the headless
+shell saves no sessions, so `openProfile(test)` (`test/support/ui/profile.ts`)
+starts the whole Chromium with a profile in a temporary directory.
+`filesWith(text)` names the profile's files that hold a text. Look first for
+the text of an ordinary control, which Chromium saves within seconds, or an
+empty answer proves nothing. Like `skipWithout`, `openProfile` skips the test
+when that browser is not installed, but not in CI.
+
 `openPage()` installs runtime guards in every frame (`installGuards`): any use
 of storage, `document.cookie`, `history.pushState`/`replaceState`,
 `window.name` writes, `eval`/`Function`, XHR, WebSocket, EventSource,
@@ -696,9 +705,18 @@ sudo "$(command -v bun)" x playwright-core install-deps firefox webkit   # Linux
 bunx vitest run src/ui/engines.browser.test.ts
 ```
 
-There is no rootless script for their libraries. Firefox often needs none
-beyond what a desktop has; WebKit needs many, and its launcher looks only in
-the system's folders and its own, so without root it is easiest left to CI.
+For the test with a profile on disk, also optional on your machine, the whole
+Chromium (it needs the same libraries as the headless shell):
+
+```sh
+bunx playwright-core install chromium
+bunx vitest run src/ui/profile.browser.test.ts
+```
+
+There is no rootless script for the libraries of Firefox and WebKit. Firefox
+often needs none beyond what a desktop has; WebKit needs many, and its
+launcher looks only in the system's folders and its own, so without root it is
+easiest left to CI.
 
 ## Runner on Node and Bun
 
@@ -834,8 +852,9 @@ Conventions:
   (`startup.redteam.test.ts`) runs only against a compiled binary.
   Tests of the darwin release binaries skip unless `bun run build:release`
   made them. Install tests skip a shell or fetcher the host lacks. The
-  Firefox and WebKit tests skip an engine that is not installed, except in
-  CI ([Browser tests](#browser-tests)). The live
+  Firefox and WebKit tests, and the one with a Chromium profile on disk, skip
+  a browser that is not installed, except in CI
+  ([Browser tests](#browser-tests)). The live
   `op` run skips unless `SECRETS_LIVE_OP=1`.
 - **Temp directories on macOS** are reached through the `/var` ->
   `/private/var` symlink: compare paths a child reports with `realpathSync`.

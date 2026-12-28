@@ -94,7 +94,8 @@ export const skipWithout = (engine: Engine, context: TestContext): void => {
   context.skip(reason)
 }
 
-const browserEnv = (): Record<string, string> => {
+/** The environment a browser starts in: with the unpacked system libraries, if there are any. */
+export const browserEnv = (): Record<string, string> => {
   const env: Record<string, string> = {}
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value
   const dir = env.SECRETS_BROWSER_LIBS || join(homedir(), ".cache", "secrets-browser-libs")

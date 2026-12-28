@@ -1561,6 +1561,18 @@ The intake documents make no third-party requests and run under a strict CSP.
   by typing into it, and when it appears, is disabled or is enabled. So text
   that a password manager puts into several controls before it tells the page
   of any is kept in all of them.
+- The browser saves none of it in its profile. Browsers write the text of a
+  page's controls to disk, to bring it back after a restart: Chromium within
+  seconds and again when the tab is closed. It leaves out a password input,
+  and a control whose `autocomplete` is off (`new-password` counts as on). So
+  the whole form is `autocomplete="off"`, and so is every control whose text
+  can be read: a value that is shown, one that is not secret, a reference and
+  a textarea. Show and Hide change the attribute and the type in one step.
+  Only the password input of a hidden value says `new-password`, because
+  Chromium ignores `off` when it fills in a login it has saved for the same
+  address. Tested in Chromium. Firefox has the same rules in its source, but
+  this is not tested there, nor in Safari. Not covered: what the operating
+  system writes of the browser's memory (swap, a crash report).
 - A reference the user types is handled like a value (inputs and `Redacted`
   state only) until it is submitted.
 - They are cleared after a final outcome and on `pagehide`; they are kept
@@ -1629,6 +1641,11 @@ revealed, a plain, a link-mode and a multi-line field", "I9: in the localhost
 page, pagehide empties every input and textarea at once, and the form shows
 none of it again", "I9: in the localhost page filling every field first and
 only then telling the page of each keeps them all", all also in the MCP App;
+"I9: the browser writes no value to its profile: typed, shown, hidden again,
+of several lines, not secret or a reference; after storing, cancelling, a
+reload, closing the tab and closing the browser; in both hosts",
+`src/ui/profile.browser.test.ts`, which searches the files of a profile on
+disk and must find the text of ordinary controls there;
 "I9: "Stored" leaves every input and textarea empty" and the same for every
 other final outcome);
 real-browser tests whose runtime guards fail on any use of storage,

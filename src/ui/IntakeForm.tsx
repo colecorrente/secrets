@@ -104,6 +104,8 @@ const Editor = ({
       {session.overwrite && <OverwriteWarning session={session} view={view} name={name} />}
       <form
         noValidate
+        // I9: the browser keeps no text of any control in it.
+        autoComplete="off"
         aria-labelledby={IDS.title}
         aria-busy={submitting}
         onSubmit={(event) => {

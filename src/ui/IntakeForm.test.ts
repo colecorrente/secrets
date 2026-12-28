@@ -105,7 +105,9 @@ describe("the form", () => {
     for (const attrs of [password, username]) expect(attrs).not.toHaveProperty("name")
     expect(view.button("Show password")!.attrs["aria-pressed"]).toBe("false")
     const shown = s.send(IntakeFormMessage.ToggledReveal({ field: "password" }))
-    expect(shown.control("password").attrs.type).toBe("text")
+    // I9: a text control now, whose content a browser keeps on disk unless this is off.
+    expect(shown.control("password").attrs).toMatchObject({ type: "text", autoComplete: "off" })
+    expect(shown.one("form").attrs.autoComplete).toBe("off")
     expect(shown.button("Hide password")!.attrs["aria-pressed"]).toBe("true")
   })
 
