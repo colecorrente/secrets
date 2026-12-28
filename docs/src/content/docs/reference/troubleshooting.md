@@ -173,7 +173,8 @@ secret the way it says: with `secrets add NAME` in a terminal, or in
 
 **`refusing to start: process hardening failed` (exit code 78).** `secrets`
 could not make its memory unreadable to other processes (some containers and
-sandboxes block this), and will not run without it. Please report it.
+sandboxes block this), and will not run without it. Please
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml).
 
 **`refusing to start: BUN_OPTIONS is set`** (or `BUN_INSPECT*`, `BUN_JSC_*`,
 `BUN_RUNTIME_TRANSPILER_CACHE_PATH`, `NODE_PATH`; several as `... are set`).
@@ -264,8 +265,9 @@ request waited for 35
 **`The answer came with another tool or other arguments than the call the user
 was asked about`.** Your client sent your answer with a different request than
 the one you saw. The answer was ignored and the request you saw was stopped:
-no command was run. This should not happen, so please report it with the name
-and version of the client.
+no command was run. This should not happen, so please
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml)
+with the name and version of the client.
 
 **`Too many questions are waiting for the user's answer in this server (at
 most 16), so the user was not asked`.** Your client opened forms or prompts
@@ -375,7 +377,9 @@ shows it`.** Nothing was used from that vault.
 
 **`the 1Password CLI (op) printed something that secrets cannot read; update it
 and try again`** or **`the 1Password CLI (op) printed more than secrets
-reads`.** If it stays, please report it with the output of `op --version`.
+reads`.** If it stays, please
+[report it](https://github.com/colecorrente/secrets/issues/new?template=bug_report.yml)
+with the output of `op --version`.
 
 **``the 1Password CLI (op) failed with exit code 1; to see why, run
 `op vault list` in a terminal that has the server's OP_ variables``** (the

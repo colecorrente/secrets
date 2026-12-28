@@ -532,6 +532,34 @@ describe("third-party notices (what the binaries contain)", () => {
   })
 })
 
+describe("the release notes and the form for reports", () => {
+  it("release: the documentation links to a form for reports that exists and asks for made-up values only", () => {
+    const form = read(".github/ISSUE_TEMPLATE/bug_report.yml")
+    expect(form).toContain("Use made-up values only, never a real secret or a real item name.")
+    const config = read(".github/ISSUE_TEMPLATE/config.yml")
+    expect(config).toMatch(/^blank_issues_enabled: false$/m)
+    const PRIVATE = "https://github.com/colecorrente/secrets/security/advisories/new"
+    for (const [name, text] of Object.entries({
+      form,
+      config,
+      policy: read(".github/SECURITY.md"),
+    })) {
+      expect(text, name).toContain(PRIVATE)
+    }
+
+    const pages = readdirSync(join(ROOT, "docs/src/content/docs"), { recursive: true })
+      .map((file) => join("docs/src/content/docs", String(file)))
+      .filter((file) => file.endsWith(".md"))
+    const links = pages.flatMap((file) => read(file).match(/\/issues\/new[^)\s]*/g) ?? [])
+    expect(links.length).toBeGreaterThan(0)
+    for (const link of links) expect(link).toBe("/issues/new?template=bug_report.yml")
+    // A plea to report something says where.
+    for (const file of pages) {
+      expect(read(file).replaceAll(/\s+/g, " "), file).not.toMatch(/please report/i)
+    }
+  })
+})
+
 describe("the packages in the runtime (scripts/runtime-packages.ts)", () => {
   const CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
   const lock = (...packages: ReadonlyArray<Record<string, string>>) =>

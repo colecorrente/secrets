@@ -14,7 +14,8 @@ permanent.
 
 1. **Settings (the owner, on GitHub):** release immutability, a ruleset that
    protects `v*` tags, private vulnerability reporting (`.github/SECURITY.md`
-   points to it), Dependabot alerts.
+   and the page for new issues point to it), Issues (the documentation links to
+   the [form](../.github/ISSUE_TEMPLATE/bug_report.yml)), Dependabot alerts.
 2. **Version:** `package.json` and `src/version.ts` both say `0.0.1`. The
    build refuses a tag that differs. For a later version, also change the
    examples in `scripts/install.sh`, `scripts/release-smoke.sh` and
