@@ -61,8 +61,9 @@ export const reapingSpawner: Layer.Layer<
         // process is there and nothing holds its group or reaps its dead.
         return yield* Effect.uninterruptible(
           Effect.gen(function* () {
+            const began = performance.now()
             const handle = yield* platform.spawn(command)
-            const held = holdGroup(handle.pid)
+            const held = holdGroup(handle.pid, began)
             group = held
             // Before the spawner's finalizer, which sends SIGTERM. When the
             // server ends, the group has had it: a second one could cut the

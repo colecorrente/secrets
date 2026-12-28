@@ -34,9 +34,9 @@
  * for the store). Waiting for it can be interrupted and is bounded
  * (`USER_LOCK_WAIT_SECONDS`, whatever happens to the system's clock, and the
  * budget of the tool call it is for, `domain/callBudget.ts`); then
- * the call fails with fixed text that says who is busy: this server (the
- * semaphore was not free) or another process of the user (the `flock` was
- * not). That no approval prompt is open while a command runs is not this
+ * the call fails with fixed text that says who is busy: this server (it held
+ * both, for another call) or another process of the user (the `flock` was not
+ * free). That no approval prompt is open while a command runs is not this
  * lock's doing but the approval gate's (C6, `approval/Approval.ts`), which is
  * always taken before it.
  *
@@ -76,8 +76,8 @@ export const STUCK_TEXT =
 /** The lock cannot be taken at all; not that somebody has it. */
 export const NO_LOCK_TEXT =
   "The private directory in which the secrets processes of this user take turns is gone or cannot " +
-  "be used (the system removes it when the user logs out), so this request was not started. Log " +
-  "in again, or restart the secrets server"
+  "be used (the system removes it when the user logs out; too many open files can be the reason " +
+  "too), so this request was not started. Log in again, or restart the secrets server"
 
 const LOST_REASON =
   "the directory in which the secrets processes of this user take turns was replaced meanwhile " +
@@ -113,8 +113,8 @@ export class RunGuardRefused extends SpawnFailed {
 }
 
 /**
- * Why nothing was started: `busy-here`, the in-process semaphore was not free
- * in time; `busy-elsewhere`, the per-user lock was not; `no-lock`, there is
+ * Why nothing was started: `busy-here`, another call of this server did not
+ * end in time; `busy-elsewhere`, the per-user lock was not free; `no-lock`, there is
  * nothing to lock; `stuck`, leftover processes could not be cleared. Or why
  * what had been started was stopped: `lost`, the per-user lock is another
  * process's now.
@@ -140,6 +140,8 @@ export interface GuardOptions {
   readonly lock: CrossProcessLock | undefined
   /** Kill and reap every descendant; `ok` once there is none (`process/reaper.ts`). */
   readonly clear: () => Promise<{ readonly ok: boolean }>
+  /** Stop what runs without the usual grace: the lock is another process's now. */
+  readonly stop?: () => void
   /** Both waits together (semaphore, then lock); default `USER_LOCK_WAIT_SECONDS`. */
   readonly lockWaitMs?: number
 }
@@ -214,7 +216,11 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
         const permit = yield* Semaphore.takeScoped(sem, 1).pipe(
           Effect.timeoutOption(Duration.millis(patienceMs)),
         )
-        if (Option.isNone(permit)) return yield* Effect.fail(refuse("busy-here"))
+        if (Option.isNone(permit)) {
+          // The call before this one may itself wait for the other lock.
+          const here = options.lock === undefined || flockHeld
+          return yield* Effect.fail(refuse(here ? "busy-here" : "busy-elsewhere"))
+        }
         // Not `acquireRelease`: the wait must stay interruptible. The release
         // does nothing when the lock was not taken.
         yield* Effect.addFinalizer(() => releaseFlock)
@@ -227,7 +233,12 @@ export const makeGuard = Effect.fnUntraced(function* (options: GuardOptions) {
             ? effect
             : Effect.raceFirst(
                 effect,
-                Effect.flatMap(lost(lock), () => Effect.fail(refuse("lost"))),
+                Effect.flatMap(lost(lock), () =>
+                  Effect.suspend(() => {
+                    options.stop?.()
+                    return Effect.fail(refuse("lost"))
+                  }),
+                ),
               )
         return yield* watched.pipe(Effect.ensuring(sweep))
       }),

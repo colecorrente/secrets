@@ -6,19 +6,22 @@
  * exits with the conventional status. It does so within the short time that a
  * quitting client leaves it, and a second signal does not cut that off.
  */
-import { existsSync, readFileSync } from "node:fs"
-import { constants } from "node:os"
+import { spawnSync } from "node:child_process"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { constants, tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { afterEach, describe, expect, it } from "vitest"
 import {
   type E2EServer,
   isProcessAlive,
+  secretsCommand,
   serverMode,
   startServer,
   waitFor,
 } from "../support/e2e/harness.ts"
 import { APPROVE, isLinux, js } from "../support/e2e/run-helpers.ts"
+import { hasPython, ifNoPython } from "../support/python.ts"
 
 const cleanup: Array<() => void> = []
 afterEach(() => {
@@ -174,5 +177,51 @@ describe(`shutdown on every other terminating signal (${serverMode()})`, () => {
       expect(isProcessAlive(pid)).toBe(false)
     },
     30_000,
+  )
+})
+
+describe(`a client on one socket (${serverMode()})`, () => {
+  // Bun has no socketpair to give to a child; Python has.
+  it.runIf(hasPython && isLinux)(
+    `X5: a client that goes with output unread, on a socket that is stdin and stdout, ends the server and the command${ifNoPython}`,
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "secrets-socket-"))
+      cleanup.push(() => rmSync(dir, { recursive: true, force: true }))
+      const pidFile = join(dir, "pid")
+      const script = `
+import json, os, socket, subprocess, sys, time
+command, pid_file, run_dir = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
+os.mkdir(run_dir, 0o700)
+ours, theirs = socket.socketpair()
+env = {"PATH": os.environ["PATH"], "HOME": sys.argv[4], "XDG_RUNTIME_DIR": run_dir}
+server = subprocess.Popen(command, stdin=theirs, stdout=theirs, stderr=subprocess.DEVNULL, cwd=sys.argv[4], env=env)
+theirs.close()
+lines = ours.makefile("rb", buffering=0)
+send = lambda m: ours.sendall((json.dumps({"jsonrpc": "2.0", **m}) + "\\n").encode())
+send({"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {"elicitation": {}}, "clientInfo": {"name": "x", "version": "1"}}})
+lines.readline(); send({"method": "notifications/initialized"})
+stubborn = 'trap "" TERM; echo $$ > "$1"; while :; do sleep 1; done'
+send({"id": 2, "method": "tools/call", "params": {"name": "run", "arguments": {"command": ["/bin/sh", "-c", stubborn, "sh", pid_file], "timeoutSeconds": 600}}})
+question = json.loads(lines.readline())
+send({"id": question["id"], "result": {"action": "accept", "content": {"approve": True}}})
+while not (os.path.exists(pid_file) and open(pid_file).read()): time.sleep(0.02)
+for i in range(5): send({"id": 100 + i, "method": "tools/list", "params": {}})
+time.sleep(1.5)
+lines.close(); ours.close()
+try: print(server.wait(8))
+except subprocess.TimeoutExpired: print("still there"); server.kill()
+`
+      const r = spawnSync(
+        "python3",
+        ["-I", "-c", script, JSON.stringify(secretsCommand()), pidFile, join(dir, "run"), dir],
+        { encoding: "utf8", timeout: 40_000 },
+      )
+      expect(r.stderr).toBe("")
+      const pid = Number(readFileSync(pidFile, "utf8"))
+      cleanup.push(() => process.kill(pid, "SIGKILL"))
+      expect(r.stdout.trim()).toBe("0")
+      expect(isProcessAlive(pid)).toBe(false)
+    },
+    60_000,
   )
 })

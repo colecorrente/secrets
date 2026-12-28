@@ -39,6 +39,7 @@ import * as IntakeSessions from "../intake/IntakeSessions.ts"
 import { IntakePage, SecretSink } from "../intake/ports.ts"
 import * as McpServerLive from "../mcp/server.ts"
 import { clearDescendants, isLeftRunning } from "../process/reaper.ts"
+import { stopRunning } from "../process/shutdown.ts"
 import { userLock } from "../process/userLock.ts"
 import * as LocalStore from "../provider/local/LocalStore.ts"
 import { OP_RESERVED_ENV } from "../provider/onepassword/env.ts"
@@ -188,6 +189,7 @@ export const guarded = (
       const guards = yield* Exclusive.makeGuards({
         lock,
         clear: () => clearDescendants(),
+        stop: stopRunning,
       })
       const providers = (yield* enabledProviders(settings)).map(guards.provider)
       const registry = yield* Registry.make(providers, {

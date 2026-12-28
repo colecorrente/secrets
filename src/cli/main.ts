@@ -49,7 +49,12 @@ const layerProtocolStdio = (out: ProtocolOutput): Layer.Layer<Stdio.Stdio, never
       return Stdio.make({
         args: base.args,
         // At the end of stdin at once, not when the last output is flushed (X5).
-        stdin: Stream.onEnd(base.stdin, Effect.sync(beginShutdown)),
+        // A read error is the end as well: a client whose socket was both
+        // stdin and stdout leaves one when it goes with output unread.
+        stdin: base.stdin.pipe(
+          Stream.catchCause(() => Stream.empty),
+          Stream.onEnd(Effect.sync(beginShutdown)),
+        ),
         stdinIsTerminal: base.stdinIsTerminal,
         stdoutIsTerminal: Effect.succeed(false),
         stderrIsTerminal: base.stderrIsTerminal,

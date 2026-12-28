@@ -145,7 +145,7 @@ describe("provider/run guard (X6, X5)", () => {
     )
     // Tried again, it would wait the whole minute.
     expect(await run(operation.pipe(Effect.timeout("5 seconds")))).toEqual(
-      Exit.fail(new Refused("busy-elsewhere")),
+      Exit.fail(new Refused("no-lock")),
     )
     expect(calls).toBe(0)
   })
@@ -532,13 +532,40 @@ describe("provider/run guard (X6, X5)", () => {
     const began = performance.now()
     const elsewhere = run(withLeft(100)(ours(Effect.void, refused)))
     await new Promise((r) => setTimeout(r, 20))
+    // The call before it waits for the other process as well: that one is busy.
     expect(await run(withLeft(20)(ours(Effect.void, refused)))).toEqual(
-      Exit.fail(new Refused("busy-here")),
+      Exit.fail(new Refused("busy-elsewhere")),
     )
     expect(await elsewhere).toEqual(Exit.fail(new Refused("busy-elsewhere")))
     expect(performance.now() - began).toBeLessThan(500)
     await first
     expect(Exit.isSuccess(await run(withLeft(0)(ours(Effect.void, refused))))).toBe(true)
+  })
+
+  it("X6: when another process has the lock that counts, what runs is stopped without the usual grace", async () => {
+    const events: Array<string> = []
+    let ours = true
+    const guard = await Effect.runPromise(
+      makeGuard({
+        lock: { tryLock: () => (ours ? "acquired" : "busy"), unlock: () => {} },
+        clear: async () => ({ ok: true }),
+        stop: () => events.push("stop"),
+      }),
+    )
+    const refused = (kind: Refusal) => new Refused(kind)
+    // The end of a run takes its time; the stop must not come after it.
+    const operation = Effect.never.pipe(
+      Effect.onInterrupt(() => Effect.sync(() => events.push("ends"))),
+    )
+    const running = run(guard(operation, refused))
+    await new Promise((r) => setTimeout(r, 120))
+    expect(events).toEqual([])
+    ours = false
+    expect(await running).toEqual(Exit.fail(new Refused("lost")))
+    expect(events).toEqual(["stop", "ends"])
+    ours = true
+    expect(Exit.isSuccess(await run(guard(Effect.void, refused)))).toBe(true)
+    expect(events).toHaveLength(2)
   })
 
   it("C6: `cleared` is true at once after a clean sweep, and after a failed one only once a new sweep succeeds", async () => {

@@ -133,9 +133,65 @@ describe.runIf(process.platform === "linux")(
       `) as { readonly took: number }
       expect(result).toEqual({ took: expect.any(Number), next: "Failure", left: 0 })
       expect(result.took).toBeGreaterThanOrEqual(195)
+      // Far under what a quitting client leaves on an idle machine; the rest is
+      // for a busy one.
+      expect(result.took).toBeLessThan(900)
       expect(readFileSync(join(dir, "terms"), "utf8")).toBe("term\n")
       expect(existsSync(join(dir, "next"))).toBe(false)
     })
+
+    it("X5: when the server ends, what left the command's group dies too, although the command itself ended at once", () => {
+      const pid = JSON.stringify(join(freshDir(), "pid"))
+      const stays = `trap "" TERM; echo $$ > ${pid}; while :; do sleep 1; done`
+      const script = `setsid sh -c '${stays}' & trap 'exit 0' TERM; while :; do sleep 0.02; done`
+      const left = inBun(`
+        const { existsSync, readFileSync } = await import("node:fs")
+        const { beginShutdown } = await import("./src/process/shutdown.ts")
+        // Its finalizers, and with them the sweep, never get their turn here.
+        Effect.runFork(run(${JSON.stringify(script)}, 40))
+        while (!existsSync(${pid}) || readFileSync(${pid}, "utf8") === "") await Bun.sleep(5)
+        const orphan = Number(readFileSync(${pid}, "utf8"))
+        beginShutdown()
+        const isThere = () => directChildren(process.pid).some((c) => c.pid === orphan && c.state !== "Z")
+        await Bun.sleep(100)
+        for (let i = 0; i < 100 && isThere(); i++) await Bun.sleep(20)
+        console.log(JSON.stringify(isThere()))
+        process.exit(0)
+      `)
+      expect(left).toBe(false)
+    })
+
+    it.each([
+      ["is being started", 0],
+      ["runs", 300],
+    ])(
+      "X6: a command that %s is stopped as fast when the lock is lost; the server lives on, and the next command is left alone",
+      (_, afterMs) => {
+        const started = JSON.stringify(join(freshDir(), "started"))
+        const stubborn = JSON.stringify(
+          `trap "" TERM; : > ${started}; while :; do sleep 0.02; done`,
+        )
+        const result = inBun(`
+        const { existsSync } = await import("node:fs")
+        const { Fiber } = await import("effect")
+        const { stopRunning } = await import("./src/process/shutdown.ts")
+        const running = Effect.runFork(run(${stubborn}, 40))
+        // The command is there before the runtime says so.
+        while (!existsSync(${started})) await Bun.sleep(1)
+        if (${afterMs} > 0) await Bun.sleep(${afterMs})
+        const began = performance.now()
+        stopRunning()
+        await Effect.runPromise(Fiber.interrupt(running))
+        const took = performance.now() - began
+        const next = await Effect.runPromise(run("(sleep 0.4; echo child) & wait; echo done", 40))
+        console.log(JSON.stringify({ took, next: next.stdout, exitCode: next.exitCode }))
+        process.exit(0)
+      `) as { readonly took: number }
+        expect(result).toEqual({ took: expect.any(Number), next: "child\ndone\n", exitCode: 0 })
+        expect(result.took).toBeGreaterThanOrEqual(195)
+        expect(result.took).toBeLessThan(900)
+      },
+    )
 
     it("X5: a server that exits without its finalizers takes the running command with it", async () => {
       const started = JSON.stringify(join(freshDir(), "started"))

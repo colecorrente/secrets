@@ -34,11 +34,14 @@ export const SHUTDOWN_KILL_MS = 200
 const CHILDREN_EVERY_MS = 10
 const CHILDREN_LOOKS = 50
 
-/** The process groups that are running, and those of them that got SIGKILL. */
+/** The process groups that are running, those being stopped, and those that got SIGKILL. */
 const running = new Set<number>()
+const stopping = new Set<number>()
 const killed = new Set<number>()
 /** When SIGKILL is due (`performance.now()`); set once, when the server begins to end. */
 let killAt: number | undefined
+/** When `stopRunning` was last called (`performance.now()`). */
+let stoppedAt = Number.NEGATIVE_INFINITY
 let exitHandler = false
 
 const signal = (pgid: number, name: NodeJS.Signals): void => {
@@ -55,13 +58,17 @@ const killOrphans = (looks: number): void => {
 }
 
 const killGroup = (pgid: number): void => {
-  if (!running.has(pgid)) return
-  killed.add(pgid)
-  signal(pgid, "SIGKILL")
-  killOrphans(CHILDREN_LOOKS)
+  if (running.has(pgid)) {
+    killed.add(pgid)
+    signal(pgid, "SIGKILL")
+  }
+  // Also when the group is gone: what left it may not be. Never while the
+  // server lives on: the next command would be a child too.
+  if (isEnding()) killOrphans(CHILDREN_LOOKS)
 }
 
 const stopGroup = (pgid: number, due: number): void => {
+  stopping.add(pgid)
   signal(pgid, "SIGTERM")
   setTimeout(() => killGroup(pgid), Math.max(0, due - performance.now()))
 }
@@ -73,11 +80,23 @@ export const isEnding = (): boolean => killAt !== undefined
 export const beginShutdown = (): void => {
   if (killAt !== undefined) return
   killAt = performance.now() + SHUTDOWN_KILL_MS
-  for (const pgid of running) stopGroup(pgid, killAt)
+  for (const pgid of running) if (!stopping.has(pgid)) stopGroup(pgid, killAt)
+}
+
+/**
+ * Stop what runs as fast, though the server lives on: another process has the
+ * per-user lock now (X6), and each moment longer is an overlap. That includes
+ * what is being started and is not held yet; what is started later is not
+ * touched.
+ */
+export const stopRunning = (): void => {
+  stoppedAt = performance.now()
+  const due = stoppedAt + SHUTDOWN_KILL_MS
+  for (const pgid of running) if (!stopping.has(pgid)) stopGroup(pgid, due)
 }
 
 export interface HeldGroup {
-  /** `beginShutdown` has sent SIGTERM, and SIGKILL is still to come. */
+  /** It has had SIGTERM from here, and SIGKILL is still to come. */
   readonly isStopping: () => boolean
   /** No process is left in the group, not even a dead one. */
   readonly isGone: () => boolean
@@ -87,9 +106,10 @@ export interface HeldGroup {
 
 /**
  * Hold the process group `pgid` (of a child that leads it) until `release`:
- * it is stopped when the server ends, at once if it is ending already.
+ * it is stopped when the server ends or `stopRunning` is called, at once if
+ * that was after `began`, when its start began (`performance.now()`).
  */
-export const holdGroup = (pgid: number): HeldGroup => {
+export const holdGroup = (pgid: number, began: number): HeldGroup => {
   if (!exitHandler) {
     exitHandler = true
     process.on("exit", () => {
@@ -98,8 +118,9 @@ export const holdGroup = (pgid: number): HeldGroup => {
   }
   running.add(pgid)
   if (killAt !== undefined) stopGroup(pgid, killAt)
+  else if (began <= stoppedAt) stopGroup(pgid, stoppedAt + SHUTDOWN_KILL_MS)
   return {
-    isStopping: () => killAt !== undefined && running.has(pgid) && !killed.has(pgid),
+    isStopping: () => stopping.has(pgid) && !killed.has(pgid),
     isGone: () => {
       try {
         process.kill(-pgid, 0)
@@ -110,6 +131,7 @@ export const holdGroup = (pgid: number): HeldGroup => {
     },
     release: () => {
       running.delete(pgid)
+      stopping.delete(pgid)
       killed.delete(pgid)
     },
   }

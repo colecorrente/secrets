@@ -245,6 +245,26 @@ describe("per-user provider lock (X6)", () => {
   )
 
   it.runIf(isUnix)(
+    "X6 (Bun): a directory that is replaced between opening it and locking it does not count",
+    () => {
+      const d = JSON.stringify(join(privateDir(), "run"))
+      expect(
+        script(
+          { runtimeDirs: [JSON.parse(d) as string] },
+          `create(${d}); let swap = false
+           // Read once for each choice, and left as soon as a place is open: that is the moment.
+           const places = { home: undefined, runtimeDirs: { *[Symbol.iterator]() {
+             try { yield ${d} } finally { if (swap) { swap = false; replace(${d}) } } } } }
+           const racing = openUserLock(places).lock
+           swap = true; say("racing", racing.tryLock()); say("swapped", !swap)
+           say("one that starts now", open().tryLock())`,
+        ),
+      ).toEqual({ racing: "acquired", swapped: true, "one that starts now": "busy" })
+    },
+    30_000,
+  )
+
+  it.runIf(isUnix)(
     "X6 (Bun): with no directory left the lock is refused, and one that is held stays held",
     () => {
       const d = JSON.stringify(join(privateDir(), "run"))
