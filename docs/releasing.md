@@ -50,8 +50,12 @@ permanent.
    D=$(mktemp -d)
    gh release download v0.0.1 --repo colecorrente/secrets --dir "$D"
    (cd "$D" && sha256sum -c SHA256SUMS)     # macOS: shasum -a 256 -c SHA256SUMS
-   for f in "$D"/*; do gh attestation verify "$f" --repo colecorrente/secrets; done
+   for f in "$D"/*; do gh attestation verify "$f" --repo colecorrente/secrets \
+     --signer-workflow colecorrente/secrets/.github/workflows/release.yml; done
    ```
+
+   This needs `gh` 2.102.0 or later: older ones compare only the start of the
+   workflow's name.
 
 3. Install from that folder, in a checkout of the tag, on Linux and if
    possible on a Mac:

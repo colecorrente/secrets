@@ -40,6 +40,8 @@ into the chat, the model, your shell history or a `.env` file.
 
 **There is no release yet**, so install it from source (Linux and macOS).
 You need [Bun](https://bun.com) 1.4.5; it does not build with a newer one.
+This command installs it in place of a Bun you may already have in `~/.bun`
+(`bun upgrade` brings the newest one back):
 
 ```sh
 curl -fsSL https://bun.com/install | bash -s "bun-v1.4.5"
@@ -59,7 +61,9 @@ claude mcp add --scope user secrets -- secrets mcp
 ```
 
 `--scope user` makes it available in all your projects, not only in the
-current directory.
+current directory. If `~/.local/bin` is not on your `PATH`, use the command the
+installer prints instead: it has the full path
+([more](docs/src/content/docs/start/getting-started.md#if-the-command-is-not-found)).
 
 Then ask your agent for something that needs a credential: "I need a Stripe
 test key for this; ask me for it." Type the key into the form that opens,
@@ -69,7 +73,7 @@ an approval prompt for the exact command; nothing runs until you accept.
 You can also manage the local store from a terminal:
 
 ```sh
-secrets add STRIPE_TEST_KEY      # asks for the value at a hidden prompt
+secrets add STRIPE_TEST_KEY      # asks if it is secret, then for the value, hidden
 secrets list                     # names, stores, expiry and fields; never values
 secrets remove STRIPE_TEST_KEY
 ```

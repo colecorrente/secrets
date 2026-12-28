@@ -68,7 +68,8 @@ secrets remove NAME
 
 - **`secrets add NAME`** asks, for each field, whether it is secret (default
   yes), then for the value at a hidden prompt: nothing you type is shown, not
-  even its length. One field `value` unless you give `--field` (repeatable,
+  even its length. Answer the first question before you paste the value: a `y` or
+  `n` in what you paste would answer it. One field `value` unless you give `--field` (repeatable,
   e.g. `--field username --field password`). `--ttl` sets the lifetime, from
   `1m` to `7d` (default 24 hours, or `SECRETS_LOCAL_TTL_SECONDS`). If the
   name is already in the local store, it asks before replacing it (default
